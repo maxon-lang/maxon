@@ -1,0 +1,68 @@
+// The states of the runtime that its tests wait for most, each a watch of the runtime's own (watchUntil): a green thread has parked, a
+// green thread waits in an event entry, a reader of a run's stream waits holding it, and a count of the test's own has been reached.
+// The test sets testWatch before it starts the party it waits for. A wait here keeps the strand of the green thread that makes it, so a
+// coroutine of that strand reaches no state meanwhile: its test yields to it first.
+
+// The record of a watched count, on the stack of the green thread that waits: the address of the count and what it is to reach.
+let watchedAddressOffset = 0 as Count
+
+let watchedCountOffset = 8 as Count
+
+// awaitParked sleeps until a green thread waits in a park, its reason and its subject stored.
+export function awaitParked(g Count)
+	watchUntil(__Raw.codeAddress("hasParked"), argument: g)
+end 'awaitParked'
+
+function hasParked(g Count) returns Count
+	return set if waitsInPark(g) else unset
+end 'hasParked'
+
+export function waitsInPark(g Count) returns bool
+	return __Raw.loadAcquire(g, offset: greenStatusOffset) == greenWaiting
+end 'waitsInPark'
+
+// readWaits is whether a green thread that has published itself in an event entry's read word waits there in its park.
+export function readWaits(entry Count) returns bool
+	let waiter = __Raw.loadAcquire(entry, offset: eventRead)
+	return waiter > eventClaimedByCancel and waitsInPark(waiter)
+end 'readWaits'
+
+// awaitReadWaits sleeps until a green thread waits in an event entry's read word.
+export function awaitReadWaits(entry Count)
+	watchUntil(__Raw.codeAddress("entryReadWaits"), argument: entry)
+end 'awaitReadWaits'
+
+function entryReadWaits(entry Count) returns Count
+	return set if readWaits(entry) else unset
+end 'entryReadWaits'
+
+// awaitStreamRead sleeps until a reader of a run's stream, whose record it is given, waits on the stream's pipe holding the stream's
+// claim.
+export function awaitStreamRead(stream Count)
+	watchUntil(__Raw.codeAddress("streamReadWaits"), argument: stream)
+end 'awaitStreamRead'
+
+function streamReadWaits(stream Count) returns Count
+	let entry = entryOfWord(stream, offset: endKeyOffset)
+	let claimed = (__Raw.loadAcquire(stream, offset: streamClaimOffset) and mutexLocked) != 0
+	return set if claimed and entry != noEntry and readWaits(entry) else unset
+end 'streamReadWaits'
+
+// countTold steps a count that a test waits for and tells of it.
+export function countTold(record Count, offset Count)
+	_ = __Raw.atomicAdd(record, offset: offset, value: 1)
+	testStateChanged(schedulerOfThread())
+end 'countTold'
+
+// awaitCount sleeps until a count that its parties step (countTold) is count.
+export function awaitCount(record Count, offset Count, count Count)
+	let watched = __Raw.frameBuffer(16)
+	__Raw.storeWord(watched, offset: watchedAddressOffset, value: __Raw.wrappingAdd(record, right: offset))
+	__Raw.storeWord(watched, offset: watchedCountOffset, value: count)
+	watchUntil(__Raw.codeAddress("countReached"), argument: watched)
+end 'awaitCount'
+
+function countReached(watched Count) returns Count
+	let counted = __Raw.loadAcquire(__Raw.loadWord(watched, offset: watchedAddressOffset), offset: 0)
+	return set if counted == __Raw.loadWord(watched, offset: watchedCountOffset) else unset
+end 'countReached'

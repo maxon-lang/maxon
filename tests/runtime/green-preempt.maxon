@@ -1,11 +1,10 @@
-// Preemption: as many busy green threads as there are processors spin, calling nothing, until a green thread that sleeps
-// sets their flag once they have all started. Every processor is then held by a spinner, so the setter runs only once the
-// monitor stops a spinner that has run past its slice; the spinners then see the flag and end.
+// Preemption: as many busy green threads as there are processors spin, calling nothing, until a green thread that waits in a
+// blocking call for them all to have started sets their flag. Every processor is then held by a spinner, so the setter runs only
+// once the monitor stops a spinner that has run past its slice; the spinners then see the flag and end.
+// with: runtime/watches
+// with: runtime/lots
 // runs: alone
 //> every processor's spinner was stopped for the setter
-
-// testSleepNanos is how long the setter sleeps before it looks again whether every spinner has started.
-let testSleepNanos = 10000000 as Count
 
 // The record the green threads share: the flag, and how many spinners are spinning.
 let testFlagOffset = 0 as Count
@@ -22,35 +21,29 @@ function main() returns ExitCode
 end 'main'
 
 function testCoordinator(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let shared = alloc(testRecordBytes)
 	let spinners = osProcessorCount()
-	let list = alloc(try spinners * wordBytes otherwise panic("too many processors"))
-	for i in 0 upto spinners 'spawn'
-		let spinner = greenSpawn(__Raw.codeAddress("testSpinner"))
-		greenSetArgument(spinner, index: 0, value: shared)
-		__Raw.storeWord(list, offset: try i * wordBytes otherwise panic("too many processors"), value: spinner)
-		greenReady(spinner)
-	end 'spawn'
+	let spinning = lotStarted(__Raw.codeAddress("testSpinner"), argument: shared, count: spinners)
 	let setter = greenSpawn(__Raw.codeAddress("testSetter"))
 	greenSetArgument(setter, index: 0, value: shared)
 	greenReady(setter)
 	_ = greenAwait(setter)
-	for i in 0 upto spinners 'await'
-		if greenAwait(__Raw.loadWord(list, offset: try i * wordBytes otherwise panic("too many processors"))) == 0 'idle'
-			panic("a spinner never spun")
-		end 'idle'
-	end 'await'
-	free(list)
+	if lotAwaited(spinning, count: spinners) != 0 then panic("the flag was set before every spinner had started")
 	free(shared)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	testWrite("every processor's spinner was stopped for the setter\n")
 	return 0
 end 'testCoordinator'
 
-// testSpinner spins on the flag with no call, which only the monitor can stop, and gives how many times it looked.
+// testSpinner spins on the flag with no call, which only the monitor can stop, and gives how many times it found it unset. Its first
+// look comes before it says that it has started: the setter may set the flag before the telling returns.
 function testSpinner(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
-	_ = __Raw.atomicAdd(shared, offset: testSpinningOffset, value: 1)
-	var looks = 0 as Count
+	if __Raw.loadWord(shared, offset: testFlagOffset) != 0 then return 0
+	countTold(shared, offset: testSpinningOffset)
+	var looks = 1 as Count
 	while __Raw.loadWord(shared, offset: testFlagOffset) == 0 'spin'
 		__Raw.spinPause()
 		looks = __Raw.wrappingAdd(looks, right: 1)
@@ -58,14 +51,11 @@ function testSpinner(g Count) returns Count
 	return looks
 end 'testSpinner'
 
-// testSetter sleeps until every spinner has started, then sets the flag: from then on every processor runs a spinner until the
+// testSetter waits until every spinner has started, then sets the flag: from then on every processor runs a spinner until the
 // flag is set, so the setter runs again only once the monitor has stopped one.
 function testSetter(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
-	greenSleep(testSleepNanos)
-	while __Raw.loadWord(shared, offset: testSpinningOffset) != osProcessorCount() 'started'
-		greenSleep(testSleepNanos)
-	end 'started'
+	awaitCount(shared, offset: testSpinningOffset, count: osProcessorCount())
 	__Raw.storeWord(shared, offset: testFlagOffset, value: 1)
 	return 0
 end 'testSetter'

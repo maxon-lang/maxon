@@ -6,6 +6,7 @@
 // another test's (a read parked on a pipe a holder keeps open). Every wait here gives up its processor, so it runs at one processor as
 // at four. The bytes are more than one read takes, so the end drains in several reads.
 // with: runtime/members
+// with: runtime/pipes
 //> collected, held open: the reader took 9900 of 9900 bytes, as written true, its end closed true
 //> collected, closed: the reader took 9900 of 9900 bytes, as written true, its end closed true
 //> streamed, held open: the reader took 9900 of 9900 bytes, as written true, its end closed true
@@ -27,18 +28,9 @@ end 'main'
 // says what the reader took.
 function heldRead(writerCloses bool, streamed bool) returns String
 	let scheduler = schedulerOf(__Raw.threadContext())
-	let wait = allocUncounted(waitBytes)
-	__Raw.storeWord(wait, offset: waitDumpGraceOffset, value: noDumpGrace)
-	__Raw.storeWord(fieldAt(wait, offset: waitErrorOffset), offset: endKeyOffset, value: noEntry)
-	__Raw.storeWord(fieldAt(wait, offset: waitInputOffset), offset: endKeyOffset, value: noEntry)
+	let wait = pipelessWait()
 	let output = fieldAt(wait, offset: waitOutputOffset)
-	let ends = allocUncounted(pipeEndBytes)
-	if eventChildPipe(ends, childWrites: true) != 0 then panic("cannot make a pipe")
-	let entry = eventRegister(endOf(ends, writeEnd: false))
-	if entry == noEntry then panic("cannot register a pipe")
-	storeEntryKey(output, offset: endKeyOffset, entry: entry)
-	startStream(output, wait: wait)
-	__Raw.storeWord(output, offset: streamLimitOffset, value: noLimit)
+	let ends = heldPipe(output, wait: wait)
 	let collected = bytesNew()
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldRunRead)
 	var reader = noGreen

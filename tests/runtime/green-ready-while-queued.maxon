@@ -2,6 +2,7 @@
 // or a preemption queued goes on from where it stopped, which may be after it read its condition, so its next park returns
 // at once. The waiter yields until the readier has readied it, so the ready finds it running or queued after a yield and
 // never parked, and then parks once without looking at the condition again.
+// with: runtime/watches
 //> the ready of a queued green thread was its permit
 
 // The record the two share: whether the waiter has yielded yet, and whether the readier has readied it.
@@ -24,6 +25,7 @@ function main() returns ExitCode
 end 'main'
 
 function testCoordinator(g Count) returns Count
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
 	let record = alloc(testRecordBytes)
 	let waiter = greenSpawn(__Raw.codeAddress("testWaiter"))
 	greenSetArgument(waiter, index: testRecordArgument, value: record)
@@ -42,7 +44,7 @@ end 'testCoordinator'
 // testWaiter yields until it has been readied, then parks on that ready, which came while it ran or was queued.
 function testWaiter(g Count) returns Count
 	let record = greenArgument(g, index: testRecordArgument)
-	_ = __Raw.atomicAdd(record, offset: testYieldedOffset, value: 1)
+	countTold(record, offset: testYieldedOffset)
 	while __Raw.atomicAdd(record, offset: testReadiedOffset, value: 0) == 0 'yield'
 		greenYield()
 	end 'yield'
@@ -53,9 +55,7 @@ end 'testWaiter'
 // testReadier readies the waiter once it has started yielding.
 function testReadier(g Count) returns Count
 	let record = greenArgument(g, index: testRecordArgument)
-	while __Raw.atomicAdd(record, offset: testYieldedOffset, value: 0) == 0 'start'
-		greenYield()
-	end 'start'
+	awaitCount(record, offset: testYieldedOffset, count: 1)
 	greenReady(greenArgument(g, index: testWaiterArgument))
 	_ = __Raw.atomicAdd(record, offset: testReadiedOffset, value: 1)
 	return 0

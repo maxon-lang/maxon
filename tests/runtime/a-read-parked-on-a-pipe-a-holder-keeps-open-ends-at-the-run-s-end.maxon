@@ -6,6 +6,8 @@
 // that ends the run, as the library's read of a streaming child is; the pipe holds no byte at the end, or bytes written after the read
 // parked. The read is seen parked holding the stream (its claim, and its wait on the entry) before the end; this test holds the write
 // end throughout, as the holder.
+// with: runtime/watches
+// with: runtime/pipes
 //> collected, at a deadline after the exit, empty: took 0 of 0 as written true, ended held, its end closed true
 //> collected, at a deadline after the exit, written: took 9900 of 9900 as written true, ended held, its end closed true
 //> collected, at the end of the tree, empty: took 0 of 0 as written true, ended at its end, its end closed true
@@ -31,12 +33,15 @@ let streamedReader = 1 as Count
 let coroutineReader = 2 as Count
 
 function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	for reader in collectedReader to coroutineReader 'readers'
 		sayParked(reader, atDeadline: true, written: false)
 		sayParked(reader, atDeadline: true, written: true)
 		sayParked(reader, atDeadline: false, written: false)
 		sayParked(reader, atDeadline: false, written: true)
 	end 'readers'
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	return 0
 end 'main'
 
@@ -66,23 +71,16 @@ end 'stateName'
 // parkedRead starts a reader of a run's pipe, waits until its read is parked holding the stream, writes the payload where written,
 // ends the run, and says what the reader took and how the stream ended.
 function parkedRead(reader Count, atDeadline bool, written bool) returns String
-	let wait = allocUncounted(waitBytes)
-	__Raw.storeWord(wait, offset: waitDumpGraceOffset, value: noDumpGrace)
-	__Raw.storeWord(fieldAt(wait, offset: waitErrorOffset), offset: endKeyOffset, value: noEntry)
-	__Raw.storeWord(fieldAt(wait, offset: waitInputOffset), offset: endKeyOffset, value: noEntry)
+	let wait = pipelessWait()
 	let output = fieldAt(wait, offset: waitOutputOffset)
-	let ends = allocUncounted(pipeEndBytes)
-	if eventChildPipe(ends, childWrites: true) != 0 then panic("cannot make a pipe")
-	let entry = eventRegister(endOf(ends, writeEnd: false))
-	if entry == noEntry then panic("cannot register a pipe")
-	storeEntryKey(output, offset: endKeyOffset, entry: entry)
-	startStream(output, wait: wait)
-	__Raw.storeWord(output, offset: streamLimitOffset, value: noLimit)
+	let ends = heldPipe(output, wait: wait)
 	let collected = bytesNew()
 	let writer = endOf(ends, writeEnd: true)
 	if reader == coroutineReader 'coroutine'
 		let promise = async streamedRead(output, collected: collected)
-		endParked(wait, entry: entry, writer: writer, atDeadline: atDeadline, written: written)
+		// The coroutine runs only while main gives up the strand they share, which the read gives up again only as it parks.
+		greenYield()
+		endParked(wait, writer: writer, atDeadline: atDeadline, written: written)
 		_ = await promise
 	end 'coroutine' else 'green'
 		var green = noGreen
@@ -94,7 +92,7 @@ function parkedRead(reader Count, atDeadline bool, written bool) returns String
 			greenSetArgument(green, index: 1, value: collected)
 			greenReady(green)
 		end 'streaming'
-		endParked(wait, entry: entry, writer: writer, atDeadline: atDeadline, written: written)
+		endParked(wait, writer: writer, atDeadline: atDeadline, written: written)
 		_ = greenAwait(green)
 	end 'green'
 	closeSystemHandle(writer)
@@ -115,11 +113,8 @@ end 'parkedRead'
 // endParked waits until the read of a run's output is parked holding the stream (its claim, and its wait on the pipe's entry), writes
 // the payload to the pipe where written, and ends the run: as its deadline after the child's exit, whose settle ends a stream a
 // holder holds as held (deadlineEnd), or as the caller's end of the tree (closeRunEnds).
-function endParked(wait Count, entry Count, writer Count, atDeadline bool, written bool)
-	let output = fieldAt(wait, offset: waitOutputOffset)
-	while (__Raw.loadAcquire(output, offset: streamClaimOffset) and mutexLocked) == 0 or __Raw.atomicAdd(entry, offset: entryWaitingOffset, value: 0) == 0 'parking'
-		greenYield()
-	end 'parking'
+function endParked(wait Count, writer Count, atDeadline bool, written bool)
+	awaitStreamRead(fieldAt(wait, offset: waitOutputOffset))
 	if written 'writing'
 		for _ in 0 upto payloadLines 'lines'
 			writeTo(writer, text: payloadLine)

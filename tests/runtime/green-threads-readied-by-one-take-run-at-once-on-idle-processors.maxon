@@ -7,14 +7,14 @@
 // that all but at most two went to the global queue, where the processors started for them take them: the first runs where it was
 // taken, and one more stays there when main still held its processor as the taker took one. One processor has no idle one, and so
 // no thread that waits in the event queue: its one waiter is the whole case.
+// with: runtime/watches
 // runs: alone
 //> green threads readied together ran at once
 
 // testMostWaiters is how many green threads are readied together where that many processors are, and one per processor below.
 let testMostWaiters = 8 as Count
 
-// testDeadlineNanos is how long the test waits for the processors to go idle and the barrier to fill before it fails, within
-// the runner's 10 seconds.
+// testDeadlineNanos is how long a waiter waits for the barrier to fill before it fails the test, within the runner's 10 seconds.
 let testDeadlineNanos = 4000000000 as Count
 
 // The words of the barrier: how many waiters have reached it, and how many there are.
@@ -34,7 +34,7 @@ function main() returns ExitCode
 	let greens = alloc(waiters * wordBytes)
 	let entries = alloc(waiters * wordBytes)
 	let held = procs > 1
-	if held then testHoldsChange(scheduler, clear: everyHold, add: testHoldEventWait)
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldEventWait if held else testWatch)
 	for i in 0 upto waiters 'spawn'
 		let entry = eventUserNew()
 		__Raw.storeWord(entries, offset: i * wordBytes, value: entry)
@@ -44,13 +44,16 @@ function main() returns ExitCode
 		__Raw.storeWord(greens, offset: i * wordBytes, value: g)
 		greenReady(g)
 	end 'spawn'
-	// Every waiter has published its wait and parked once every processor but main's is idle: a published waiter that has not
-	// parked keeps its processor busy, and one that ran on main's processor parked before main ran again.
-	let giveUp = __Raw.wrappingAdd(osClockNanos(), right: testDeadlineNanos)
-	while not allParked(entries, waiters: waiters) or schedCounter(schedCounterIdleProcessors) != __Raw.wrappingSub(procs, right: 1) or (held and not eventTakeHeld(scheduler)) 'parking'
-		if osClockNanos() > giveUp then panic("the {waiters} waiters did not all park with every other processor idle and the event queue's take held")
-		greenYield()
+	// Main keeps its processor as it waits where the others are to run the waiters, and lets the only one go where it is the only one.
+	for i in 0 upto waiters 'parking'
+		let entry = __Raw.loadWord(entries, offset: i * wordBytes)
+		if held 'keeps'
+			watchOnThread(__Raw.codeAddress("entryReadWaits"), argument: entry)
+		end 'keeps' else 'gives'
+			awaitReadWaits(entry)
+		end 'gives'
 	end 'parking'
+	if held then watchOnThread(__Raw.codeAddress("othersIdleTakeHeld"), argument: scheduler)
 	let pushes = schedCounter(schedCounterGlobalPushes)
 	let preempts = schedCounter(schedCounterPreempts)
 	for i in 0 upto waiters 'signal'
@@ -72,17 +75,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function eventTakeHeld(scheduler Count) returns bool
-	return (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) != 0
-end 'eventTakeHeld'
-
-function allParked(entries Count, waiters Count) returns bool
-	for i in 0 upto waiters 'each'
-		let at = try i * wordBytes otherwise panic("a waiter past the table of entries")
-		if __Raw.loadAcquire(__Raw.loadWord(entries, offset: at), offset: eventRead) == eventNobody then return false
-	end 'each'
-	return true
-end 'allParked'
+// othersIdleTakeHeld is whether every processor but main's is idle and the thread that claimed the event queue is held before its take.
+function othersIdleTakeHeld(scheduler Count) returns Count
+	let others = __Raw.wrappingSub(procCount(scheduler), right: 1)
+	let takeHeld = (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) != 0
+	return set if takeHeld and __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) == others else unset
+end 'othersIdleTakeHeld'
 
 // testWaiter waits on its entry, then reaches the barrier and spins there, never yielding, until every waiter has: it gives 0,
 // or 1 when its wait ended otherwise.

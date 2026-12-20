@@ -7,6 +7,8 @@
 // exitsyscall), from which another thread runs the rest of its door: the claim is the green thread's, which its next take finds
 // its own there. Nothing is preempted meanwhile (testHoldNoPreempt), so the spinners keep their processors until main lets them go.
 // At one processor the second would keep the only one as it waits, so there one panic runs unheld.
+// with: runtime/members
+// with: runtime/looks
 // expect-exit: 2
 // expect-stderr: panic at
 // expect-stderr: : one of two at once
@@ -19,6 +21,9 @@ let spinStartedOffset = 0 as Count
 let spinReleasedOffset = 8 as Count
 
 let spinWordsBytes = 16 as Count
+
+// claimSleepNanos bounds main's look for the second asleep on the claim, within the runner's 10 seconds.
+let claimSleepNanos = 8000 * nanosPerMilli
 
 // Main and the second failing green thread hold a processor each; a spinner holds every other.
 let heldByMainAndSecond = 2 as Count
@@ -33,12 +38,15 @@ function main() returns ExitCode
 	greenReady(first)
 	let second = greenSpawn(__Raw.codeAddress("failing"))
 	greenReady(second)
-	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'unclaimed'
-		greenYield()
-	end 'unclaimed'
-	while (__Raw.loadAcquire(scheduler, offset: schedExitClaimOffset) and mutexSleeping) == 0 'unwaited'
-		greenYield()
-	end 'unwaited'
+	_ = awaitHeld(testHoldDoorClaimed)
+	let claim = __Raw.wrappingAdd(scheduler, right: schedExitClaimOffset)
+	// A panic of main's would wait on the claim too, so main says so itself, and lets the first through its door to end the program.
+	if not lookUntil(UnsignalledState.asleepOnRuntimeLock(claim, sleepers: 1), withinNanos: claimSleepNanos) 'awake'
+		write(standardOutputStream, text: "the second does not sleep on the exit claim\n")
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+		_ = greenAwait(first)
+		return 0
+	end 'awake'
 	let words = allocUncounted(spinWordsBytes)
 	__Raw.storeWord(words, offset: spinStartedOffset, value: 0)
 	__Raw.storeWord(words, offset: spinReleasedOffset, value: 0)

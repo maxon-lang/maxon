@@ -27,12 +27,16 @@ let holderLine = "[holder]\n"
 
 let writerLine = "[printError]\n"
 
-// How long the holder waits for the writer to wait on the lock or to have written, past any correct run's need.
-let writerWaitNanos = 2000000000 as Count
+// How long the harness waits for a child, whose holder waits for good where the writer neither waits on the lock nor writes: both
+// children may, and the harness still says which within the runner's 10 seconds.
+let childEndWaitMs = 3000 as Count
 
-let pollMs = 1 as Count
+// The record the holder shares with the writer: the record of the sink whose lock is held, and whether the writer has written.
+let heldSinkOffset = 0 as Count
 
-let childEndWaitMs = 5000 as Count
+let writtenOffset = 8 as Count
+
+let heldBytes = 16 as Count
 
 let waitSignalled = 0 as Count
 
@@ -118,34 +122,36 @@ function heldChild(stream Count) returns Count
 	_ = logStream(stream)
 	let record = logRecord(__Raw.wrappingAdd(stream, right: firstLogGeneration))
 	mutexLock(record, offset: logMutexOffset)
-	let written = alloc(wordBytes)
-	__Raw.storeWord(written, offset: 0, value: 0)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let held = alloc(heldBytes)
+	__Raw.storeWord(held, offset: heldSinkOffset, value: record)
+	__Raw.storeWord(held, offset: writtenOffset, value: unset)
 	let writer = greenSpawn(__Raw.codeAddress("errorWriter"))
-	greenSetArgument(writer, index: 0, value: written)
+	greenSetArgument(writer, index: 0, value: held)
 	greenReady(writer)
-	let deadline = __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: writerWaitNanos)
-	while not lockWaited(record) and __Raw.loadAcquire(written, offset: 0) == 0 and nanotime(__Raw.threadContext()) < deadline 'wait'
-		sleepMs(pollMs)
-	end 'wait'
+	watchUntil(__Raw.codeAddress("waitsOrWrote"), argument: held)
 	let handle = __Raw.loadWord(__Raw.stderrAddress(), offset: 0)
 	var done = 0 as Count
 	_ = __Raw.callImport5("WriteFile", arg1: handle, arg2: __Raw.stringBytes(holderLine), arg3: __Raw.stringLength(holderLine), arg4: __Raw.addressOf(done), arg5: 0)
 	mutexUnlock(record, offset: logMutexOffset)
 	_ = greenAwait(writer)
-	free(written)
+	free(held)
 	return 0
 end 'heldChild'
 
-// lockWaited is whether a green thread waits on the lock of a sink's record.
-function lockWaited(record Count) returns bool
-	return (__Raw.loadAcquire(__Raw.wrappingAdd(record, right: logMutexOffset), offset: mutexStateOffset) shr mutexWaiterShift) != 0
-end 'lockWaited'
+// waitsOrWrote is whether a green thread waits on the held lock of the sink, or the writer has written.
+function waitsOrWrote(held Count) returns Count
+	let lockWord = __Raw.wrappingAdd(__Raw.loadWord(held, offset: heldSinkOffset), right: logMutexOffset)
+	let waited = (__Raw.loadAcquire(lockWord, offset: mutexStateOffset) shr mutexWaiterShift) != 0
+	return set if waited or __Raw.loadAcquire(held, offset: writtenOffset) == set else unset
+end 'waitsOrWrote'
 
 // errorWriter calls printError and says it has.
 function errorWriter(g Count) returns Count
-	let written = greenArgument(g, index: 0)
+	let held = greenArgument(g, index: 0)
 	printError(writerLine)
-	__Raw.storeRelease(written, offset: 0, value: 1)
+	__Raw.storeRelease(held, offset: writtenOffset, value: set)
+	testStateChanged(schedulerOfThread())
 	return 0
 end 'errorWriter'
 

@@ -5,6 +5,7 @@
 // a muted behaviour runs later: all four name its handler. The running threads find their own rows: a handler's, a coroutine's
 // and a loop's bodies, whose thread starts in the runtime's helper and is named through the loop's chunk. A service's thread runs the
 // messages of its turn one after another, and is named for the one it runs, whichever started the turn.
+// with: runtime/watches
 //> main: 1
 //> Greeter.ask: 4
 //> compute: 1
@@ -43,10 +44,12 @@ function sweep(mutates nums Nums) returns Count
 	let helpers = procCount(schedulerOfThread()) > 1
 	parallel n in nums 'double'
 		let name = currentName()
-		if greenCurrent() != caller then __Raw.storeRelease(helped, offset: 0, value: 1)
-		while helpers and __Raw.loadAcquire(helped, offset: 0) == 0 'helper'
-			Scheduler.yield()
-		end 'helper'
+		if greenCurrent() != caller 'helper'
+			__Raw.storeRelease(helped, offset: 0, value: 1)
+			testStateChanged(schedulerOfThread())
+		end 'helper' else if helpers 'main'
+			awaitCount(helped, offset: 0, count: 1)
+		end 'main'
 		n = 1 if name == "sweep" or name == "main" else 0
 	end 'double'
 	freeUncounted(helped)
@@ -95,6 +98,7 @@ function rowsOfBodies() returns Count
 end 'rowsOfBodies'
 
 function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
 	let greeter = spawn Greeter.create()
 	let handled = await try greeter.ask(1) otherwise panic("the mailbox has room")
 	_ = await try greeter.ask(2) otherwise panic("the mailbox has room")

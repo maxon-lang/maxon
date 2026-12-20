@@ -1,11 +1,9 @@
 // The leak check counts once every thread that runs green threads has parked: a thread of the scheduler's list that is not
-// a worker allocates a box, holds it past the drain, until the main thread has taken the exit claim and testHoldNanos more,
+// a worker allocates a box, holds it past the drain, until the main thread has taken the exit claim and testHoldMicros more,
 // then frees it and stops as a worker does. Counted at once after the drain, the box would be a leak every run.
 //> a thread held a box past the drain
 
-let testHoldNanos = 20000000 as Count
-
-let testStartNanos = 5000000000 as Count
+let testHoldMicros = 20000 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
@@ -16,20 +14,20 @@ end 'main'
 
 function testCoordinator(g Count) returns Count
 	let scheduler = schedulerOf(__Raw.threadContext())
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let holder = newContext()
 	initThread(scheduler, context: holder)
 	__Raw.storeWord(holder, offset: contextStartCodeOffset, value: __Raw.codeAddress("testHolder"))
 	startThread(holder)
-	let start = osClockNanos()
-	while heapLive(__Raw.loadWord(holder, offset: contextHeapOffset)) != 1 'started'
-		if __Raw.wrappingSub(osClockNanos(), right: start) > testStartNanos 'late'
-			panic("the holder did not allocate its box")
-		end 'late'
-		greenSleep(1000000)
-	end 'started'
+	watchUntil(__Raw.codeAddress("testHoldsBox"), argument: holder)
 	testWrite("a thread held a box past the drain\n")
 	return 0
 end 'testCoordinator'
+
+// testHoldsBox is whether the holder's thread, whose context it is given, has allocated its box.
+function testHoldsBox(holder Count) returns Count
+	return set if heapLive(__Raw.loadWord(holder, offset: contextHeapOffset)) == 1 else unset
+end 'testHoldsBox'
 
 // testHolder is the holder's thread, with its context: it waits for the end of the drain with its box, and then, past the
 // count it would have been in, frees it and stops on the idle list, which the leak check waits for.
@@ -37,17 +35,18 @@ function testHolder(context Count) returns Count
 	setThreadIdentity(context)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	let box = alloc(wordBytes)
-	while __Raw.loadAcquire(scheduler, offset: schedExitingOffset) != __Raw.loadWord(scheduler, offset: schedMainThreadOffset) 'drain'
-		osyield()
-	end 'drain'
-	let start = monotonicNanos()
-	while __Raw.wrappingSub(monotonicNanos(), right: start) < testHoldNanos 'hold'
-		osyield()
-	end 'hold'
+	testStateChanged(scheduler)
+	watchOnThread(__Raw.codeAddress("testDrained"), argument: scheduler)
+	sleepMicros(context, micros: testHoldMicros)
 	free(box)
 	if stopThread(context) then scheduleLoop(context)
 	panic("the holder was woken after the drain")
 end 'testHolder'
+
+// testDrained is whether the main thread has ended its drain and taken the exit claim.
+function testDrained(scheduler Count) returns Count
+	return set if __Raw.loadAcquire(scheduler, offset: schedExitingOffset) == __Raw.loadWord(scheduler, offset: schedMainThreadOffset) else unset
+end 'testDrained'
 
 function testWrite(text String)
 	write(standardOutputStream, text: text)

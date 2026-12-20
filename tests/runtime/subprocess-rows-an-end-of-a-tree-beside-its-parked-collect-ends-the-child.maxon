@@ -25,9 +25,6 @@
 	let besideEndedCode = 9 as Count
 #endif
 
-// besidePollNanos is how long the end sleeps between its looks at whether the collect has taken the child.
-let besidePollNanos = 1000000 as Count
-
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("besideCoordinator"))
 	greenReady(started)
@@ -42,12 +39,16 @@ function besideCoordinator(g Count) returns Count
 	free(collectionData(blob))
 	free(blob)
 	if handle == noHandle then panic("a spawn of a child that runs long failed")
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let child = childHold(handle)
+	if child == 0 then panic("the child to end has no record")
 	let collector = greenSpawn(__Raw.codeAddress("besideCollect"))
 	greenSetArgument(collector, index: 0, value: handle)
 	greenReady(collector)
-	while not besideTaken(handle) 'taken'
-		greenSleep(besidePollNanos)
-	end 'taken'
+	watchUntil(__Raw.codeAddress("besideTaken"), argument: child)
+	childDrop(child)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	besideWrite("the end of the tree beside the collect: {itoa(subprocessEndTree(handle), unsigned: false)}\n")
 	let result = greenAwait(collector)
 	let killed = subprocessResultStatusKind(result) == besideEndedKind and subprocessResultStatusCode(result) == besideEndedCode
@@ -62,13 +63,9 @@ function besideCollect(g Count) returns Count
 	return subprocessWaitCollect(greenArgument(g, index: 0), ms: 0)
 end 'besideCollect'
 
-// besideTaken is whether a collect has taken the child of a handle.
-function besideTaken(handle Count) returns bool
-	let child = childHold(handle)
-	if child == 0 then panic("the child to end has no record")
-	let taken = __Raw.loadAcquire(child, offset: childStateOffset) == childCollecting
-	childDrop(child)
-	return taken
+// besideTaken is whether a collect has taken a child, which it does before it parks.
+function besideTaken(child Count) returns Count
+	return set if __Raw.loadAcquire(child, offset: childStateOffset) == childCollecting else unset
 end 'besideTaken'
 
 function besideWrite(text String)

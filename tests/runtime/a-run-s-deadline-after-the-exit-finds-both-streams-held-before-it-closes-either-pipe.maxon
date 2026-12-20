@@ -4,6 +4,7 @@
 // held. The test is that holder, holding both write ends. The run's end (settleOutputs) runs on a green thread of its own and finds
 // the error stream claimed, as its reader's parked read claims it, so it waits there with the output judged; the test then writes to
 // the output, lets both ends go where that write fails, and lets the error stream go.
+// with: runtime/pipes
 //> the holder's write to the output once the output is judged: written true
 //> the run names its output and its error held: true
 
@@ -14,9 +15,9 @@ let childError = "err:one\n"
 let holderNoise = "noise\n"
 
 function main() returns ExitCode
-	let wait = allocUncounted(waitBytes)
-	__Raw.storeWord(wait, offset: waitDumpGraceOffset, value: noDumpGrace)
-	__Raw.storeWord(fieldAt(wait, offset: waitInputOffset), offset: endKeyOffset, value: noEntry)
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let wait = pipelessWait()
 	let output = fieldAt(wait, offset: waitOutputOffset)
 	let errors = fieldAt(wait, offset: waitErrorOffset)
 	let outputEnds = heldPipe(output, wait: wait)
@@ -29,9 +30,8 @@ function main() returns ExitCode
 	let settler = greenSpawn(__Raw.codeAddress("settleAtDeadlineMain"))
 	greenSetArgument(settler, index: 0, value: wait)
 	greenReady(settler)
-	while __Raw.loadAcquire(errors, offset: streamEndOffset) == streamNotEnded 'judging'
-		greenYield()
-	end 'judging'
+	watchUntil(__Raw.codeAddress("judged"), argument: errors)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	let written = writeTo(outputWriter, text: holderNoise) == 0
 	if not written 'ends'
 		closeSystemHandle(outputWriter)
@@ -53,17 +53,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-// heldPipe makes the pipe of a stream of a run's wait, whose write end the test holds, and gives its ends.
-function heldPipe(stream Count, wait Count) returns Count
-	let ends = allocUncounted(pipeEndBytes)
-	if eventChildPipe(ends, childWrites: true) != 0 then panic("cannot make a pipe")
-	let entry = eventRegister(endOf(ends, writeEnd: false))
-	if entry == noEntry then panic("cannot register a pipe")
-	storeEntryKey(stream, offset: endKeyOffset, entry: entry)
-	startStream(stream, wait: wait)
-	__Raw.storeWord(stream, offset: streamLimitOffset, value: noLimit)
-	return ends
-end 'heldPipe'
+// judged is whether the run's end has come to a stream, whose claim it then waits for.
+function judged(stream Count) returns Count
+	return set if __Raw.loadAcquire(stream, offset: streamEndOffset) != streamNotEnded else unset
+end 'judged'
 
 // settleAtDeadlineMain ends the output streams of the run's wait that is its argument as a deadline after the child's exit does.
 function settleAtDeadlineMain(g Count) returns Count

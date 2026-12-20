@@ -4,13 +4,23 @@
 // then wait on it; while they are its waiters no green thread goes to the global run queue, where every yield goes. Then the pipe
 // ends, or the run's end (closeRunEnds) evicts the parked reader and waits on the claim beside the read: the reader lets the stream
 // go, which wakes the next waiter, and each read finds the stream at its end.
+// with: runtime/watches
+// with: runtime/pipes
 //> two reads, then the pipe ends: the reads yielded 0 times while parked, each found the stream at its end true, its end closed true
 //> a read, then the run's end: the reads yielded 0 times while parked, each found the stream at its end true, its end closed true
 
 // windowNanos is how long the test watches the parked waiters, within which a waiter that spun would yield thousands of times.
 let windowNanos = 50000000 as Count
 
+// The record of the reads that the test waits to see parked: the stream, the array of their green threads, and how many there are.
+let claimedStreamOffset = 0 as Count
+
+let claimedWaitersOffset = 8 as Count
+
+let claimedReadsOffset = 16 as Count
+
 function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
 	say("two reads, then the pipe ends: {parkedClaims(2, atRunEnd: false)}\n")
 	say("a read, then the run's end: {parkedClaims(1, atRunEnd: true)}\n")
 	return 0
@@ -20,22 +30,11 @@ end 'main'
 // wait, then ends the pipe or the run, and says what the reads found.
 function parkedClaims(reads Count, atRunEnd bool) returns String
 	let scheduler = schedulerOf(__Raw.threadContext())
-	let wait = allocUncounted(waitBytes)
-	__Raw.storeWord(wait, offset: waitDumpGraceOffset, value: noDumpGrace)
-	__Raw.storeWord(fieldAt(wait, offset: waitErrorOffset), offset: endKeyOffset, value: noEntry)
-	__Raw.storeWord(fieldAt(wait, offset: waitInputOffset), offset: endKeyOffset, value: noEntry)
+	let wait = pipelessWait()
 	let output = fieldAt(wait, offset: waitOutputOffset)
-	let ends = allocUncounted(pipeEndBytes)
-	if eventChildPipe(ends, childWrites: true) != 0 then panic("cannot make a pipe")
-	let entry = eventRegister(endOf(ends, writeEnd: false))
-	if entry == noEntry then panic("cannot register a pipe")
-	storeEntryKey(output, offset: endKeyOffset, entry: entry)
-	startStream(output, wait: wait)
-	__Raw.storeWord(output, offset: streamLimitOffset, value: noLimit)
+	let ends = heldPipe(output, wait: wait)
 	let reader = startHelper(__Raw.codeAddress("streamReaderMain"), argument: output)
-	while (__Raw.loadAcquire(output, offset: streamClaimOffset) and mutexLocked) == 0 or __Raw.atomicAdd(entry, offset: entryWaitingOffset, value: 0) == 0 'parking'
-		greenYield()
-	end 'parking'
+	awaitStreamRead(output)
 	let waiters = allocUncounted(slotOf(reads))
 	for index in 0 upto reads 'start'
 		let read = greenSpawn(__Raw.codeAddress("streamingReadMain"))
@@ -43,9 +42,11 @@ function parkedClaims(reads Count, atRunEnd bool) returns String
 		greenReady(read)
 		__Raw.storeWord(waiters, offset: slotOf(index), value: read)
 	end 'start'
-	while not allParked(output, waiters: waiters, reads: reads) 'waiting'
-		greenYield()
-	end 'waiting'
+	let claimed = __Raw.frameBuffer(24)
+	__Raw.storeWord(claimed, offset: claimedStreamOffset, value: output)
+	__Raw.storeWord(claimed, offset: claimedWaitersOffset, value: waiters)
+	__Raw.storeWord(claimed, offset: claimedReadsOffset, value: reads)
+	watchUntil(__Raw.codeAddress("allParked"), argument: claimed)
 	let before = __Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset)
 	greenSleep(windowNanos)
 	let yields = __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset), right: before)
@@ -71,12 +72,14 @@ function parkedClaims(reads Count, atRunEnd bool) returns String
 end 'parkedClaims'
 
 // allParked is whether every read waits on the stream's claim, counted among its waiters and parked.
-function allParked(stream Count, waiters Count, reads Count) returns bool
-	if (__Raw.loadAcquire(stream, offset: streamClaimOffset) shr mutexWaiterShift) != reads then return false
+function allParked(claimed Count) returns Count
+	let reads = __Raw.loadWord(claimed, offset: claimedReadsOffset)
+	let waiters = __Raw.loadWord(claimed, offset: claimedWaitersOffset)
+	if (__Raw.loadAcquire(__Raw.loadWord(claimed, offset: claimedStreamOffset), offset: streamClaimOffset) shr mutexWaiterShift) != reads then return unset
 	for index in 0 upto reads 'reads'
-		if __Raw.atomicAdd(__Raw.loadWord(waiters, offset: slotOf(index)), offset: greenStatusOffset, value: 0) != greenWaiting then return false
+		if not waitsInPark(__Raw.loadWord(waiters, offset: slotOf(index))) then return unset
 	end 'reads'
-	return true
+	return set
 end 'allParked'
 
 // slotOf is where the read of an index is kept in the record of the waiters.

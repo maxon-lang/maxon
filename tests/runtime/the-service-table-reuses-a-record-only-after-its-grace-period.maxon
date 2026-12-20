@@ -5,6 +5,7 @@
 // holdProcessor, which the monitor never stops, where a spin in this file's own code, the program's, is stopped once its
 // slice is over and its processor picks), and is reused once it has, with its next generation; and a record whose generation is the last
 // is retired, never taken again. With one processor there is no other to wait for, and the record is reused at once.
+// with: runtime/watches
 //> a handle finds its record: true
 //> live before its end: true, after: false
 //> a second end steps nothing: true
@@ -13,9 +14,6 @@
 //> a freed record is reused while another processor has not picked: false
 //> after it has: true, with the next generation: true
 //> a retired record: retired 1, taken again: false
-
-// graceWaitMs bounds the wait for the record's reuse once every other processor may pick again.
-let graceWaitMs = 5000 as Count
 
 // The spinner's flags: set once it spins, and set to stop it.
 let spinningOffset = 0 as Count
@@ -42,16 +40,16 @@ function main() returns ExitCode
 	startRecord(racing)
 	__Raw.storeWord(racing, offset: serviceGateOffset, value: serviceClosed)
 	print("a send to a service that ended after its compare: {sendWord(serviceReserve(handleOf(racing)))}\n")
-	let others = procCount(schedulerOf(__Raw.threadContext())) > 1
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let others = procCount(scheduler) > 1
 	let flags = alloc(flagsBytes)
 	var spinner = 0 as Count
 	if others 'spin'
 		spinner = greenSpawn(__Raw.codeAddress("testSpinner"))
 		greenSetArgument(spinner, index: 0, value: flags)
 		greenReady(spinner)
-		while __Raw.loadAcquire(flags, offset: spinningOffset) == unset 'started'
-			greenYield()
-		end 'started'
+		awaitCount(flags, offset: spinningOffset, count: set)
 	end 'spin'
 	tableRelease(first)
 	var early = false
@@ -63,14 +61,16 @@ function main() returns ExitCode
 		__Raw.storeRelease(flags, offset: stopOffset, value: set)
 		_ = greenAwait(spinner)
 	end 'stop'
+	// The thread that ran the spinner may reach its next scheduling point long after the spinner's await returns here, and then tells of
+	// its stop. A processor that was idle is in the way too between its thread's taking it and its first pick: once each, since its
+	// progress has stepped from then on.
 	var again = tableTake()
-	// Whoever ran the spinner reaches its next scheduling point only once the system runs its thread again, which on a
-	// loaded machine can be long after the spinner's await returns here: the wait is bounded by time, not by picks.
-	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: graceWaitMs * nanosPerMilli)
-	while again != first and monotonicNanos() < deadline 'after'
-		greenYield()
+	for _ in 0 upto procCount(scheduler) 'sealed'
+		if again == first then break 'sealed'
+		watchUntil(__Raw.codeAddress("graceOver"), argument: scheduler)
 		again = tableTake()
-	end 'after'
+	end 'sealed'
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	print("after it has: {again == first}, with the next generation: {handleOf(again) == __Raw.wrappingAdd(handle, right: serviceGenerationUnit)}\n")
 	let last = tableTake()
 	__Raw.storeWord(last, offset: serviceHandleOffset, value: __Raw.wrappingAdd(handleOf(last) and serviceIndexMask, right: lastServiceGeneration))
@@ -87,6 +87,11 @@ function main() returns ExitCode
 	free(flags)
 	return 0
 end 'main'
+
+// graceOver is whether the grace period of the table's sealed records has passed.
+function graceOver(scheduler Count) returns Count
+	return set if gracePassed(__Raw.loadWord(scheduler, offset: schedServiceTableOffset), scheduler: scheduler) else unset
+end 'graceOver'
 
 // testSpinner holds its processor, never picking, until it is told to stop.
 function testSpinner(g Count) returns Count

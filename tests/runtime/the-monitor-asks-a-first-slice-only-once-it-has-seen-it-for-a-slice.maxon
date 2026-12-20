@@ -10,31 +10,35 @@
 let testDeadlineNanos = 4000000000 as Count
 
 function main() returns ExitCode
+	let began = osClockNanos()
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenSetArgument(started, index: 0, value: began)
 	greenReady(started)
 	_ = greenAwait(started)
 	return 0
 end 'main'
 
-// testCoordinator polls until the monitor has looked at its processor or asked it. The ask is allowed only when the polls
-// themselves were preemptNanos apart, since the first look may then have come and the slice have run out between them.
+// testCoordinator polls until the monitor has looked at its processor or asked it. An ask is allowed only where preemptNanos have
+// passed since the clock was read before the loads of the poll before, which found no look yet, or since main began: the first look came
+// after that. A clock read after those loads could come long after the look, where the machine's load holds the poll up between them.
 function testCoordinator(g Count) returns Count
 	let context = __Raw.threadContext()
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
-	var last = osClockNanos()
-	let giveUp = __Raw.wrappingAdd(last, right: testDeadlineNanos)
+	var unseen = greenArgument(g, index: 0)
+	let giveUp = __Raw.wrappingAdd(unseen, right: testDeadlineNanos)
 	while true 'poll'
+		let before = osClockNanos()
 		// The monitor counts an ask before it keeps the time of it, so a look that finds the time kept finds the ask counted.
 		let seen = __Raw.loadAcquire(proc, offset: procSeenWhenOffset)
 		let asks = __Raw.loadAcquire(scheduler, offset: schedPreemptAsksOffset)
 		let now = osClockNanos()
 		if asks != 0 or seen != 0 'looked'
-			if asks != 0 and __Raw.wrappingSub(now, right: last) < preemptNanos then panic("the monitor asked a green thread that had run {__Raw.wrappingSub(now, right: last) / nanosPerMicro} us at most, a slice being {preemptNanos / nanosPerMicro} us")
+			if asks != 0 and __Raw.wrappingSub(now, right: unseen) < preemptNanos then panic("the monitor asked a green thread that had run {__Raw.wrappingSub(now, right: unseen) / nanosPerMicro} us at most, a slice being {preemptNanos / nanosPerMicro} us")
 			break 'poll'
 		end 'looked'
 		if now >= giveUp then panic("the monitor did not look at the processor in {testDeadlineNanos / nanosPerMilli} ms")
-		last = now
+		unseen = before
 	end 'poll'
 	testWrite("the first slice was asked once it had run a slice\n")
 	return 0

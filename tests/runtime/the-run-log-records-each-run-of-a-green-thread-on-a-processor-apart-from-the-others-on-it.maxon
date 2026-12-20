@@ -7,6 +7,8 @@
 // a blocking call, which a quiet of the scheduler would wait for, and while the coordinator runs: its open segment is in the
 // drain, ended by the stop. A drain takes every record, the first few into a room that holds fewer than there are, and no two
 // segments of one processor overlap.
+// with: runtime/watches
+// with: runtime/lots
 // runs: alone
 //> each yield and each preemption ended a run, no two runs of a processor overlapped, every task was recorded, the stop flushed the running processor past a blocked call, and the log allocated no box
 
@@ -23,14 +25,6 @@ let testCoordinatorTask = 77 as Count
 let testCoordinatorStart = 123456789 as Count
 
 let testCoordinatorFinish = 987654321 as Count
-
-// testSleepNanos is how long the setter sleeps before it looks again whether every spinner has started.
-let testSleepNanos = 10000000 as Count
-
-// testBlockMillis is each sleep in the system of the green thread held in a blocking call.
-let testBlockMillis = 1 as Count
-
-let testTimespecBytes = 16 as Count
 
 // The record the spinners and the setter share: the flag, and how many spinners are spinning.
 let testFlagOffset = 0 as Count
@@ -76,10 +70,11 @@ function testCoordinator(g Count) returns Count
 	let onBefore = heapProcessAllocs()
 	testYield(onIds, list: yielders)
 	let onBoxes = __Raw.wrappingSub(heapProcessAllocs(), right: onBefore)
-	testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
+	testHoldsChange(scheduler, clear: testHoldNoPreempt, add: testWatch)
 	if onBoxes != offBoxes then panic("the yielders made {offBoxes} boxes with the run log off and {onBoxes} with it on")
 	testSpin(spinnerIds, spinners: spinners)
 	let stopAt = testStopPastABlockedCall()
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	let firstRoom = testFirstDrainSegments * runSegmentBytes
 	var written = runLogDrainInto(segments, room: firstRoom)
 	if written != firstRoom then panic("a drain into room for {testFirstDrainSegments} records wrote {written} bytes")
@@ -142,44 +137,34 @@ end 'testYielder'
 // testSpin runs as many spinners as there are processors until the setter ends them, and writes the id of each into ids.
 function testSpin(ids Count, spinners Count)
 	let shared = alloc(testRecordBytes)
-	let list = alloc(try spinners * wordBytes otherwise panic("too many processors"))
-	for i in 0 upto spinners 'spawn'
-		let spinner = greenSpawn(__Raw.codeAddress("testSpinner"))
-		greenSetArgument(spinner, index: 0, value: shared)
-		let at = try i * wordBytes otherwise panic("too many processors")
-		__Raw.storeWord(list, offset: at, value: spinner)
-		__Raw.storeWord(ids, offset: at, value: __Raw.loadWord(spinner, offset: greenIdOffset))
-		greenReady(spinner)
-	end 'spawn'
+	let spinning = lotStarted(__Raw.codeAddress("testSpinner"), argument: shared, count: spinners)
+	for i in 0 upto spinners 'ids'
+		let id = __Raw.loadWord(lotMember(spinning, index: i), offset: greenIdOffset)
+		__Raw.storeWord(ids, offset: try i * wordBytes otherwise panic("too many processors"), value: id)
+	end 'ids'
 	let setter = greenSpawn(__Raw.codeAddress("testSetter"))
 	greenSetArgument(setter, index: 0, value: shared)
 	greenReady(setter)
 	_ = greenAwait(setter)
-	for i in 0 upto spinners 'await'
-		_ = greenAwait(testWordAt(list, index: i))
-	end 'await'
-	free(list)
+	_ = lotAwaited(spinning, count: spinners)
 	free(shared)
 end 'testSpin'
 
 // testSpinner spins on the flag with no call, which only the monitor can stop.
 function testSpinner(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
-	_ = __Raw.atomicAdd(shared, offset: testSpinningOffset, value: 1)
+	countTold(shared, offset: testSpinningOffset)
 	while __Raw.loadWord(shared, offset: testFlagOffset) == 0 'spin'
 		__Raw.spinPause()
 	end 'spin'
 	return 0
 end 'testSpinner'
 
-// testSetter sleeps until every spinner has started, then sets the flag: from then on every processor runs a spinner until the
+// testSetter waits until every spinner has started, then sets the flag: from then on every processor runs a spinner until the
 // flag is set, so the setter runs again only once the monitor has stopped one.
 function testSetter(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
-	greenSleep(testSleepNanos)
-	while __Raw.loadWord(shared, offset: testSpinningOffset) != osProcessorCount() 'started'
-		greenSleep(testSleepNanos)
-	end 'started'
+	awaitCount(shared, offset: testSpinningOffset, count: osProcessorCount())
 	__Raw.storeWord(shared, offset: testFlagOffset, value: 1)
 	return 0
 end 'testSetter'
@@ -191,13 +176,11 @@ function testStopPastABlockedCall() returns Count
 	let blocked = greenSpawn(__Raw.codeAddress("testBlocked"))
 	greenSetArgument(blocked, index: 0, value: shared)
 	greenReady(blocked)
-	while __Raw.loadAcquire(shared, offset: testInCallOffset) == 0 'inCall'
-		greenYield()
-	end 'inCall'
+	awaitCount(shared, offset: testInCallOffset, count: 1)
 	runLogTask(testCoordinatorTask, start: testCoordinatorStart, finish: testCoordinatorFinish)
 	let stopAt = monotonicNanos()
 	runLogStop()
-	__Raw.storeRelease(shared, offset: testLetOutOffset, value: 1)
+	countTold(shared, offset: testLetOutOffset)
 	_ = greenAwait(blocked)
 	free(shared)
 	return stopAt
@@ -207,24 +190,15 @@ end 'testStopPastABlockedCall'
 function testBlocked(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
 	enterBlocking()
-	__Raw.storeRelease(shared, offset: testInCallOffset, value: 1)
-	while __Raw.loadAcquire(shared, offset: testLetOutOffset) == 0 'held'
-		testBlock(testBlockMillis)
-	end 'held'
+	countTold(shared, offset: testInCallOffset)
+	watchOnThread(__Raw.codeAddress("testLetOut"), argument: shared)
 	exitBlocking()
 	return 0
 end 'testBlocked'
 
-function testBlock(millis Count)
-	#if os(Windows)
-		_ = __Raw.callImport1("Sleep", arg1: millis)
-	#else
-		let time = __Raw.frameBuffer(testTimespecBytes)
-		__Raw.storeWord(time, offset: 0, value: 0)
-		__Raw.storeWord(time, offset: wordBytes, value: try millis * nanosPerMilli otherwise panic("sleep past a word"))
-		_ = sysNanosleep(time, remaining: 0)
-	#endif
-end 'testBlock'
+function testLetOut(shared Count) returns Count
+	return __Raw.loadAcquire(shared, offset: testLetOutOffset)
+end 'testLetOut'
 
 // testRecordsOf is how many of the records are of a kind and of the green thread of an id.
 function testRecordsOf(segments Count, count Count, id Count, kind Count) returns Count

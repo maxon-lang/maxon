@@ -1,7 +1,9 @@
 // A look at a run's child that takes its STATUS from the relay (an end of the tree, which reads it until the child has ended) wakes
 // the wait for the child's exit that is parked on the relay: the look took what the event queue's take would have reported, so no
-// event comes for it. The relay is taken off the event queue once the wait is parked, so that no edge can wake it, and a watchdog
-// fails the case, naming the lost wake, where the wait stays parked past its bound.
+// event comes for it. The relay is taken off the event queue once the wait is parked, so that no edge can wake it, and the collect
+// signals the coordinator as it returns: the coordinator's wait for that has a deadline, and fails the case, naming the lost wake,
+// where the collect's wait stays parked past it.
+// with: runtime/watches
 // unsupported-targets: x64-windows, arm64-macos
 //> the end of the tree: 0
 //> the collect says the kill ended the child: true
@@ -15,19 +17,8 @@ let lookEndedKind = 1 as Count
 
 let lookEndedCode = 9 as Count
 
-// lookPollNanos is how long the coordinator sleeps between its looks at whether the wait has parked, and at whether the collect has
-// given its result.
-let lookPollNanos = 1000000 as Count
-
 // lookWatchdogNanos bounds the coordinator's wait for the collect's result at 3 s, inside the runner's deadline.
 let lookWatchdogNanos = 3000 * nanosPerMilli
-
-// The words of the cell that the collect fills: whether it has returned, and its result.
-let lookDoneOffset = 0 as Count
-
-let lookResultOffset = 8 as Count
-
-let lookCellBytes = 16 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("lookCoordinator"))
@@ -43,58 +34,55 @@ function lookCoordinator(g Count) returns Count
 	free(collectionData(blob))
 	free(blob)
 	if handle == noHandle then panic("a spawn of a child that runs long failed")
-	let cell = alloc(lookCellBytes)
-	__Raw.storeRelease(cell, offset: lookDoneOffset, value: unset)
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let collected = eventUserNew()
 	let collector = greenSpawn(__Raw.codeAddress("lookCollect"))
 	greenSetArgument(collector, index: 0, value: handle)
-	greenSetArgument(collector, index: 1, value: cell)
+	greenSetArgument(collector, index: 1, value: collected)
 	greenReady(collector)
 	let relay = lookParkedRelay(handle)
-	entryUnregister(schedulerOfThread(), entry: relay)
+	entryUnregister(scheduler, entry: relay)
 	lookWrite("the end of the tree: {itoa(subprocessEndTree(handle), unsigned: false)}\n")
-	let deadline = eventDeadline(lookWatchdogNanos)
-	while true 'collected'
-		if __Raw.loadAcquire(cell, offset: lookDoneOffset) != unset then break 'collected'
-		if monotonicNanos() >= deadline then break 'collected'
-		greenSleep(lookPollNanos)
-	end 'collected'
-	if __Raw.loadAcquire(cell, offset: lookDoneOffset) == unset 'lost'
+	if eventWait(collected, mode: eventRead, deadline: eventDeadline(lookWatchdogNanos)) != eventReady 'lost'
 		panic("the wait for a child's exit stayed parked on the relay after a look took the child's STATUS")
 	end 'lost'
-	_ = greenAwait(collector)
-	let result = __Raw.loadWord(cell, offset: lookResultOffset)
+	let result = greenAwait(collector)
 	let killed = subprocessResultStatusKind(result) == lookEndedKind and subprocessResultStatusCode(result) == lookEndedCode
 	lookWrite("the collect says the kill ended the child: {killed}\n")
 	subprocessResultRelease(result)
 	subprocessReleaseHandle(handle)
-	free(cell)
+	eventUserFree(collected)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	return 0
 end 'lookCoordinator'
 
+// lookCollect gives the result of the collect of a handle, and signals an event once it has it.
 function lookCollect(g Count) returns Count
-	let cell = greenArgument(g, index: 1)
-	__Raw.storeWord(cell, offset: lookResultOffset, value: subprocessWaitCollect(greenArgument(g, index: 0), ms: 0))
-	__Raw.storeRelease(cell, offset: lookDoneOffset, value: set)
-	return 0
+	let result = subprocessWaitCollect(greenArgument(g, index: 0), ms: 0)
+	eventSignal(greenArgument(g, index: 1))
+	return result
 end 'lookCollect'
 
 // lookParkedRelay is the relay's entry of the run of a handle once the collect has taken the child and its wait for the exit has
 // published itself in the entry's read word.
 function lookParkedRelay(handle Count) returns Count
-	while true 'parked'
-		let child = childHold(handle)
-		if child == 0 then panic("the child to look at has no record")
-		var relay = noEntry
-		if __Raw.loadAcquire(child, offset: childStateOffset) == childCollecting 'taken'
-			let entry = entryOfWord(waitOf(wordAt(child, offset: childRunOffset)), offset: waitProcessKeyOffset)
-			if __Raw.loadAcquire(entry, offset: eventRead) > eventClaimedByCancel then relay = entry
-		end 'taken'
-		childDrop(child)
-		if relay != noEntry then return relay
-		greenSleep(lookPollNanos)
-	end 'parked'
-	panic("the look for the parked wait left the loop that only its answer leaves")
+	let child = childHold(handle)
+	if child == 0 then panic("the child to look at has no record")
+	watchUntil(__Raw.codeAddress("collectParked"), argument: child)
+	let relay = relayOf(child)
+	childDrop(child)
+	return relay
 end 'lookParkedRelay'
+
+// collectParked is whether a collect has taken a child and its wait for the exit is parked on the relay.
+function collectParked(child Count) returns Count
+	return set if __Raw.loadAcquire(child, offset: childStateOffset) == childCollecting and readWaits(relayOf(child)) else unset
+end 'collectParked'
+
+function relayOf(child Count) returns Count
+	return entryOfWord(waitOf(wordAt(child, offset: childRunOffset)), offset: waitProcessKeyOffset)
+end 'relayOf'
 
 function lookWrite(text String)
 	write(standardOutputStream, text: text)

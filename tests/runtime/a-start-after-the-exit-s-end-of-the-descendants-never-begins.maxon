@@ -15,16 +15,14 @@ let idleArgument = "idle"
 
 let idleNanos = 60000 * nanosPerMilli
 
-let latchLookNanos = 200000 as Count
-
-let latchWaitNanos = 5000 * nanosPerMilli
-
 let reportRoom = 4096 as Count
 
-// The record that the start's green thread shares with main: whether the start has returned.
+// The record that the start's green thread shares with main: whether the start has returned, and that green thread.
 let startDoneOffset = 0 as Count
 
-let recordBytes = 8 as Count
+let startGreenOffset = 8 as Count
+
+let recordBytes = 16 as Count
 
 function main() returns ExitCode
 	let argument = osCommandLineArg(1)
@@ -38,35 +36,37 @@ function main() returns ExitCode
 	bytesFill(report, count: reportRoom, value: 0)
 	let closing = osEndDescendantsForExit(report, capacity: reportRoom)
 	print("the exit's end was complete: {descendantsEndComplete(closing)}\n")
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let record = alloc(recordBytes)
-	__Raw.storeWord(record, offset: startDoneOffset, value: unset)
 	let starter = greenSpawn(__Raw.codeAddress("startRunner"))
+	__Raw.storeWord(record, offset: startDoneOffset, value: unset)
+	__Raw.storeWord(record, offset: startGreenOffset, value: starter)
 	greenSetArgument(starter, index: 0, value: record)
 	greenReady(starter)
-	print("the start waits at the latch: {awaitLatched()}\n")
+	watchUntil(__Raw.codeAddress("latchedOrReturned"), argument: record)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	print("the start waits at the latch: {__Raw.loadAcquire(descendantTracking(scheduler), offset: trackLatchHeldOffset) == 1}\n")
 	print("the start has not returned: {__Raw.loadAcquire(record, offset: startDoneOffset) == unset}\n")
 	print("a later end found no descendant: {osEndDescendants(report, capacity: reportRoom) == 0}\n")
 	dropBytes(report)
 	return 0
 end 'main'
 
-// awaitLatched waits until a start waits at the latch, and says whether one does.
-function awaitLatched() returns bool
-	let tracking = descendantTracking(schedulerOfThread())
-	let deadline = eventDeadline(latchWaitNanos)
-	while true 'looks'
-		if __Raw.loadAcquire(tracking, offset: trackLatchHeldOffset) == 1 then return true
-		if monotonicNanos() >= deadline then break 'looks'
-		greenSleep(latchLookNanos)
-	end 'looks'
-	return false
-end 'awaitLatched'
+// latchedOrReturned is whether the start waits for the process's exit, which the latch alone has it do, or has returned, which fails
+// the test.
+function latchedOrReturned(record Count) returns Count
+	let starter = __Raw.loadWord(record, offset: startGreenOffset)
+	let waits = __Raw.loadAcquire(starter, offset: greenStatusOffset) == greenWaiting and __Raw.loadWord(starter, offset: greenParkReasonOffset) == processExitWaitReason
+	return set if waits or __Raw.loadAcquire(record, offset: startDoneOffset) == set else unset
+end 'latchedOrReturned'
 
 // startRunner starts the idle child on its own green thread and says in the record that the start returned.
 function startRunner(g Count) returns Count
 	let record = greenArgument(g, index: 0)
 	_ = spawnIdle()
 	__Raw.storeRelease(record, offset: startDoneOffset, value: set)
+	testStateChanged(schedulerOfThread())
 	return 0
 end 'startRunner'
 

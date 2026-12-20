@@ -2,9 +2,10 @@
 // onto it to the switch back, Go's traceGoStart to traceGoStop, or to the monitor's take of the processor from a blocking call,
 // Go's ProcSteal, and each task's span as a task record, Go's runtime/trace task events, which `--trace` lays its lanes by: a
 // lane is a processor. A processor's buffer (Go's traceBuf) is written only by what holds the processor (execute, exitBlocking's
-// take of an idle one, a task's green thread, the monitor's retake), each write inside the processor's write flag (Go's
-// m.trace.writing), so it takes no lock; a full one goes on the scheduler's list under its lock, as Go's traceBufFlush puts one
-// on trace.full. The stop (Go's traceAdvance(stopTrace)) flushes every processor's buffer, waiting only for a write in progress.
+// take of an idle one or of its own back from another's call, a task's green thread, the monitor's retake), each write inside the
+// processor's write flag (Go's m.trace.writing), so it takes no lock; a full one goes on the scheduler's list under its lock, as
+// Go's traceBufFlush puts one on trace.full. The stop (Go's traceAdvance(stopTrace)) flushes every processor's buffer, waiting
+// only for a write in progress.
 // The buffers are the runtime's own pages (keep), never boxes, so a program's counts of its allocations do not move with the
 // log on. Each write reads the scheduler's word again rather than keep what the start of its run read: a turn on during the run
 // (the green thread's own, or another's before a blocking call's take of an idle processor) opens a segment that only an end
@@ -94,8 +95,7 @@ end 'runLogTask'
 // runLogOpen opens the segment of g's run on the processor from now, Go's traceGoStart.
 function runLogOpen(scheduler Count, proc Count, g Count)
 	if not runLogOn(scheduler) or not runWriteTake(scheduler, proc: proc) then return
-	let segment = runRecordNew(scheduler, proc: proc, g: g, kind: runKindRun, start: monotonicNanos())
-	__Raw.storeWord(proc, offset: procRunOpenOffset, value: segment)
+	runOpen(scheduler, proc: proc, g: g)
 	runWriteGive(proc)
 end 'runLogOpen'
 
@@ -106,6 +106,21 @@ function runLogClose(scheduler Count, proc Count)
 	runClose(proc)
 	runWriteGive(proc)
 end 'runLogClose'
+
+// runLogTakenBack is the run log's part of a blocking call that ends on the processor it began on. The monitor may have taken the
+// processor meanwhile and handed it to a green thread that then entered a blocking call of its own, from which this end takes it: that
+// green thread's run ends here and g's opens, Go's exitsyscallfast_reacquired, which traces the steal where the processor's syscalltick
+// has moved. Here the open segment says whose the processor was, read under the write flag: a stop flushes the segment's buffer, which a
+// drain then frees.
+function runLogTakenBack(scheduler Count, proc Count, g Count)
+	if not runLogOn(scheduler) or not runWriteTake(scheduler, proc: proc) then return
+	let open = __Raw.loadWord(proc, offset: procRunOpenOffset)
+	if open != noRunSegment and __Raw.loadWord(open, offset: runSegmentGreenOffset) != __Raw.loadWord(g, offset: greenIdOffset) 'another'
+		runClose(proc)
+		runOpen(scheduler, proc: proc, g: g)
+	end 'another'
+	runWriteGive(proc)
+end 'runLogTakenBack'
 
 // runWriteTake takes the processor's write flag (Go's m.trace.writing) by a full barrier, then says whether the log is on; off,
 // it gives the flag back. Only what holds the processor writes, so no other writer holds the flag.
@@ -134,6 +149,12 @@ function runRecordNew(scheduler Count, proc Count, g Count, kind Count, start Co
 	__Raw.storeWord(buffer, offset: runBufferCountOffset, value: __Raw.wrappingAdd(count, right: 1))
 	return record
 end 'runRecordNew'
+
+// runOpen opens the segment of g's run on a processor whose write flag the caller holds.
+function runOpen(scheduler Count, proc Count, g Count)
+	let segment = runRecordNew(scheduler, proc: proc, g: g, kind: runKindRun, start: monotonicNanos())
+	__Raw.storeWord(proc, offset: procRunOpenOffset, value: segment)
+end 'runOpen'
 
 // runClose ends the processor's open segment now, where it has one.
 function runClose(proc Count)

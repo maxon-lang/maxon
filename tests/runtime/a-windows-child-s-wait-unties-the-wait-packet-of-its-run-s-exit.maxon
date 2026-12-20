@@ -2,58 +2,55 @@
 // run's exit entry, as it closes the run's handle of the child, so that once it has returned the run holds nothing of the child; and
 // it kicks the entry, whose completion the untie may have taken back, so the child's exit watcher, parked on it, asks again, finds the
 // child's status taken and ends, before the run is released. A poll may take the status before the watcher has seen the exit, which a
-// wait, parked until the watcher settles the run, never does.
+// wait, parked until the watcher settles the run, never does: the test polls as soon as the child's own handle says that it has ended.
+// The report waits for the watcher's end and no line says it: a watcher that was never woken keeps the test past the runner's deadline.
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos
 //> the wait gave the child's exit code: 3
 //> after the wait the run's exit entry has no wait packet tied: true
-//> after the wait the child's exit watcher has ended: true
 //> the poll gave the child's exit code: 3
 //> after the poll the run's exit entry has no wait packet tied: true
-//> after the poll the child's exit watcher has ended: true
 
-let childWaitMillis = 10000 as Count
-
-// How long the test looks for the exit watcher to end or the poll to see the exit, and how long it pauses between two looks: a watcher
-// that was never woken stays parked until the release, past the bound.
-let lookBoundNanos = 5000000000 as Count
-
-let lookPauseNanos = 1000000 as Count
+let childWaitMillis = 8000 as Count
 
 function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
 	let waited = exitThreeChild()
 	report("the wait", code: subprocessWaitExit(waited, ms: childWaitMillis), child: waited)
 	let polled = exitThreeChild()
-	var code = pollRunningAnswer
-	let deadline = eventDeadline(lookBoundNanos)
-	while code == pollRunningAnswer and monotonicNanos() < deadline 'polls'
-		code = subprocessPollExit(polled)
-		if code == pollRunningAnswer then greenSleep(lookPauseNanos)
-	end 'polls'
-	report("the poll", code: code, child: polled)
+	awaitEnd(polled)
+	report("the poll", code: subprocessPollExit(polled), child: polled)
 	return 0
 end 'main'
 
-// report says what a look that took a child's status gave and what is left of the run's hold on the child, and releases the child.
+// awaitEnd waits until a child has ended, on the handle that its run holds, and looks at nothing of the run.
+function awaitEnd(child Count)
+	let record = childHold(child)
+	if record == 0 then panic("the child to poll has no record")
+	let process = wordAt(childWait(record), offset: waitChildOffset)
+	enterBlocking()
+	let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: childWaitMillis))
+	exitBlocking()
+	childDrop(record)
+	if waited != waitObjectSignalled then panic("the child to poll did not end within {childWaitMillis} ms")
+end 'awaitEnd'
+
+// report says what a look that took a child's status gave and what is left of the run's hold on the child, and releases the child once
+// its exit watcher has ended.
 function report(look String, code Count, child Count)
 	let record = childHold(child)
 	if record == 0 then panic("the child whose status was taken has no record")
 	let entry = entryOfWord(childWait(record), offset: waitProcessKeyOffset)
 	let untied = __Raw.loadAcquire(entry, offset: entryPacketOffset) == noPacket
 	let watcher = wordAt(record, offset: childWatcherOffset)
-	let deadline = eventDeadline(lookBoundNanos)
-	while not finished(watcher) and monotonicNanos() < deadline 'watching'
-		greenSleep(lookPauseNanos)
-	end 'watching'
-	let ended = finished(watcher)
+	watchUntil(__Raw.codeAddress("finished"), argument: watcher)
 	childDrop(record)
 	subprocessReleaseHandle(child)
 	print("{look} gave the child's exit code: {itoa(code, unsigned: false)}\n")
 	print("after {look} the run's exit entry has no wait packet tied: {untied}\n")
-	print("after {look} the child's exit watcher has ended: {ended}\n")
 end 'report'
 
-function finished(g Count) returns bool
-	return __Raw.atomicAdd(g, offset: greenWaiterOffset, value: 0) == greenFinished
+function finished(g Count) returns Count
+	return set if __Raw.atomicAdd(g, offset: greenWaiterOffset, value: 0) == greenFinished else unset
 end 'finished'
 
 // exitThreeChild starts the host's shell exiting with 3 as a streaming child and gives its handle.

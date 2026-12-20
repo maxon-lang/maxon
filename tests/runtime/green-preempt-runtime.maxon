@@ -12,6 +12,8 @@
 // left a due timer behind a slice end would; and otherwise when the monitor asked more than testAsksPerTick times a
 // processor for each wake, which a monitor that asks once a slice and does not ask again or take the processor does for a
 // spinner that takes one ask in tens or thousands.
+// with: runtime/watches
+// with: runtime/lots
 // runs: alone
 //> the ticker ran while every processor spun in the clock and in allocations
 
@@ -72,22 +74,15 @@ function testHalf(mode Count, what String)
 	__Raw.storeWord(shared, offset: testTicksOffset, value: 0)
 	__Raw.storeWord(shared, offset: testRunsOffset, value: testNotCounting)
 	__Raw.storeWord(shared, offset: testModeOffset, value: mode)
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let spinners = osProcessorCount()
-	let list = alloc(try spinners * wordBytes otherwise panic("too many processors"))
 	let asks = __Raw.loadAcquire(scheduler, offset: schedPreemptAsksOffset)
-	for i in 0 upto spinners 'spawn'
-		let spinner = greenSpawn(__Raw.codeAddress("testSpinner"))
-		greenSetArgument(spinner, index: 0, value: shared)
-		__Raw.storeWord(list, offset: try i * wordBytes otherwise panic("too many processors"), value: spinner)
-		greenReady(spinner)
-	end 'spawn'
+	let spinning = lotStarted(__Raw.codeAddress("testSpinner"), argument: shared, count: spinners)
 	let ticker = greenSpawn(__Raw.codeAddress("testTicker"))
 	greenSetArgument(ticker, index: 0, value: shared)
 	greenReady(ticker)
 	_ = greenAwait(ticker)
-	for i in 0 upto spinners 'await'
-		_ = greenAwait(__Raw.loadWord(list, offset: try i * wordBytes otherwise panic("too many processors")))
-	end 'await'
+	_ = lotAwaited(spinning, count: spinners)
 	let made = __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedPreemptAsksOffset), right: asks)
 	let ticks = __Raw.loadWord(shared, offset: testTicksOffset)
 	if ticks != testTicks 'starved'
@@ -97,7 +92,6 @@ function testHalf(mode Count, what String)
 	if made > most 'untaken'
 		panic("the monitor asked {made} times for {testTicks} wakes of the ticker while every processor {what} every round: at most {most}")
 	end 'untaken'
-	free(list)
 	free(shared)
 end 'testHalf'
 
@@ -122,7 +116,7 @@ function testSpinner(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
 	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
 	let allocates = __Raw.loadWord(shared, offset: testModeOffset) == testModeAllocate
-	_ = __Raw.atomicAdd(shared, offset: testSpinningOffset, value: 1)
+	countTold(shared, offset: testSpinningOffset)
 	var spins = 0 as Count
 	while __Raw.loadWord(shared, offset: testFlagOffset) == 0 'spin'
 		if allocates 'allocate'
@@ -141,14 +135,14 @@ function testSpinner(g Count) returns Count
 	return 0
 end 'testSpinner'
 
-// testTicker sleeps until every spinner spins, then testTicks times more, each wake one that only a spinner giving way
-// lets it run, and ends the spinners. It counts its wakes, and stops counting when the spinners have ended themselves.
+// testTicker waits until every spinner spins, and then, with no test's watch to wake, sleeps testTicks times, each wake one that only a
+// spinner giving way lets it run, and ends the spinners. It counts its wakes, and stops counting when the spinners have ended
+// themselves.
 function testTicker(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
 	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
-	while __Raw.loadWord(shared, offset: testSpinningOffset) != osProcessorCount() 'started'
-		greenSleep(testTickNanos)
-	end 'started'
+	awaitCount(shared, offset: testSpinningOffset, count: osProcessorCount())
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	__Raw.storeWord(shared, offset: testRunsOffset, value: testRuns(scheduler))
 	for i in 0 upto testTicks 'ticks'
 		greenSleep(testTickNanos)

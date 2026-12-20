@@ -28,7 +28,8 @@ let heldDelivered = 1 as Count
 let heldUndelivered = 0 as Count
 
 function main() returns ExitCode
-	testHoldsChange(schedulerOf(__Raw.threadContext()), clear: everyHold, add: testHoldPublishedWaiter)
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldPublishedWaiter)
 	let entry = eventUserNew()
 	let round = alloc(heldRoundBytes)
 	__Raw.storeWord(round, offset: heldEntryOffset, value: entry)
@@ -46,6 +47,7 @@ function main() returns ExitCode
 		greenReady(deliverer)
 		let status = eventWait(entry, mode: eventRead, deadline: deadline)
 		__Raw.storeRelease(round, offset: heldDoneOffset, value: set)
+		testStateChanged(scheduler)
 		if greenAwait(deliverer) == heldDelivered 'delivered'
 			if status != eventReady then panic("held wait {ended} ended with status {status}, not with its event")
 			ended = __Raw.wrappingAdd(ended, right: 1)
@@ -67,16 +69,11 @@ end 'main'
 function heldDeliverer(g Count) returns Count
 	let round = greenArgument(g, index: 0)
 	let entry = __Raw.loadWord(round, offset: heldEntryOffset)
-	while __Raw.loadAcquire(entry, offset: eventRead) == eventNobody 'unpublished'
-		if __Raw.loadAcquire(round, offset: heldDoneOffset) == set then return heldUndelivered
-		greenYield()
-	end 'unpublished'
+	watchUntil(__Raw.codeAddress("heldPublished"), argument: round)
+	if __Raw.loadAcquire(entry, offset: eventRead) == eventNobody then return heldUndelivered
 	let deadline = __Raw.loadWord(round, offset: heldDeadlineOffset)
-	if deadline != eventNoDeadline 'due'
-		while nanotime(__Raw.threadContext()) <= deadline 'early'
-			greenYield()
-		end 'early'
-	end 'due'
+	let now = nanotime(__Raw.threadContext())
+	if deadline != eventNoDeadline and now <= deadline then greenSleep(__Raw.wrappingSub(__Raw.wrappingAdd(deadline, right: 1), right: now))
 	if __Raw.loadWord(round, offset: heldKicksOffset) == set 'kick'
 		eventKick(entry)
 	end 'kick' else 'signal'
@@ -84,6 +81,12 @@ function heldDeliverer(g Count) returns Count
 	end 'signal'
 	return heldDelivered
 end 'heldDeliverer'
+
+// heldPublished is whether the round's waiter has published itself in its entry, or its wait has returned.
+function heldPublished(round Count) returns Count
+	let published = __Raw.loadAcquire(__Raw.loadWord(round, offset: heldEntryOffset), offset: eventRead) != eventNobody
+	return set if published or __Raw.loadAcquire(round, offset: heldDoneOffset) == set else unset
+end 'heldPublished'
 
 function heldWrite(text String)
 	write(standardOutputStream, text: text)

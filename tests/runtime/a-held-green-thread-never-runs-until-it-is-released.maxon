@@ -1,11 +1,12 @@
 // A green thread that a debugger holds (greenHoldOffset, which schedHoldsOffset counts) never runs while it is held, and runs once
-// it is released with no queue and no wake of its own: execute, the one place a green thread is switched onto, puts it back on the
-// global run queue each time it comes to it. main holds the worker as a debugger does, yields while the worker's flag stays unset,
+// it is released with no queue and no wake of its own: execute, the one place a green thread is switched onto, parks it on the
+// scheduler's list of held ones. main holds the worker as a debugger does, yields while the worker's flag stays unset,
 // then releases it and awaits it: a worker held before its first ready, one held while it waits in a park, and one held while it
 // waits in a park pinned to its thread, which the hand-off of a pinned green thread brings to execute on that thread.
+// with: runtime/watches
 //> a held green thread ran only once released: new, parked, and parked while pinned
 
-// heldYields is how many times main yields while the worker is held: each passes the worker through execute at least once.
+// heldYields is how many times main yields while the worker is held: the first passes the worker through execute.
 let heldYields = 20 as Count
 
 // The worker's arguments: its flag, whether it pins itself to its thread, and whether it parks before it sets its flag.
@@ -18,6 +19,7 @@ let parkArgument = 2 as Count
 let flagBytes = 8 as Count
 
 function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
 	heldRound(false, parks: false)
 	heldRound(false, parks: true)
 	heldRound(true, parks: true)
@@ -37,9 +39,7 @@ function heldRound(pins bool, parks bool)
 	greenSetArgument(worker, index: parkArgument, value: set if parks else unset)
 	if parks 'parked'
 		greenReady(worker)
-		while __Raw.atomicAdd(worker, offset: greenStatusOffset, value: 0) != greenWaiting 'park'
-			greenYield()
-		end 'park'
+		awaitParked(worker)
 	end 'parked'
 	holdGreen(scheduler, g: worker, held: true)
 	greenReady(worker)

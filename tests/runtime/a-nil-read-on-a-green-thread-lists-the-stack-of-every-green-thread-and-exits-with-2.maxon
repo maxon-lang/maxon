@@ -1,6 +1,7 @@
 // A fault goes through the fatal door as a panic does, as Go's sighandler goes through startpanic_m: the fault handler takes the
 // exit claim and writes its line, and the runtime lists the stack of every green thread, the faulting one first from the fault's
 // registers and the one that waits on an event from its switch, then the process exits with 2.
+// with: runtime/watches
 // expect-exit: 2
 // expect-stderr: panic: nil pointer or invalid memory access at rip=0x
 // expect-stderr: running, id 1:
@@ -11,13 +12,13 @@
 function main() returns ExitCode
 	let scheduler = schedulerOf(__Raw.threadContext())
 	write(standardOutputStream, text: "a nil read faults\n")
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let entry = eventUserNew()
 	let waiter = greenSpawn(__Raw.codeAddress("waiting"))
 	greenSetArgument(waiter, index: 0, value: entry)
 	greenReady(waiter)
-	while __Raw.loadAcquire(waiter, offset: greenStatusOffset) != greenWaiting 'parking'
-		greenYield()
-	end 'parking'
+	awaitParked(waiter)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	// No green thread has taken the exit claim, so the word is 0, an address the compiler cannot see is nil.
 	let nowhere = __Raw.loadAcquire(scheduler, offset: schedExitingOffset)
 	return 0 if __Raw.loadWord(nowhere, offset: 0) == 0 else 1

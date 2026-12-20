@@ -1,6 +1,7 @@
 // Green threads that ping-pong: testPairs pairs, each passing a turn back and forth testRounds times by greenPark and
 // greenReady, and a coordinator that awaits every player and checks the turns each pair counted. Under two processors the
 // two of a pair park and ready each other across threads.
+// with: runtime/watches
 //> 64 pairs played 500 rounds each: 64000 turns
 
 let testPairs = 64 as Count
@@ -80,13 +81,16 @@ function testPlayer(g Count) returns Count
 		// The other side's last round comes before this side's when this is side 1, which has then no one to ready.
 		if side == 0 or round + 1 < testRounds 'more'
 			greenReady(other)
-			_ = __Raw.atomicAdd(pair, offset: testReadiesOffset, value: 1)
+			countTold(pair, offset: testReadiesOffset)
 		end 'more'
 	end 'rounds'
 	// The other side may see the turn this side handed it before this side's ready of it, play its last round and end:
 	// a player ends only once every ready of it has been made, since a ready of a green thread that ended is a fault.
-	while __Raw.atomicAdd(pair, offset: testReadiesOffset, value: 0) != testReadies 'settle'
-		greenYield()
+	// testWatch is set here and not before the players start, so that their parks pay for no watch: a ready's count is an atomic step
+	// before its read of the word, so either it sees the bit and tells, or the watch's look, which comes after the bit, sees the count.
+	if __Raw.atomicAdd(pair, offset: testReadiesOffset, value: 0) != testReadies 'settle'
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+		awaitCount(pair, offset: testReadiesOffset, count: testReadies)
 	end 'settle'
 	return testRounds
 end 'testPlayer'

@@ -3,13 +3,14 @@
 // queues once it stops spinning must take it from the global run queue. The lost-wake hold (testHoldLostWake) puts each party at
 // its point: main's thread, back from a blocking call in which it lost the one processor (testHoldPublishedWaiter), finds no idle
 // processor; the spinner then idles that processor and waits; main's green thread goes to the global run queue and its wake is
-// decided; the spinner goes on. One processor is the only count at which no other thread runs the queue.
+// decided; the spinner goes on. One processor is the only count at which no other thread runs the queue; main, never preempted
+// (testHoldNoPreempt), keeps it until the hold in which its wait is already published, so the deliverer finds the wait there.
 //> a green thread queued while the last spinner idled ran
 
 function main() returns ExitCode
 	let scheduler = schedulerOf(__Raw.threadContext())
 	if procCount(scheduler) == 1 'held'
-		testHoldsChange(scheduler, clear: everyHold, add: testHoldPublishedWaiter + testHoldLostWake)
+		testHoldsChange(scheduler, clear: everyHold, add: testHoldPublishedWaiter + testHoldLostWake + testHoldNoPreempt)
 		let entry = eventUserNew()
 		let deliverer = greenSpawn(__Raw.codeAddress("lostDeliverer"))
 		greenSetArgument(deliverer, index: 0, value: entry)
@@ -24,12 +25,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-// lostDeliverer signals its entry once main's wait has published itself.
+// lostDeliverer signals its entry, in which main's wait has published itself.
 function lostDeliverer(g Count) returns Count
 	let entry = greenArgument(g, index: 0)
-	while __Raw.loadAcquire(entry, offset: eventRead) == eventNobody 'unpublished'
-		greenYield()
-	end 'unpublished'
+	if __Raw.loadAcquire(entry, offset: eventRead) == eventNobody then panic("the deliverer ran before main's wait was published")
 	eventSignal(entry)
 	return 0
 end 'lostDeliverer'

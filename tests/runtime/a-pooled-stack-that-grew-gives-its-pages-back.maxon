@@ -2,8 +2,8 @@
 // pooled stack keeps no more of it than stackKeptBytes once its processor has found nothing to run (Windows frees one that grew
 // when it is put, from the TEB's bounds, which the other systems do not keep), as Go's gfput frees a stack that is not the
 // starting size and its stack cache gives the rest back: the pages below the kept part read zero again on Linux and macOS, and are
-// no longer committed on Windows. The worker writes a word in each frame and records the deepest, and main sleeps, which idles the
-// processors, until that word has gone, for a bounded time.
+// no longer committed on Windows. The worker writes a word in each frame and records the deepest, and main waits in a blocking call,
+// which idles the processors, until that word has gone.
 //> a pooled stack that grew gave its pages back
 
 // frameBytes is each frame's own area, a page of the largest size a frame buffer takes, so that each level commits a page more.
@@ -24,12 +24,9 @@ let recordBytes = 16 as Count
 
 let recordArgument = 0 as Count
 
-// goneWaitMs bounds the wait for the pages to go, looked for every roundNanos, where a processor that has found nothing to run does it at once.
-let goneWaitMs = 5000 as Count
-
-let roundNanos = 1000000 as Count
-
 function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let record = alloc(recordBytes)
 	__Raw.storeWord(record, offset: stackOffset, value: 0)
 	__Raw.storeWord(record, offset: deepestOffset, value: 0)
@@ -39,11 +36,8 @@ function main() returns ExitCode
 	_ = greenAwait(worker)
 	let deepest = __Raw.loadWord(record, offset: deepestOffset)
 	if deepest == 0 then panic("the worker did not recurse")
-	let deadline = eventDeadline(goneWaitMs * nanosPerMilli)
-	while not gaveBack(deepest) 'wait'
-		if monotonicNanos() >= deadline then panic("a pooled stack that grew still holds its pages after {goneWaitMs} ms of its processors idling")
-		greenSleep(roundNanos)
-	end 'wait'
+	watchUntil(__Raw.codeAddress("gaveBack"), argument: deepest)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	free(record)
 	testWrite("a pooled stack that grew gave its pages back\n")
 	return 0
@@ -75,13 +69,13 @@ end 'testDown'
 
 // gaveBack is whether the word the worker wrote at its deepest frame has gone with its page: unmapped or no longer committed on
 // Windows, zero on the systems that give a page back by a fresh or discarded mapping.
-function gaveBack(deepest Count) returns bool
+function gaveBack(deepest Count) returns Count
 	#if os(Windows)
 		let region = __Raw.frameBuffer(windowsRegionBytes)
-		if __Raw.callImport3("VirtualQuery", arg1: deepest, arg2: region, arg3: windowsRegionBytes) == 0 then return true
-		return dword(__Raw.loadWord32(region, offset: windowsRegionStateOffset)) != memCommit
+		if __Raw.callImport3("VirtualQuery", arg1: deepest, arg2: region, arg3: windowsRegionBytes) == 0 then return set
+		return set if dword(__Raw.loadWord32(region, offset: windowsRegionStateOffset)) != memCommit else unset
 	#else
-		return __Raw.loadWord(deepest, offset: 0) == 0
+		return set if __Raw.loadWord(deepest, offset: 0) == 0 else unset
 	#endif
 end 'gaveBack'
 

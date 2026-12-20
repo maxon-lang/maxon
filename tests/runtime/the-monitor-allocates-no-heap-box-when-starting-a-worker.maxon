@@ -1,45 +1,23 @@
 // The monitor thread allocates no heap box when it starts a new worker thread (retake -> handOffProc -> startThread), so
-// liveBoxes never races an in-flight allocation on monitorThread(scheduler)'s heap during quiesceForCount.
+// liveBoxes never races an in-flight allocation on monitorThread(scheduler)'s heap during quiesceForCount. Runners that yield hold every
+// processor while main waits in a blocking call, until the monitor has taken its processor and one thread more than there are
+// processors has started, which the hand-off of that processor needs.
+// with: runtime/lots
 //> monitor heap empty
-
-let testBlockMillis = 5 as Count
-
-let testTimespecBytes = 16 as Count
-
-let testRetakeAttempts = 200 as Count
 
 function main() returns ExitCode
 	let context = __Raw.threadContext()
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let count = procCount(scheduler)
-	let runners = alloc(try count * wordBytes otherwise panic("runners past memory"))
 	let done = alloc(wordBytes)
 	__Raw.storeRelease(done, offset: 0, value: unset)
-	for i in 0 upto count 'spawn'
-		let g = greenSpawn(__Raw.codeAddress("testRunner"))
-		greenSetArgument(g, index: 0, value: done)
-		__Raw.storeWord(runners, offset: try i * wordBytes otherwise panic("index past memory"), value: g)
-		greenReady(g)
-	end 'spawn'
-	for _ in 0 upto testRetakeAttempts 'attempts'
-		if __Raw.loadAcquire(scheduler, offset: schedRetakesOffset) > 0 and __Raw.loadAcquire(scheduler, offset: schedMachinesOffset) > count 'started'
-			break 'attempts'
-		end 'started'
-		enterBlocking()
-		testBlock(testBlockMillis)
-		exitBlocking()
-	end 'attempts'
-	let retakes = __Raw.loadAcquire(scheduler, offset: schedRetakesOffset)
-	let machines = __Raw.loadAcquire(scheduler, offset: schedMachinesOffset)
+	let runners = lotStarted(__Raw.codeAddress("testRunner"), argument: done, count: count)
+	watchUntil(__Raw.codeAddress("testWorkerStarted"), argument: scheduler)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	__Raw.storeRelease(done, offset: 0, value: set)
-	for i in 0 upto count 'join'
-		_ = greenAwait(__Raw.loadWord(runners, offset: try i * wordBytes otherwise panic("index past memory")))
-	end 'join'
+	_ = lotAwaited(runners, count: count)
 	free(done)
-	free(runners)
-	if retakes == 0 or machines <= count 'noWorker'
-		panic("the monitor did not retake a processor and start a worker (retakes={retakes}, machines={machines}, procs={count})")
-	end 'noWorker'
 	let monitor = monitorThread(scheduler)
 	if monitor == noThread then panic("the monitor thread was not started")
 	let heap = __Raw.loadAcquire(monitor, offset: contextHeapOffset)
@@ -52,20 +30,24 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function testBlock(millis Count)
-	#if os(Windows)
-		_ = __Raw.callImport1("Sleep", arg1: millis)
-	#else
-		let time = __Raw.frameBuffer(testTimespecBytes)
-		__Raw.storeWord(time, offset: 0, value: 0)
-		__Raw.storeWord(time, offset: wordBytes, value: try millis * nanosPerMilli otherwise panic("sleep past a word"))
-		_ = sysNanosleep(time, remaining: 0)
-	#endif
-end 'testBlock'
+// testWorkerStarted is whether the monitor has taken a processor and more threads have started than there are processors.
+function testWorkerStarted(scheduler Count) returns Count
+	let started = __Raw.loadAcquire(scheduler, offset: schedMachinesOffset) > procCount(scheduler)
+	return set if started and __Raw.loadAcquire(scheduler, offset: schedRetakesOffset) > 0 else unset
+end 'testWorkerStarted'
 
+// testRunner yields until main is done, and tells of each thread it finds started, since a green thread's own wake starts one with no
+// word of it.
 function testRunner(g Count) returns Count
 	let done = greenArgument(g, index: 0)
+	let scheduler = schedulerOfThread()
+	var seen = 0 as Count
 	while __Raw.loadAcquire(done, offset: 0) == unset 'spin'
+		let machines = __Raw.loadAcquire(scheduler, offset: schedMachinesOffset)
+		if machines != seen 'started'
+			seen = machines
+			testStateChanged(scheduler)
+		end 'started'
 		greenYield()
 	end 'spin'
 	return 0
