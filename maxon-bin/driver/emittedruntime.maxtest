@@ -30,6 +30,32 @@ let stealMinAcquires = 3 as Count
 
 let stealMinReleases = 1 as Count
 
+let findRunnableMinAcquires = 6 as Count
+
+let checkDeadMinAcquires = 3 as Count
+
+let drainDueMinAcquires = 3 as Count
+
+let drainAskHeldMinAcquires = 3 as Count
+
+let takeStaleMinAcquires = 2 as Count
+
+let waitQueueMinAcquires = 2 as Count
+
+let waitQueueReleases = 2 as Count
+
+let claimBackMinReleases = 4 as Count
+
+let breakIdleAcquires = 2 as Count
+
+let letHandGoMinAcquires = 3 as Count
+
+let timersWakeAcquires = 2 as Count
+
+let timersAdjustMinReleases = 2 as Count
+
+let timerRemoveReleases = 2 as Count
+
 function buildMappedProgram(made TestDirectory, shared SharedRuntime, name String, source String, what String) returns CompiledProgram
 	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
 	try File.writeText(try FilePath.from(file) otherwise panic("{what}: {file} is not a path"), content: source) otherwise panic("{what}: cannot write {file}")
@@ -63,6 +89,23 @@ function requireOpCount(functions IrFunctionTexts, name String, op String, expec
 	if found != expected then panic("emitted runtime: {name} expected {expected} {op}, got {found}")
 end 'requireOpCount'
 
+function requireMinOpCount(functions IrFunctionTexts, name String, op String, minimum Count)
+	let found = opCountIn(functions, name: name, op: op, required: true)
+	if found < minimum then panic("emitted runtime: {name} expected >= {minimum} {op}, got {found}")
+end 'requireMinOpCount'
+
+function runtimeIrForTarget(made TestDirectory, target ast.Target) returns IrFunctionTexts
+	let file = FilePath.joinedSpelling(made.path, name: "published-{target.name()}{sourceExtension}")
+	writeTestFile(file, text: emittedIrProbeSource)
+	var options = testOptions(made.process.options(project.findHome()))
+	options.target = target.clone()
+	options.keepsIrText = true
+	var errs = diag.ErrorList.create(0)
+	let compiled = compileRuntimeTest(file, output: stagedExecutable(made.path, name: "published-{target.name()}", target: target), options: options, errs: errs)
+	if errs.count() > 0 then panic("emitted runtime: published probe for {target.name()} does not compile: {joinErrors(errs)}")
+	return irFunctionTexts(compiled.generated.irText)
+end 'runtimeIrForTarget'
+
 test 'programs that only hold pin or handle types or clone an empty handle array lay out no scheduler, and pinning lays out no profiler'
 	var made = TestDirectory.make("emitted-runtime", of: "stripping")
 	let shared = runtimePreparedWith(made, switches: ast.RuntimeSwitches.none())
@@ -88,8 +131,7 @@ test 'shared memory, debug stream producer and run queue steal lower ordered acc
 	requireOpCount(functions, name: "shmReadWord", op: loadRawOp, expected: 0)
 	requireOpCount(functions, name: "shmWriteWord", op: storeReleaseOp, expected: 1)
 	requireOpCount(functions, name: "shmWriteWord", op: storeRawOp, expected: 0)
-	let reserveAcquires = opCountIn(functions, name: "dsReserve", op: loadAcquireOp, required: true)
-	if reserveAcquires < dsReserveMinAcquires then panic("emitted runtime: dsReserve expected >= {dsReserveMinAcquires} {loadAcquireOp}, got {reserveAcquires}")
+	requireMinOpCount(functions, name: "dsReserve", op: loadAcquireOp, minimum: dsReserveMinAcquires)
 	requireOpCount(functions, name: "dsReserve", op: storeReleaseOp, expected: dsReserveReleases)
 	requireOpCount(functions, name: "dsCommit", op: storeReleaseOp, expected: 1)
 	requireOpCount(functions, name: "dsCommit", op: storeRawOp, expected: 0)
@@ -101,3 +143,39 @@ test 'shared memory, debug stream producer and run queue steal lower ordered acc
 		panic("emitted runtime: runqSteal/runqGrab expected >= {stealMinAcquires} {loadAcquireOp} and >= {stealMinReleases} {storeReleaseOp}, got {stealAcquires} and {stealReleases}")
 	end 'steal'
 end 'shared memory, debug stream producer and run queue steal lower ordered accesses to loadAcquire and storeRelease'
+
+test 'published scheduler words are stored with release and loaded with acquire across all targets'
+	var made = TestDirectory.make("emitted-runtime", of: "published-scheduler-words")
+	for target in ast.knownTargets() 'targets'
+		let functions = runtimeIrForTarget(made, target: target)
+		requireOpCount(functions, name: "mainBody", op: storeReleaseOp, expected: 1)
+		requireOpCount(functions, name: "mainBody", op: storeRawOp, expected: 0)
+		requireMinOpCount(functions, name: "findRunnable", op: loadAcquireOp, minimum: findRunnableMinAcquires)
+		requireMinOpCount(functions, name: "checkDead", op: loadAcquireOp, minimum: checkDeadMinAcquires)
+		requireOpCount(functions, name: "drainEnded", op: loadAcquireOp, expected: 1)
+		requireMinOpCount(functions, name: "drainDue", op: loadAcquireOp, minimum: drainDueMinAcquires)
+		requireMinOpCount(functions, name: "drainAskHeld", op: loadAcquireOp, minimum: drainAskHeldMinAcquires)
+		requireOpCount(functions, name: "idleProcGet", op: loadAcquireOp, expected: 1)
+		requireMinOpCount(functions, name: "takeEventsIfStale", op: loadAcquireOp, minimum: takeStaleMinAcquires)
+		requireMinOpCount(functions, name: "waitInEventQueue", op: loadAcquireOp, minimum: waitQueueMinAcquires)
+		requireOpCount(functions, name: "waitInEventQueue", op: storeReleaseOp, expected: waitQueueReleases)
+		requireOpCount(functions, name: "waitInEventQueue", op: storeRawOp, expected: 0)
+		requireMinOpCount(functions, name: "claimGivenBack", op: storeReleaseOp, minimum: claimBackMinReleases)
+		requireOpCount(functions, name: "wakeEventQueue", op: loadAcquireOp, expected: 1)
+		requireOpCount(functions, name: "wakeEventQueue", op: loadRawOp, expected: 0)
+		requireOpCount(functions, name: "breakLateWait", op: loadAcquireOp, expected: 1)
+		requireOpCount(functions, name: "timersOwnedByWaiter", op: loadAcquireOp, expected: 1)
+		requireOpCount(functions, name: "timersOwnedByWaiter", op: loadRawOp, expected: 0)
+		requireOpCount(functions, name: "breakIdlePoller", op: loadAcquireOp, expected: breakIdleAcquires)
+		requireMinOpCount(functions, name: "letHandGo", op: loadAcquireOp, minimum: letHandGoMinAcquires)
+		requireOpCount(functions, name: "eventsPending", op: loadAcquireOp, expected: 1)
+		requireOpCount(functions, name: "eventsPending", op: loadRawOp, expected: 0)
+		requireOpCount(functions, name: "timersWake", op: loadAcquireOp, expected: timersWakeAcquires)
+		requireOpCount(functions, name: "timersWake", op: loadRawOp, expected: 0)
+		requireMinOpCount(functions, name: "timersAdjust", op: storeReleaseOp, minimum: timersAdjustMinReleases)
+		requireOpCount(functions, name: "timerPush", op: storeReleaseOp, expected: 1)
+		requireOpCount(functions, name: "timerRemove", op: storeReleaseOp, expected: timerRemoveReleases)
+		requireOpCount(functions, name: "timerRekey", op: storeReleaseOp, expected: 1)
+	end 'targets'
+	made.ended()
+end 'published scheduler words are stored with release and loaded with acquire across all targets'

@@ -36,6 +36,13 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	l.slotScopes = Array.create(0)
 	l.keepScope = Option.none
 	l.keptSites = KeptSites.create(0)
+	l.wipes = WipeList.create(0)
+	l.retSlot = noSlot
+	l.errSlot = noSlot
+	l.retTerms = BlockIDList.create(0)
+	l.throwTerms = BlockIDList.create(0)
+	l.jumpTerms = JumpTerminalList.create(0)
+	l.exitsEmitted = 0 as Count
 	l.mergeConds = Array.create(0)
 	l.selfOwner = noSlot
 	declareSlots(l, p: p, ms: ms)
@@ -567,13 +574,20 @@ function wordPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 end 'wordPlace'
 
 function visitReturnStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
-	var v = noReg
 	let value = ast.returnStmtValue(p.moduleAt(l.mi).tree, id: s)
 	if value == 0 'none'
-		v = konst(l, value: 0 as Word)
-	end 'none' else if l.lentElements > 0 'lentTuple'
-		v = lentTuple(l, p: p, ms: ms, value: value)
-	end 'lentTuple' else if ast.lendsByAddress(p, typing: p.typingAt(l.mi), module: l.module, ft: ms.funcs, funcReads: p.funcs, f: l.fn) 'changing'
+		leaveReturn(l, p: p, ms: ms, value: Option.none as Option with Reg, storeSlot: false)
+		l.cur = l.b.newBlock()
+		return
+	end 'none'
+	if l.lentElements > 0 'lentTuple'
+		let area = lentTuple(l, p: p, ms: ms, value: value)
+		leaveReturn(l, p: p, ms: ms, value: Option.some(area), storeSlot: false)
+		l.cur = l.b.newBlock()
+		return
+	end 'lentTuple'
+	var v = noReg
+	if ast.lendsByAddress(p, typing: p.typingAt(l.mi), module: l.module, ft: ms.funcs, funcReads: p.funcs, f: l.fn) 'changing'
 		// A place lent to be changed is the address of its word, in 'self' (check.requireLentToChange), or for a value held
 		// in place the address of its words, which is its value.
 		v = match held(l, p: p, ms: ms, t: exprType(p, module: l.module, node: value)) 'holding'
@@ -599,8 +613,8 @@ function visitReturnStmt(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 			v = convertReturned(l, p: p, ms: ms, s: s, value: value, v: v)
 		end 'converts'
 	end 'some'
-	unwind(l, p: p, ms: ms, depth: 0 as Count)
-	seal(l, t: newRet(v))
+	leaveReturn(l, p: p, ms: ms, value: Option.some(v), storeSlot: true)
+	l.cur = l.b.newBlock()
 end 'visitReturnStmt'
 
 // returnPlaced returns value, what the return s gives, from a function whose result is held in place (resultWords): its
@@ -617,8 +631,8 @@ function returnPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		if converts then v = convertReturned(l, p: p, ms: ms, s: s, value: value, v: v)
 		copyWords(l, dst: area, src: v, words: l.resultWords)
 	end 'made'
-	unwind(l, p: p, ms: ms, depth: 0 as Count)
-	seal(l, t: newRet(area))
+	leaveReturn(l, p: p, ms: ms, value: Option.some(area), storeSlot: false)
+	l.cur = l.b.newBlock()
 end 'returnPlaced'
 
 // lentTuple writes the tuple that a function lends into the frame area its caller passed, laid out as the tuple's box with
@@ -669,8 +683,9 @@ function visitJumpStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let k = p.moduleAt(l.mi).tree.kindOf(s)
 	if k != ast.NodeKind.breakStmt and k != ast.NodeKind.continueStmt then panic("lower: a jump that is neither a break nor a continue")
 	let target = jumpsOf(l, node: jumpTargetOf(p, module: l.module, node: s))
-	unwind(l, p: p, ms: ms, depth: target.depth)
-	seal(l, t: newJump(target.brk if k == ast.NodeKind.breakStmt else target.cont))
+	let dest = target.brk if k == ast.NodeKind.breakStmt else target.cont
+	leaveThrough(l, p: p, ms: ms, dest: ExitDest.jump(dest, depth: target.depth))
+	l.cur = l.b.newBlock()
 end 'visitJumpStmt'
 
 // visitAssignStmt stores a value into a place, dropping the value the place held: the assignment is where that owner's

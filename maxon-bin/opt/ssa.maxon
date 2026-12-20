@@ -20,6 +20,9 @@ let knownEmpty = ir.noReg
 // String.
 let entryZeroConsts = 3 as Count
 
+// maxBlockPhiArgs caps total non-pinned edge arguments at a multi-phi join so high-fan-in ladders stay linear.
+let maxBlockPhiArgs = 64 as Count
+
 type SplitWatch
 	var block as Count
 	var slot as Count
@@ -38,9 +41,10 @@ export type Ssa
 	export var kept as Count
 	export var params as Count
 	export var dropsRemoved as Count
-	// By slot: whether it is promoted, the number a slot that stays has from here on, and the segment, plus 1, that last
-	// recorded a read or a write of it.
+	// By slot: whether it is promoted, pinned against multi-phi demotion, the number a slot that stays has from here on,
+	// and the segment, plus 1, that last recorded a read or a write of it.
 	var promotable as Array with bool
+	var pinned as Array with bool
 	var newSlot as Array with Count
 	var defMark as Array with Count
 	var useMark as Array with Count
@@ -107,7 +111,7 @@ export type Ssa
 	var reads as ir.RegList
 
 	export static function new() returns Ssa
-		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: table.Csr.new(), defSegs: table.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: table.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeroScalar: ir.noReg, zeroManaged: ir.noReg, zeroString: ir.noReg, retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), splitWatches: Array.create(0), watchByBlock: table.Csr.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0)}
+		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), pinned: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: table.Csr.new(), defSegs: table.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: table.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeroScalar: ir.noReg, zeroManaged: ir.noReg, zeroString: ir.noReg, retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), splitWatches: Array.create(0), watchByBlock: table.Csr.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0)}
 	end 'new'
 
 	function watchSplit(mutates self, block Count, slot Count, binding Count)
@@ -155,7 +159,10 @@ export type Ssa
 			end 'unreached'
 		end 'reached'
 		self.collect(f)
-		self.place(f)
+		if not self.place(f, watched: watched) 'demotedAll'
+			if f.keepsSpans then self.nameValues(f, promotes: false, watched: watched)
+			return
+		end 'demotedAll'
 		// Renaming gives the definitions it finds here their values, so they are indexed before it.
 		if f.keepsSpans then definitions.begin(f)
 		self.rename(f)
@@ -249,6 +256,17 @@ export type Ssa
 			end 'use'
 			if not promotes then try promotable.set(v, value: false) otherwise panic("promotable: index out of range")
 		end 'instrs'
+		let moved = self.numberSlots(f)
+		if moved == 0 'none'
+			kept = try kept + n otherwise panic("opt: a count past memory")
+			return false
+		end 'none'
+		return true
+	end 'classify'
+
+	// numberSlots numbers the slots that stay in the frame from 0 and returns how many slots are promoted.
+	function numberSlots(mutates self, f ir.IrFunction) returns Count
+		let n = f.slots.count()
 		table.resetCounts(newSlot, n: n)
 		var stays = 0 as Count
 		for v in 0 upto n 'number'
@@ -257,11 +275,8 @@ export type Ssa
 				stays = table.successor(stays)
 			end 'stays'
 		end 'number'
-		let moved = try n - stays otherwise panic("opt: more slots stay than there are")
-		promoted = try promoted + moved otherwise panic("opt: a count past memory")
-		kept = try kept + stays otherwise panic("opt: a count past memory")
-		return moved > 0
-	end 'classify'
+		return try n - stays otherwise panic("opt: more slots stay than there are")
+	end 'numberSlots'
 
 	// splitEntry gives a function whose entry is the target of an edge, a loop at its start, a new entry that only jumps to
 	// the old one, which becomes the last block: the entry takes no parameters, and a join may need some.
@@ -343,8 +358,8 @@ export type Ssa
 	end 'noteTake'
 
 	// place gives each join where a promoted slot is live, in the iterated dominance frontier of the segments that write it,
-	// a parameter for it.
-	function place(mutates self, mutates f ir.IrFunction)
+	// a parameter for it, demoting excess non-pinned slots on high-fan-in multi-phi joins so edge arguments stay bounded.
+	function place(mutates self, mutates f ir.IrFunction, watched bool) returns bool
 		let segs = analysis.flow.segCount()
 		table.resetCounts(liveMark, n: segs)
 		table.resetCounts(defHere, n: segs)
@@ -360,12 +375,97 @@ export type Ssa
 		for v in 0 upto f.slots.count() 'slots'
 			if (try promotable.get(v) otherwise panic("promotable: index out of range")) 'promoted'
 				self.liveness(v)
-				self.frontiers(f, v: v)
+				self.frontiers(v)
 			end 'promoted'
 		end 'slots'
-		params = try params + paramReg.count() otherwise panic("opt: a count past memory")
 		paramsByBlock.buildIndexes(paramBlock, nodes: f.blocks.count())
+		if self.capMultiPhiJoins(f, watched: watched) then self.compactPlaced(f)
+		let moved = self.numberSlots(f)
+		let stays = try f.slots.count() - moved otherwise panic("opt: more slots stay than there are")
+		promoted = try promoted + moved otherwise panic("opt: a count past memory")
+		kept = try kept + stays otherwise panic("opt: a count past memory")
+		if moved == 0 then return false
+		for k in 0 upto paramSlot.count() 'regs'
+			let v = try paramSlot.get(k) otherwise panic("paramSlot: index out of range")
+			let r = self.newReg(f, kind: f.slotAt(v))
+			paramReg.push(r)
+		end 'regs'
+		params = try params + paramReg.count() otherwise panic("opt: a count past memory")
+		return true
 	end 'place'
+
+	// capMultiPhiJoins demotes non-pinned slots on blocks where multiple phis would exceed maxBlockPhiArgs edge arguments.
+	function capMultiPhiJoins(mutates self, f ir.IrFunction, watched bool) returns bool
+		let n = f.slots.count()
+		ir.resetFlags(pinned, n: n)
+		for v in 0 upto n 'vecs'
+			if ir.isVectorKind(f.slotAt(v)) then try pinned.set(v, value: true) otherwise panic("pinned: index out of range")
+		end 'vecs'
+		if watched 'watches'
+			for w in 0 upto splitWatches.count() 'watch'
+				let s = splitWatches.get(w).slot
+				if s < n then try pinned.set(s, value: true) otherwise panic("pinned: index out of range")
+			end 'watch'
+		end 'watches'
+		for i in 0 upto f.debug.count() 'debug'
+			if f.debugAt(i).kind == ir.DebugKind.debugValue and f.debugAt(i).slot != ir.noBinding 'piece'
+				let s = f.debugAt(i).slot
+				if s < n then try pinned.set(s, value: true) otherwise panic("pinned: index out of range")
+			end 'piece'
+		end 'debug'
+		var demoted = false
+		for b in 0 upto f.blocks.count() 'blocks'
+			let count = paramsByBlock.rowLength(b)
+			if count <= 1 then continue 'blocks'
+			let preds = analysis.flow.graph.pred.rowLength(analysis.blockSeg(b))
+			if preds == 0 then continue 'blocks'
+			let keepLimit = maxBlockPhiArgs / preds
+			let budget = 1 as Count if keepLimit == 0 else keepLimit
+			if count <= budget then continue 'blocks'
+			var liveCount = 0 as Count
+			var pinnedCount = 0 as Count
+			for e in paramsByBlock.rowStart(b) upto paramsByBlock.rowEnd(b) 'tally'
+				let v = try paramSlot.get(paramsByBlock.entryAt(e)) otherwise panic("paramSlot: index out of range")
+				if not (try promotable.get(v) otherwise panic("promotable: index out of range")) then continue 'tally'
+				liveCount = table.successor(liveCount)
+				if (try pinned.get(v) otherwise panic("pinned: index out of range")) then pinnedCount = table.successor(pinnedCount)
+			end 'tally'
+			if liveCount <= budget then continue 'blocks'
+			var remaining = try budget - pinnedCount otherwise 0 as Count
+			for e in paramsByBlock.rowStart(b) upto paramsByBlock.rowEnd(b) 'trim'
+				let v = try paramSlot.get(paramsByBlock.entryAt(e)) otherwise panic("paramSlot: index out of range")
+				if not (try promotable.get(v) otherwise panic("promotable: index out of range")) or (try pinned.get(v) otherwise panic("pinned: index out of range")) then continue 'trim'
+				if remaining > 0 'keepSlot'
+					remaining = table.predecessor(remaining)
+				end 'keepSlot' else 'dropSlot'
+					try promotable.set(v, value: false) otherwise panic("promotable: index out of range")
+					demoted = true
+				end 'dropSlot'
+			end 'trim'
+		end 'blocks'
+		return demoted
+	end 'capMultiPhiJoins'
+
+	function compactPlaced(mutates self, f ir.IrFunction)
+		var write = 0 as Count
+		for k in 0 upto paramSlot.count() 'compact'
+			let v = paramSlot.get(k)
+			if not (try promotable.get(v) otherwise panic("promotable: index out of range")) then continue 'compact'
+			if write != k 'shift'
+				let b = try paramBlock.get(k) otherwise panic("paramBlock: index out of range")
+				try paramBlock.set(write, value: b) otherwise panic("paramBlock: index out of range")
+				try paramSlot.set(write, value: v) otherwise panic("paramSlot: index out of range")
+			end 'shift'
+			write = table.successor(write)
+		end 'compact'
+		while paramBlock.count() > write 'trimBlock'
+			_ = paramBlock.pop()
+		end 'trimBlock'
+		while paramSlot.count() > write 'trimSlot'
+			_ = paramSlot.pop()
+		end 'trimSlot'
+		paramsByBlock.buildIndexes(paramBlock, nodes: f.blocks.count())
+	end 'compactPlaced'
 
 	// liveness marks the segments that the slot v is live on entry to: those that read it before writing it, and every
 	// segment that reaches one of them without writing it on the way.
@@ -389,7 +489,7 @@ export type Ssa
 
 	// frontiers places the parameters of the slot v: a join in the dominance frontier of a segment that writes it, or of a
 	// join that got one, takes one where the slot is live.
-	function frontiers(mutates self, mutates f ir.IrFunction, v Count)
+	function frontiers(mutates self, v Count)
 		let stamp = table.successor(v)
 		work.clear()
 		defSegs.stampRow(v, stamps: queued, mark: stamp)
@@ -400,11 +500,8 @@ export type Ssa
 				let join = analysis.front.entryAt(e)
 				if (try placed.get(join) otherwise panic("placed: index out of range")) == stamp or (try liveMark.get(join) otherwise panic("liveMark: index out of range")) != stamp then continue 'front'
 				try placed.set(join, value: stamp) otherwise panic("placed: index out of range")
-				let kind = f.slotAt(v)
-				let r = self.newReg(f, kind: kind)
 				paramBlock.push(analysis.flow.segBlockAt(join))
 				paramSlot.push(v)
-				paramReg.push(r)
 				if (try queued.get(join) otherwise panic("queued: index out of range")) != stamp 'more'
 					try queued.set(join, value: stamp) otherwise panic("queued: index out of range")
 					work.push(join)

@@ -254,16 +254,23 @@ function droppedType(f ir.IrFunction, x ir.Instr) returns ast.TypeID
 	return ir.dropSlotTy(f, x: x)
 end 'droppedType'
 
-// dropSite is the first, or the last where last is set, drop of f of a type of the kind: of a register where ofRegister is
-// set, else of a register or a slot.
+// dropSite is the first, or the last where last is set, reachable drop of f of a type of the kind in reverse postorder:
+// of a register where ofRegister is set, else of a register or a slot.
 function dropSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry String, kind ast.TypeKind, ofRegister bool, last bool) returns Count
+	var flow = ir.Flow.new()
+	flow.buildOrder(f)
 	var found = Option.none as Option with Count
-	for k in 0 upto f.instrs.count() 'instrs'
-		let x = f.instrAt(k)
-		let drops = x.op == ir.Opcode.opDrop or (x.op == ir.Opcode.opDropSlot and not ofRegister)
-		if not drops or ast.typeKind(ms.types, reads: p.types, t: droppedType(f, x: x)) != kind then continue 'instrs'
-		if last or not found.isSome() then found = Option.some(k)
-	end 'instrs'
+	for pos in 0 upto flow.graph.order.count() 'segments'
+		let seg = flow.graph.order.get(pos)
+		let first = try flow.segFirst.get(seg) otherwise panic("driver: flow segment past segFirst")
+		let past = try flow.segEnd.get(seg) otherwise panic("driver: flow segment past segEnd")
+		for k in first upto past 'instrs'
+			let x = f.instrAt(k)
+			let drops = x.op == ir.Opcode.opDrop or (x.op == ir.Opcode.opDropSlot and not ofRegister)
+			if not drops or ast.typeKind(ms.types, reads: p.types, t: droppedType(f, x: x)) != kind then continue 'instrs'
+			if last or not found.isSome() then found = Option.some(k)
+		end 'instrs'
+	end 'segments'
 	if not found.isSome() then panic("driver: {entry} has no drop of a {kind.name}:\n{irOf(p, ms: ms, f: f)}")
 	return found.unwrap()
 end 'dropSite'

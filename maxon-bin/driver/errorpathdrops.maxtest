@@ -1,0 +1,306 @@
+enum ErrorPathShape
+	propagatingTry
+	throwStatement
+	earlyReturn
+	handedOffReturn
+	freshReturn
+	reassignedOwner
+	routedThrow
+	routedBoxThrow
+end 'ErrorPathShape'
+
+let allErrorPathShapes = [ErrorPathShape.propagatingTry, ErrorPathShape.throwStatement, ErrorPathShape.earlyReturn, ErrorPathShape.handedOffReturn, ErrorPathShape.freshReturn, ErrorPathShape.reassignedOwner, ErrorPathShape.routedThrow, ErrorPathShape.routedBoxThrow]
+
+typealias BindingTally = int(0 to 64)
+
+let smallBindings = 16 as BindingTally
+
+let mediumBindings = 32 as BindingTally
+
+let largeBindings = 64 as BindingTally
+
+// Linear growth doubles from one doubling to the next while quadratic quadruples; 5/2 sits between them.
+let linearGrowthNumerator = 5 as Count
+
+let linearGrowthDenominator = 2 as Count
+
+let errorPathPrelude = "typealias Word = int(0 to u32.max)\n\n"
+
+let refusalDecl = "enum Refusal implements Error\n\trefused\nend 'Refusal'\n\n"
+
+let boxedFailureDecl = "union Failure implements Error\n\tdetail(message String)\nend 'Failure'\n\n"
+
+let throwingMakeDecl = "function make(seed Word, index Word) returns String throws Refusal\n\tif seed == index 'refuse'\n\t\tthrow Refusal.refused\n\tend 'refuse'\n\n\treturn \"\{seed\}-\{index\}\"\nend 'make'\n\n"
+
+let plainMakeDecl = "function make(seed Word, index Word) returns String\n\treturn \"\{seed\}-\{index\}\"\nend 'make'\n\n"
+
+let throwingWorkOpen = "function work(seed Word) returns Word throws Refusal\n"
+
+let plainWorkOpen = "function work(seed Word) returns Word\n"
+
+let errorPathMainOpen = "function main() returns ExitCode\n\tlet spelled = try Process.environmentVariable(\"PATH\") otherwise \"\"\n\tlet seed = (spelled.byteLength() and 0xFFFF) as Word\n"
+
+let throwingWorkCall = "\tlet answer = try work(seed) otherwise 0\n"
+
+let plainWorkCall = "\tlet answer = work(seed)\n"
+
+let wordMainClose = "\n\treturn 0 if answer > 0 else 1\nend 'main'\n"
+
+let stringMainClose = "\n\treturn 0 if answer.byteLength() > 0 else 1\nend 'main'\n"
+
+function appendText(mutates out ByteArray, text String)
+	out.append(text.toByteArray())
+end 'appendText'
+
+function appendErrorPathLets(mutates out ByteArray, bindings BindingTally, indent String)
+	for index in 0 upto bindings 'eachBinding'
+		appendText(out, text: "{indent}let s{index} = make(seed, index: {index})\n")
+	end 'eachBinding'
+end 'appendErrorPathLets'
+
+function appendErrorPathUses(mutates out ByteArray, bindings BindingTally, indent String)
+	for index in 0 upto bindings 'eachUse'
+		appendText(out, text: "{indent}total = ((total and 0xFFFF) + ((s{index}.byteLength() and 0xFFFF) as Word)) and 0xFFFF\n")
+	end 'eachUse'
+end 'appendErrorPathUses'
+
+function guardedBindingSource(index BindingTally, exitStmt String) returns String
+	return "\tlet s{index} = make(seed, index: {index})\n\n\tif seed == {index} 'exit{index}'\n\t\t{exitStmt}\n\tend 'exit{index}'\n\n"
+end 'guardedBindingSource'
+
+function errorPathOpening(shape ErrorPathShape) returns String
+	return match shape 'open'
+		propagatingTry gives "{errorPathPrelude}{refusalDecl}{throwingMakeDecl}{throwingWorkOpen}"
+		throwStatement gives "{errorPathPrelude}{refusalDecl}{plainMakeDecl}{throwingWorkOpen}"
+		earlyReturn gives "{errorPathPrelude}{plainMakeDecl}{plainWorkOpen}"
+		handedOffReturn or
+		freshReturn gives "{errorPathPrelude}{plainMakeDecl}function work(seed Word) returns String\n"
+		reassignedOwner gives "{errorPathPrelude}{plainMakeDecl}{plainWorkOpen}\tvar low = make(seed, index: 0)\n\n"
+		routedThrow gives "{errorPathPrelude}{refusalDecl}{throwingMakeDecl}{plainWorkOpen}\tvar total = seed\n\n\ttry 'block'\n"
+		routedBoxThrow gives "{errorPathPrelude}{boxedFailureDecl}{plainMakeDecl}{plainWorkOpen}\tvar total = seed\n\n\ttry 'block'\n"
+	end 'open'
+end 'errorPathOpening'
+
+function errorPathClosing(shape ErrorPathShape) returns String
+	let workEnd = match shape 'endWork'
+		propagatingTry or
+		throwStatement or
+		earlyReturn or
+		reassignedOwner gives "\n\treturn total\nend 'work'\n\n"
+		handedOffReturn gives "\treturn \"\{seed\}\"\nend 'work'\n\n"
+		freshReturn gives "\n\treturn \"\{total\}\"\nend 'work'\n\n"
+		routedThrow gives "\tend 'block' otherwise (caught) 'handler'\n\t\tmatch caught 'kind'\n\t\t\trefused then total = (total and 0xFFFF) + 1\n\t\tend 'kind'\n\tend 'handler'\n\n\treturn total\nend 'work'\n\n"
+		routedBoxThrow gives "\tend 'block' otherwise (caught) 'handler'\n\t\tmatch caught 'kind'\n\t\t\tdetail(message) then total = (total and 0xFFFF) + ((message.byteLength() and 0xFFFF) as Word)\n\t\tend 'kind'\n\tend 'handler'\n\n\treturn total\nend 'work'\n\n"
+	end 'endWork'
+	let throwsWork = shape == ErrorPathShape.propagatingTry or shape == ErrorPathShape.throwStatement
+	let stringWork = shape == ErrorPathShape.handedOffReturn or shape == ErrorPathShape.freshReturn
+	let call = throwingWorkCall if throwsWork else plainWorkCall
+	let close = stringMainClose if stringWork else wordMainClose
+	return "{workEnd}{errorPathMainOpen}{call}{close}"
+end 'errorPathClosing'
+
+function appendGuardedBody(mutates out ByteArray, shape ErrorPathShape, bindings BindingTally)
+	for index in 0 upto bindings 'eachBinding'
+		let item = match shape 'item'
+			propagatingTry gives "\tlet s{index} = try make(seed, index: {index})\n"
+			throwStatement gives guardedBindingSource(index, exitStmt: "throw Refusal.refused")
+			earlyReturn gives guardedBindingSource(index, exitStmt: "return {index}")
+			freshReturn gives guardedBindingSource(index, exitStmt: "return make(seed, index: 1000)")
+			reassignedOwner gives "\tlet s{index} = make(seed, index: {index})\n\tlow = make(seed, index: 1000)\n\n\tif seed == {index} 'exit{index}'\n\t\treturn {index}\n\tend 'exit{index}'\n\n"
+			handedOffReturn or
+			routedThrow or
+			routedBoxThrow gives panic("errorpathdrops: unexpected shape {shape.name}")
+		end 'item'
+		appendText(out, text: item)
+	end 'eachBinding'
+	let totalInit = "\tvar total = ((seed and 0xFFFF) + ((low.byteLength() and 0xFFFF) as Word)) as Word\n" if shape == ErrorPathShape.reassignedOwner else "\n\tvar total = seed\n"
+	appendText(out, text: totalInit)
+	appendErrorPathUses(out, bindings: bindings, indent: "\t")
+end 'appendGuardedBody'
+
+function appendHandedOffBody(mutates out ByteArray, bindings BindingTally)
+	appendErrorPathLets(out, bindings: bindings, indent: "\t")
+	appendText(out, text: "\n")
+	for index in 0 upto bindings 'eachReturn'
+		appendText(out, text: "\tif seed == {index} 'exit{index}'\n\t\treturn s{index}\n\tend 'exit{index}'\n\n")
+	end 'eachReturn'
+end 'appendHandedOffBody'
+
+function appendRoutedThrowBody(mutates out ByteArray, bindings BindingTally)
+	for index in 0 upto bindings 'eachBinding'
+		appendText(out, text: "\t\tlet s{index} = try make(seed, index: {index})\n")
+	end 'eachBinding'
+	appendErrorPathUses(out, bindings: bindings, indent: "\t\t")
+end 'appendRoutedThrowBody'
+
+function appendRoutedBoxBody(mutates out ByteArray, bindings BindingTally)
+	for index in 0 upto bindings 'eachBox'
+		appendText(out, text: "\t\tlet e{index} = Failure.detail(make(seed, index: {index}))\n")
+	end 'eachBox'
+	appendErrorPathLets(out, bindings: bindings, indent: "\t\t")
+	appendText(out, text: "\n")
+	for index in 0 upto bindings 'eachThrow'
+		appendText(out, text: "\t\tif seed == {index} 'exit{index}'\n\t\t\tthrow e{index}\n\t\tend 'exit{index}'\n\n")
+	end 'eachThrow'
+	appendErrorPathUses(out, bindings: bindings, indent: "\t\t")
+end 'appendRoutedBoxBody'
+
+function errorPathFixtureSource(shape ErrorPathShape, bindings BindingTally) returns String
+	var out = ByteArray.create(0)
+	appendText(out, text: errorPathOpening(shape))
+	match shape 'body'
+		propagatingTry or
+		throwStatement or
+		earlyReturn or
+		freshReturn or
+		reassignedOwner then appendGuardedBody(out, shape: shape, bindings: bindings)
+		handedOffReturn then appendHandedOffBody(out, bindings: bindings)
+		routedThrow then appendRoutedThrowBody(out, bindings: bindings)
+		routedBoxThrow then appendRoutedBoxBody(out, bindings: bindings)
+	end 'body'
+	appendText(out, text: errorPathClosing(shape))
+	return String.from(out)
+end 'errorPathFixtureSource'
+
+// parseHexCount parses a non-empty lowercase hexadecimal token from a linker symbol map.
+function parseHexCount(text String) returns Count
+	var total = 0 as Count
+	let bytes = text.toByteArray()
+	if bytes.count() == 0 then panic("errorpathdrops: empty hex field in symbol map")
+	for b in bytes 'digits'
+		total = try total * 16 + hexDigit(b) otherwise panic("errorpathdrops: hex size overflow in '{text}'")
+	end 'digits'
+	return total
+end 'parseHexCount'
+
+// mappedSymbolBytes reads the code byte size of the program symbol named name from <exe>.map.
+function mappedSymbolBytes(exe String, name String) returns Count
+	let text = readText("{exe}{mapExtension}")
+	let qualified = "::{name}"
+	for line in text.lines() 'lines'
+		let parts = line.split(" ")
+		if parts.count() < 3 then continue 'lines'
+		let symbol = parts.get(2)
+		if symbol == name or (symbol.endsWith(qualified) and not symbol.startsWith("runtime::")) 'hit'
+			return parseHexCount(parts.get(1))
+		end 'hit'
+	end 'lines'
+	panic("errorpathdrops: symbol '{name}' not found in {exe}{mapExtension}")
+end 'mappedSymbolBytes'
+
+function measureWorkBytes(made TestDirectory, shared SharedRuntime, target ast.Target, shape ErrorPathShape, bindings BindingTally) returns Count
+	let stem = "{target.name()}-{shape.name}-{bindings}"
+	let exe = stagedExecutable(made.path, name: stem, target: target)
+	var options = testOptions(shared.blankOptions())
+	options.target = target.clone()
+	options.emitMap = true
+	options.verifyIr = true
+	var errs = diag.ErrorList.create(0)
+	_ = compileSourceWith(shared, path: "{stem}{sourceExtension}", text: errorPathFixtureSource(shape, bindings: bindings), output: exe, options: options, errs: errs)
+	if errs.count() > 0 then panic("errorpathdrops: {stem} failed to compile: {joinErrors(errs)}")
+	return mappedSymbolBytes(exe, name: "work")
+end 'measureWorkBytes'
+
+test 'error-path drops grow linearly across all 8 shapes and all known targets'
+	var made = TestDirectory.make("error-path-drops", of: "linear")
+	for target in ast.knownTargets() 'targets'
+		let shared = prepareCachedRuntime(target, cacheDir: "", sharesLibrary: false, verifies: true, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: ast.RuntimeSwitches.none(), given: made.process.options(project.findHome()))
+		for shape in allErrorPathShapes 'shapes'
+			let small = measureWorkBytes(made, shared: shared, target: target, shape: shape, bindings: smallBindings)
+			let medium = measureWorkBytes(made, shared: shared, target: target, shape: shape, bindings: mediumBindings)
+			let large = measureWorkBytes(made, shared: shared, target: target, shape: shape, bindings: largeBindings)
+			if medium <= small then panic("errorpathdrops: {target.name()} {shape.name} did not grow from {smallBindings} ({small}B) to {mediumBindings} ({medium}B)")
+			if large <= medium then panic("errorpathdrops: {target.name()} {shape.name} did not grow from {mediumBindings} ({medium}B) to {largeBindings} ({large}B)")
+			let firstGrowth = medium - small
+			let secondGrowth = large - medium
+			if secondGrowth * linearGrowthDenominator >= firstGrowth * linearGrowthNumerator 'nonlinear'
+				panic("errorpathdrops: {target.name()} {shape.name} grew super-linearly: 16={small}B, 32={medium}B (+{firstGrowth}B), 64={large}B (+{secondGrowth}B)")
+			end 'nonlinear'
+		end 'shapes'
+	end 'targets'
+	made.ended()
+end 'error-path drops grow linearly across all 8 shapes and all known targets'
+
+function edgeCasesSource() returns String
+	let lines = ["typealias StrList = Array with String", "", "type BigPlaced", "\tvar a as Count", "\tvar b as Count", "\tvar c as Count", "\tvar d as Count", "\tvar e as Count", "", "\tstatic function make(a Count, b Count, c Count, d Count, e Count) returns BigPlaced", "\t\treturn BigPlaced\{a: a, b: b, c: c, d: d, e: e\}", "\tend 'make'", "end 'BigPlaced'", "", "type LabelBox", "\tvar label as String", "\tvar n as Count", "", "\tstatic function make(consumes label String, n Count) returns LabelBox", "\t\treturn LabelBox\{label: label, n: n\}", "\tend 'make'", "", "\tfunction find(key Count) returns borrowed String throws SmallErr", "\t\tif key == 0 or key == 2 then throw SmallErr.first", "\t\treturn label", "\tend 'find'", "end 'LabelBox'", "", "let frozenList = [\"const-a\", \"const-bb\"]", "", "enum SmallErr implements Error", "\tfirst", "\tsecond", "end 'SmallErr'", "", "union BoxErr implements Error", "\tdetail(msg String)", "\tcode(n Count)", "end 'BoxErr'", "", "union NicheErr implements Error", "\tempty", "\tmsg(text String)", "end 'NicheErr'", "", "type StepIter", "\tvar tag as String", "\tvar cur as Count", "\tvar limit as Count", "", "\tstatic function make(consumes tag String, limit Count) returns StepIter", "\t\treturn StepIter\{tag: tag, cur: 0, limit: limit\}", "\tend 'make'", "", "\tfunction current() returns String", "\t\treturn \"\{tag\}:\{cur\}\"", "\tend 'current'", "", "\tfunction advance(mutates self) throws IterationError", "\t\tcur = (cur and 0xFFFF) + 1", "\t\tif cur >= limit then throw IterationError.exhausted", "\tend 'advance'", "end 'StepIter'", "", "type StepRange", "\tvar tag as String", "\tvar limit as Count", "", "\tstatic function make(consumes tag String, limit Count) returns StepRange", "\t\treturn StepRange\{tag: tag, limit: limit\}", "\tend 'make'", "", "\tfunction createIterator() returns StepIter throws IterationError", "\t\tif limit == 0 then throw IterationError.exhausted", "\t\treturn StepIter.make(tag.clone(), limit: limit)", "\tend 'createIterator'", "end 'StepRange'", "", "function lowLen(s String) returns Count", "\treturn s.byteLength() and 0xFFFF", "end 'lowLen'", "", "function addLow(a Count, b Count) returns Count", "\treturn (a and 0xFFFF) + (b and 0xFFFF)", "end 'addLow'", "", "function voidEarly(mode Count, mutates out Count)", "\tlet a = \"v-a-\{mode\}\"", "\tif mode == 0 'm0'", "\t\tout = lowLen(a)", "\t\treturn", "\tend 'm0'", "\tlet b = \"v-b-\{mode\}\"", "\tif mode == 1 'm1'", "\t\tout = addLow(lowLen(a), b: lowLen(b))", "\t\treturn", "\tend 'm1'", "\tlet c = \"v-c-\{mode\}\"", "\tif mode == 2 'm2'", "\t\tout = addLow(addLow(lowLen(a), b: lowLen(b)), b: lowLen(c))", "\t\treturn", "\tend 'm2'", "\tout = addLow(addLow(addLow(lowLen(a), b: lowLen(b)), b: lowLen(c)), b: 100)", "end 'voidEarly'", "", "function returnBig(mode Count) returns BigPlaced", "\tlet a = \"big-a-\{mode\}\"", "\tif mode == 0 then return BigPlaced.make(lowLen(a), b: 2, c: 3, d: 4, e: 5)", "\tlet b = \"big-b-\{mode\}\"", "\tlet built = BigPlaced.make(lowLen(a), b: lowLen(b), c: 30, d: 40, e: 50)", "\tif mode == 1 then return built", "\tlet c = \"big-c-\{mode\}\"", "\treturn BigPlaced.make(lowLen(a), b: lowLen(b), c: lowLen(c), d: 7, e: 8)", "end 'returnBig'", "", "function pickLentTuple(a String, b String, mode Count) returns borrowed (String, String)", "\tlet t0 = \"lt-0-\{mode\}\"", "\tif mode == 0 and t0.byteLength() > 0 then return (a, b)", "\tlet t1 = \"lt-1-\{mode\}\"", "\tif mode == 1 and t1.byteLength() > 0 then return (b, a)", "\treturn (a, a)", "end 'pickLentTuple'", "", "function pickBorrowedList(a Array with String, b Array with String, mode Count) returns borrowed Array with String", "\tlet t0 = \"lb-0-\{mode\}\"", "\tif mode == 0 and t0.byteLength() > 0 then return a", "\tlet t1 = \"lb-1-\{mode\}\"", "\tif mode == 1 and t1.byteLength() > 0 then return b", "\treturn a", "end 'pickBorrowedList'", "", "function pickBorrowedStr(other String, mode Count) returns borrowed String", "\tlet t0 = \"ls-0-\{mode\}\"", "\tif mode == 0 and t0.byteLength() > 0 then return \"const-str\"", "\tlet t1 = \"ls-1-\{mode\}\"", "\tif mode == 1 and t1.byteLength() > 0 then return other", "\treturn \"const-str\"", "end 'pickBorrowedStr'", "", "function drainAndCursor() returns Count", "\tvar xs = StrList.create(0)", "\txs.push(\"d0\")", "\txs.push(\"d11\")", "\txs.push(\"d222\")", "\txs.push(\"d3333\")", "\txs.push(\"d44444\")", "\tvar sum = 0 as Count", "\tvar idx = 0 as Count", "\tfor item in xs.drain() 'draining'", "\t\tlet i = idx", "\t\tidx = addLow(idx, b: 1)", "\t\tlet inner = \"wrap-\{i\}\"", "\t\tif i == 1 'skip'", "\t\t\tlet extra = \"skip-\{item\}\"", "\t\t\tsum = addLow(sum, b: lowLen(extra))", "\t\t\tcontinue 'draining'", "\t\tend 'skip'", "\t\tif i == 3 'stop'", "\t\t\tlet last = \"stop-\{inner\}\"", "\t\t\tsum = addLow(sum, b: lowLen(last))", "\t\t\tbreak 'draining'", "\t\tend 'stop'", "\t\tsum = addLow(sum, b: addLow(lowLen(item), b: lowLen(inner)))", "\tend 'draining'", "\tlet seq = StepRange.make(\"cur\", limit: 6)", "\tfor s in seq 'walking'", "\t\tlet keep = \"k-\{s\}\"", "\t\tif s == \"cur:1\" or s == \"cur:2\" then continue 'walking'", "\t\tif s == \"cur:4\" then break 'walking'", "\t\tsum = addLow(sum, b: lowLen(keep))", "\tend 'walking'", "\treturn addLow(sum, b: xs.count())", "end 'drainAndCursor'", "", "function raiseSmall(k Count) returns String throws SmallErr", "\tif k == 1 then throw SmallErr.first", "\tif k == 2 then throw SmallErr.second", "\treturn \"ok-\{k\}\"", "end 'raiseSmall'", "", "function raiseBox(k Count) returns String throws BoxErr", "\tif k == 1 then throw BoxErr.detail(\"box-err-\{k\}\")", "\tif k == 2 then throw BoxErr.code(42)", "\treturn \"ok-\{k\}\"", "end 'raiseBox'", "", "function raiseNiche(k Count) returns String throws NicheErr", "\tif k == 1 then throw NicheErr.empty", "\tif k == 2 then throw NicheErr.msg(\"niche-err-\{k\}\")", "\treturn \"ok-\{k\}\"", "end 'raiseNiche'", "", "function caughtTries() returns Count", "\tvar total = 0 as Count", "\ttry 'smallBound'", "\t\tlet a = try raiseSmall(0)", "\t\tlet b = try raiseSmall(1)", "\t\ttotal = addLow(total, b: addLow(lowLen(a), b: lowLen(b)))", "\tend 'smallBound' otherwise (e) 'h1'", "\t\tmatch e 'k'", "\t\t\tfirst then total = addLow(total, b: 10)", "\t\t\tsecond then total = addLow(total, b: 20)", "\t\tend 'k'", "\tend 'h1'", "\ttry 'smallUnbound'", "\t\tlet a = try raiseSmall(0)", "\t\tlet b = try raiseSmall(2)", "\t\ttotal = addLow(total, b: addLow(lowLen(a), b: lowLen(b)))", "\tend 'smallUnbound' otherwise 'h2'", "\t\ttotal = addLow(total, b: 30)", "\tend 'h2'", "\ttry 'boxBound'", "\t\tlet a = try raiseBox(0)", "\t\tlet b = try raiseBox(1)", "\t\ttotal = addLow(total, b: addLow(lowLen(a), b: lowLen(b)))", "\tend 'boxBound' otherwise (e) 'h3'", "\t\tmatch e 'k'", "\t\t\tdetail(msg) then total = addLow(total, b: lowLen(msg))", "\t\t\tcode(n) then total = addLow(total, b: n)", "\t\tend 'k'", "\tend 'h3'", "\ttry 'boxUnbound'", "\t\tlet a = try raiseBox(0)", "\t\tlet b = try raiseBox(1)", "\t\ttotal = addLow(total, b: addLow(lowLen(a), b: lowLen(b)))", "\tend 'boxUnbound' otherwise 'h4'", "\t\ttotal = addLow(total, b: 40)", "\tend 'h4'", "\ttry 'nicheBoundEmpty'", "\t\tlet a = try raiseNiche(0)", "\t\tlet b = try raiseNiche(1)", "\t\ttotal = addLow(total, b: addLow(lowLen(a), b: lowLen(b)))", "\tend 'nicheBoundEmpty' otherwise (e) 'h5'", "\t\tmatch e 'k'", "\t\t\tempty then total = addLow(total, b: 50)", "\t\t\tmsg(t) then total = addLow(total, b: lowLen(t))", "\t\tend 'k'", "\tend 'h5'", "\ttry 'nicheBoundMsg'", "\t\tlet a = try raiseNiche(0)", "\t\tlet b = try raiseNiche(2)", "\t\ttotal = addLow(total, b: addLow(lowLen(a), b: lowLen(b)))", "\tend 'nicheBoundMsg' otherwise (e) 'h6'", "\t\tmatch e 'k'", "\t\t\tempty then total = addLow(total, b: 1)", "\t\t\tmsg(t) then total = addLow(total, b: lowLen(t))", "\t\tend 'k'", "\tend 'h6'", "\ttry 'nicheUnbound'", "\t\tlet a = try raiseNiche(0)", "\t\tlet b = try raiseNiche(2)", "\t\ttotal = addLow(total, b: addLow(lowLen(a), b: lowLen(b)))", "\tend 'nicheUnbound' otherwise 'h7'", "\t\ttotal = addLow(total, b: 60)", "\tend 'h7'", "\treturn total", "end 'caughtTries'", "", "function keepValueExits(stop Count) returns Count", "\tlet base = LabelBox.make(\"init\", n: 0)", "\tvar view = try base.find(1) otherwise panic(\"base\")", "\tvar total = 0 as Count", "\tfor i in 0 upto 5 'loop'", "\t\tif i == 1 'earlyCont'", "\t\t\ttotal = addLow(total, b: lowLen(view))", "\t\t\tcontinue 'loop'", "\t\tend 'earlyCont'", "\t\tview = try base.find(i) otherwise (try LabelBox.make(\"val-\{i\}\", n: i).find(1) otherwise panic(\"fallback\"))", "\t\tif i == stop 'earlyRet'", "\t\t\treturn addLow(total, b: lowLen(view))", "\t\tend 'earlyRet'", "\t\tif i == 3 'lateCont'", "\t\t\ttotal = addLow(total, b: lowLen(view))", "\t\t\tcontinue 'loop'", "\t\tend 'lateCont'", "\t\ttotal = addLow(total, b: lowLen(view))", "\tend 'loop'", "\treturn addLow(total, b: lowLen(view))", "end 'keepValueExits'", "", "function main() returns ExitCode", "\tvar v0 = 0 as Count", "\tvar v1 = 0 as Count", "\tvar v2 = 0 as Count", "\tvar v3 = 0 as Count", "\tvoidEarly(0, out: v0)", "\tvoidEarly(1, out: v1)", "\tvoidEarly(2, out: v2)", "\tvoidEarly(3, out: v3)", "\tlet b0 = returnBig(0)", "\tlet b1 = returnBig(1)", "\tlet b2 = returnBig(2)", "\tvar other as Array with String", "\tother = Array.create(0)", "\tother.push(\"other-0\")", "\tlet p0 = pickLentTuple(\"left\", b: \"right\", mode: 0)", "\tlet p1 = pickLentTuple(\"left\", b: \"right\", mode: 1)", "\tlet lb0 = pickBorrowedList(frozenList, b: other, mode: 0)", "\tlet lb1 = pickBorrowedList(frozenList, b: other, mode: 1)", "\tlet ls0 = pickBorrowedStr(\"beta\", mode: 0)", "\tlet ls1 = pickBorrowedStr(\"beta\", mode: 1)", "\tlet dc = drainAndCursor()", "\tlet ct = caughtTries()", "\tlet kvRet = keepValueExits(2)", "\tlet kvEnd = keepValueExits(9)", "\tprint(\"void \{v0\} \{v1\} \{v2\} \{v3\}\\n\")", "\tprint(\"big \{addLow(b0.a, b: b0.e)\} \{addLow(addLow(b1.a, b: b1.b), b: b1.e)\} \{addLow(addLow(b2.a, b: b2.b), b: b2.c)\}\\n\")", "\tprint(\"tuple \{p0.0\}-\{p0.1\} \{p1.0\}-\{p1.1\}\\n\")", "\tprint(\"borrow \{lb0.count()\}:\{try lb0.get(0) otherwise \"\"\} \{lb1.count()\}:\{try lb1.get(0) otherwise \"\"\} \{ls0\} \{ls1\}\\n\")", "\tprint(\"dc \{dc\} ct \{ct\} kv \{kvRet\} \{kvEnd\}\\n\")", "\treturn 0", "end 'main'"]
+	return "{lines.joined(separator: "\n")}\n"
+end 'edgeCasesSource'
+
+function runCheckedErrorPath(exe String, name String) returns String
+	let out = ranProgram(exe, environment: StringArray.create(0), arguments: StringArray.create(0), what: "errorpathdrops: {name}")
+	if target.exitCodeOf(out.status) != 0 then panic("errorpathdrops: {name} exited {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	return out.stdout.clone()
+end 'runCheckedErrorPath'
+
+function compileStagedRuntimeTest(made TestDirectory, name String, source String, target ast.Target, countAllocations bool) returns String
+	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
+	writeSource(file, text: source)
+	let exe = stagedExecutable(made.path, name: name, target: target)
+	var options = testOptions(made.process.options(project.findHome()))
+	options.target = target.clone()
+	options.verifyIr = true
+	options.countAllocations = countAllocations
+	var errs = diag.ErrorList.create(0)
+	_ = compileRuntimeTest(file, output: exe, options: options, errs: errs)
+	if errs.count() > 0 then panic("errorpathdrops: {name} failed to compile: {joinErrors(errs)}")
+	return exe
+end 'compileStagedRuntimeTest'
+
+test 'shared exit ladders preserve return, jump, drain, try, and keepValue semantics with zero leaks'
+	var made = TestDirectory.make("error-path-drops", of: "edge-cases")
+	let shared = prepareCachedRuntime(hostTarget(), cacheDir: "", sharesLibrary: false, verifies: true, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: ast.RuntimeSwitches.none(), given: made.process.options(project.findHome()))
+	let exe = stagedExecutable(made.path, name: "edge-cases", target: hostTarget())
+	var options = testOptions(shared.blankOptions())
+	options.verifyIr = true
+	options.countAllocations = true
+	var errs = diag.ErrorList.create(0)
+	_ = compileSourceWith(shared, path: "edge-cases{sourceExtension}", text: edgeCasesSource(), output: exe, options: options, errs: errs)
+	if errs.count() > 0 then panic("errorpathdrops: edge-cases failed to compile: {joinErrors(errs)}")
+	let stdout = runCheckedErrorPath(exe, name: "edge-cases")
+	made.ended()
+	let expected = "void 5 10 15 115\nbig 12 64 21\ntuple left-right right-left\nborrow 2:const-a 1:other-0 const-str beta\ndc 51 ct 210 kv 15 27\n"
+	table.assertEqStr(stdout, expected: expected, label: "edge-cases stdout")
+end 'shared exit ladders preserve return, jump, drain, try, and keepValue semantics with zero leaks'
+
+function runtimeEdgeCasesSource() returns String
+	let lines = ["let secretWord = 0x123456789ABCDEF0 as Count", "", "function wipedBeforeAndAfter(mode Count) returns Count", "\tlet s0 = \"w0-\{mode\}\"", "\tif mode == 0 then return s0.byteLength()", "\tlet b1 = __Raw.frameBufferWiped(16)", "\t__Raw.storeWord(b1, offset: 0, value: secretWord)", "\tlet s1 = \"w1-\{mode\}\"", "\tif mode == 1 and s1.byteLength() > 0 then return b1", "\tlet b2 = __Raw.frameBufferWiped(16)", "\t__Raw.storeWord(b2, offset: 0, value: secretWord)", "\tlet s2 = \"w2-\{mode\}\"", "\tif mode == 2 and s2.byteLength() > 0 then return b2", "\treturn b1", "end 'wipedBeforeAndAfter'", "", "function checkWipe(mode Count) returns Count", "\tlet addr = wipedBeforeAndAfter(mode)", "\tif mode == 0 then return addr", "\treturn __Raw.loadWord(addr, offset: 0)", "end 'checkWipe'", "", "function pickVec128(mode Count, a Count, b Count) returns __Vector128", "\tlet k0 = (a and 0xFFFF) + 1", "\tif mode == 0 then return __Raw.vectorOfWords(a, high: b)", "\tlet k1 = (b and 0xFFFF) + 2", "\tif mode == 1 then return __Raw.vectorOfWords(b, high: a)", "\treturn __Raw.vectorOfWords(k0 + 3, high: k1 + 2)", "end 'pickVec128'", "", "function main() returns ExitCode", "\tlet w0 = checkWipe(0)", "\tlet w1 = checkWipe(1)", "\tlet w2 = checkWipe(2)", "\tlet w3 = checkWipe(3)", "\tlet v0 = pickVec128(0, a: 10, b: 20)", "\tlet a0 = __Raw.vectorWord(v0, lane: 0)", "\tlet b0 = __Raw.vectorWord(v0, lane: 1)", "\tlet v1 = pickVec128(1, a: 10, b: 20)", "\tlet a1 = __Raw.vectorWord(v1, lane: 0)", "\tlet b1 = __Raw.vectorWord(v1, lane: 1)", "\tlet v2 = pickVec128(2, a: 10, b: 20)", "\tlet a2 = __Raw.vectorWord(v2, lane: 0)", "\tlet b2 = __Raw.vectorWord(v2, lane: 1)", "\tprint(\"wipes \{w0\} \{w1\} \{w2\} \{w3\}\\n\")", "\tprint(\"v128 \{a0\}:\{b0\} \{a1\}:\{b1\} \{a2\}:\{b2\}\\n\")", "\treturn 0", "end 'main'"]
+	return "{lines.joined(separator: "\n")}\n"
+end 'runtimeEdgeCasesSource'
+
+function vec256ExitSource() returns String
+	let lines = ["function pickVec256(buf Count, mode Count) returns __Vector256", "\t__Raw.avx2Level()", "\tif mode == 0 then return __Raw.vector256Load(buf, offset: 0)", "\tif mode == 1 then return __Raw.vector256Load(buf, offset: 32)", "\treturn __Raw.vector256Load(buf, offset: 64)", "end 'pickVec256'", "", "function runVec256(buf Count)", "\t__Raw.avx2Level()", "\tlet v = pickVec256(buf, mode: 1)", "\t__Raw.vector256Store(buf, offset: 0, value: v)", "end 'runVec256'", "", "function main() returns ExitCode", "\tlet buf = __Raw.frameBuffer(96)", "\tif __Builtins.cpuHasAvx2() 'avx2'", "\t\trunVec256(buf)", "\tend 'avx2'", "\treturn 0", "end 'main'"]
+	return "{lines.joined(separator: "\n")}\n"
+end 'vec256ExitSource'
+
+test 'shared exit ladders handle frameBufferWiped and Vector128/Vector256 across multiple exits'
+	var made = TestDirectory.make("error-path-drops", of: "runtime-edges")
+	let exe = compileStagedRuntimeTest(made, name: "runtime-edges", source: runtimeEdgeCasesSource(), target: hostTarget(), countAllocations: true)
+	let stdout = runCheckedErrorPath(exe, name: "runtime-edges")
+	table.assertEqStr(stdout, expected: "wipes 4 0 0 0\nv128 10:20 20:10 14:24\n", label: "runtime-edges stdout")
+	_ = compileStagedRuntimeTest(made, name: "vec256-edges", source: vec256ExitSource(), target: ast.Target.windowsX64(), countAllocations: false)
+	made.ended()
+end 'shared exit ladders handle frameBufferWiped and Vector128/Vector256 across multiple exits'
+
+function discardLintSource() returns String
+	let lines = ["enum Fail implements Error", "\tbad", "end 'Fail'", "", "function pureFallible(n Count) returns Count throws Fail", "\tif n == 0 then throw Fail.bad", "\treturn (n and 0xFFFF) + 1", "end 'pureFallible'", "", "function purePlain(n Count) returns Count", "\treturn (n and 0xFFFF) + 1", "end 'purePlain'", "", "function multiExits(a Count, b Count, c Count) returns Count throws Fail", "\tlet s0 = \"a-\{a\}\"", "\tif a == 0 then return s0.byteLength()", "\tlet s1 = \"b-\{b\}\"", "\t_ = try pureFallible(b) otherwise return s1.byteLength()", "\tlet s2 = \"c-\{c\}\"", "\tif c == 0 then throw Fail.bad", "\t_ = try pureFallible(c) otherwise throw Fail.bad", "\t_ = purePlain(a)", "\treturn (s0.byteLength() and 0xFFFF) + (s1.byteLength() and 0xFFFF) + (s2.byteLength() and 0xFFFF)", "end 'multiExits'", "", "function main() returns ExitCode", "\tlet r = try multiExits(1, b: 2, c: 3) otherwise 0", "\treturn 0 if r > 0 else 1", "end 'main'"]
+	return "{lines.joined(separator: "\n")}\n"
+end 'discardLintSource'
+
+test 'discard-result lint sees function exits through shared return and throw ladders'
+	var made = TestDirectory.make("error-path-drops", of: "discard-lint")
+	var options = testOptions(made.process.options(project.findHome()))
+	options.target = ast.Target.windowsX64()
+	options.checkedTier = diag.CodeTier.lint
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("", home: options.home.clone(), target: ast.Target.windowsX64())
+	let memory = project.discoverSourceInto(p, path: "discard-lint{sourceExtension}", text: discardLintSource(), errs: errs)
+	_ = stagesOfEvery(p, from: Stage.parse, memory: memory, goal: Goal.linted, makesProgram: false, own: options, errs: errs)
+	made.ended()
+	if errs.count() != 3 then panic("errorpathdrops: expected 3 E3064 diagnostics, got: {joinErrors(errs)}")
+	for i in 0 upto errs.count() 'codes'
+		if errs.get(i).code != diag.errDiscardedPureResult then panic("errorpathdrops: unexpected code at {i}: {joinErrors(errs)}")
+	end 'codes'
+	if not errs.get(0).fix.edits.isEmpty() then panic("errorpathdrops: shared-return exit discard must not carry a deletion fix")
+	if not errs.get(1).fix.edits.isEmpty() then panic("errorpathdrops: shared-throw exit discard must not carry a deletion fix")
+	if errs.get(2).fix.edits.isEmpty() then panic("errorpathdrops: plain pure discard must carry a deletion fix")
+end 'discard-result lint sees function exits through shared return and throw ladders'

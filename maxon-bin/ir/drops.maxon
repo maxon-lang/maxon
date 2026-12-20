@@ -9,24 +9,301 @@ function popScope(mutates l Lowerer, p ast.Project, ms ast.ModuleState)
 	try l.scopes.pop() otherwise ignore
 end 'popScope'
 
+// emitDrain empties the array walked by a draining scope.
+function emitDrain(mutates l Lowerer, p ast.Project, ms ast.ModuleState, scope Count)
+	let walk = l.scopeAt(scope).walk.clone()
+	let arr = load(l, slot: walk.slot)
+	let none = konst(l, value: 0 as Word)
+	shrinkWith(l, p: p, ms: ms, box: walk.box, arr: arr, keep: none, drop: walk.drop)
+end 'emitDrain'
+
 // unwind drops what the scopes from depth inwards hold, innermost first, and empties the arrays their walks drain, and
-// keeps them open: it is the code of a jump out of them, and the code after the jump is still inside.
+// keeps them open.
 function unwind(mutates l Lowerer, p ast.Project, ms ast.ModuleState, depth Count)
 	var i = l.scopes.count()
 	while i > depth 'scopes'
 		i = i - 1
 		emitDropsFrom(l, scope: i, mark: 0)
-		if l.scopeAt(i).drains 'drain'
-			let walk = l.scopeAt(i).walk.clone()
-			let arr = load(l, slot: walk.slot)
-			let none = konst(l, value: 0 as Word)
-			shrinkWith(l, p: p, ms: ms, box: walk.box, arr: arr, keep: none, drop: walk.drop)
-		end 'drain'
+		if l.scopeAt(i).drains then emitDrain(l, p: p, ms: ms, scope: i)
 	end 'scopes'
 	endBindings(l, depth: depth)
 	// Leaving the function takes the frame buffers that were to be wiped, after everything that read them.
 	if depth == 0 and l.wipes.count() > 0 then emitWipes(l)
 end 'unwind'
+
+// hasSharedCleanup is whether leaving through dest has any pure-slot drop, scope drain, or function-exit frame wipe that
+// a shared exit ladder can deduplicate. Exits with none emit their terminator directly so drop-free helpers keep direct
+// returns and throws without an extra merge block or phi.
+function hasSharedCleanup(l Lowerer, dest ExitDest) returns bool
+	if dest.leavesFunction() and l.wipes.count() > 0 then return true
+	let lowest = dest.lowestScope(l.scopes.count())
+	if not lowest.isSome() then return false
+	for s in lowest.unwrap() upto l.scopes.count() 'scopes'
+		if s >= dest.stopDepth() and l.scopeAt(s).drains then return true
+		for i in dest.baseOf(s) upto l.scopeAt(s).drops.count() 'drops'
+			if l.scopeAt(s).dropAt(i).inSlot then return true
+		end 'drops'
+	end 'scopes'
+	return false
+end 'hasSharedCleanup'
+
+// leaveDirect terminates an exit that has no pure-slot drops, drains, or wipes directly in the current block.
+function leaveDirect(mutates l Lowerer, dest ExitDest, consumes term Term)
+	let lowest = dest.lowestScope(l.scopes.count())
+	if lowest.isSome() 'inline'
+		let floor = lowest.unwrap()
+		var s = l.scopes.count()
+		while s > floor 'scopes'
+			s = s - 1
+			emitDropsFrom(l, scope: s, mark: dest.baseOf(s))
+		end 'scopes'
+	end 'inline'
+	endBindings(l, depth: dest.stopDepth())
+	if dest.leavesFunction() then l.exitsEmitted = table.successor(l.exitsEmitted)
+	if not l.b.terminated(l.cur) then l.b.terminate(l.cur, t: term)
+end 'leaveDirect'
+
+function leaveReturn(mutates l Lowerer, p ast.Project, ms ast.ModuleState, consumes value Option with Reg, storeSlot bool)
+	if hasSharedCleanup(l, dest: ExitDest.ret) 'shared'
+		if storeSlot then storeReturnValue(l, v: value.unwrap())
+		leaveThrough(l, p: p, ms: ms, dest: ExitDest.ret)
+		return
+	end 'shared'
+	let retVal = value.unwrap() if value.isSome() else konst(l, value: 0 as Word)
+	leaveDirect(l, dest: ExitDest.ret, term: newRet(retVal))
+end 'leaveReturn'
+
+function leaveThrow(mutates l Lowerer, p ast.Project, ms ast.ModuleState, error Reg)
+	if hasSharedCleanup(l, dest: ExitDest.throwErr) 'shared'
+		storeThrowError(l, error: error)
+		leaveThrough(l, p: p, ms: ms, dest: ExitDest.throwErr)
+		return
+	end 'shared'
+	leaveDirect(l, dest: ExitDest.throwErr, term: newThrow(error))
+end 'leaveThrow'
+
+// leaveThrough routes a non-fallthrough exit through the shared drop ladder for dest. Non-slot drops stay inline in the
+// exit stub so ladder blocks never reference external SSA registers or lazy reads.
+function leaveThrough(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dest ExitDest)
+	if not hasSharedCleanup(l, dest: dest) 'direct'
+		let directTarget = match dest 'kind'
+			jump(target, _) gives Option.some(target)
+			tryJump(target, _, _) gives Option.some(target)
+			ret or
+			throwErr gives Option.none as Option with BlockID
+		end 'kind'
+		if directTarget.isSome() 'jumpDirect'
+			leaveDirect(l, dest: dest, term: newJump(directTarget.unwrap()))
+			return
+		end 'jumpDirect'
+	end 'direct'
+	var entry = noBlock
+	match dest.lowestScope(l.scopes.count()) 'lowest'
+		none then entry = exitTerminal(l, dest: dest)
+		some(floor) then entry = leaveFromScope(l, p: p, ms: ms, dest: dest, floor: floor)
+	end 'lowest'
+	if dest.leavesFunction() then l.exitsEmitted = table.successor(l.exitsEmitted)
+	if not l.b.terminated(l.cur) then l.b.terminate(l.cur, t: newJump(entry))
+end 'leaveThrough'
+
+function leaveFromScope(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dest ExitDest, floor Count) returns BlockID
+	var hasInline = false
+	var lowScope = floor
+	var lowIdx = 0 as Count
+	for s in floor upto l.scopes.count() 'scanScopes'
+		let base = dest.baseOf(s)
+		for i in base upto l.scopeAt(s).drops.count() 'scanDrops'
+			if not l.scopeAt(s).dropAt(i).inSlot 'nonSlot'
+				hasInline = true
+				lowScope = s
+				lowIdx = i
+				break 'scanScopes'
+			end 'nonSlot'
+		end 'scanDrops'
+	end 'scanScopes'
+	var stopScope = table.predecessor(l.scopes.count())
+	var stopCount = l.scopeAt(stopScope).drops.count()
+	if hasInline 'inline'
+		var s = l.scopes.count()
+		while s > table.successor(lowScope) 'above'
+			s = s - 1
+			emitDropsFrom(l, scope: s, mark: 0 as Count)
+			if s >= dest.stopDepth() and l.scopeAt(s).drains then emitDrain(l, p: p, ms: ms, scope: s)
+		end 'above'
+		emitDropsFrom(l, scope: lowScope, mark: lowIdx)
+		stopScope = lowScope
+		stopCount = lowIdx
+	end 'inline'
+	return ladderFrom(l, p: p, ms: ms, dest: dest, scope: stopScope, count: stopCount, floor: floor)
+end 'leaveFromScope'
+
+// ladderFrom returns the entry block of the shared pure-slot drop ladder for dest from scope down to floor.
+function ladderFrom(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dest ExitDest, scope Count, count Count, floor Count) returns BlockID
+	let base = dest.baseOf(scope)
+	let drainsThis = scope >= dest.stopDepth() and l.scopeAt(scope).drains
+	let needed = try count - base otherwise 0 as Count
+	if needed == 0 and not drainsThis 'skip'
+		if scope == floor then return exitTerminal(l, dest: dest)
+		let below = table.predecessor(scope)
+		return ladderFrom(l, p: p, ms: ms, dest: dest, scope: below, count: l.scopeAt(below).drops.count(), floor: floor)
+	end 'skip'
+	var parent = noBlock
+	if scope == floor 'bottom'
+		parent = exitTerminal(l, dest: dest)
+	end 'bottom' else 'below'
+		let below = table.predecessor(scope)
+		parent = ladderFrom(l, p: p, ms: ms, dest: dest, scope: below, count: l.scopeAt(below).drops.count(), floor: floor)
+	end 'below'
+	var idx = l.scopeAt(scope).ladders.count()
+	for (i, ladder) in l.scopeAt(scope).ladders.enumerated() 'find'
+		if ladder.dest.same(dest) and ladder.parent == parent 'hit'
+			idx = i as Count
+			break 'find'
+		end 'hit'
+	end 'find'
+	if idx == l.scopeAt(scope).ladders.count() 'add'
+		l.scopeAt(scope).ladders.push(ScopeLadder.make(dest.clone(), parent: parent))
+	end 'add'
+	let resume = l.cur
+	let savedPos = l.b.pos
+	l.b.pos = noSpan
+	let hasDrain = (try l.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).drainBlock != noBlock
+	if not hasDrain 'drain'
+		if drainsThis 'makeDrain'
+			let blk = l.b.newBlock()
+			l.cur = blk
+			emitDrain(l, p: p, ms: ms, scope: scope)
+			// shrinkWith emits a loop that advances l.cur, so terminate l.cur rather than blk.
+			l.b.terminate(l.cur, t: newJump(parent))
+			(try l.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).drainBlock = blk
+		end 'makeDrain' else 'noDrain'
+			(try l.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).drainBlock = parent
+		end 'noDrain'
+	end 'drain'
+	while (try l.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).steps.count() < needed 'grow'
+		let j = (try l.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).steps.count()
+		let prev = (try l.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).drainBlock if j == 0 else try (try l.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).steps.get(table.predecessor(j)) otherwise panic("ScopeLadder.steps: index out of range")
+		let blk = l.b.newBlock()
+		l.cur = blk
+		emitDrop(l, d: l.scopeAt(scope).dropAt(try base + j otherwise panic("ir: ladder step past memory")).clone())
+		l.b.terminate(l.cur, t: newJump(prev))
+		(try l.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).steps.push(blk)
+	end 'grow'
+	l.cur = resume
+	l.b.pos = savedPos
+	if needed == 0 then return (try l.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).drainBlock
+	return try (try l.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).steps.get(table.predecessor(needed)) otherwise panic("ScopeLadder.steps: index out of range")
+end 'ladderFrom'
+
+function openExitTerminal(mutates l Lowerer) returns BlockID
+	let blk = l.b.newBlock()
+	l.cur = blk
+	if l.b.keepsSpans then l.b.f.debug.push(DebugEntry.scopesEnd(0 as Count, block: blockIndex(blk), offset: 0 as Count))
+	return blk
+end 'openExitTerminal'
+
+function exitTerminal(mutates l Lowerer, dest ExitDest) returns BlockID
+	let resume = l.cur
+	let savedPos = l.b.pos
+	l.b.pos = noSpan
+	let blk = match dest 'dest'
+		ret gives returnTerminal(l)
+		throwErr gives throwTerminal(l)
+		jump(target, depth) gives jumpTerminal(l, target: target, depth: depth)
+		tryJump(target, depth, _) gives jumpTerminal(l, target: target, depth: depth)
+	end 'dest'
+	l.cur = resume
+	l.b.pos = savedPos
+	return blk
+end 'exitTerminal'
+
+function returnTerminal(mutates l Lowerer) returns BlockID
+	if l.retTerms.count() == 0 'base'
+		let blk = openExitTerminal(l)
+		if l.resultWords > 0 'inPlace'
+			let area = paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: IrKind.kindScalar)
+			l.b.terminate(l.cur, t: newRet(area))
+		end 'inPlace' else if l.lentElements > 0 'lentTuple'
+			let area = paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: IrKind.kindManaged)
+			l.b.terminate(l.cur, t: newRet(area))
+		end 'lentTuple' else if l.retSlot == noSlot 'void'
+			let v = konst(l, value: 0 as Word)
+			l.b.terminate(l.cur, t: newRet(v))
+		end 'void' else if l.b.f.lendsResult 'lent'
+			let v = load(l, slot: slotIndex(l.retSlot))
+			l.b.terminate(l.cur, t: newRet(v))
+		end 'lent' else 'value'
+			let v = fetch(l, slot: slotIndex(l.retSlot))
+			l.b.terminate(l.cur, t: newRet(v))
+		end 'value'
+		l.retTerms.push(blk)
+	end 'base'
+	return extendWipeChain(l, isThrow: false)
+end 'returnTerminal'
+
+function throwTerminal(mutates l Lowerer) returns BlockID
+	if l.throwTerms.count() == 0 'base'
+		let blk = openExitTerminal(l)
+		let err = fetch(l, slot: slotIndex(l.errSlot))
+		l.b.terminate(l.cur, t: newThrow(err))
+		l.throwTerms.push(blk)
+	end 'base'
+	return extendWipeChain(l, isThrow: true)
+end 'throwTerminal'
+
+function extendWipeChain(mutates l Lowerer, isThrow bool) returns BlockID
+	while (l.throwTerms.count() if isThrow else l.retTerms.count()) <= l.wipes.count() 'wipes'
+		let count = l.throwTerms.count() if isThrow else l.retTerms.count()
+		let prevIdx = table.predecessor(count)
+		let w = (try l.wipes.get(prevIdx) otherwise panic("Lowerer.wipes: index out of range")).clone()
+		let prev = try (l.throwTerms.get(prevIdx) if isThrow else l.retTerms.get(prevIdx)) otherwise panic("Lowerer.wipes: empty chain")
+		let blk = l.b.newBlock()
+		l.cur = blk
+		emit(l, i: newFrameWipe(w.words, box: w.box))
+		l.b.terminate(l.cur, t: newJump(prev))
+		if isThrow 'pushThrow'
+			l.throwTerms.push(blk)
+		end 'pushThrow' else 'pushRet'
+			l.retTerms.push(blk)
+		end 'pushRet'
+	end 'wipes'
+	return try (l.throwTerms.get(l.wipes.count()) if isThrow else l.retTerms.get(l.wipes.count())) otherwise panic("Lowerer.wipes: chain past end")
+end 'extendWipeChain'
+
+function jumpTerminal(mutates l Lowerer, target BlockID, depth Count) returns BlockID
+	if not l.b.keepsSpans then return target
+	let from = declaredBelow(l, scope: depth)
+	for i in 0 upto l.jumpTerms.count() 'find'
+		let term = l.jumpTerms.get(i)
+		if term.target == target and term.from == from then return term.block
+	end 'find'
+	let blk = l.b.newBlock()
+	l.b.f.debug.push(DebugEntry.scopesEnd(from, block: blockIndex(blk), offset: 0 as Count))
+	l.b.terminate(blk, t: newJump(target))
+	l.jumpTerms.push(JumpTerminal.make(target, from: from, block: blk))
+	return blk
+end 'jumpTerminal'
+
+function truncateScopeLadders(mutates scope Scope, depth Count, keepCount Count)
+	for i in 0 upto scope.ladders.count() 'ladders'
+		let base = scope.ladders.get(i).dest.baseOf(depth)
+		let maxSteps = try keepCount - base otherwise 0 as Count
+		while scope.ladders.get(i).steps.count() > maxSteps 'trim'
+			_ = try scope.ladders.get(i).steps.pop() otherwise panic("ScopeLadder.steps: empty")
+		end 'trim'
+	end 'ladders'
+end 'truncateScopeLadders'
+
+function storeReturnValue(mutates l Lowerer, v Reg)
+	if l.retSlot == noSlot then l.retSlot = indexOf(l.b.f.newSlot(regKind(l, v: v)))
+	// borrow: true preserves OperandUse.keeps so datumsStayFrozen accepts lent datums.
+	emit(l, i: newStoreSlot(slotIndex(l.retSlot), src: v, borrow: l.b.f.lendsResult and owning(regKind(l, v: v))))
+end 'storeReturnValue'
+
+function storeThrowError(mutates l Lowerer, error Reg)
+	if l.errSlot == noSlot then l.errSlot = indexOf(l.b.f.newSlot(regKind(l, v: error)))
+	emit(l, i: newStoreSlot(slotIndex(l.errSlot), src: error, borrow: false))
+end 'storeThrowError'
 
 // endBindings ends, for the debug info, the bindings declared in the scopes from depth inwards, where the code being
 // lowered leaves them: one entry, whatever the number of bindings, so that a function's exits cost what they are.
@@ -145,7 +422,10 @@ function disownTemp(mutates l Lowerer, v Reg) returns bool
 		i = table.successor(i)
 	end 'each'
 	let was = found < i
-	if was then _ = try scope.drops.remove(found) otherwise panic("ir: a temporary past its scope's")
+	if was 'remove'
+		_ = try scope.drops.remove(found) otherwise panic("ir: a temporary past its scope's")
+		truncateScopeLadders(scope, depth: l.scopes.count(), keepCount: found)
+	end 'remove'
 	l.scopes.push(scope)
 	return was
 end 'disownTemp'
@@ -180,6 +460,7 @@ function promoteTempsToParent(mutates l Lowerer)
 	if l.scopeAt(top).block or l.scopeAt(top).drops.count() == 0 then return
 	var drops = l.scopeAt(top).drops.clone()
 	l.scopeAt(top).drops.clear()
+	l.scopeAt(top).ladders.clear()
 	for d in drops 'each'
 		if d.lazy or d.inSlot 'alreadySlot'
 			l.scopeAt(parent).drops.push(d.clone())

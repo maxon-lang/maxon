@@ -4,6 +4,8 @@ let DetachRefusesCaseDirName = "cli-debug-detach-refuses-live-commands"
 
 let DetachMarkerFileName = "detached-finished.txt"
 
+let DetachAttachedCopyMark = ".attached-"
+
 let DetachProgramExitCode = 7
 
 let DetachOrphanedExitCode = 97
@@ -42,6 +44,11 @@ function runDetachedSession(caseDirName String, afterDetach String) returns MxCo
 	let suffix = "" if afterDetach.isEmpty() else ";{afterDetach}"
 	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=break main.maxon:{breakLine};run;detach{suffix}", "--cwd={caseDir.path}", "{executable.path}"], staged: caseDir)
 	let markerWritten = File.exists(marker)
+	var leftoverCopies = StringArray.create(0)
+	for entry in harness.listing(caseDir) 'eachEntry'
+		let name = entry.filename()
+		if name.contains(DetachAttachedCopyMark) then leftoverCopies.push(name)
+	end 'eachEntry'
 	harness.discardStagedDir(caseDir)
 	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
 	try Expect.equal(eventLines(session.stdout, start: StopEventStart).count(), expected: 1, message: "the program was not stopped once before detaching. {said}")
@@ -52,6 +59,7 @@ function runDetachedSession(caseDirName String, afterDetach String) returns MxCo
 	try Expect.notEqual(exitCode, expected: DetachOrphanedExitCode, message: "the detached program exited with the orphaned exit code {DetachOrphanedExitCode}. {said}")
 	try Expect.equal(exitCode, expected: DetachProgramExitCode, message: "the detached program exited {exitCode}, expected {DetachProgramExitCode}. {said}")
 	try Expect.isTrue(markerWritten, message: "the detached program never reached its completion marker {DetachMarkerFileName}. {said}")
+	try Expect.isTrue(leftoverCopies.isEmpty(), message: "the session detached from the program and left attachable copies beside the original:{harness.listedLines(leftoverCopies)}\n{said}")
 	return session
 end 'runDetachedSession'
 

@@ -103,6 +103,107 @@ end 'OperatorFrame'
 
 typealias OperatorFrameList = Array with OperatorFrame
 
+// ExitDest is where a non-fallthrough exit goes after unwinding through a shared drop ladder.
+union ExitDest
+	ret
+	throwErr
+	jump(target BlockID, depth Count)
+	tryJump(target BlockID, depth Count, mark Count)
+
+	function same(other ExitDest) returns bool
+		return match self 'a'
+			ret gives match other 'b'
+				ret gives true
+				throwErr or
+				jump or
+				tryJump gives false
+			end 'b'
+			throwErr gives match other 'b'
+				throwErr gives true
+				ret or
+				jump or
+				tryJump gives false
+			end 'b'
+			jump(target, depth) gives match other 'b'
+				jump(oTarget, oDepth) gives target == oTarget and depth == oDepth
+				ret or
+				throwErr or
+				tryJump gives false
+			end 'b'
+			tryJump(target, depth, mark) gives match other 'b'
+				tryJump(oTarget, oDepth, oMark) gives target == oTarget and depth == oDepth and mark == oMark
+				ret or
+				throwErr or
+				jump gives false
+			end 'b'
+		end 'a'
+	end 'same'
+
+	function leavesFunction() returns bool
+		return match self 'dest'
+			ret or
+			throwErr gives true
+			jump or
+			tryJump gives false
+		end 'dest'
+	end 'leavesFunction'
+
+	function stopDepth() returns Count
+		return match self 'dest'
+			ret or
+			throwErr gives 0 as Count
+			jump(_, depth) gives depth
+			tryJump(_, depth, _) gives depth
+		end 'dest'
+	end 'stopDepth'
+
+	function baseOf(scope Count) returns Count
+		return match self 'dest'
+			ret or
+			throwErr or
+			jump gives 0 as Count
+			tryJump(_, depth, mark) gives mark if depth > 0 and scope == table.predecessor(depth) else 0 as Count
+		end 'dest'
+	end 'baseOf'
+
+	function lowestScope(scopeCount Count) returns Option with Count
+		let floor = match self 'dest'
+			ret or
+			throwErr gives 0 as Count
+			jump(_, depth) gives depth
+			tryJump(_, depth, _) gives table.predecessor(depth) if depth > 0 else 0 as Count
+		end 'dest'
+		if floor >= scopeCount then return Option.none
+		return Option.some(floor)
+	end 'lowestScope'
+end 'ExitDest'
+
+// ScopeLadder caches the shared drop-step blocks built for one (dest, parent) exit path through a scope.
+type ScopeLadder
+	var dest as ExitDest
+	var parent as BlockID
+	var drainBlock as BlockID
+	var steps as BlockIDList
+
+	static function make(consumes dest ExitDest, parent BlockID) returns ScopeLadder
+		return ScopeLadder{dest: dest, parent: parent, drainBlock: noBlock, steps: BlockIDList.create(0)}
+	end 'make'
+end 'ScopeLadder'
+
+typealias ScopeLadderList = Array with ScopeLadder
+
+type JumpTerminal
+	var target as BlockID
+	var from as Count
+	var block as BlockID
+
+	static function make(target BlockID, from Count, block BlockID) returns JumpTerminal
+		return JumpTerminal{target: target, from: from, block: block}
+	end 'make'
+end 'JumpTerminal'
+
+typealias JumpTerminalList = Array with JumpTerminal
+
 // Scope is where owned values die. The scope of a block holds the locals declared in it, and the scope of a statement, or
 // of one branch of a conditional, holds the temporaries it made: values that nothing took ownership of, such as the
 // result of a call whose value is only borrowed. Leaving a scope drops what it holds, newest first. A jump that leaves
@@ -113,6 +214,7 @@ typealias OperatorFrameList = Array with OperatorFrame
 type Scope
 	var block as bool
 	var drops as PendingList
+	var ladders as ScopeLadderList
 	// drains is whether the scope is a walk of a drain (pushDrainScope), which walk is then.
 	var drains as bool
 	var walk as DrainWalk
@@ -120,7 +222,7 @@ type Scope
 	var declared as Count
 
 	static function make(block bool) returns Scope
-		return Scope{block: block, drops: PendingList.create(0), declared: 0, drains: false, walk: DrainWalk.make(ArrayBox.make(diag.Site.make(diag.stdlibID, offset: 0), ty: ast.noType), slot: 0 as Count, drop: ElementDrop.make(Holding.heldWord, walks: false, drops: false, ty: ast.noType))}
+		return Scope{block: block, drops: PendingList.create(0), ladders: ScopeLadderList.create(0), declared: 0, drains: false, walk: DrainWalk.make(ArrayBox.make(diag.Site.make(diag.stdlibID, offset: 0), ty: ast.noType), slot: 0 as Count, drop: ElementDrop.make(Holding.heldWord, walks: false, drops: false, ty: ast.noType))}
 	end 'make'
 
 	function dropAt(at Count) returns borrowed PendingDrop
@@ -328,8 +430,14 @@ type Lowerer
 	// chunk is the state of the lowering of a parallel loop's chunk, inactive for any other function.
 	var chunk as ChunkState
 	// wipes are the frame buffers of the function that __Raw.frameBufferWiped made, each written with zeros wherever the
-	// function is left (unwind).
+	// function is left (unwind, exitTerminal).
 	var wipes as WipeList
+	var retSlot as Index
+	var errSlot as Index
+	var retTerms as BlockIDList
+	var throwTerms as BlockIDList
+	var jumpTerms as JumpTerminalList
+	var exitsEmitted as Count
 	// mergeConds are, for each conditional of collections lowered so far, whose let a use may build again as another type
 	// (check/refits.maxon), its node followed by the slot that holds the condition it took (refitMerge).
 	var mergeConds as Array with Count
@@ -346,7 +454,7 @@ type Lowerer
 	var copyables as table.IntMap with bool
 
 	static function new(consumes instances InstanceSet) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), parallelSlots: SlotLoopList.create(0), slotWords: Array.create(0), slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), mergeConds: Array.create(0), failing: noFailure, thrownTy: ast.noType, thrownAt: 0 as ast.NodeID, numbers: NumberNotes.new(), copyables: table.IntMap.new()}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), parallelSlots: SlotLoopList.create(0), slotWords: Array.create(0), slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), jumpTerms: JumpTerminalList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, thrownTy: ast.noType, thrownAt: 0 as ast.NodeID, numbers: NumberNotes.new(), copyables: table.IntMap.new()}
 	end 'new'
 
 	function handlerAt(at Count) returns borrowed TryHandler
