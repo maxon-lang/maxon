@@ -1077,6 +1077,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-20 | d38cd6ef | Fold SplitDebug CFG into ir.Flow, trim scratch state, and harden kept split slots in Ssa | 301485 | 5269 | 5461 | 5490 | 13610596 | 1239.9 | 1290.2 | eric-pc x64-windows |  | 3161 | 86574 | 4.0 | 1.3 | 1.0 | 11519 | 1.3 |
 | 2026-12-20 | 55e850a3 | Enforce promoted split-piece invariant in Ssa and name SplitDebug scratch arrays | 301487 | 5163 | 5571 | 5470 | 13610916 | 1239.1 | 1288.7 | eric-pc x64-windows |  | 3186 | 86574 | 1.7 | 2.0 | 0.5 | 11537 | 1.0 |
 | 2026-12-20 | d61243f3 | A thread that idles its processor after main has returned looks at the run queue first, as any other does | 301487 | 4662 | 4973 | 4856 | 13611172 | 1236.8 | 1289.0 | desky x64-windows |  | 2748 | 86588 | 6.3 | 7.1 | 0.7 | 10934 | 7.9 |
+| 2026-12-20 | e0a4bb10 | Close remaining old test corpora gaps, delete stale plan, and record final #421 accounting | 301487 | 5301 | 5475 | 5444 | 13611172 | 1238.0 | 1289.0 | eric-pc x64-windows |  | 3183 | 86588 | 2.9 | 4.0 | 1.2 | 11593 | 0.9 |
 
 ## Growth with the size of a program
 
@@ -1312,6 +1313,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-20 | d38cd6ef | eric-pc x64-windows | 6 | 69046638 | 10630.7 | 11062 | 1132.3 | 2.025 | 2.10 | 1.85 | — | 49935745 | 2.032 |
 | 2026-12-20 | 55e850a3 | eric-pc x64-windows | 6 | 69046638 | 10630.7 | 10984 | 1129.2 | 2.025 | 2.14 | 1.86 | — | 49935745 | 2.032 |
 | 2026-12-20 | d61243f3 | desky x64-windows | 6 | 69062348 | 10641.7 | 9171 | 1127.4 | 2.025 | 1.55 | 1.73 | — | 49939012 | 2.032 |
+| 2026-12-20 | e0a4bb10 | eric-pc x64-windows | 6 | 69049315 | 10630.6 | 11093 | 1137.9 | 2.025 | 2.07 | 1.85 | — | 49935745 | 2.032 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
