@@ -1,18 +1,23 @@
 // A process that ends while one of its starts holds the child it has created, before the start has finished, leaves no child
-// behind: on Windows the held child is created suspended inside the program's job (programJobMade), a job that ends what is in it when
-// its handle closes, which only this process holds and the system closes as the process ends however it ends. Linux and macOS print
-// the same lines.
+// behind: on Windows the held child is created suspended inside a job that ends what is in it when its handle closes, which only this
+// process holds and the system closes as the process ends however it ends: an attached child inside the program's job
+// (programJobMade), a detached one, which leaves that, inside its start's guard (guardMade). Linux and macOS print the same lines.
 // This program is the runner and the runner's child too, run again: the runner holds the start of a child that would sleep for 20
-// seconds once the child is created (testHoldStartCreated) and ends at once; a child of the runner (created after it, so that a process
-// listing the id of a parent that is gone and whose id the runner was given is not taken for one) exits within a bound that is far
-// below that. A child that is left is ended by the test.
+// seconds once the child is created (testHoldStartCreated) and is killed there by itself; a child of the runner (created after it, so
+// that a process listing the id of a parent that is gone and whose id the runner was given is not taken for one) exits within a bound
+// that is far below that. A child that is left is ended by the test.
 // deadline-ms: 30000
 // with: runtime/members
 // with: runtime/runs
-//> the runner ended while its start held the child: true
-//> no child of the runner is left: true
+//> attached: the runner ended while its start held the child: true
+//> attached: no child of the runner is left: true
+//> detached: the runner ended while its start held the child: true
+//> detached: no child of the runner is left: true
 
-let runnerMode = "runner"
+// The runner's modes, each the name of the start it holds.
+let attachedMode = "attached"
+
+let detachedMode = "detached"
 
 let sleeperMode = "sleeper"
 
@@ -70,30 +75,30 @@ end 'say'
 		return left
 	end 'childLeft'
 
-	// runner holds its start of the sleeping child once the child is created, and ends at once, with nothing freed.
-	function runner() returns ExitCode
-		_ = startHeld(__Raw.codeAddress("startRunner"), argument: 0, holds: testHoldStartCreated, step: "the start of the sleeper")
+	// runner holds its start of the sleeping child, with the spawn's flags, once the child is created, and is killed there.
+	function runner(flags Count) returns ExitCode
+		_ = startHeld(__Raw.codeAddress("startRunner"), argument: flags, holds: testHoldStartCreated, step: "the start of the sleeper")
 		say(heldLine)
-		osExitAtOnce(0)
-		return 0
+		_ = __Raw.callImport2("TerminateProcess", arg1: thisProcessHandle, arg2: 0)
+		panic("the runner outlived its kill")
 	end 'runner'
 
 	function startRunner(g Count) returns Count
-		_ = modeRun(sleeperMode, output: spawnOutputDiscard)
+		_ = modeRun(sleeperMode, output: spawnOutputDiscard, flags: greenArgument(g, index: 0))
 		return 0
 	end 'startRunner'
 
-	// modeRun starts this program as a run in a mode, its first argument, and gives its handle.
-	function modeRun(mode String, output Count) returns Count
+	// modeRun starts this program in a mode, its first argument, with the spawn's flags, and gives what the spawn answers.
+	function modeRun(mode String, output Count, flags Count) returns Count
 		let argv = bytesNew()
 		token(argv, text: ownPath())
 		token(argv, text: mode)
-		return runStarted(argv, argc: 2, output: output, flags: 0)
+		return runStarted(argv, argc: 2, output: output, flags: flags)
 	end 'modeRun'
 
-	// harness starts the runner, waits for it to end and says whether a child of it is left.
-	function harness() returns ExitCode
-		let handle = modeRun(runnerMode, output: spawnOutputCollect)
+	// trial starts the runner in a mode, waits for it to end and says whether a child of it is left.
+	function trial(mode String)
+		let handle = modeRun(mode, output: spawnOutputCollect, flags: 0)
 		let runnerPid = subprocessGetPid(handle)
 		// The run holds the runner's process until its wait ends; this handle holds the runner's id from then until the look for its
 		// child is over, so that no other process is given the id meanwhile.
@@ -102,21 +107,19 @@ end 'say'
 		let runnerCreated = createdAt(runner)
 		if runnerCreated == 0 then panic("the system gives no creation time of the runner")
 		let said = runOutput(handle, ms: runnerDeadlineMs)
-		say("the runner ended while its start held the child: {streq(said, right: heldLine)}\n")
+		say("{mode}: the runner ended while its start held the child: {streq(said, right: heldLine)}\n")
 		let left = childLeft(runnerPid, runnerCreated: runnerCreated)
 		closeHandle(runner)
-		say("no child of the runner is left: {not left}\n")
-		return 0
-	end 'harness'
+		say("{mode}: no child of the runner is left: {not left}\n")
+	end 'trial'
 #else
-	function harness() returns ExitCode
-		say("the runner ended while its start held the child: true\n")
-		say("no child of the runner is left: true\n")
-		return 0
-	end 'harness'
+	function trial(mode String)
+		say("{mode}: the runner ended while its start held the child: true\n")
+		say("{mode}: no child of the runner is left: true\n")
+	end 'trial'
 
-	function runner() returns ExitCode
-		return 0
+	function runner(flags Count) returns ExitCode
+		panic("no start is held with the flags {flags} where a child is never created suspended")
 	end 'runner'
 #endif
 
@@ -126,6 +129,9 @@ function main() returns ExitCode
 		sleepMs(sleeperMs)
 		return 0
 	end 'sleeper'
-	if streq(mode, right: runnerMode) then return runner()
-	return harness()
+	if streq(mode, right: attachedMode) then return runner(0)
+	if streq(mode, right: detachedMode) then return runner(spawnFlagDetach)
+	trial(attachedMode)
+	trial(detachedMode)
+	return 0
 end 'main'

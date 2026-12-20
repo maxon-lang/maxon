@@ -1,0 +1,45 @@
+// CreateProcessW refuses a job list with access denied for some packaged programs, and a detached start that meets that creates its
+// child outside its guard and puts it there before it runs (startChild). The test has the system refuse it for this program
+// (spawnFlagGuardRefused): the start runs the child all the same, and the child leads a tree of its own, as every detached child does.
+// with: runtime/members
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> the child runs: true
+//> the child leads a tree of its own: true
+
+let childLine = "child"
+
+#if os(Windows)
+	// started starts the program of a blob of tokens, which it drops, detached, its guard refused, and gives what the spawn answered.
+	function started(argv Count, argc Count) returns Count
+		let answer = spawnServed(0, argv: argv, argc: argc, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdinLength: 0, stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach or spawnFlagGuardRefused, mode: childAttached)
+		dropBytes(argv)
+		return answer
+	end 'started'
+
+	function trial() returns ExitCode
+		let rendezvous = rendezvousOpen()
+		let argv = bytesNew()
+		token(argv, text: ownPath())
+		token(argv, text: awaitVerb)
+		token(argv, text: portOfRendezvous(rendezvous))
+		token(argv, text: childLine)
+		let word = started(argv, argc: 4)
+		if word == noHandle or word == detachRefused then panic("the child did not start: Win32 error {subprocessLastErrorCode()}")
+		let child = heldMember(rendezvous, line: childLine, step: "the child whose guard was refused")
+		print("the child runs: {memberPid(child) == osProcessIdentityPid(word)}\n")
+		print("the child leads a tree of its own: {leadsOwnTree(memberPid(child))}\n")
+		osProcessClose(word)
+		memberLetEnd(child)
+		rendezvousClose(rendezvous)
+		return 0
+	end 'trial'
+#else
+	function trial() returns ExitCode
+		panic("a job list is Windows's alone")
+	end 'trial'
+#endif
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	return trial()
+end 'main'

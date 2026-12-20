@@ -1,23 +1,31 @@
 // A packaged (MSIX) program starts, attached and detached, and runs to its exit: CreateProcessW refuses
-// PROC_THREAD_ATTRIBUTE_JOB_LIST for one with ERROR_ACCESS_DENIED, so a start that named its jobs in its attributes could start no
-// program of the Store (pwsh installed from it among them). The program is winget's alias in the WindowsApps directory of the user's
-// local application data, which App Installer provides; a host without it fails this test, naming the fix, since no other packaged
-// program is on every Windows host.
+// PROC_THREAD_ATTRIBUTE_JOB_LIST for some of them with ERROR_ACCESS_DENIED (pwsh installed from the Store among them), so an attached
+// start names no job in its attributes and a detached one that is refused starts without, which
+// a-detached-start-that-the-system-refuses-its-guard-runs-the-program shows on every host. The programs are aliases in the WindowsApps
+// directory of the user's local application data: winget's, which App Installer provides and a host without fails this test, naming
+// the fix, since no other packaged program is on every Windows host; and pwsh's, the one that is refused, where the host has it, and the
+// test says on standard error where it has not.
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos
 //> an attached start of a packaged program runs it to its exit: true
 //> a detached start of a packaged program runs it to its exit: true
+//> an attached start of one that refuses a job list runs it to its exit: true
+//> a detached start of one that refuses a job list runs it to its exit: true
 
-// How long winget's answer to --version is waited for, far above its fraction of a second.
-let wingetDeadlineMs = 30000 as Count
+// How long a program's answer to --version is waited for, far above its fraction of a second.
+let versionDeadlineMs = 30000 as Count
 
 let localApplicationData = "LOCALAPPDATA"
 
 let wingetAlias = "\\Microsoft\\WindowsApps\\winget.exe"
 
+let pwshAlias = "\\Microsoft\\WindowsApps\\pwsh.exe"
+
 let versionFlag = "--version"
 
-// winget prints its version as `v<major>.<minor>.<patch>`.
-let versionMarkByte = 0x76 as Byte
+// winget prints its version as `v<major>.<minor>.<patch>`, and pwsh as `PowerShell <major>.<minor>.<patch>`.
+let wingetMarkByte = 0x76 as Byte
+
+let pwshMarkByte = 0x50 as Byte
 
 let aliasMissing = 3 as ExitCode
 
@@ -37,19 +45,22 @@ function appendToken(blob Count, text String)
 end 'appendToken'
 
 #if os(Windows)
-	// wingetPath is the path of winget's alias, or empty where the host has none.
-	function wingetPath() returns String
+	// aliasPath is the path that a program's alias has where the host has one (aliasThere).
+	function aliasPath(alias String) returns String
 		var unset = 0 as Count
 		let base = osEnvironmentVariable(localApplicationData, errorAddress: __Raw.addressOf(unset))
-		if unset != 0 then return ""
-		let path = "{base}{wingetAlias}"
+		if unset != 0 then panic("a user with no %LOCALAPPDATA%")
+		return "{base}{alias}"
+	end 'aliasPath'
+
+	function aliasThere(path String) returns bool
 		let wide = widePathOf(path)
 		let there = attributesAt(wide) != invalidFileAttributes
 		freeUncounted(wide)
-		return path if there else ""
-	end 'wingetPath'
+		return there
+	end 'aliasThere'
 
-	// started starts winget with --version, attached with its output collected or detached with it discarded, and gives the word of
+	// started starts a program with --version, attached with its output collected or detached with it discarded, and gives the word of
 	// its start, saying on standard error why where the start failed.
 	function started(path String, flags Count, output Count) returns Count
 		let blob = bytesNew()
@@ -62,41 +73,52 @@ end 'appendToken'
 		return word
 	end 'started'
 
-	// attachedRuns is whether an attached start of winget runs it to an exit of 0 having printed its version.
-	function attachedRuns(path String) returns bool
+	// attachedRuns is whether an attached start of a program runs it to an exit of 0 having printed its version, which starts with mark.
+	function attachedRuns(path String, mark Byte) returns bool
 		let handle = started(path, flags: 0, output: spawnOutputCollect)
 		if handle == noHandle then return false
-		let result = subprocessWaitCollect(handle, ms: wingetDeadlineMs)
+		let result = subprocessWaitCollect(handle, ms: versionDeadlineMs)
 		let exited = subprocessResultStatusKind(result) == resultExited and subprocessResultStatusCode(result) == 0
 		let out = subprocessResultStdout(result)
-		let printed = collectionLength(out) != 0 and __Raw.loadByte(collectionData(out), offset: 0) == versionMarkByte
+		let printed = collectionLength(out) != 0 and __Raw.loadByte(collectionData(out), offset: 0) == mark
 		free(collectionData(out))
 		free(out)
 		subprocessResultRelease(result)
 		subprocessReleaseHandle(handle)
-		if not exited or not printed then complain("the attached winget exited {exited} and printed its version {printed}\n")
+		if not exited or not printed then complain("the attached {path} exited {exited} and printed its version {printed}\n")
 		return exited and printed
 	end 'attachedRuns'
 
-	// detachedRuns is whether a detached start of winget runs it to an exit of 0, which its open process is waited for.
+	// detachedRuns is whether a detached start of a program runs it to an exit of 0, which its open process is waited for.
 	function detachedRuns(path String) returns bool
 		let word = started(path, flags: spawnFlagDetach, output: spawnOutputDiscard)
 		if word == noHandle or word == detachRefused then return false
-		let waited = osProcessWait(word, ms: wingetDeadlineMs)
+		let waited = osProcessWait(word, ms: versionDeadlineMs)
 		let status = osProcessExitStatus(word)
 		osProcessClose(word)
-		if waited != processWaitEnded or status != 0 then complain("the detached winget's wait gave {itoa(waited, unsigned: true)} and its status {itoa(status, unsigned: true)}\n")
+		if waited != processWaitEnded or status != 0 then complain("the detached {path}'s wait gave {itoa(waited, unsigned: true)} and its status {itoa(status, unsigned: true)}\n")
 		return waited == processWaitEnded and status == 0
 	end 'detachedRuns'
 
 	function harness() returns ExitCode
-		let path = wingetPath()
-		if __Raw.stringLength(path) == 0 'missing'
+		let winget = aliasPath(wingetAlias)
+		if not aliasThere(winget) 'missing'
 			complain("this host has no winget alias in %LOCALAPPDATA%\\Microsoft\\WindowsApps: install App Installer (Microsoft.DesktopAppInstaller), which provides winget, the packaged program this test starts\n")
 			return aliasMissing
 		end 'missing'
-		say("an attached start of a packaged program runs it to its exit: {attachedRuns(path)}\n")
-		say("a detached start of a packaged program runs it to its exit: {detachedRuns(path)}\n")
+		say("an attached start of a packaged program runs it to its exit: {attachedRuns(winget, mark: wingetMarkByte)}\n")
+		say("a detached start of a packaged program runs it to its exit: {detachedRuns(winget)}\n")
+		var attached = true
+		var detached = true
+		let pwsh = aliasPath(pwshAlias)
+		if aliasThere(pwsh) 'refusing'
+			attached = attachedRuns(pwsh, mark: pwshMarkByte)
+			detached = detachedRuns(pwsh)
+		end 'refusing' else 'absent'
+			complain("this host has no pwsh alias in %LOCALAPPDATA%\\Microsoft\\WindowsApps, so no packaged program that refuses a job list was started\n")
+		end 'absent'
+		say("an attached start of one that refuses a job list runs it to its exit: {attached}\n")
+		say("a detached start of one that refuses a job list runs it to its exit: {detached}\n")
 		return 0
 	end 'harness'
 #else

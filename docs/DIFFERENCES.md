@@ -2284,7 +2284,10 @@
   discarded, inherited or files (a piped one is refused), and answers its process id, -1 for a spawn that failed and -2 where the
   job this program runs in does not allow the breakaway (`SubprocessError.detachRefused`, with Win32's 5 recorded): on Windows
   the child is created suspended with `CREATE_NO_WINDOW` (a console of its own that has no window to show, where maxon's
-  `DETACHED_PROCESS` leaves it none, so that each console program it starts opens a window) and `CREATE_BREAKAWAY_FROM_JOB`, put in a job of its own named
+  `DETACHED_PROCESS` leaves it none, so that each console program it starts opens a window) and `CREATE_BREAKAWAY_FROM_JOB`, inside a job
+  that ends it until it runs (`PROC_THREAD_ATTRIBUTE_JOB_LIST`), so a program killed
+  during the start leaves no suspended child (a packaged program that the system refuses to create in a job joins that job once it is
+  created, and is left suspended by a program killed before that), put in a job of its own named
   `Local\maxon-tree-<pid>` (it allows breakaway and ends nothing; the child holds a handle of it, which keeps the name while it
   lives) and resumed, inside the outer job of each run whose tree this program is of (below), and no job of its own run watches
   it, on Linux it calls `setsid`
