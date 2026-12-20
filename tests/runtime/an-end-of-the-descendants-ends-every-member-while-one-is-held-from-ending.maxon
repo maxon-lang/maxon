@@ -1,0 +1,111 @@
+// An end of the descendants sends every member its kill before it waits for any, so a member that the system keeps from ending, however
+// long, keeps no other alive. The first member is held from ending and the second is idle; the end runs on a green thread of its own,
+// and the first is let go only once the second has ended: the end is complete and names the second, which one that waits for the first
+// before it kills the second is not, since its bound has passed by then. On Windows the first refuses to be ended (runtime/refusals), and the end can only wait for it. On Linux its
+// exit is under way when the end meets it: it is killed with one of its threads traced by this program, and a thread that has ended
+// stays until its tracer waits for it, and its process with it.
+// with: runtime/members
+// with: runtime/ends
+// with: runtime/looks
+// with: runtime/refusals
+// Nothing that a test can do on macOS holds a process that has been killed.
+// unsupported-targets: arm64-macos
+//> the second member ended while the first was held: true
+//> the first member was held until then: true
+//> the end is complete: true
+//> the end named the second member: true
+
+let idleLine = "idle"
+
+// The hold of an end that stops at none.
+let noHold = 0 as Count
+
+#if os(Windows)
+	// heldStarted starts the member that refuses to be ended, and gives it once it has come.
+	function heldStarted(rendezvous Count) returns Count
+		return refusingMember(rendezvous)
+	end 'heldStarted'
+
+	function isHeld(member Count) returns bool
+		return refusesItsEnd(member)
+	end 'isHeld'
+
+	// heldLetGo lets the held member end, by itself.
+	function heldLetGo(member Count)
+		memberLetGo(member)
+	end 'heldLetGo'
+
+	function servedAsHeld() returns bool
+		return servedAsRefusing()
+	end 'servedAsHeld'
+#else
+	let ptraceSeize = 0x4206 as Count
+
+	let heldLine = "held"
+
+	let leavesWithinNanos = 5000 * nanosPerMilli
+
+	// heldStarted starts a member, traces a thread of it that is not its first and kills it, and gives it once its exit is under way.
+	function heldStarted(rendezvous Count) returns Count
+		_ = spawnMember(heldLine, rendezvous: rendezvous)
+		let member = heldMember(rendezvous, line: heldLine, step: "the member whose exit is held")
+		if traceRequest(ptraceSeize, a1: otherThread(memberPid(member)), a2: 0, a3: 0) == 0 then panic("the thread of the member was not traced")
+		_ = signalProcess(memberPid(member), signal: linuxSigkill)
+		if not lookUntil(UnsignalledState.leaderThreadLeft(memberPid(member)), withinNanos: leavesWithinNanos) then panic("the killed member did not begin its exit")
+		return member
+	end 'heldStarted'
+
+	// isHeld is whether a killed member has not ended: its first thread has left, and another stays for its tracer.
+	function isHeld(member Count) returns bool
+		return lookUntil(UnsignalledState.leaderThreadLeft(memberPid(member)), withinNanos: 0)
+	end 'isHeld'
+
+	// heldLetGo takes the status of the traced thread, which is then gone, and the member's process with it.
+	function heldLetGo(member Count)
+		var status = 0 as Count
+		let thread = otherThread(memberPid(member))
+		if traceAwait(__Raw.addressOf(status), a1: memberWithinMs, a2: thread) != thread then panic("the traced thread of the member did not end")
+		memberLetGo(member)
+	end 'heldLetGo'
+
+	// otherThread is the id of a thread of a process that is not its first.
+	function otherThread(pid Count) returns Count
+		var unlisted = 0 as Count
+		let fd = procOpen("/proc/{pid}/task", flags: linuxOpenDirectory, unlistedAddress: __Raw.addressOf(unlisted))
+		if failed(fd) then panic("the threads of {pid} could not be listed")
+		let tids = taskIdsRead(fd, unlistedAddress: __Raw.addressOf(unlisted))
+		for i in 0 upto idsCount(tids) 'threads'
+			let tid = __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0)
+			if tid != pid 'other'
+				freeUncounted(tids)
+				return tid
+			end 'other'
+		end 'threads'
+		panic("the process {pid} has no thread but its first")
+	end 'otherThread'
+
+	function servedAsHeld() returns bool
+		return false
+	end 'servedAsHeld'
+#endif
+
+function main() returns ExitCode
+	if servedAsMember() or servedAsHeld() then return 0
+	let rendezvous = rendezvousOpen()
+	let first = heldStarted(rendezvous)
+	_ = spawnMember(idleLine, rendezvous: rendezvous)
+	let second = heldMember(rendezvous, line: idleLine, step: "the idle member")
+	let secondOpen = opened(memberPid(second))
+	let ending = endBegun(noHold)
+	print("the second member ended while the first was held: {osProcessWait(secondOpen, ms: memberWithinMs) == processWaitEnded}\n")
+	print("the first member was held until then: {isHeld(first)}\n")
+	heldLetGo(first)
+	endReturned(ending)
+	print("the end is complete: {endIsComplete(ending)}\n")
+	print("the end named the second member: {endNames(ending, pid: memberPid(second))}\n")
+	osProcessClose(secondOpen)
+	endDropped(ending)
+	memberLetGo(second)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'

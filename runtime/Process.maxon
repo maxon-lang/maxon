@@ -87,8 +87,9 @@ let trackRecordBytes = 112 as Count
 // rounds until the test has started what the next round is to find (testHoldEndRound), and after each of its kills and its wait for
 // them (testHoldEndKilled), to hold a start once it is on its way (testHoldStartOnWay), and to have an end of the descendants send
 // its members no kill and give them testOutliveBoundMs, so that each outlives it as a descendant that does not end does
-// (testMembersOutlive), and to hold a call that uses an open process's record once it holds it (testHoldProcessUse); and the bit that
-// a point held by endHold sets while it waits, which the test clears to let it go (testEndHeld).
+// (testMembersOutlive), and to hold a call that uses an open process's record once it holds it (testHoldProcessUse), and to hold an end
+// before each open of a process that its listing named (testHoldListedOpen); and the bit that a point held by endHold sets while it
+// waits, which the test clears to let it go (testEndHeld).
 let testHoldEndRound = 4 as Count
 
 let testEndHeld = 8 as Count
@@ -100,6 +101,8 @@ let testMembersOutlive = 16384 as Count
 let testHoldProcessUse = 2147483648 as Count
 
 let testHoldEndKilled = 32768 as Count
+
+let testHoldListedOpen = 256 as Count
 
 let testOutliveBoundMs = 100 as Count
 
@@ -126,9 +129,9 @@ let gateReportBytes = 65536 as Count
 // The descendants an end found: a block of a header, the count and the capacity, and an entry of each, its id, the length of its
 // name and the name, sanitized, at most foundNameBytes of it, and the record of the open process that it is, which holds the identity
 // that every act on it is tied to (every entry of the end of an open process's tree and of the descendants of this process on Linux and
-// macOS; Windows' end of the descendants acts by the handle it opens for each, and holds none), and its role (roleEnded and the
-// others). The first entry is the process the descendants descend from (this one, or the root of an open process's tree), which no
-// report names.
+// macOS; Windows' end of the descendants acts by the handle it opens for each, and holds none), its role (roleEnded and the
+// others), and whether it is of the tree of one of this process's own runs (foundOfOwnRun). The first entry is the process the
+// descendants descend from (this one, or the root of an open process's tree), which no report names.
 let foundCountOffset = 0 as Count
 
 let foundCapacityOffset = 8 as Count
@@ -147,11 +150,13 @@ let foundRecordOffset = 48 as Count
 
 let foundRoleOffset = 56 as Count
 
-let foundEntryBytes = 64 as Count
+let foundOwnRunOffset = 64 as Count
+
+let foundEntryBytes = 72 as Count
 
 // What an end does with a member. A live run's reaper of this process, whose run's answer is its relay's, is passed: never stopped,
 // killed, waited for or reported (walkRound). On Linux a run's reaper whose program has ended is ending its run's tree, and an end
-// that meets one waits for its exit instead (adoptChild), so that what it reports does not depend on how far that end got. Any other
+// that meets one awaits its exit instead (adoptChild), so that what it reports does not depend on how far that end got. Any other
 // run's reaper is ended as any member and never reported: the report names the processes the tree started, never a reaper. The
 // root of a Linux end that is a reaper or WSL's launcher holds the reaper's role too (endBelow), which marks the reapers among its
 // children as orphans.
@@ -161,16 +166,17 @@ let rolePassed = 1 as Count
 
 let roleUnreported = 2 as Count
 
-// A member of the tree of one of this process's own attached runs that an end at the program's exit found (endsAtExit): it is ended
-// as any member and never reported, since that tree ends with the program whoever ends it, the run's reaper or anchor or this end,
-// and is no process the program left running. What is found below it is of the same tree.
-let roleOwnRun = 3 as Count
+// A process that ends a member's runs once the member has ended, on macOS a run's anchor whose parent is a member (adoptRound), on
+// Linux a run's reaper whose program has ended (adoptChild): it is let run and never reported, and the end waits for its exit after the
+// kills (foundAwaited), so that the trees of the member's runs have ended when the end returns, and no process that takes long to end
+// keeps another alive. What is below it is its own to end, and is not listed while it runs (walkRound): one that still runs at the
+// end's deadline is ended with that tree (awaitedEnded). Go has no counterpart: a Go program's children are never ended by a process
+// apart from it.
+let roleAwaited = 3 as Count
 
-// A process that ends a member's runs once the member has ended, on macOS a run's anchor whose parent is a member (adoptRound): it
-// is never stopped, killed or reported, and the end waits for its exit after the kills (foundAwaited), at most until its deadline,
-// so that the trees of the member's runs have ended when the end returns, as on Linux, where an end waits for a run's reaper whose
-// program has ended (orphanExited). Go has no counterpart: a Go program's children are never ended by a process apart from it.
-let roleAwaited = 4 as Count
+// A member whose exit is under way when the end meets it (memberAdopted): nothing left it running, so it is never reported, and a
+// kill adds nothing to its exit, which the end waits for after the kills, as it does for roleAwaited. What is below it is of the tree.
+let roleExiting = 4 as Count
 
 // noMember is the record of an entry that has none.
 let noMember = 0 as Count
@@ -440,7 +446,7 @@ function latchClosed(tracking Count)
 end 'latchClosed'
 
 // endsAtExit is whether an end of the descendants is one at the program's exit, whose latch is closed (latchClosed): the trees of the
-// program's own attached runs end with the program, so that end names none of their members (roleOwnRun).
+// program's own attached runs end with the program, so that end names none of their members (foundOfOwnRun).
 function endsAtExit(tracking Count) returns bool
 	return tracking != trackOff and __Raw.loadWord(tracking, offset: trackLatchOffset) != unset
 end 'endsAtExit'
@@ -1534,21 +1540,32 @@ function foundRoleIs(found Count, index Count, role Count) returns bool
 	return __Raw.loadWord(foundEntry(found, index: index), offset: foundRoleOffset) == role
 end 'foundRoleIs'
 
-// foundKilled is whether an end kills the member of an entry: every one but a live run's reaper (rolePassed) and a process the end
-// waits for instead (roleAwaited).
+// foundKilled is whether an end kills the member of an entry: every one but a live run's reaper (rolePassed) and a process that the
+// end waits for instead (foundEndsItself).
 function foundKilled(found Count, index Count) returns bool
-	return not foundRoleIs(found, index: index, role: rolePassed) and not foundRoleIs(found, index: index, role: roleAwaited)
+	return not foundRoleIs(found, index: index, role: rolePassed) and not foundEndsItself(found, index: index)
 end 'foundKilled'
 
-// foundOfOwnRun gives the entries of a list from an index on that an end would report (roleEnded) the role of a member of one of
-// this process's own runs (roleOwnRun), where the end is at the program's exit (endsAtExit) and ownRun says they were found
-// through such a run: on Linux below its live reaper (walkRound), on macOS in the group of its anchor (adoptRound).
+// foundEndsItself is whether an end leaves the process of an entry to end by itself, at most until its deadline.
+function foundEndsItself(found Count, index Count) returns bool
+	return foundRoleIs(found, index: index, role: roleAwaited) or foundRoleIs(found, index: index, role: roleExiting)
+end 'foundEndsItself'
+
+// foundOfOwnRun notes that the entries of a list from an index on are of the tree of one of this process's own attached runs, where the
+// end is at the program's exit (endsAtExit) and ownRun says they were found through such a run: on Linux below its live reaper or below
+// another entry that is noted so (walkRound), on macOS in the group of its anchor (adoptRound). Such a member is ended as any other and
+// never reported, since that tree ends with the program whoever ends it, the run's reaper or anchor or this end, and is no process the
+// program left running. It is a fact of the entry beside its role: one whose exit is under way has it too, and what is below that one.
 function foundOfOwnRun(found Count, from Count, tracking Count, ownRun bool)
 	if not ownRun or not endsAtExit(tracking) then return
 	for i in from upto foundCount(found) 'entries'
-		if foundRoleIs(found, index: i, role: roleEnded) then __Raw.storeWord(foundEntry(found, index: i), offset: foundRoleOffset, value: roleOwnRun)
+		__Raw.storeWord(foundEntry(found, index: i), offset: foundOwnRunOffset, value: set)
 	end 'entries'
 end 'foundOfOwnRun'
+
+function foundIsOwnRun(found Count, index Count) returns bool
+	return __Raw.loadWord(foundEntry(found, index: index), offset: foundOwnRunOffset) != unset
+end 'foundIsOwnRun'
 
 // foundHas is whether the list holds the process of an id.
 function foundHas(found Count, pid Count) returns bool
@@ -1568,6 +1585,7 @@ function foundPush(found Count, pid Count, name Count, nameLength Count) returns
 	__Raw.storeWord(entry, offset: foundNameLengthOffset, value: kept)
 	__Raw.storeWord(entry, offset: foundRecordOffset, value: noMember)
 	__Raw.storeWord(entry, offset: foundRoleOffset, value: roleEnded)
+	__Raw.storeWord(entry, offset: foundOwnRunOffset, value: unset)
 	for i in 0 upto kept 'name'
 		let byte = __Raw.loadByte(name, offset: i)
 		let shown = byte if byte >= nameFirstPrintable and byte <= nameLastPrintable else nameReplacement
@@ -1577,12 +1595,13 @@ function foundPush(found Count, pid Count, name Count, nameLength Count) returns
 	return list
 end 'foundPush'
 
-// foundReport writes the line of each descendant the list holds that is no reaper (roleEnded) into the report, a whole line where
-// it fits in the capacity, and gives the bytes the whole report needs.
+// foundReport writes the line of each descendant the list holds that the program left running, which is one that the end ended as a
+// member (roleEnded) and that is of no run of the program's own (foundOfOwnRun), into the report, a whole line where it fits in the
+// capacity, and gives the bytes the whole report needs.
 function foundReport(found Count, report Count, capacity Count) returns Count
 	var needed = 0 as Count
 	for i in 1 upto foundCount(found) 'entries'
-		if not foundRoleIs(found, index: i, role: roleEnded) then continue 'entries'
+		if not foundRoleIs(found, index: i, role: roleEnded) or foundIsOwnRun(found, index: i) then continue 'entries'
 		let entry = foundEntry(found, index: i)
 		let pid = __Raw.loadWord(entry, offset: foundPidOffset)
 		let digits = decimalLength(pid, unsigned: true)
@@ -1775,14 +1794,12 @@ end 'writeFramedLines'
 
 	let idsFirstCapacity = 16 as Count
 
-	// The bits of schedTestHoldsOffset that a test of the runtime sets to hold an end before each open of a listed child until the test
-	// has ended it (testHoldListedOpen), after the stop of each member it adopts until the test has ended it (testHoldMemberStopped),
-	// between the read of the name of each member whose stop it confirmed and the read of its arguments (testHoldMemberNamed), or on Linux
-	// between the open of a process's directory of threads and its read, as a walk lists its children, until the test has waited for
-	// it (testHoldChildrenOpened), or on Linux before the stat of each child that a children file named (testHoldChildListed), each held
-	// as endHold holds it. The rounds of an end race every process that forks or exits, which a test cannot time otherwise.
-	let testHoldListedOpen = 256 as Count
-
+	// The bits of schedTestHoldsOffset that a test of the runtime sets to hold an end after the stop of each member it adopts until the
+	// test has ended it (testHoldMemberStopped), between the read of the name of each member whose stop it confirmed and the read of its
+	// arguments (testHoldMemberNamed), or on Linux between the open of a process's directory of threads and its read, as a walk lists
+	// its children, until the test has waited for it (testHoldChildrenOpened), or on Linux before the stat of each child that a children
+	// file named (testHoldChildListed), each held as endHold holds it. The rounds of an end race every process that forks or exits, which
+	// a test cannot time otherwise.
 	let testHoldMemberStopped = 512 as Count
 
 	let testHoldMemberNamed = 17592186044416 as Count
@@ -1927,7 +1944,10 @@ end 'writeFramedLines'
 			if not membersOutlive(tracking) then killFound(list, from: ended)
 			let killing = not rootKilled
 			if killing then killRoot(root, leads: leads)
-			if not foundAwaited(list, from: ended, deadline: deadline, greenThread: greenThread, unendedAddress: unendedAddress) then cause = causeKept(cause, next: leftSurvived)
+			if not foundAwaited(list, from: ended, deadline: deadline, greenThread: greenThread, unendedAddress: unendedAddress) 'ranOn'
+				cause = causeKept(cause, next: leftSurvived)
+				if not membersOutlive(tracking) then list = awaitedEnded(tracking, walk: walk, found: list, from: ended, leavers: leavers, greenThread: greenThread)
+			end 'ranOn'
 			if killing and not rootEnded(root, deadline: deadline, greenThread: greenThread) 'rootRan'
 				noteUnended(unendedAddress, pid: wordAt(root, offset: openPidOffset))
 				cause = causeKept(cause, next: leftSurvived)
@@ -2000,20 +2020,50 @@ end 'writeFramedLines'
 	end 'memberEnded'
 
 	// foundAwaited waits until each process of the list from an index on has ended, at most until the deadline (the event queue's
-	// clock, in nanoseconds), noting the first that had not, and says whether all had. An awaited member (roleAwaited) that is still
-	// there at the deadline is killed, so that it outlives no end, and the end is not complete.
+	// clock, in nanoseconds), noting the first that had not, and says whether all had.
 	function foundAwaited(found Count, from Count, deadline Count, greenThread bool, unendedAddress Count) returns bool
 		var complete = true
 		for k in from upto foundCount(found) 'await'
 			if foundRoleIs(found, index: k, role: rolePassed) then continue 'await'
 			if not memberEnded(foundRecord(found, index: k), deadline: deadline, greenThread: greenThread) 'late'
-				if foundRoleIs(found, index: k, role: roleAwaited) then _ = signalOpen(foundRecord(found, index: k), number: killSignal)
 				complete = false
 				noteUnended(unendedAddress, pid: foundPid(found, index: k))
 			end 'late'
 		end 'await'
 		return complete
 	end 'foundAwaited'
+
+	// awaitedEnded ends, once an end's deadline has passed, each process of the list from an index on that was to end a tree by itself
+	// (roleAwaited) and still runs, and that tree with it, and gives the list: killed alone, it would leave the tree to nobody. On Linux
+	// it is stopped and is a member like any reaper from then on (roleUnreported), so that a round of its own finds what is below it, a
+	// further such reaper included, which has its turn after it, and the kill goes newest first, to the tree before the reaper. On macOS
+	// it leads the group that is its run's tree, which the kill reaches whole (killRoot). Nothing is waited for: the end is not complete.
+	function awaitedEnded(tracking Count, walk Count, found Count, from Count, leavers bool, greenThread bool) returns Count
+		#if os(macOS)
+			for i in from upto foundCount(found) 'anchors'
+				let anchor = foundRecord(found, index: i)
+				if foundRoleIs(found, index: i, role: roleAwaited) and not hostEnded(anchor) then killRoot(anchor, leads: leadsGroup(anchor))
+			end 'anchors'
+			return found
+		#else
+			var list = found
+			var at = from
+			while at < foundCount(list) 'reapers'
+				let reaper = foundRecord(list, index: at)
+				if foundRoleIs(list, index: at, role: roleAwaited) and not hostEnded(reaper) 'late'
+					_ = endStop(reaper)
+					_ = confirmStopped(reaper, greenThread: greenThread)
+					__Raw.storeWord(foundEntry(list, index: at), offset: foundRoleOffset, value: roleUnreported)
+					var unlisted = 0 as Count
+					var moved = 0 as Count
+					list = endRound(tracking, walk: walk, found: list, leavers: leavers, greenThread: greenThread, unlistedAddress: __Raw.addressOf(unlisted), movedAddress: __Raw.addressOf(moved))
+				end 'late'
+				at = __Raw.wrappingAdd(at, right: 1)
+			end 'reapers'
+			killFound(list, from: from)
+			return list
+		#endif
+	end 'awaitedEnded'
 
 	// signalAnswerOf is what a host's signal call answered, as processSignal answers it: 0 for a delivery, -1 for a process that is
 	// gone (ESRCH), -2 for a refusal of the user (EPERM), and else -3 with the error as the last failure's.
@@ -2097,9 +2147,9 @@ end 'writeFramedLines'
 	// one rule by which a process is stopped, killed and waited for as a member, in the end of a tree and in that of the descendants. A
 	// member the end passes through (passed) is added unstopped, and another run's reaper is added unreported (roleUnreported); a
 	// reaper is known by its arguments once its stop is confirmed, when it can no longer exec, and a process whose exit is under way
-	// when its stop is confirmed (processExiting), or by the look after a read that does not know it as a reaper (exitBegun), is waited
-	// for, at most treeEndBoundMs, and given back unnamed: it is left running by nothing, and its children are its subreaper's by its
-	// end, where the next listing finds them. Go has no counterpart: it ends no process tree.
+	// when its stop is confirmed (processExiting), or by the look after a read that does not know it as a reaper (exitBegun), is added
+	// as one the end awaits (roleExiting), never waited for here, where the members not stopped yet would run on for as long as the
+	// system holds its exit. Go has no counterpart: it ends no process tree.
 	function memberAdopted(list Count, member Count, linked bool, passed bool, name Count, nameLength Count, greenThread bool) returns Count
 		if not linked or (not passed and endStop(member) == processSignalNotFound) 'unlinked'
 			memberRelease(member)
@@ -2114,8 +2164,7 @@ end 'writeFramedLines'
 			endHold(greenThread, hold: testHoldMemberStopped)
 			if confirmStopped(member, greenThread: greenThread) == lookExiting 'exiting'
 				freeUncounted(look)
-				memberExitAwaited(member, greenThread: greenThread)
-				return list
+				return foundAdded(list, member: member, role: roleExiting, name: 0, nameLength: 0)
 			end 'exiting'
 			// The name is read before the check that the member has not ended, so that the id was its own when it was read. The
 			// listing's name is not the one shown: a process can execute between the listing and its stop.
@@ -2134,23 +2183,22 @@ end 'writeFramedLines'
 				role = roleUnreported
 			end 'reaper' else if exitBegun(member) 'exiting'
 				freeUncounted(look)
-				memberExitAwaited(member, greenThread: greenThread)
-				return list
+				return foundAdded(list, member: member, role: roleExiting, name: 0, nameLength: 0)
 			end 'exiting'
 		end 'stopped'
-		let grown = foundPush(list, pid: pid, name: shown, nameLength: shownLength)
+		let grown = foundAdded(list, member: member, role: role, name: shown, nameLength: shownLength)
 		if not passed then freeUncounted(look)
+		return grown
+	end 'memberAdopted'
+
+	// foundAdded adds the open process of a record to the list with its role and its name, and gives the list, which holds the record.
+	function foundAdded(list Count, member Count, role Count, name Count, nameLength Count) returns Count
+		let grown = foundPush(list, pid: wordAt(member, offset: openPidOffset), name: name, nameLength: nameLength)
 		let index = __Raw.wrappingSub(foundCount(grown), right: 1)
 		foundRecordSet(grown, index: index, record: member)
 		__Raw.storeWord(foundEntry(grown, index: index), offset: foundRoleOffset, value: role)
 		return grown
-	end 'memberAdopted'
-
-	// memberExitAwaited waits for a member whose exit is under way, at most treeEndBoundMs, and gives it back unnamed.
-	function memberExitAwaited(member Count, greenThread bool)
-		_ = memberEnded(member, deadline: treeEndDeadline(), greenThread: greenThread)
-		memberRelease(member)
-	end 'memberExitAwaited'
+	end 'foundAdded'
 
 	// exitBegun is whether the process of a record that an end stopped reads exiting, ended or gone (stopLook).
 	function exitBegun(record Count) returns bool
@@ -2200,7 +2248,7 @@ end 'writeFramedLines'
 
 	// endStop is the one stop an end sends: it stops the process of a record by its identity, as signalOpen answers, and marks the
 	// record where the stop was delivered, so that the record's close continues the process (endUnstop). A process an end stopped is
-	// so killed or running again by every way the end leaves it: one it gives back unread or exiting, one it holds unkilled.
+	// so killed or running again by every way the end leaves it: one it gives back unread, one it holds unkilled.
 	function endStop(record Count) returns Count
 		let answer = signalOpen(record, number: stopSignal)
 		if answer == 0 then __Raw.storeRelease(record, offset: openStoppedOffset, value: set)
@@ -2224,8 +2272,9 @@ end 'writeFramedLines'
 	//
 	// Where the parent is a run's reaper or WSL's launcher (orphans), neither of which starts a run, a reaper among its children is an
 	// orphan whose program has ended, which is ending its run's tree (reaperLoop's programEnded) and exits once that end is done: it is
-	// let run on and waited for (orphanExited), and is no member, and what it could not end is its subreaper's, which the next listing
-	// finds. So an end at a program's exit finds the same of the program's runs however far their reapers' ends had got.
+	// let run on and awaited (roleAwaited), and what it could not end is its subreaper's, which the next listing finds. A parent whose
+	// exit is under way is one of those, or is the program that a reaper among its children loses as that exit ends. So an end at a
+	// program's exit finds the same of the program's runs however far their reapers' ends had got.
 	function adoptChild(list Count, pid Count, parent Count, passed bool, orphans bool, name Count, nameLength Count, greenThread bool, unlistedAddress Count, movedAddress Count) returns Count
 		endHold(greenThread, hold: testHoldListedOpen)
 		var opened = 0 as Count
@@ -2240,24 +2289,12 @@ end 'writeFramedLines'
 			__Raw.storeWord(movedAddress, offset: 0, value: set)
 			return grown
 		end 'given'
-		if orphans and foundRoleIs(grown, index: before, role: roleUnreported) and orphanExited(member, greenThread: greenThread) 'orphan'
-			memberRelease(member)
-			__Raw.storeWord(grown, offset: foundCountOffset, value: before)
-			__Raw.storeWord(movedAddress, offset: 0, value: set)
+		if orphans and foundRoleIs(grown, index: before, role: roleUnreported) 'orphan'
+			endUnstop(member)
+			__Raw.storeWord(foundEntry(grown, index: before), offset: foundRoleOffset, value: roleAwaited)
 		end 'orphan'
 		return grown
 	end 'adoptChild'
-
-	// orphanExited continues a run's reaper whose program has ended, which an end stopped, and waits for its exit, at most
-	// treeEndBoundMs, the bound of the end it is making; one still there at the bound is stopped again, to be ended as a member.
-	// Go has no counterpart: a Go program's children are never ended by a process apart from it.
-	function orphanExited(reaper Count, greenThread bool) returns bool
-		endUnstop(reaper)
-		if memberEnded(reaper, deadline: treeEndDeadline(), greenThread: greenThread) then return true
-		if endStop(reaper) == processSignalNotFound then return true
-		_ = confirmStopped(reaper, greenThread: greenThread)
-		return false
-	end 'orphanExited'
 
 	// hostDebugAdopt is whether the end of the descendants takes the process of an id that a listing named as a child of this process:
 	// it is opened and linked to this process's own record as adoptRound does it, and stopped where it is, and continued as the door
@@ -2446,9 +2483,14 @@ end 'writeFramedLines'
 		var list = found
 		var at = 0 as Count
 		while at < foundCount(list) 'members'
+			if foundRoleIs(list, index: at, role: roleAwaited) 'awaited'
+				at = __Raw.wrappingAdd(at, right: 1)
+				continue 'members'
+			end 'awaited'
 			let parent = foundRecord(list, index: at)
-			let orphans = foundRoleIs(list, index: at, role: rolePassed) or foundRoleIs(list, index: at, role: roleUnreported)
-			let ownRun = foundRoleIs(list, index: at, role: rolePassed) or foundRoleIs(list, index: at, role: roleOwnRun)
+			let passing = foundRoleIs(list, index: at, role: rolePassed)
+			let orphans = passing or foundRoleIs(list, index: at, role: roleUnreported) or foundRoleIs(list, index: at, role: roleExiting)
+			let ownRun = passing or foundIsOwnRun(list, index: at)
 			let candidates = walkChildren(walk, pid: foundPid(list, index: at), greenThread: greenThread, unlistedAddress: unlistedAddress)
 			for i in 0 upto idsCount(candidates) 'candidates'
 				let listed = idsAt(candidates, index: i, each: listedBytes)
@@ -4953,13 +4995,16 @@ end 'writeFramedLines'
 	// begins between them, a console host whose last client has gone, races the end, which a test cannot time otherwise.
 	let testHoldMemberLooked = 4398046511104 as Count
 
-	// A member of a job's tree (treeMade): its id, first so that a look for an id reads the entries' first words (entriesHave), and the
-	// handle that holds it, noMemberHandle while its open is refused for a reason other than that its id names no process (withheld).
+	// A member of a job's tree (treeMade): its id, first so that a look for an id reads the entries' first words (entriesHave), the
+	// handle that holds it, noMemberHandle while its open is refused for a reason other than that its id names no process (withheld),
+	// and whether an end has sent it its kill (treeMembersTerminated).
 	let heldPidOffset = 0 as Count
 
 	let heldHandleOffset = 8 as Count
 
-	let heldBytes = 16 as Count
+	let heldTerminatedOffset = 16 as Count
+
+	let heldBytes = 24 as Count
 
 	let noMemberHandle = 0 as Count
 
@@ -5173,6 +5218,7 @@ end 'writeFramedLines'
 		let slot = trackedSlot(tree, listOffset: treeMembersOffset, countOffset: treeMembersCountOffset, capacityOffset: treeMembersCapacityOffset, each: heldBytes)
 		__Raw.storeWord(slot, offset: heldPidOffset, value: pid)
 		__Raw.storeWord(slot, offset: heldHandleOffset, value: noMemberHandle)
+		__Raw.storeWord(slot, offset: heldTerminatedOffset, value: unset)
 		let index = __Raw.wrappingSub(treeMemberCount(tree), right: 1)
 		if not treeMemberOpened(tree, index: index) then treeMemberDropped(tree, index: index)
 	end 'treeMemberHeld'
@@ -5267,7 +5313,7 @@ end 'writeFramedLines'
 
 	// treeMembersNamed names in an end's list of found processes, the address of its word, each member that a tree holds (memberNamed),
 	// but, at the program's exit (endsAtExit), a member of one of the program's own attached runs' trees (ownRunMember), which the end
-	// ends unnamed, as Linux's roleOwnRun.
+	// ends unnamed, as the POSIX ends do (foundOfOwnRun).
 	function treeMembersNamed(tree Count, tracking Count, room Count, foundAddress Count, greenThread bool)
 		for i in 0 upto treeMemberCount(tree) 'members'
 			let member = treeMember(tree, index: i)
@@ -5289,88 +5335,216 @@ end 'writeFramedLines'
 		end 'members'
 	end 'treeWithheldOpened'
 
-	// jobMembersEnded ends the members of a tree (treeMade), round after round, at most until the deadline (the event queue's clock, in
-	// nanoseconds), holding the tree's claim (treeClaimed). A round reads how many of the job's processes run, then holds each member
-	// that the port's messages and the job's list name (treeMessagesTaken, treeListed), opens again each that was withheld
-	// (treeWithheldOpened), terminates each held member where terminates is set and waits for it on its handle. Where it is not set, the
-	// members end by themselves: a run's wait for the tree of its transport (treeAwaited), or an end whose members a test has outlive
-	// it (membersOutlive). Every member is held before any end: a process that the job's end or its own reaches leaves the job's list
-	// before its handle is signalled. Where the job is to be ended as a whole (refusedAddress is not noJobEnd), the first round ends it
-	// (TerminateJobObject) once its members are held, which reaches what no message or list named yet, and writes the system's error of
-	// a refusal, or 0, at that address. A member that has ended leaves the tree; one that ran on stays in it for the tree's next wait or
-	// end. A withheld member still listed once the bound has passed, or once another member ran on, still runs. The last round is one
-	// that began with none of the job's processes running but this one: no member starts after that, and the message of each that
-	// started before was in the port when the round read it, so the round holds and waits for every member. A round whose job counted a
-	// running process once the bound had passed, and that held none to wait for, counts it as one that ran on. This process is never
-	// ended. Where a list of found processes is given, the address of its word, the first round names in it each member it holds that
-	// the tree left running (treeMembersNamed). It gives how many members still ran after the bound, a listing that failed counting one,
-	// since the members are then not known to have ended, notes the first that ran on at an address (noteUnended), and the cause of a
-	// count with no such member at another (causeKept): leftUnlisted for the listing, leftUnfinished for a process the job counted and
-	// held none of. The tracking is that of an end of the descendants, or trackOff for a run's tree.
-	function jobMembersEnded(tree Count, tracking Count, terminates bool, foundAddress Count, refusedAddress Count, deadline Count, greenThread bool, causeAddress Count, unendedAddress Count) returns Count
-		treeClaimed(tree, greenThread: greenThread)
-		var first = true
-		var room = 0 as Count
-		if foundAddress != noFoundList then room = allocUncounted(imagePathUnits * (wideUnitBytes + maxUtf8BytesPerUnit))
-		var survived = 0 as Count
+	// treeMembersTerminated sends each member that a tree holds and that had none yet its kill, and says whether there was one. One that
+	// refuses to be ended to this process, or whose end is under way already, refuses the call too, and the wait that follows says whether
+	// it ended.
+	function treeMembersTerminated(tree Count) returns bool
+		var fresh = false
+		for i in 0 upto treeMemberCount(tree) 'members'
+			let member = treeMember(tree, index: i)
+			let process = __Raw.loadWord(member, offset: heldHandleOffset)
+			if process == noMemberHandle or __Raw.loadWord(member, offset: heldTerminatedOffset) != unset then continue 'members'
+			_ = __Raw.callImport2("TerminateProcess", arg1: process, arg2: terminatedExitCode)
+			__Raw.storeWord(member, offset: heldTerminatedOffset, value: set)
+			fresh = true
+		end 'members'
+		return fresh
+	end 'treeMembersTerminated'
+
+	// treeMembersAwaited waits for each member that a tree holds to have ended, at most until the deadline for all of them
+	// (endedByDeadline, which looks once at each after it), and drops each that had.
+	function treeMembersAwaited(tree Count, deadline Count, greenThread bool)
+		var index = 0 as Count
+		while index < treeMemberCount(tree) 'members'
+			let process = __Raw.loadWord(treeMember(tree, index: index), offset: heldHandleOffset)
+			if process != noMemberHandle and endedByDeadline(process, deadline: deadline, greenThread: greenThread) 'ended'
+				closeHandle(process)
+				treeMemberDropped(tree, index: index)
+			end 'ended' else 'left'
+				index = __Raw.wrappingAdd(index, right: 1)
+			end 'left'
+		end 'members'
+	end 'treeMembersAwaited'
+
+	// treeMemberLeft is the id of the first member that a tree holds after a wait, and of the first withheld where it holds none.
+	function treeMemberLeft(tree Count) returns Count
+		for i in 0 upto treeMemberCount(tree) 'members'
+			let member = treeMember(tree, index: i)
+			if __Raw.loadWord(member, offset: heldHandleOffset) != noMemberHandle then return __Raw.loadWord(member, offset: heldPidOffset)
+		end 'members'
+		return __Raw.loadWord(treeMember(tree, index: 0), offset: heldPidOffset)
+	end 'treeMemberLeft'
+
+	// The rounds of an end (endRounds): a block of the code of the end's three steps, the deadline, whether the end runs on a green
+	// thread, whether the round is the last, and then the words of the end whose rounds they are. Each step is given the block.
+	let roundsListOffset = 0 as Count
+
+	let roundsKillOffset = 8 as Count
+
+	let roundsWaitOffset = 16 as Count
+
+	let roundsDeadlineOffset = 24 as Count
+
+	let roundsGreenOffset = 32 as Count
+
+	let roundsLastOffset = 40 as Count
+
+	let roundsHeaderBytes = 48 as Count
+
+	// roundsNew is a block of rounds of a number of bytes, by the code of their steps, whose words after the header the caller fills.
+	function roundsNew(bytes Count, list Count, kill Count, wait Count, deadline Count, greenThread bool) returns Count
+		let rounds = allocUncounted(bytes)
+		__Raw.storeWord(rounds, offset: roundsListOffset, value: list)
+		__Raw.storeWord(rounds, offset: roundsKillOffset, value: kill)
+		__Raw.storeWord(rounds, offset: roundsWaitOffset, value: wait)
+		__Raw.storeWord(rounds, offset: roundsDeadlineOffset, value: deadline)
+		__Raw.storeWord(rounds, offset: roundsGreenOffset, value: set if greenThread else unset)
+		__Raw.storeWord(rounds, offset: roundsLastOffset, value: unset)
+		return rounds
+	end 'roundsNew'
+
+	// endRounds is the one order of an end on Windows, a job's members' (jobMembersEnded) and a sweep's (sweepEnd). A round lists the
+	// members and sends each that has none its kill, again until a listing finds no member to kill, and only then waits for them, at most
+	// until the deadline (the event queue's clock, in nanoseconds), so that one the system holds in its end keeps no other alive, not even
+	// one that a member started between a listing and its own kill: Windows stops no member before it lists, as the POSIX ends do. Rounds
+	// follow for what started while the kills were on their way, until the wait's step says that none is owed. The round that began with
+	// the deadline passed is the last, and lists, kills and looks once, so that an end is over by its bound however many processes its
+	// members go on starting. The kill's step says whether it sent a kill, and the wait's whether another round is owed, each with set.
+	// Go has no counterpart: it ends no process tree.
+	function endRounds(rounds Count)
+		let deadline = __Raw.loadWord(rounds, offset: roundsDeadlineOffset)
 		var ending = true
 		while ending 'rounds'
-			let active = treeActiveOthers(tree)
-			treeMessagesTaken(tree, holds: true)
-			if not treeListed(tree) 'unlisted'
-				survived = __Raw.wrappingAdd(survived, right: 1)
-				noteCause(causeAddress, cause: leftUnlisted)
-				break 'rounds'
-			end 'unlisted'
-			treeWithheldOpened(tree)
-			if first and room != 0 then treeMembersNamed(tree, tracking: tracking, room: room, foundAddress: foundAddress, greenThread: greenThread)
-			if first and refusedAddress != noJobEnd 'whole'
-				var refused = 0 as Count
-				if dword(__Raw.callImport2("TerminateJobObject", arg1: treeJob(tree), arg2: killedExitCode)) == 0 then refused = win32Error()
-				__Raw.storeWord(refusedAddress, offset: 0, value: refused)
-			end 'whole'
-			var waited = 0 as Count
-			var withheld = 0 as Count
-			var firstWithheld = 0 as Count
-			var index = 0 as Count
-			while index < treeMemberCount(tree) 'members'
-				let member = treeMember(tree, index: index)
-				let pid = __Raw.loadWord(member, offset: heldPidOffset)
-				let process = __Raw.loadWord(member, offset: heldHandleOffset)
-				if process == noMemberHandle 'withheld'
-					if withheld == 0 then firstWithheld = pid
-					withheld = __Raw.wrappingAdd(withheld, right: 1)
-					index = __Raw.wrappingAdd(index, right: 1)
-				end 'withheld' else 'held'
-					waited = __Raw.wrappingAdd(waited, right: 1)
-					if terminates then _ = __Raw.callImport2("TerminateProcess", arg1: process, arg2: terminatedExitCode)
-					if endedByDeadline(process, deadline: deadline, greenThread: greenThread) 'ended'
-						closeHandle(process)
-						treeMemberDropped(tree, index: index)
-					end 'ended' else 'late'
-						survived = __Raw.wrappingAdd(survived, right: 1)
-						noteUnended(unendedAddress, pid: pid)
-						index = __Raw.wrappingAdd(index, right: 1)
-					end 'late'
-				end 'held'
-			end 'members'
-			first = false
-			let past = monotonicNanos() >= deadline
-			if withheld != 0 and (survived != 0 or past) 'heldOut'
-				survived = __Raw.wrappingAdd(survived, right: withheld)
-				noteUnended(unendedAddress, pid: firstWithheld)
-			end 'heldOut'
-			if survived == 0 and active != 0 and waited == 0 and past 'uncounted'
-				survived = __Raw.wrappingAdd(survived, right: 1)
-				noteCause(causeAddress, cause: leftUnfinished)
-			end 'uncounted'
-			ending = survived == 0 and (active != 0 or withheld != 0)
-			if ending and waited == 0 then descendantPause(greenThread)
+			let last = monotonicNanos() >= deadline
+			__Raw.storeWord(rounds, offset: roundsLastOffset, value: set if last else unset)
+			var listing = true
+			while listing 'listings'
+				_ = __Raw.callCode1(__Raw.loadWord(rounds, offset: roundsListOffset), arg1: rounds)
+				let killed = __Raw.callCode1(__Raw.loadWord(rounds, offset: roundsKillOffset), arg1: rounds) != unset
+				listing = killed and monotonicNanos() < deadline
+			end 'listings'
+			let owed = __Raw.callCode1(__Raw.loadWord(rounds, offset: roundsWaitOffset), arg1: rounds) != unset
+			ending = owed and not last
 		end 'rounds'
+	end 'endRounds'
+
+	// The words of the rounds of a job's members (jobMembersEnded): what it was given, the room that the members' paths are read in (0
+	// where it names none), whether the first kill is to come, how many of the job's processes ran as the last listing began, and how
+	// many members the end leaves running.
+	let jobRoundsTreeOffset = 48 as Count
+
+	let jobRoundsTrackingOffset = 56 as Count
+
+	let jobRoundsTerminatesOffset = 64 as Count
+
+	let jobRoundsFoundOffset = 72 as Count
+
+	let jobRoundsRefusedOffset = 80 as Count
+
+	let jobRoundsCauseOffset = 88 as Count
+
+	let jobRoundsUnendedOffset = 96 as Count
+
+	let jobRoundsRoomOffset = 104 as Count
+
+	let jobRoundsFirstOffset = 112 as Count
+
+	let jobRoundsActiveOffset = 120 as Count
+
+	let jobRoundsSurvivedOffset = 128 as Count
+
+	let jobRoundsBytes = 136 as Count
+
+	// jobMembersEnded ends the members of a tree (treeMade) by rounds (endRounds), at most until the deadline (the event queue's clock,
+	// in nanoseconds), holding the tree's claim (treeClaimed). Where terminates is not set, the members end by themselves: a run's wait
+	// for the tree of its transport (treeAwaited), or an end whose members a test has outlive it (membersOutlive). Where the job is to be
+	// ended as a whole (refusedAddress is not noJobEnd), the system's error of a refusal of that, or 0, is written at that address. This
+	// process is never ended. Where a list of found processes is given, the address of its word, the first listing names in it each member
+	// it holds that the tree left running (treeMembersNamed). It gives how many members still ran after the bound, a listing that failed
+	// counting one, since the members are then not known to have ended, notes the first that ran on at an address (noteUnended), and the
+	// cause of a count with no such member at another (causeKept): leftUnlisted for the listing, leftUnfinished for an end that the bound
+	// stopped while the job still counted a process. The tracking is that of an end of the descendants, or trackOff for a run's tree.
+	function jobMembersEnded(tree Count, tracking Count, terminates bool, foundAddress Count, refusedAddress Count, deadline Count, greenThread bool, causeAddress Count, unendedAddress Count) returns Count
+		treeClaimed(tree, greenThread: greenThread)
+		let rounds = roundsNew(jobRoundsBytes, list: __Raw.codeAddress("jobRoundListed"), kill: __Raw.codeAddress("jobRoundKilled"), wait: __Raw.codeAddress("jobRoundAwaited"), deadline: deadline, greenThread: greenThread)
+		let room = 0 if foundAddress == noFoundList else allocUncounted(imagePathUnits * (wideUnitBytes + maxUtf8BytesPerUnit))
+		__Raw.storeWord(rounds, offset: jobRoundsTreeOffset, value: tree)
+		__Raw.storeWord(rounds, offset: jobRoundsTrackingOffset, value: tracking)
+		__Raw.storeWord(rounds, offset: jobRoundsTerminatesOffset, value: set if terminates else unset)
+		__Raw.storeWord(rounds, offset: jobRoundsFoundOffset, value: foundAddress)
+		__Raw.storeWord(rounds, offset: jobRoundsRefusedOffset, value: refusedAddress)
+		__Raw.storeWord(rounds, offset: jobRoundsCauseOffset, value: causeAddress)
+		__Raw.storeWord(rounds, offset: jobRoundsUnendedOffset, value: unendedAddress)
+		__Raw.storeWord(rounds, offset: jobRoundsRoomOffset, value: room)
+		__Raw.storeWord(rounds, offset: jobRoundsFirstOffset, value: set)
+		__Raw.storeWord(rounds, offset: jobRoundsActiveOffset, value: 0)
+		__Raw.storeWord(rounds, offset: jobRoundsSurvivedOffset, value: 0)
+		endRounds(rounds)
+		let survived = __Raw.loadWord(rounds, offset: jobRoundsSurvivedOffset)
 		if room != 0 then freeUncounted(room)
+		freeUncounted(rounds)
 		treeLetGo(tree)
 		return survived
 	end 'jobMembersEnded'
+
+	// jobRoundListed reads how many of the job's processes run, then holds each member that the port's messages and the job's list name
+	// (treeMessagesTaken, treeListed), and opens again each that was withheld (treeWithheldOpened). The count comes first: no member
+	// starts after one of none, and the message of each that started before is in the port by then, so the listing holds every member.
+	function jobRoundListed(rounds Count) returns Count
+		let tree = __Raw.loadWord(rounds, offset: jobRoundsTreeOffset)
+		__Raw.storeWord(rounds, offset: jobRoundsActiveOffset, value: treeActiveOthers(tree))
+		treeMessagesTaken(tree, holds: true)
+		if not treeListed(tree) 'unlisted'
+			__Raw.storeWord(rounds, offset: jobRoundsSurvivedOffset, value: 1)
+			noteCause(__Raw.loadWord(rounds, offset: jobRoundsCauseOffset), cause: leftUnlisted)
+			return 0
+		end 'unlisted'
+		treeWithheldOpened(tree)
+		let room = __Raw.loadWord(rounds, offset: jobRoundsRoomOffset)
+		if room != 0 and __Raw.loadWord(rounds, offset: jobRoundsFirstOffset) != unset then treeMembersNamed(tree, tracking: __Raw.loadWord(rounds, offset: jobRoundsTrackingOffset), room: room, foundAddress: __Raw.loadWord(rounds, offset: jobRoundsFoundOffset), greenThread: __Raw.loadWord(rounds, offset: roundsGreenOffset) != unset)
+		return 0
+	end 'jobRoundListed'
+
+	// jobRoundKilled sends the members their kill (treeMembersTerminated), the first time after the end of the job as a whole
+	// (TerminateJobObject), where it is asked for, which reaches what no message or list named yet. That end comes only once the members
+	// are held: a process that it reaches leaves the job's list before its handle is signalled. After a listing that failed none follows.
+	function jobRoundKilled(rounds Count) returns Count
+		let tree = __Raw.loadWord(rounds, offset: jobRoundsTreeOffset)
+		let refusedAddress = __Raw.loadWord(rounds, offset: jobRoundsRefusedOffset)
+		if refusedAddress != noJobEnd and __Raw.loadWord(rounds, offset: jobRoundsFirstOffset) != unset 'whole'
+			var refused = 0 as Count
+			if dword(__Raw.callImport2("TerminateJobObject", arg1: treeJob(tree), arg2: killedExitCode)) == 0 then refused = win32Error()
+			__Raw.storeWord(refusedAddress, offset: 0, value: refused)
+		end 'whole'
+		__Raw.storeWord(rounds, offset: jobRoundsFirstOffset, value: unset)
+		if __Raw.loadWord(rounds, offset: jobRoundsTerminatesOffset) == unset or not treeMembersTerminated(tree) then return unset
+		return set if __Raw.loadWord(rounds, offset: jobRoundsSurvivedOffset) == 0 else unset
+	end 'jobRoundKilled'
+
+	// jobRoundAwaited waits for each member on its handle (treeMembersAwaited). The round that owes no other is one whose listing began
+	// with none of the job's processes running but this one, and after which no member is left. In the last round each member still held,
+	// and each still withheld, runs on, and a job that counted a process as that round's listing began may have started another since.
+	function jobRoundAwaited(rounds Count) returns Count
+		if __Raw.loadWord(rounds, offset: jobRoundsSurvivedOffset) != 0 then return unset
+		let tree = __Raw.loadWord(rounds, offset: jobRoundsTreeOffset)
+		let greenThread = __Raw.loadWord(rounds, offset: roundsGreenOffset) != unset
+		let members = treeMemberCount(tree)
+		treeMembersAwaited(tree, deadline: __Raw.loadWord(rounds, offset: roundsDeadlineOffset), greenThread: greenThread)
+		let left = treeMemberCount(tree)
+		if left == 0 and __Raw.loadWord(rounds, offset: jobRoundsActiveOffset) == 0 then return unset
+		if __Raw.loadWord(rounds, offset: roundsLastOffset) == unset 'owed'
+			if members == left then descendantPause(greenThread)
+			return set
+		end 'owed'
+		if left == 0 'unfinished'
+			__Raw.storeWord(rounds, offset: jobRoundsSurvivedOffset, value: 1)
+			noteCause(__Raw.loadWord(rounds, offset: jobRoundsCauseOffset), cause: leftUnfinished)
+		end 'unfinished' else 'ranOn'
+			__Raw.storeWord(rounds, offset: jobRoundsSurvivedOffset, value: left)
+			noteUnended(__Raw.loadWord(rounds, offset: jobRoundsUnendedOffset), pid: treeMemberLeft(tree))
+		end 'ranOn'
+		return unset
+	end 'jobRoundAwaited'
 
 	// hostEndDescendants ends the members of the tracking's tree (jobMembersEnded), naming those of each first round in the report,
 	// within one bound. Its last end is one that began with no start on its way and saw none begin (startsAwaited, startsQuiet): a start
@@ -5695,10 +5869,10 @@ end 'writeFramedLines'
 	// process may have taken, and that process is created after the one whose child this is. A member links a child by its id only
 	// while the id is the member's: its handle pins it, or the listing in hand holds it at the member's creation time
 	// (sweepHasParent). Every process of the tree is opened first, which keeps its id from being another's, and is the one listed only
-	// if its creation time is: then each process is ended, newest first, and each is waited for, at most treeEndBoundMs from the
-	// start. The list is read again after the ends, until a round finds no process that the ends were racing, each new one found from
-	// the parent that it was created by, which is kept open; a round that would follow once the bound has passed fails the end. A process
-	// that leads a tree of its own (a detached start, leadsOwnTree) is never of another's, and nor is what is below it.
+	// if its creation time is: then each process is ended, newest first, and each is waited for, by the rounds of every end (endRounds),
+	// at most treeEndBoundMs from the start, each new one found from the parent that it was created by, which is kept open; a process
+	// that the round past the bound finds is ended and fails the end. A process that leads a tree of its own (a detached start,
+	// leadsOwnTree) is never of another's, and nor is what is below it.
 	//
 	// A listed process: its id, its parent's and its creation time, which GetProcessTimes gives alike.
 	let sweepListedPidOffset = 0 as Count
@@ -5928,58 +6102,52 @@ end 'writeFramedLines'
 		end 'terminate'
 	end 'sweepTerminate'
 
-	// sweepWait waits for each open member from an index on to have ended, at most until the deadline (endedByDeadline), and notes
-	// which had.
-	function sweepWait(members Count, from Count, deadline Count)
-		for i in from upto sweepCount(members) 'members'
+	// sweepWait waits for each open member to have ended, at most until the deadline (endedByDeadline), and notes which had.
+	function sweepWait(members Count, deadline Count, greenThread bool)
+		for i in 0 upto sweepCount(members) 'members'
 			let member = sweepAt(members, index: i)
 			if __Raw.loadWord(member, offset: memberStateOffset) == memberHeld 'held'
-				let ended = endedByDeadline(__Raw.loadWord(member, offset: memberHandleOffset), deadline: deadline, greenThread: greenWalk())
+				let ended = endedByDeadline(__Raw.loadWord(member, offset: memberHandleOffset), deadline: deadline, greenThread: greenThread)
 				__Raw.storeWord(member, offset: memberStateOffset, value: memberEnded if ended else memberRunning)
 			end 'held'
 		end 'members'
 	end 'sweepWait'
 
-	// sweepEnd ends the tree of a root process, whose id is pinned by a handle the caller holds, and gives the Win32 error of the
-	// refused open of the root, or 0, and at an address how many processes were still running after treeEndBoundMs (a tree that
-	// the system could not list, or that still made processes when the bound passed, counts one: it is not known to have ended). The root is opened first: where it refuses the open,
-	// nothing is ended.
+	// The words of the rounds of a sweep (sweepEnd): its members, how many of them have been sent their kill, whether the round has sent
+	// one, and whether the sweep is not known to have found the whole tree: the system could not list the processes, or the last round
+	// still found one.
+	let sweepRoundsMembersOffset = 48 as Count
+
+	let sweepRoundsKilledOffset = 56 as Count
+
+	let sweepRoundsFreshOffset = 64 as Count
+
+	let sweepRoundsUnfinishedOffset = 72 as Count
+
+	let sweepRoundsBytes = 80 as Count
+
+	// sweepEnd ends the tree of a root process, whose id is pinned by a handle the caller holds, by rounds (endRounds), and gives the
+	// Win32 error of the refused open of the root, or 0, and at an address how many processes were still running after treeEndBoundMs (a
+	// tree that the system could not list, or that still made processes when the bound passed, counts one: it is not known to have
+	// ended). The root is opened first: where it refuses the open, nothing is ended.
 	function sweepEnd(rootPid Count, rootCreated Count, survivedAddress Count) returns Count
-		var members = sweepPush(sweepNew(), pid: rootPid, created: rootCreated)
-		let denied = sweepOpen(sweepAt(members, index: 0))
+		let root = sweepPush(sweepNew(), pid: rootPid, created: rootCreated)
+		let denied = sweepOpen(sweepAt(root, index: 0))
 		if denied != 0 'denied'
-			freeUncounted(members)
+			freeUncounted(root)
 			__Raw.storeWord(survivedAddress, offset: 0, value: 0)
 			return denied
 		end 'denied'
-		let deadline = treeEndDeadline()
-		var listable = true
-		var processed = 0 as Count
-		var late = false
-		var ending = true
-		while ending 'rounds'
-			var count = 0 as Count
-			let table = sweepListing(__Raw.addressOf(count))
-			if table == 0 'unlisted'
-				listable = false
-			end 'unlisted' else 'listed'
-				members = sweepExtend(members, table: table, count: count)
-				freeUncounted(table)
-			end 'listed'
-			for i in processed upto sweepCount(members) 'open'
-				let member = sweepAt(members, index: i)
-				if __Raw.loadWord(member, offset: memberStateOffset) == memberListed then _ = sweepOpen(member)
-			end 'open'
-			sweepTerminate(members, from: processed)
-			sweepWait(members, from: processed, deadline: deadline)
-			let found = sweepCount(members)
-			ending = listable and found != processed
-			if ending and monotonicNanos() > deadline then late = true
-			ending = ending and not late
-			processed = found
-		end 'rounds'
-		var running = 0 as Count
-		if not listable or late then running = 1
+		let rounds = roundsNew(sweepRoundsBytes, list: __Raw.codeAddress("sweepRoundListed"), kill: __Raw.codeAddress("sweepRoundKilled"), wait: __Raw.codeAddress("sweepRoundAwaited"), deadline: treeEndDeadline(), greenThread: greenWalk())
+		__Raw.storeWord(rounds, offset: sweepRoundsMembersOffset, value: root)
+		__Raw.storeWord(rounds, offset: sweepRoundsKilledOffset, value: 0)
+		__Raw.storeWord(rounds, offset: sweepRoundsFreshOffset, value: unset)
+		__Raw.storeWord(rounds, offset: sweepRoundsUnfinishedOffset, value: unset)
+		endRounds(rounds)
+		let members = __Raw.loadWord(rounds, offset: sweepRoundsMembersOffset)
+		var running = 1 as Count
+		if __Raw.loadWord(rounds, offset: sweepRoundsUnfinishedOffset) == unset then running = 0
+		freeUncounted(rounds)
 		for i in 0 upto sweepCount(members) 'ends'
 			let member = sweepAt(members, index: i)
 			if __Raw.loadWord(member, offset: memberStateOffset) == memberRunning then running = __Raw.wrappingAdd(running, right: 1)
@@ -5990,6 +6158,49 @@ end 'writeFramedLines'
 		__Raw.storeWord(survivedAddress, offset: 0, value: running)
 		return 0
 	end 'sweepEnd'
+
+	// sweepRoundListed adds what a listing of the processes finds below the members to them (sweepExtend), and opens each it added. A test
+	// holds each open (testHoldListedOpen), between the listing and it.
+	function sweepRoundListed(rounds Count) returns Count
+		var count = 0 as Count
+		let table = sweepListing(__Raw.addressOf(count))
+		if table == 0 'unlisted'
+			__Raw.storeWord(rounds, offset: sweepRoundsUnfinishedOffset, value: set)
+			return 0
+		end 'unlisted'
+		let members = sweepExtend(__Raw.loadWord(rounds, offset: sweepRoundsMembersOffset), table: table, count: count)
+		__Raw.storeWord(rounds, offset: sweepRoundsMembersOffset, value: members)
+		freeUncounted(table)
+		for i in __Raw.loadWord(rounds, offset: sweepRoundsKilledOffset) upto sweepCount(members) 'open'
+			let member = sweepAt(members, index: i)
+			if __Raw.loadWord(member, offset: memberStateOffset) != memberListed then continue 'open'
+			endHold(__Raw.loadWord(rounds, offset: roundsGreenOffset) != unset, hold: testHoldListedOpen)
+			_ = sweepOpen(member)
+		end 'open'
+		return 0
+	end 'sweepRoundListed'
+
+	// sweepRoundKilled ends the members that the last listing added (sweepTerminate). After a listing that failed none follows.
+	function sweepRoundKilled(rounds Count) returns Count
+		let members = __Raw.loadWord(rounds, offset: sweepRoundsMembersOffset)
+		let killed = __Raw.loadWord(rounds, offset: sweepRoundsKilledOffset)
+		if sweepCount(members) == killed then return unset
+		sweepTerminate(members, from: killed)
+		__Raw.storeWord(rounds, offset: sweepRoundsKilledOffset, value: sweepCount(members))
+		__Raw.storeWord(rounds, offset: sweepRoundsFreshOffset, value: set)
+		return set if __Raw.loadWord(rounds, offset: sweepRoundsUnfinishedOffset) == unset else unset
+	end 'sweepRoundKilled'
+
+	// sweepRoundAwaited waits for the members (sweepWait). A round that sent a kill owes another, since what it ended may have started a
+	// process before its end came, and in the last round leaves the sweep unfinished for that.
+	function sweepRoundAwaited(rounds Count) returns Count
+		sweepWait(__Raw.loadWord(rounds, offset: sweepRoundsMembersOffset), deadline: __Raw.loadWord(rounds, offset: roundsDeadlineOffset), greenThread: __Raw.loadWord(rounds, offset: roundsGreenOffset) != unset)
+		let fresh = __Raw.loadWord(rounds, offset: sweepRoundsFreshOffset) != unset
+		__Raw.storeWord(rounds, offset: sweepRoundsFreshOffset, value: unset)
+		if not fresh or __Raw.loadWord(rounds, offset: sweepRoundsUnfinishedOffset) != unset then return unset
+		if __Raw.loadWord(rounds, offset: roundsLastOffset) != unset then __Raw.storeWord(rounds, offset: sweepRoundsUnfinishedOffset, value: set)
+		return set
+	end 'sweepRoundAwaited'
 
 	// hostRootStands is whether the id of a record still names the process that its open pinned: the creation time of the process that
 	// has the id is the one the open read. The handle that the record holds keeps the id from every other process for as long as it is

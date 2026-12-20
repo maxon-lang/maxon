@@ -1,0 +1,153 @@
+// What a process of a test refuses to every other process on Windows, where the DACL of a process object says what an open of it may
+// ask. A DACL refuses every opener but one whose token has SeDebugPrivilege enabled, as an elevated CI runner's programs can inherit
+// it, so a test that is to be refused first removes that privilege from its own token (debugPrivilegeRemoved). A test that has such a
+// member (refusingMember) names runtime/members too, and its main begins with `if servedAsRefusing() then return 0`.
+// with: runtime/members
+
+#if os(Windows)
+	let refusingMode = "refuses-its-end"
+
+	let refusingLine = "refusing"
+
+	// refusingMember starts this program again as a detached child that refuses to be ended to any process and is held by the test, and
+	// gives it once it has come: an end can only wait for it, until the test lets it go.
+	export function refusingMember(rendezvous Count) returns Count
+		debugPrivilegeRemoved()
+		osProcessClose(selfStarted(refusingMode, second: portOfRendezvous(rendezvous), third: "", flags: spawnFlagDetach))
+		let member = heldMember(rendezvous, line: refusingLine, step: "the member that refuses its end")
+		if not refusesItsEnd(member) then panic("the member lets itself be ended")
+		return member
+	end 'refusingMember'
+
+	// refusesItsEnd is whether a member refuses to be ended to this process and runs.
+	export function refusesItsEnd(member Count) returns bool
+		let ended = processOpened(memberPid(member), ends: true)
+		if ended != 0 'given'
+			closeHandle(ended)
+			return false
+		end 'given'
+		let process = processOpened(memberPid(member), ends: false)
+		if process == 0 then return false
+		let runs = dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: noWait)) == waitTimeout
+		closeHandle(process)
+		return runs
+	end 'refusesItsEnd'
+
+	// servedAsRefusing is whether this program was run as such a member, which has then been let go.
+	export function servedAsRefusing() returns bool
+		if not streq(ownArgument(1), right: refusingMode) then return false
+		endRefused()
+		heldByTest(ownArgument(2), line: refusingLine)
+		return true
+	end 'servedAsRefusing'
+
+	let ntSetSecurityObject = "NtSetSecurityObject"
+
+	// A security descriptor in the absolute form: a revision of 1 and the flag SE_DACL_PRESENT in its first word, the pointers of the
+	// owner, the group and the SACL (none) and that of the DACL after it, the ACL that follows the descriptor here.
+	// DACL_SECURITY_INFORMATION is what is set.
+	let descriptorRevisionWord = 0x40001 as Count
+
+	let descriptorDaclOffset = 32 as Count
+
+	let aclOffset = 40 as Count
+
+	let descriptorBytes = 72 as Count
+
+	let daclSecurityInformation = 4 as Count
+
+	// An ACL of revision 2 that has no entry, 8 bytes.
+	let emptyAclWord = 0x80002 as Count
+
+	// An ACL of revision 2, 28 bytes and one entry, ACCESS_ALLOWED_ACE of 20 bytes, which gives Everyone (S-1-1-0) its access mask.
+	let oneEntryAclWord = 0x1001C0002 as Count
+
+	let allowedEntryWord = 0x140000 as Count
+
+	let entryMaskShift = 4294967296 as Count
+
+	let everyoneWord = 0x100000000000101 as Count
+
+	let entryOffset = 48 as Count
+
+	let entrySidOffset = 56 as Count
+
+	// A TOKEN_PRIVILEGES of one LUID_AND_ATTRIBUTES, which asks AdjustTokenPrivileges to remove SeDebugPrivilege (SE_DEBUG_PRIVILEGE,
+	// whose LUID is fixed) from a token opened with TOKEN_ADJUST_PRIVILEGES: its count, the LUID's two halves and the attributes,
+	// SE_PRIVILEGE_REMOVED, 32 bits each. A removed privilege cannot be enabled again in that token.
+	let tokenAdjustPrivileges = 0x20 as Count
+
+	let debugPrivilegeLuid = 20 as Count
+
+	let privilegeRemoved = 4 as Count
+
+	let removedPrivileges = 1 as Count
+
+	let privilegeCountOffset = 0 as Count
+
+	let privilegeLuidLowOffset = 4 as Count
+
+	let privilegeLuidHighOffset = 8 as Count
+
+	let privilegeAttributesOffset = 12 as Count
+
+	let tokenPrivilegesBytes = 16 as Count
+
+	// debugPrivilegeRemoved removes SeDebugPrivilege from this program's token; a token that does not hold it is left as it was
+	// (ERROR_NOT_ALL_ASSIGNED, with the call's success).
+	export function debugPrivilegeRemoved()
+		let module = libraryLoaded(tokenLibrary)
+		let openToken = libraryFunction(module, name: "OpenProcessToken")
+		let adjust = libraryFunction(module, name: "AdjustTokenPrivileges")
+		if openToken == 0 or adjust == 0 then panic("the functions of a token are missing")
+		var opened = 0 as Count
+		if dword(__Raw.callHost3(openToken, arg1: thisProcessHandle, arg2: tokenAdjustPrivileges, arg3: __Raw.addressOf(opened))) == 0 'unopened'
+			let refused = win32Error()
+			panic("this program's token was not opened: error {refused}")
+		end 'unopened'
+		let privileges = allocUncounted(tokenPrivilegesBytes)
+		__Raw.storeWord32(privileges, offset: privilegeCountOffset, value: removedPrivileges)
+		__Raw.storeWord32(privileges, offset: privilegeLuidLowOffset, value: debugPrivilegeLuid)
+		__Raw.storeWord32(privileges, offset: privilegeLuidHighOffset, value: 0)
+		__Raw.storeWord32(privileges, offset: privilegeAttributesOffset, value: privilegeRemoved)
+		let adjusted = dword(__Raw.callHost6(adjust, arg1: opened, arg2: 0, arg3: privileges, arg4: 0, arg5: 0, arg6: 0))
+		let error = win32Error()
+		freeUncounted(privileges)
+		closeHandle(opened)
+		if adjusted == 0 then panic("SeDebugPrivilege was not removed from this program's token: error {error}")
+	end 'debugPrivilegeRemoved'
+
+	// everyOpenRefused gives this process an empty DACL, past which no other process can open it.
+	export function everyOpenRefused()
+		let descriptor = descriptorNew()
+		__Raw.storeWord(descriptor, offset: aclOffset, value: emptyAclWord)
+		descriptorTaken(descriptor)
+	end 'everyOpenRefused'
+
+	// endRefused gives this process a DACL that lets any process ask about it and wait for it, and none end it.
+	function endRefused()
+		let descriptor = descriptorNew()
+		__Raw.storeWord(descriptor, offset: aclOffset, value: oneEntryAclWord)
+		__Raw.storeWord(descriptor, offset: entryOffset, value: (processQueryLimited or processSynchronize) * entryMaskShift + allowedEntryWord)
+		__Raw.storeWord(descriptor, offset: entrySidOffset, value: everyoneWord)
+		descriptorTaken(descriptor)
+	end 'endRefused'
+
+	// descriptorNew is a security descriptor whose DACL is the ACL that its caller writes at aclOffset.
+	function descriptorNew() returns Count
+		let descriptor = allocUncounted(descriptorBytes)
+		for at in 0 upto descriptorBytes / wordBytes 'zero'
+			__Raw.storeWord(descriptor, offset: entriesBytes(at, each: wordBytes), value: 0)
+		end 'zero'
+		__Raw.storeWord(descriptor, offset: 0, value: descriptorRevisionWord)
+		__Raw.storeWord(descriptor, offset: descriptorDaclOffset, value: __Raw.wrappingAdd(descriptor, right: aclOffset))
+		return descriptor
+	end 'descriptorNew'
+
+	// descriptorTaken sets the DACL of this process to that of a descriptor, which it frees.
+	function descriptorTaken(descriptor Count)
+		let status = dword(__Raw.callHost3(ntdllFunction(ntSetSecurityObject), arg1: thisProcessHandle, arg2: daclSecurityInformation, arg3: descriptor))
+		freeUncounted(descriptor)
+		if status != 0 then panic("this process's DACL was not set: status {status}")
+	end 'descriptorTaken'
+#endif

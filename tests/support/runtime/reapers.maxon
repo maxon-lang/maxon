@@ -1,0 +1,55 @@
+// A run's reaper on Linux that a test holds. A starter is this program run again, which runs a member of its own attached and stays until
+// it is killed: the member's parent is that run's reaper, which the test traces and stops (reaperHeld), so that it ends nothing, its
+// program's end notwithstanding, until the test detaches from it or it is killed. The tracer of a process is a thread, so the main of
+// such a test keeps its own, and begins with `if servedAsMember() or servedAsStarter() then return 0`. It names
+// runtime/members and runtime/runs too.
+// with: runtime/members
+// with: runtime/runs
+
+#if os(Linux)
+	let starterMode = "starter"
+
+	let ptraceSeize = 0x4206 as Count
+
+	let ptraceInterrupt = 0x4207 as Count
+
+	// What the member of a starter's run says.
+	export let starterRunLine = "run"
+
+	// servedAsStarter is whether this program was run as a starter.
+	export function servedAsStarter() returns bool
+		if not streq(ownArgument(1), right: starterMode) then return false
+		_ = memberRun(starterRunLine, port: ownArgument(2))
+		greenSleep(memberWithinMs * nanosPerMilli)
+		return true
+	end 'servedAsStarter'
+
+	// starterStarted starts a starter with the flags of its spawn, and gives what the spawn answers.
+	export function starterStarted(rendezvous Count, flags Count) returns Count
+		let argv = bytesNew()
+		token(argv, text: ownPath())
+		token(argv, text: starterMode)
+		token(argv, text: portOfRendezvous(rendezvous))
+		let word = tokensSpawned(argv, argc: 3, output: spawnOutputDiscard, flags: flags)
+		if word == noHandle then panic("the starter did not start")
+		return word
+	end 'starterStarted'
+
+	// reaperTraced makes a request of the tracer of a reaper that takes no words.
+	export function reaperTraced(request Count, pid Count)
+		if traceRequest(request, a1: pid, a2: 0, a3: 0) == 0 then panic("the request {request} of the reaper {pid} was refused")
+	end 'reaperTraced'
+
+	// reaperAwaited waits for the next stop or the end of a traced reaper.
+	export function reaperAwaited(pid Count)
+		var status = 0 as Count
+		if traceAwait(__Raw.addressOf(status), a1: memberWithinMs, a2: pid) != pid then panic("the traced reaper {pid} came to no stop")
+	end 'reaperAwaited'
+
+	// reaperHeld traces a reaper and returns once it has stopped.
+	export function reaperHeld(pid Count)
+		reaperTraced(ptraceSeize, pid: pid)
+		reaperTraced(ptraceInterrupt, pid: pid)
+		reaperAwaited(pid)
+	end 'reaperHeld'
+#endif

@@ -1426,11 +1426,16 @@
   anchor, is never found: the anchor ends it when that program ends (`roleAwaited` below). An
   anchor is ended with its group and never answered. **An end at the program's exit names none of the trees of the program's own
   attached runs**, which end with the program whoever ends them: on Linux what is below a live reaper of its own, on macOS the
-  members of the group of an anchor of its own (`roleOwnRun`), on Windows a member of the outer job of a run of its own, live, or
+  members of the group of an anchor of its own (`foundOfOwnRun`), on Windows a member of the outer job of a run of its own, live, or
   finished or released with its tree still running (`ownRunMember`). An end waits, after its kills, for the anchor of each of its members'
-  runs to exit (`roleAwaited`: a macOS run's anchor whose parent is a member, which is never stopped, killed or reported), at most
+  runs to exit (`roleAwaited`: a macOS run's anchor whose parent is a member, which is never reported), at most
   until its deadline, so that the trees of the runs a member made have ended when the end returns, as on Linux it waits for a run's
-  reaper whose program has ended (`orphanExited`). A live descendant that the host refuses to open is not left unreported: the listing is incomplete
+  reaper whose program has ended (`adoptChild`). One that still runs at the deadline is killed with the tree it was to end
+  (`awaitedEnded`), and the end is not complete. It waits in the same way for a member whose exit is under way when it meets it
+  (`roleExiting`), which it does not report. On every host the end waits for a member only once it finds no other that has no kill
+  yet (`endWalked`, `endRounds` on Windows), so that one that the system keeps from ending keeps no other alive, and only a member
+  that had its kill and was not seen to end is a
+  survivor. A live descendant that the host refuses to open is not left unreported: the listing is incomplete
   and the gate's fatal says so: that is a process whose identity cannot be read, never a setuid child (`/usr/bin/top`, `sudo`), whose
   proc_bsdinfo macOS refuses to the user but whose unique id and parent's (flavor 17) read, so it is opened by those (`hostMemberOpen`)
   and ended; on Linux `pidfd_open` and `/proc/<pid>/stat` are open to the user whatever the process is, so no child is out of reach.
@@ -2311,12 +2316,13 @@
   no list, and only a handle opened from the report says when it has ended. Windows does not promise to deliver a job's messages, so
   the job's list is read too, and the report of a member's exit opens it as its first report does. Each member is opened by its id
   and asked whether it is in the job and has not ended, so that an id that another process took is left. The end ends the job
-  (`TerminateJobObject`) once it holds the members, then ends each and waits for it on its handle, at most five seconds in all, and
-  looks again until a look that began with no process of the job running has waited for every member; a run's wait for the tree of
+  (`TerminateJobObject`) once it holds the members, then ends every one, and looks again and ends what is new until a look finds no
+  member to end, before it waits for each on its handle, at most five seconds in all (`endRounds`). It
+  looks again until a look that began with no process of the job running has waited for every member, or until one that began after
+  the five seconds, which is the last whatever it finds; a run's wait for the tree of
   its transport (`LauncherRoute`) waits the same way and ends none. `treeNotEnded` is what a member still running after that bound
   makes it, a member that refuses its open and is still listed then (as `Process.endDescendants`, which does not end its own job,
-  counts it too), a list that the system would not give, or a job that still counts a process five seconds after the end and holds
-  none to wait for.
+  counts it too), a list that the system would not give, or a job that still counted a process as the last look began, five seconds after the end.
   **The tree of a run on Windows and Linux is every process the child starts, and every process they start, at any depth,
   whatever became of their parents, and a detach made by a process inside the tree belongs to it; on macOS it is the process
   groups the run holds; and on every host a program's own `runDetached` belongs to none of its runs** (it leaves every run of the

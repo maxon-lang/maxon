@@ -1,0 +1,55 @@
+// An end of the descendants lets a run's reaper whose program has ended end its run's tree by itself, and waits for it only once every
+// other member has its kill, so a reaper that takes long keeps no other member alive. This program runs a starter attached, which runs
+// a member attached: the starter's run's reaper is the member's parent. The test traces that reaper and stops it, then ends the
+// starter, so that the reaper, which has lost its program, stays as it is. The end runs on a green thread of its own, and the
+// reaper is let go only once a detached member has ended, and ends its run's tree: the end is complete, which one that waits for the
+// reaper before it kills the member is not, since its bound has passed by then, and names neither the reaper nor its run's member, as it
+// names none where the reaper had ended first.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/ends
+// with: runtime/reapers
+// unsupported-targets: x64-windows, arm64-macos
+//> the detached member ended while the reaper was held: true
+//> the end is complete: true
+//> the end named the detached member: true
+//> the end named the reaper or its run's member: false
+
+let detachedLine = "detached"
+
+let ptraceDetach = 17 as Count
+
+// The hold of an end that stops at none.
+let noHold = 0 as Count
+
+function main() returns ExitCode
+	if servedAsMember() or servedAsStarter() then return 0
+	if not schedPin() then panic("main cannot keep its thread")
+	let rendezvous = rendezvousOpen()
+	let run = starterStarted(rendezvous, flags: 0)
+	let inner = heldMember(rendezvous, line: starterRunLine, step: "the member of the starter's run")
+	let reaper = parentOf(memberPid(inner))
+	reaperHeld(reaper)
+	let starterOpen = opened(subprocessGetPid(run))
+	_ = signalProcess(subprocessGetPid(run), signal: linuxSigkill)
+	if osProcessWait(starterOpen, ms: memberWithinMs) != processWaitEnded then panic("the killed starter did not end")
+	osProcessClose(starterOpen)
+	_ = spawnMember(detachedLine, rendezvous: rendezvous)
+	let other = heldMember(rendezvous, line: detachedLine, step: "the detached member")
+	let otherOpen = opened(memberPid(other))
+	let ending = endBegun(noHold)
+	print("the detached member ended while the reaper was held: {osProcessWait(otherOpen, ms: memberWithinMs) == processWaitEnded}\n")
+	reaperTraced(ptraceDetach, pid: reaper)
+	endReturned(ending)
+	print("the end is complete: {endIsComplete(ending)}\n")
+	print("the end named the detached member: {endNames(ending, pid: memberPid(other))}\n")
+	print("the end named the reaper or its run's member: {endNames(ending, pid: reaper) or endNames(ending, pid: memberPid(inner))}\n")
+	osProcessClose(otherOpen)
+	endDropped(ending)
+	memberLetGo(inner)
+	memberLetGo(other)
+	subprocessReleaseHandle(run)
+	rendezvousClose(rendezvous)
+	schedUnpin()
+	return 0
+end 'main'

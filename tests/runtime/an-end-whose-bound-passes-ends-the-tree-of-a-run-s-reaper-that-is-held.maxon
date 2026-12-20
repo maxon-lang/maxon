@@ -1,0 +1,49 @@
+// A run's reaper whose program has ended ends its run's tree by itself, and an end that meets one only waits for it. One that does not
+// come to it by the end's bound is killed, and what it was to end with it: killed alone, it would leave the run's member to nobody. The
+// test starts a starter detached, which runs a member attached, traces the starter's run's reaper and stops it, and kills the starter,
+// so the reaper, which has lost its program, is this program's child. The end is the one that a run's reaper makes below itself at its
+// program's end (endBelow), with a short bound (testShortTreeEnd): the reaper among its children is an orphan to it.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/ends
+// with: runtime/reapers
+// unsupported-targets: x64-windows, arm64-macos
+//> the end names the reaper as the process that ran past the bound: true
+//> the member of the reaper's run has ended: true
+
+function main() returns ExitCode
+	if servedAsMember() or servedAsStarter() then return 0
+	if not schedPin() then panic("main cannot keep its thread")
+	let rendezvous = rendezvousOpen()
+	let starterOpen = starterStarted(rendezvous, flags: spawnFlagDetach)
+	let inner = heldMember(rendezvous, line: starterRunLine, step: "the member of the starter's run")
+	let innerOpen = opened(memberPid(inner))
+	let reaper = parentOf(memberPid(inner))
+	reaperHeld(reaper)
+	_ = signalProcess(osProcessIdentityPid(starterOpen), signal: linuxSigkill)
+	if osProcessWait(starterOpen, ms: memberWithinMs) != processWaitEnded then panic("the killed starter did not end")
+	osProcessClose(starterOpen)
+	if parentOf(reaper) != osProcessId() then panic("the reaper is not this program's child")
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testShortTreeEnd)
+	var refused = 0 as Count
+	let own = memberOpen(osProcessId(), answerAddress: __Raw.addressOf(refused))
+	if own == noMember then panic("this program did not open: {refused}")
+	let rooted = foundNew(osProcessId(), record: own)
+	__Raw.storeWord(foundEntry(rooted, index: 0), offset: foundRoleOffset, value: roleUnreported)
+	let walk = walkNew(osProcessId())
+	var verdict = leftEnded
+	var unended = 0 as Count
+	foundRelease(endWalked(trackOff, walk: walk, found: rooted, leavers: false, greenThread: greenWalk(), deadline: treeEndDeadline(), root: noMember, leads: false, verdictAddress: __Raw.addressOf(verdict), unendedAddress: __Raw.addressOf(unended)))
+	walkRelease(walk)
+	memberRelease(own)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("the end names the reaper as the process that ran past the bound: {verdict == leftSurvived and unended == reaper}\n")
+	print("the member of the reaper's run has ended: {osProcessWait(innerOpen, ms: memberWithinMs) == processWaitEnded}\n")
+	osProcessClose(innerOpen)
+	reaperAwaited(reaper)
+	memberLetGo(inner)
+	rendezvousClose(rendezvous)
+	_ = descendantsEnded()
+	schedUnpin()
+	return 0
+end 'main'

@@ -1,0 +1,66 @@
+// An end on Windows stops no member before it lists them, so one can start a process between a listing and its own kill. The end sends
+// that process its kill before it waits for any member, so one that the system holds in its end does not keep it alive. The first
+// member refuses to be ended (runtime/refusals), and the end can only wait for it; the second starts a third process while the test holds
+// the end after its first listing (testHoldMemberLooked). The third has ended while the first is still held. The first is then let go,
+// and the end is complete, which one that waited for the first member before it listed again is not: its bound has passed by then.
+// with: runtime/members
+// with: runtime/ends
+// with: runtime/refusals
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> the process started after the listing ended while the first member was held: true
+//> the first member was held until then: true
+//> the end is complete: true
+
+let starterMode = "starter"
+
+let starterLine = "starter"
+
+let lateLine = "late"
+
+#if os(Windows)
+	// starter starts a process once the test lets it go, and stays until it is ended.
+	function starter(port String) returns ExitCode
+		heldByTest(port, line: starterLine)
+		osProcessClose(selfStarted(awaitVerb, second: port, third: lateLine, flags: spawnFlagDetach))
+		greenSleep(memberWithinMs * nanosPerMilli)
+		return 0
+	end 'starter'
+
+	function trial() returns ExitCode
+		let rendezvous = rendezvousOpen()
+		let first = refusingMember(rendezvous)
+		osProcessClose(selfStarted(starterMode, second: portOfRendezvous(rendezvous), third: "", flags: spawnFlagDetach))
+		let second = heldMember(rendezvous, line: starterLine, step: "the member that starts another")
+		let ending = endBegun(testHoldMemberLooked)
+		if not awaitHeld(testHoldMemberLooked) then panic("the end named no member")
+		memberLetGo(second)
+		let late = heldMember(rendezvous, line: lateLine, step: "the process started after the listing")
+		let lateOpen = opened(memberPid(late))
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+		print("the process started after the listing ended while the first member was held: {osProcessWait(lateOpen, ms: memberWithinMs) == processWaitEnded}\n")
+		print("the first member was held until then: {refusesItsEnd(first)}\n")
+		memberLetGo(first)
+		endReturned(ending)
+		print("the end is complete: {endIsComplete(ending)}\n")
+		osProcessClose(lateOpen)
+		endDropped(ending)
+		memberLetGo(late)
+		rendezvousClose(rendezvous)
+		return 0
+	end 'trial'
+
+	function modeRun() returns ExitCode
+		if servedAsRefusing() then return 0
+		if streq(ownArgument(1), right: starterMode) then return starter(ownArgument(2))
+		return trial()
+	end 'modeRun'
+#else
+	function modeRun() returns ExitCode
+		panic("a member that refuses its end is Windows's alone")
+	end 'modeRun'
+#endif
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	return modeRun()
+end 'main'

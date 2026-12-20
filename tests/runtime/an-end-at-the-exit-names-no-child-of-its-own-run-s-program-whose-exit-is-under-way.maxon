@@ -1,0 +1,77 @@
+// An end of the descendants at the program's exit names no process of the tree of one of the program's own attached runs, whatever the
+// end does with the member that it found it below: the run's program may be in its exit when the end meets it, which its children stay
+// below until the system gives them to the run's reaper. Nothing that a test can do holds a process there, so the test gives a walk of
+// the descendants the entry that an end makes of such a program (memberAdopted, foundOfOwnRun), with the real run behind it, which has
+// a child and a run of its own. The walk finds the child, which the report does not name, and leaves the reaper of the program's own run
+// to end that run. The end at the exit that follows finds the run's program running and names none of them either.
+// with: runtime/members
+// with: runtime/ends
+// with: runtime/runs
+// unsupported-targets: x64-windows, arm64-macos
+//> the walk found the child of the program in its exit: true
+//> the walk lets the reaper of that program's run end it: true
+//> the report of the walk names nothing: true
+//> the report of the end at the exit names nothing: true
+
+let programMode = "program"
+
+let childLine = "child"
+
+let runLine = "run"
+
+// program starts a child that no run holds and one that a run of its own holds, and stays until it is killed.
+function program(port String) returns ExitCode
+	osProcessClose(selfStarted(awaitVerb, second: port, third: childLine, flags: spawnFlagDetach))
+	_ = memberRun(runLine, port: port)
+	greenSleep(memberWithinMs * nanosPerMilli)
+	return 0
+end 'program'
+
+// roleOf is the role of the entry of an id in a list, which has one.
+function roleOf(found Count, pid Count) returns Count
+	for i in 0 upto foundCount(found) 'entries'
+		if foundPid(found, index: i) == pid then return __Raw.loadWord(foundEntry(found, index: i), offset: foundRoleOffset)
+	end 'entries'
+	panic("the walk did not find the process {pid}")
+end 'roleOf'
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	if streq(ownArgument(1), right: programMode) then return program(ownArgument(2))
+	let rendezvous = rendezvousOpen()
+	let argv = bytesNew()
+	token(argv, text: ownPath())
+	token(argv, text: programMode)
+	token(argv, text: portOfRendezvous(rendezvous))
+	let run = runStarted(argv, argc: 3, output: spawnOutputDiscard, flags: 0)
+	let one = memberMet(rendezvous, step: "a member of the run")
+	let other = memberMet(rendezvous, step: "the other member of the run")
+	let child = memberThatSaid(childLine, one: one, other: other)
+	let reaper = parentOf(memberPid(memberThatSaid(runLine, one: one, other: other)))
+	let tracking = descendantTracking(schedulerOfThread())
+	latchClosed(tracking)
+	var refused = 0 as Count
+	let own = memberOpen(osProcessId(), answerAddress: __Raw.addressOf(refused))
+	let exiting = memberOpen(subprocessGetPid(run), answerAddress: __Raw.addressOf(refused))
+	if own == noMember or exiting == noMember then panic("a process of the test did not open: {refused}")
+	let entered = foundAdded(foundNew(osProcessId(), record: own), member: exiting, role: roleExiting, name: 0, nameLength: 0)
+	foundOfOwnRun(entered, from: 1, tracking: tracking, ownRun: true)
+	let walk = walkNew(osProcessId())
+	var unlisted = 0 as Count
+	var moved = 0 as Count
+	let found = walkRound(tracking, walk: walk, found: entered, leavers: false, greenThread: greenWalk(), unlistedAddress: __Raw.addressOf(unlisted), movedAddress: __Raw.addressOf(moved))
+	print("the walk found the child of the program in its exit: {unlisted == 0 and foundHas(found, pid: memberPid(child))}\n")
+	print("the walk lets the reaper of that program's run end it: {roleOf(found, pid: reaper) == roleAwaited}\n")
+	print("the report of the walk names nothing: {foundReport(found, report: 0, capacity: 0) == 0}\n")
+	walkRelease(walk)
+	foundRelease(found)
+	memberRelease(own)
+	let report = reportNew()
+	print("the report of the end at the exit names nothing: {osEndDescendantsForExit(report, capacity: reportRoom) == 0}\n")
+	dropBytes(report)
+	memberLetGo(one)
+	memberLetGo(other)
+	subprocessReleaseHandle(run)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
