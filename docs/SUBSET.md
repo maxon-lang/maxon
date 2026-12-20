@@ -2949,10 +2949,11 @@ maxon's surface, on the records of the service table, behaviours and green threa
   messages to services that have ended, which their start only drops, and lets a green thread that has started go on until it
   finishes or waits, then exits with 99 when `main` left a behaviour or green thread live, as a leak does;
   the interpreter reports it as a violation. maxon drains its services' queues after `main` instead. The end of that drain is
-  decided once, under the scheduler's lock, and is final (`endDrain`, `runtime/sched.maxon`): once `main` has returned and every
-  processor is idle, events that have already come are taken once more, and a green thread they ready goes on (a program whose
-  last events had come is not cut off); with none delivered, nothing queued and no thread holding events it has not queued (the
-  event queue's claim, the monitor's take) the decision is stored, and from then on no thread is given a processor, so a later
+  decided once, under the scheduler's lock, and is final (`letHandGo`, `runtime/sched.maxon`): once `main` has returned and every
+  processor is idle, events that have already come are taken once more, until one readies a green thread or none is left, and a
+  green thread they ready goes on (a program whose last events had come is not cut off); with none readied,
+  nothing queued, no thread holding events it has not queued (the event queue's claim, the hands of the takes that do not wait)
+  and no green thread held by a debugger the decision is stored, and from then on no thread is given a processor, so a later
   event never runs anything and the live count that is read, once, is the one reported.
 - **A handle is an index and a generation** (`runtime/servicetable.maxon`): every service's record (its count, mailbox tail, ending and state, its gate and
   the words of its backpressure, 168 bytes) comes from the service table, whose segments are carved from the page heap

@@ -103,11 +103,15 @@ systems'. So the readiness of a socket is a poll of AFD, the driver under Winsoc
   about the same for either server, the sockets themselves being most of it.
 - **A poll reports the state the socket is in, once.** epoll and kqueue report an edge, and keep one that comes while nobody
   waits; a poll that is not made yet misses nothing, since it finds the state, so the entry polls only for what is wanted. A
-  wait (`eventWait`) and an arm (`eventArm`) want a mode, a poll for the modes wanted is started, its completion tells each
-  mode that is wanted and ready (`eventQueuedInto`) and the want is spent, and a poll is started again, in the place of the one
-  that completed, where a mode is still wanted. A want that the poll in the making does not ask for cancels it, and its
-  completion asks again. A wait that ends by its deadline or its cancel takes its want back and cancels the poll where nothing
-  else is wanted, so a socket that nothing waits for has none, as a file that nothing waits for has no operation.
+  wait (`eventWait`) and an arm (`eventArm`) want a mode, a poll for the modes wanted is started, its completion tells each mode
+  that is wanted and ready (`eventQueuedInto`) and the want is spent, and a poll is started again, in the place of the one that
+  completed, where a mode is still wanted. A want that the pending poll does not ask for has it cancelled, and its completion
+  asks again. Every cancel goes through one door (`pollSettle`), whose thread holds the poll: no completion ends it or starts
+  the next one meanwhile, so a cancel never meets a later poll, and the thread that makes a poll, which holds it too, sees a
+  want that came while it did. The completion of a cancelled poll is owed until it has been acted on, and the drain's end waits
+  for it, since a cancel that finds the poll completing already returns before the completion is on the port. A wait that ends
+  by its deadline or its cancel takes its want back and cancels the poll where nothing else is wanted, so a socket that nothing
+  waits for has none, as a file that nothing waits for has no operation.
 - **The events are the ones epoll reports for the same states**: RECEIVE, ACCEPT and DISCONNECT (the peer's end, EPOLLRDHUP) make
   a mode readable, SEND writable (a connect that ended is SEND), and ABORT (a reset), CONNECT_FAIL and LOCAL_CLOSE (the socket's own
   close) both, as EPOLLHUP and EPOLLERR do. A poll that was cancelled (STATUS_CANCELLED) or found nothing tells no mode, and one

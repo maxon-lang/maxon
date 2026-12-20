@@ -1,0 +1,44 @@
+// The drain's end waits for the completion of a socket's poll that was cancelled as its one want was taken back, where a green thread has
+// come to wait for the same mode since: it finds that poll pending and asking for its mode, and its event may be in the completion that
+// is on its way. The poll's cancel is the test's to make, and it makes none: once the take that ends the drain is found to wait, a thread
+// of the test's has the peer's end come, which completes the poll.
+// with: runtime/drains
+// with: runtime/members
+// with: runtime/polls
+// with: runtime/threads
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> main returns while the poll's completion is owed
+//> the green thread that waits to read ran
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	let record = claimedPair(scheduler)
+	let entry = pairEntry(record)
+	if not pollWant(entry, mode: eventRead) then panic("the poll was refused")
+	testHoldsChange(scheduler, clear: 0, add: testHoldPollCancel)
+	pollUnwant(entry, mode: eventRead)
+	_ = startParty(__Raw.codeAddress("endReader"), argument: record)
+	awaitPlaced(scheduler, watching: 0)
+	write(standardOutputStream, text: "main returns while the poll's completion is owed\n")
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("ender"), argument: record)
+	giveClaimBack(scheduler)
+	return 0
+end 'main'
+
+function endReader(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	if eventWait(pairEntry(record), mode: eventRead, deadline: eventNoDeadline) != eventReady then panic("the wait to read ended with no event")
+	write(standardOutputStream, text: "the green thread that waits to read ran\n")
+	pairClose(record)
+	return 0
+end 'endReader'
+
+function ender(context Count) returns Count
+	setThreadIdentity(context)
+	let record = testThreadArgument(context)
+	let scheduler = schedulerOf(context)
+	awaitOwedAwaited(scheduler)
+	pairPeerEnd(record)
+	endTestThread(context)
+	return 0
+end 'ender'

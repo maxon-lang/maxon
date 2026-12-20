@@ -2,6 +2,7 @@
 // the newest in the lock's word and each linked to the one before through its block, rather than leaving them to spin and yield
 // the processor: the owner finds all eight there before it lets the lock go, and each then takes the lock once.
 // with: runtime/looks
+// with: runtime/threads
 // with: runtime/watches
 //> 8 threads slept on the held lock and each took it once
 
@@ -25,18 +26,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-// lockOwner holds the lock while it starts the waiters, each a thread of the scheduler's list whose context names the record in
-// its word of the hash state, which only the main thread's holds otherwise.
+// lockOwner holds the lock while it starts the waiters.
 function lockOwner(g Count) returns Count
 	let scheduler = schedulerOf(__Raw.threadContext())
 	let record = keep(lockRecordBytes)
 	lock(record, offset: lockWordOffset)
 	for i in 0 upto lockWaiters 'start'
-		let context = newContext()
-		initThread(scheduler, context: context)
-		__Raw.storeWord(context, offset: contextHashOffset, value: record)
-		__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress("lockWaiter"))
-		startThread(context)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("lockWaiter"), argument: record)
 	end 'start'
 	let lockAddress = __Raw.wrappingAdd(record, right: lockWordOffset)
 	if not lookUntil(UnsignalledState.asleepOnRuntimeLock(lockAddress, sleepers: lockWaiters), withinNanos: lockSleepNanos) 'awake'
@@ -51,12 +47,12 @@ end 'lockOwner'
 // lockWaiter takes the lock once, then stops on the idle list as a worker does, which the leak check waits for.
 function lockWaiter(context Count) returns Count
 	setThreadIdentity(context)
-	let record = __Raw.loadWord(context, offset: contextHashOffset)
+	let record = testThreadArgument(context)
 	lock(record, offset: lockWordOffset)
 	unlock(record, offset: lockWordOffset)
 	countTold(record, offset: lockTakesOffset)
-	if stopThread(context) then scheduleLoop(context)
-	panic("a waiter was woken after the drain")
+	endTestThread(context)
+	return 0
 end 'lockWaiter'
 
 function lockWrite(text String)

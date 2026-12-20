@@ -1,0 +1,47 @@
+// A green thread that the monitor's take of events readied is run where main returns before the monitor has queued it, also where a
+// thread claimed the event queue and gave it back meanwhile: the drain's end is not decided while the take is in hand. Each party is put
+// at its point:
+// - main signals the event and gives its claim back with a stale time, and the monitor, whose take it then is, is held with the green
+//   thread in hand (testHoldInHand);
+// - a thread started for a green thread of its own idles, claims the event queue and waits there, and main returns;
+// - the drain breaks that wait, the thread gives its claim back, idles its processor and asks for the drain's end;
+// - the releaser, a thread of the test's own, lets the monitor go once that thread has stopped.
+// At one processor no thread can idle while main runs, and the monitor's hand alone is tried.
+// with: runtime/drains
+// with: runtime/threads
+//> main returns while the monitor holds a take
+//> the green thread that main's last event readied ran
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	let entry = claimedWaiter(scheduler)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("releaser"), argument: 0)
+	awaitPlaced(scheduler, watching: 1)
+	testHoldsChange(scheduler, clear: 0, add: testHoldInHand)
+	eventSignal(entry)
+	__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: __Raw.wrappingSub(nanotime(__Raw.threadContext()), right: eventsStaleNanos))
+	watchOnThread(__Raw.codeAddress("takeIsHeld"), argument: scheduler)
+	if procCount(scheduler) > 1 'claimed'
+		_ = startParty(__Raw.codeAddress("doNothing"), argument: 0)
+		watchOnThread(__Raw.codeAddress("queueClaimed"), argument: scheduler)
+	end 'claimed'
+	write(standardOutputStream, text: "main returns while the monitor holds a take\n")
+	return 0
+end 'main'
+
+function releaser(context Count) returns Count
+	setThreadIdentity(context)
+	let scheduler = schedulerOf(context)
+	watchOnThread(__Raw.codeAddress("onlyTwoRunPastMain"), argument: scheduler)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	endTestThread(context)
+	return 0
+end 'releaser'
+
+function doNothing(g Count) returns Count
+	return 0
+end 'doNothing'
+
+function queueClaimed(scheduler Count) returns Count
+	return set if __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0 else unset
+end 'queueClaimed'

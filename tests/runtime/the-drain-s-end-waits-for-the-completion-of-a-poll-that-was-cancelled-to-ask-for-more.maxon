@@ -1,0 +1,36 @@
+// The drain's end waits for the completion of a socket's poll that was cancelled to ask for more, and that may come after the cancel has
+// returned: the take that ends the drain finds nothing, as the poll's cancel is the test's to make, and a thread of the test's makes it
+// once the take is found to wait. The completion starts the poll of both modes, which finds the socket's room.
+// with: runtime/drains
+// with: runtime/members
+// with: runtime/polls
+// with: runtime/threads
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> main returns while the poll's completion is owed
+//> the green thread that waits to write ran
+//> the wait to read was ended
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	let record = claimedPair(scheduler)
+	_ = startParty(__Raw.codeAddress("pairReader"), argument: record)
+	awaitPlaced(scheduler, watching: 0)
+	testHoldsChange(scheduler, clear: 0, add: testHoldPollCancel)
+	_ = startParty(__Raw.codeAddress("pairWriter"), argument: pairEntry(record))
+	awaitPlaced(scheduler, watching: 0)
+	write(standardOutputStream, text: "main returns while the poll's completion is owed\n")
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("canceller"), argument: pairEntry(record))
+	giveClaimBack(scheduler)
+	return 0
+end 'main'
+
+// canceller makes the cancel that the hold left out once a take waits for its completion.
+function canceller(context Count) returns Count
+	setThreadIdentity(context)
+	let entry = testThreadArgument(context)
+	let scheduler = schedulerOf(context)
+	awaitOwedAwaited(scheduler)
+	pollCancel(entry)
+	endTestThread(context)
+	return 0
+end 'canceller'

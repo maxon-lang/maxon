@@ -844,23 +844,37 @@ let eventTimerKey = 3 as Count
 #endif
 
 // takeEvents takes what has come, waiting up to delay nanoseconds for something when nothing has, and gives the list of the green
-// threads it readied (eventsTaken). A wait for a deadline that the system ends before it with nothing taken waits again for the
+// threads it readied (eventsTakenOn). A wait for a deadline that the system ends before it with nothing taken waits again for the
 // time left (timeLeft), Linux's wait timer's expiry alone being such an end (eventsWaited); one that took anything, a break or
 // Windows' wait timer's expiry among them, ends the take.
 function takeEvents(context Count, delay Count) returns Count
 	if delay == takeEventsForever or delay == takeEventsNoWait 'untimed'
-		return eventsTaken(context, delay: delay, got: eventsWaited(context, delay: delay))
+		return eventsTakenOn(context, delay: delay, got: eventsWaited(context, delay: delay))
 	end 'untimed'
 	let deadline = __Raw.wrappingAdd(nanotime(context), right: delay)
 	var left = timeLeft(context, deadline: deadline)
 	while true 'wait'
 		let got = eventsWaited(context, delay: left)
-		if got != 0 or left == takeEventsNoWait then return eventsTaken(context, delay: left, got: got)
+		if got != 0 or left == takeEventsNoWait then return eventsTakenOn(context, delay: left, got: got)
 		left = timeLeft(context, deadline: deadline)
 		if left == takeEventsNoWait then return noGreen
 	end 'wait'
 	panic("a take of the event queue for a deadline left its loop")
 end 'takeEvents'
+
+// eventsTakenOn is eventsTaken of the got events in the thread's block, and while those readied nothing and the event queue may hold
+// more that has come, of what it holds, taken without waiting: so a take that gives no green thread found none that an event which had
+// come by then readies, which the decision of the drain's end rests on (letHandGo). Go's netpoll takes one block, since no end is
+// decided by it.
+function eventsTakenOn(context Count, delay Count, got Count) returns Count
+	var more = false
+	var list = eventsTaken(context, delay: delay, got: got, more: more)
+	while list == noGreen and more 'more'
+		let next = eventsWaited(context, delay: takeEventsNoWait)
+		list = eventsTaken(context, delay: takeEventsNoWait, got: next, more: more)
+	end 'more'
+	return list
+end 'eventsTakenOn'
 
 // eventWaiterDone ends one green thread's or one armed record's count among the event waiters, for a party that is not the
 // take that delivers it: a wait that ended another way, an arm taken back.
@@ -909,7 +923,9 @@ end 'tookBreak'
 
 #if os(Windows)
 	// The Win32 values of the event queue.
-	let anyConcurrency = 0 as Count
+	// anyConcurrency is a completion port's concurrency, no limit, as Go's netpollinit asks: a port whose limit the threads that took
+	// from it and still run have reached gives a take that does not wait nothing, whatever has come.
+	let anyConcurrency = 0xFFFFFFFF as Count
 
 	let waitTimeout = 258 as Count
 
@@ -1110,10 +1126,12 @@ end 'tookBreak'
 
 	// eventsTaken gives the list of the green threads that the got completions in the
 	// thread's block readied. A completion of a handle's operation names the OVERLAPPED
-	// of its mode; a posted packet, a user event's, none.
-	function eventsTaken(context Count, delay Count, got Count) returns Count
+	// of its mode; a posted packet, a user event's, none. It says in more whether the event queue may hold more that has
+	// come: the completions filled the block's slots, or a socket's poll was started again (pollNext).
+	function eventsTaken(context Count, delay Count, got Count, mutates more bool) returns Count
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		var list = noGreen
+		more = got == eventSlots
 		var entry = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
 		for i in 0 upto got 'entries'
 			let key = __Raw.loadWord(entry, offset: windowsEntryKeyOffset)
@@ -1121,7 +1139,7 @@ end 'tookBreak'
 				tookBreak(scheduler, delay: delay)
 			end 'break' else 'completion'
 				if key == eventPollKey 'poll'
-					list = pollCompleted(__Raw.loadWord(entry, offset: windowsEntryOverlappedOffset), list: list)
+					list = pollCompleted(__Raw.loadWord(entry, offset: windowsEntryOverlappedOffset), list: list, more: more)
 				end 'poll' else if key == eventTimerKey 'timer'
 					// The wait timer's expiry ends the wait and names no event: the thread looks at its timers. A take that did not wait
 					// passes it on, as tookBreak passes a break on: the thread that waits in the event queue has no timeout but it.
@@ -1272,11 +1290,13 @@ end 'tookBreak'
 			panic("runtime: a wait on an event entry cancels an operation whose completion was taken already, and would wait for a completion that is not owed")
 		end 'taken'
 		let overlapped = overlappedOf(entry, mode: mode)
+		_ = __Raw.atomicAdd(scheduler, offset: schedOwedOffset, value: 1)
 		_ = __Raw.callImport2("CancelIoEx", arg1: __Raw.loadWord(entry, offset: entryHandleOffset), arg2: overlapped)
 		var completed = eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: eventNoDeadline, ending: false)
 		while completed != eventReady 'completion'
 			completed = eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: eventNoDeadline, ending: false)
 		end 'completion'
+		_ = __Raw.atomicAdd(scheduler, offset: schedOwedOffset, value: stepDown)
 		if dword(__Raw.loadWord(overlapped, offset: 0)) == statusCancelled then return status
 		return eventReady
 	end 'cancelPending'

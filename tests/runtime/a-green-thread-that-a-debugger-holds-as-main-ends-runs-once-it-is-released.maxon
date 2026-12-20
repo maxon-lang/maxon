@@ -1,0 +1,40 @@
+// A green thread that is ready to run and held by a debugger as main returns runs once the hold is lifted: it is on no run queue
+// meanwhile (heldBack), and the drain's end is not decided over it, as no deadlock is found over one. A thread of the test's own
+// lifts the hold as a debugger does, once every other has stopped after main's return.
+// with: runtime/drains
+// with: runtime/threads
+// with: runtime/watches
+//> main returns while a green thread is held
+//> the held green thread ran
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	let worker = greenSpawn(__Raw.codeAddress("heldWorker"))
+	greenReady(worker)
+	awaitParked(worker)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("releaser"), argument: worker)
+	awaitPlaced(scheduler, watching: 1)
+	holdGreen(scheduler, g: worker, held: true)
+	greenReady(worker)
+	awaitGreenHeld(worker)
+	write(standardOutputStream, text: "main returns while a green thread is held\n")
+	return 0
+end 'main'
+
+function heldWorker(g Count) returns Count
+	greenPark(awaitsWaitReason, subject: noParkSubject)
+	write(standardOutputStream, text: "the held green thread ran\n")
+	return 0
+end 'heldWorker'
+
+function releaser(context Count) returns Count
+	setThreadIdentity(context)
+	let worker = testThreadArgument(context)
+	let scheduler = schedulerOf(context)
+	// The held green thread counts as a thread that runs.
+	watchOnThread(__Raw.codeAddress("onlyTwoRunPastMain"), argument: scheduler)
+	holdGreen(scheduler, g: worker, held: false)
+	endTestThread(context)
+	return 0
+end 'releaser'

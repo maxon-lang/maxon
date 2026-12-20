@@ -1,0 +1,80 @@
+// The parties of a test that puts main's end between a take of events and the hold of the lock that queues what it readied: a green
+// thread that waits for an event, and green threads that wait in a park for a thread of the test's own (runtime/threads), which holds no
+// processor and watches for the state it acts on.
+
+// onlyPartiesRun's record: the scheduler, and how many threads run once every party is at its place.
+let placedSchedulerOffset = 0 as Count
+
+let placedRunningOffset = 8 as Count
+
+let placedBytes = 16 as Count
+
+export let lastEventText = "the green thread that main's last event readied ran\n"
+
+// claimQueue has main hold the event queue's claim, as a thread that waits there does, so that no other takes an event before the test
+// says who does (giveClaimBack). It returns once no other has a take of its own under way: the monitor, whose hand is up from before it
+// marks its take, lets it go. The test has set testWatch.
+export function claimQueue(scheduler Count)
+	if __Raw.atomicExchange(scheduler, offset: schedLastTakeOffset, value: 0) == 0 then panic("a thread waits in the event queue")
+	watchOnThread(__Raw.codeAddress("noHandIsUp"), argument: scheduler)
+end 'claimQueue'
+
+function noHandIsUp(scheduler Count) returns Count
+	return set if __Raw.loadAcquire(scheduler, offset: schedHandsOffset) == 0 else unset
+end 'noHandIsUp'
+
+// claimedWaiter claims the event queue for main and starts a green thread that waits for the user event it gives.
+export function claimedWaiter(scheduler Count) returns Count
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	claimQueue(scheduler)
+	let entry = eventUserNew()
+	_ = startParty(__Raw.codeAddress("lastEventWaiter"), argument: entry)
+	return entry
+end 'claimedWaiter'
+
+function lastEventWaiter(g Count) returns Count
+	let entry = greenArgument(g, index: 0)
+	if eventWait(entry, mode: eventRead, deadline: eventNoDeadline) != eventReady then panic("the wait ended with no event")
+	eventUserFree(entry)
+	write(standardOutputStream, text: lastEventText)
+	return 0
+end 'lastEventWaiter'
+
+export function startParty(code Count, argument Count) returns Count
+	let party = greenSpawn(code)
+	greenSetArgument(party, index: 0, value: argument)
+	greenReady(party)
+	return party
+end 'startParty'
+
+// awaitPlaced sleeps until every green thread that main started waits: every processor is idle, and every thread has stopped but main's
+// and those of the test's own, watching of them.
+export function awaitPlaced(scheduler Count, watching Count)
+	let placed = __Raw.frameBuffer(placedBytes)
+	__Raw.storeWord(placed, offset: placedSchedulerOffset, value: scheduler)
+	__Raw.storeWord(placed, offset: placedRunningOffset, value: __Raw.wrappingAdd(watching, right: 1))
+	watchUntil(__Raw.codeAddress("onlyPartiesRun"), argument: placed)
+end 'awaitPlaced'
+
+function onlyPartiesRun(placed Count) returns Count
+	let scheduler = __Raw.loadWord(placed, offset: placedSchedulerOffset)
+	return set if allProcsIdle(scheduler) and threadsRunning(scheduler) == __Raw.loadWord(placed, offset: placedRunningOffset) else unset
+end 'onlyPartiesRun'
+
+// takeIsHeld is whether a take that does not wait is held with what it took in hand (testHoldInHand), a watch's condition.
+export function takeIsHeld(scheduler Count) returns Count
+	return set if bitsSet(scheduler, offset: schedTestHoldsOffset, bits: testEndHeld) else unset
+end 'takeIsHeld'
+
+// onlyTwoRunPastMain is whether main has returned, every processor is idle and two threads run, one that is held and the watch's own:
+// every other has asked for the drain's end and stopped. A watch's condition.
+export function onlyTwoRunPastMain(scheduler Count) returns Count
+	let ended = __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) != unset
+	return set if ended and allProcsIdle(scheduler) and threadsRunning(scheduler) == 2 else unset
+end 'onlyTwoRunPastMain'
+
+// giveClaimBack gives main's claim of the event queue back, the last take an hour from now, so that the monitor makes no take of its own.
+export function giveClaimBack(scheduler Count)
+	let hourNanos = 3600000000000 as Count
+	__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: hourNanos))
+end 'giveClaimBack'

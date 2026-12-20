@@ -1,0 +1,22 @@
+// A green thread that waits to write to a socket with room is readied before the drain's end is decided, also where another waits to read
+// from it. On Windows the wait to write cancels the poll that asks for the read alone, and the take of that cancel readies nothing and
+// starts the poll of both, which completes as it is made: the take goes on to it. Main holds the event queue's claim from before the
+// socket is registered, so on every system the drain's take is the first that learns of its room.
+// with: runtime/drains
+// with: runtime/members
+// with: runtime/polls
+//> main returns while one waits to read and one to write
+//> the green thread that waits to write ran
+//> the wait to read was ended
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	let record = claimedPair(scheduler)
+	_ = startParty(__Raw.codeAddress("pairReader"), argument: record)
+	awaitPlaced(scheduler, watching: 0)
+	_ = startParty(__Raw.codeAddress("pairWriter"), argument: pairEntry(record))
+	awaitPlaced(scheduler, watching: 0)
+	write(standardOutputStream, text: "main returns while one waits to read and one to write\n")
+	giveClaimBack(scheduler)
+	return 0
+end 'main'

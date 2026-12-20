@@ -1,0 +1,65 @@
+// The take of a poll's completion waits for a thread that is about to cancel that poll, so that the cancel never meets the poll that
+// the take starts next, whose completion nobody would count. A thread of the test's wants to write beside a wait to read, and is held
+// before its cancel; main has the poll complete meanwhile and takes, and another thread lets the first go once the take waits.
+// with: runtime/drains
+// with: runtime/members
+// with: runtime/polls
+// with: runtime/threads
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> the take waited for the cancel: true
+//> the take found the room to write: true
+//> the wait to read was ended
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	let record = claimedPair(scheduler)
+	let entry = pairEntry(record)
+	_ = startParty(__Raw.codeAddress("pairReader"), argument: record)
+	awaitPlaced(scheduler, watching: 0)
+	testHoldsChange(scheduler, clear: 0, add: testHoldPollCancelCall)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("wanter"), argument: entry)
+	watchOnThread(__Raw.codeAddress("cancelIsHeld"), argument: scheduler)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("releaser"), argument: 0)
+	pollCancel(entry)
+	// The completion may come after the cancel has returned, so main takes until a take has found it.
+	var waited = false
+	var told = false
+	while not waited and not told 'takes'
+		if takeEventsAtOnce(__Raw.threadContext(), scheduler: scheduler) != noGreen then panic("the take readied a green thread")
+		waited = takeHasWaited(scheduler) != unset
+		told = __Raw.loadAcquire(entry, offset: eventWrite) == eventQueued
+	end 'takes'
+	// Lets both threads go where the take did not wait.
+	testHoldsChange(scheduler, clear: testHoldPollCancelCall, add: testPollTakeWaits)
+	awaitPlaced(scheduler, watching: 0)
+	print("the take waited for the cancel: {waited}\n")
+	print("the take found the room to write: {told}\n")
+	eventEvict(entry)
+	giveClaimBack(scheduler)
+	return 0
+end 'main'
+
+function wanter(context Count) returns Count
+	setThreadIdentity(context)
+	let entry = testThreadArgument(context)
+	if not pollWant(entry, mode: eventWrite) then panic("the want was refused")
+	endTestThread(context)
+	return 0
+end 'wanter'
+
+function releaser(context Count) returns Count
+	setThreadIdentity(context)
+	let scheduler = schedulerOf(context)
+	watchOnThread(__Raw.codeAddress("takeHasWaited"), argument: scheduler)
+	testHoldsChange(scheduler, clear: testHoldPollCancelCall, add: 0)
+	endTestThread(context)
+	return 0
+end 'releaser'
+
+function cancelIsHeld(scheduler Count) returns Count
+	return set if bitsSet(scheduler, offset: schedTestHoldsOffset, bits: testPollCancelHeld) else unset
+end 'cancelIsHeld'
+
+function takeHasWaited(scheduler Count) returns Count
+	return set if bitsSet(scheduler, offset: schedTestHoldsOffset, bits: testPollTakeWaits) else unset
+end 'takeHasWaited'

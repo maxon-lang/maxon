@@ -1,0 +1,39 @@
+// A mode of a socket that comes to be wanted while another's poll is being made is polled for: the one that wants it finds no poll to
+// cancel yet, so the thread that makes the poll looks at the wants again once it has. The reader's thread is held before it makes the
+// poll, and a thread of the test's wants to write meanwhile.
+// with: runtime/drains
+// with: runtime/members
+// with: runtime/polls
+// with: runtime/threads
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> the take found the room to write: true
+//> the wait to read was ended
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	let record = claimedPair(scheduler)
+	let entry = pairEntry(record)
+	testHoldsChange(scheduler, clear: 0, add: testHoldPollStart)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("wanter"), argument: entry)
+	_ = startParty(__Raw.codeAddress("pairReader"), argument: record)
+	awaitPlaced(scheduler, watching: 0)
+	let list = takeEventsAtOnce(__Raw.threadContext(), scheduler: scheduler)
+	if list != noGreen then panic("the take readied a green thread")
+	let told = __Raw.loadAcquire(entry, offset: eventWrite) == eventQueued
+	print("the take found the room to write: {told}\n")
+	eventEvict(entry)
+	giveClaimBack(scheduler)
+	return 0
+end 'main'
+
+// wanter wants to write once the reader's thread is held, then ends the hold.
+function wanter(context Count) returns Count
+	setThreadIdentity(context)
+	let entry = testThreadArgument(context)
+	let scheduler = schedulerOf(context)
+	awaitPollStartHeld(scheduler)
+	if not pollWant(entry, mode: eventWrite) then panic("the want was refused")
+	testHoldsChange(scheduler, clear: testHoldPollStart, add: 0)
+	endTestThread(context)
+	return 0
+end 'wanter'

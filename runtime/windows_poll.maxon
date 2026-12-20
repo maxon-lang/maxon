@@ -11,14 +11,18 @@
 // an edge missed, since the poll reports the state it finds.
 //
 // The state word of an entry (pollStateOffset) holds what it is wanted for (a bit for each mode), whether a poll is pending
-// (the entry's operation is the poll's memory until its completion has been taken) and whether the socket is closing. A want
-// starts the poll where none is pending, and cancels the one that does not ask for it (NtCancelIoFileEx), whose completion then
-// starts the poll again for what is wanted. A completion tells the modes that are wanted and ready, and starts the next poll in
-// its place where something is still wanted; it clears the pending bit only when nothing is, which is the last it does with
-// the entry. A close (pollRelease) says the socket is closing and cancels the poll; the entry is given back by the completion,
-// or at once where none is pending, so the kernel never writes into an entry that has another owner. A wait that ends otherwise
-// than by an event takes its want back, and cancels the poll when nothing else is wanted: no poll is left on a socket that
-// nothing waits for, as no operation of a file is.
+// (the entry's operation is the poll's memory until its completion has been taken), what that poll asks for and whether the
+// socket is closing. A want starts the poll where none is pending. A pending poll that no longer fits (pollUnfit), as it does not
+// ask for a mode wanted, nothing is wanted any more or the socket is closing, is cancelled (NtCancelIoFileEx), and its completion
+// then starts the poll again for what is wanted. Every cancel goes through one door (pollSettle), by a thread that holds the poll
+// (pollHeld): no other may start, cancel or end it meanwhile, so a cancel never meets a later poll of the entry, or of its next
+// owner. The thread that makes a poll holds it too, and looks for what came to be wanted meanwhile once it has. The completion of a
+// cancelled poll is owed until it has been acted on (schedOwedOffset), since the cancel may return before it is on the port. A
+// completion tells the modes that are wanted and ready, and starts the next poll in its place where something is still wanted;
+// it clears the pending bit only when nothing is, which is the last it does with the entry. A close (pollRelease) says the
+// socket is closing; the entry is given back by the completion, or at once where no poll is pending, so the kernel never writes
+// into an entry that has another owner. A wait that ends otherwise than by an event takes its want back, and no poll is left on
+// a socket that nothing waits for, as no operation of a file is.
 //
 // A poll names its sockets' base handle (SIO_BASE_HANDLE) and goes to a group's AFD handle: at most afdGroupSockets sockets
 // share one handle, since a cancel costs as many steps as the handle has requests pending. A new socket joins the first group
@@ -89,7 +93,9 @@
 
 	let pollStateOffset = (entryReadOverlappedOffset + 56) as Count
 
-	// The bits of the state word: a poll is pending, the socket is closing, and a mode is wanted.
+	// The bits of the state word: a poll is pending, the socket is closing, a mode is wanted, the pending poll was cancelled and its
+	// completion is owed, a thread that makes or cancels the pending poll holds it, and, pollAskedFactor times the bit of its want, a
+	// mode that the pending poll asks for.
 	let pollPending = 1 as Count
 
 	let pollClosing = 2 as Count
@@ -99,6 +105,14 @@
 	let pollWantWrite = 8 as Count
 
 	let pollWants = (pollWantRead or pollWantWrite) as Count
+
+	let pollOwed = 16 as Count
+
+	let pollHeld = 32 as Count
+
+	let pollAskedFactor = 16 as Count
+
+	let pollAsked = (pollWants * pollAskedFactor) as Count
 
 	let pollAll = 0xFFFFFFFFFFFFFFFF as Count
 
@@ -200,21 +214,21 @@
 	end 'pollEventsOf'
 
 	// pollWant has a mode of a socket's entry wanted, so that a poll is pending for it, and says whether one could be made: where
-	// none could, the want is taken back.
+	// none could, the want is taken back, and the other mode, where it came to be wanted meanwhile, is told (pollRefused).
 	function pollWant(entry Count, mode Count) returns bool
 		let bit = pollWantOf(mode)
-		_ = pollStateChange(entry, add: bit, keeping: pollAll)
+		_ = pollChange(entry, add: bit, keeping: pollAll)
 		if pollKick(entry) then return true
-		_ = pollStateChange(entry, add: 0, keeping: pollWithout(bit))
+		var more = false
+		let list = pollNext(entry, list: pollRefused(entry, besides: bit, list: noGreen), more: more)
+		let context = __Raw.threadContext()
+		if list != noGreen then injectGreenList(schedulerOf(context), proc: __Raw.loadWord(context, offset: contextProcOffset), list: list)
 		return false
 	end 'pollWant'
 
-	// pollUnwant takes back the want of a mode of a socket's entry that its wait or its arm has ended without an event, and
-	// cancels the poll where nothing else is wanted.
+	// pollUnwant takes back the want of a mode of a socket's entry that its wait or its arm has ended without an event.
 	function pollUnwant(entry Count, mode Count)
-		let bit = pollWantOf(mode)
-		let old = pollStateChange(entry, add: 0, keeping: pollWithout(bit))
-		if (old and pollPending) != 0 and (old and pollWants) == bit then pollCancel(entry)
+		_ = pollChange(entry, add: 0, keeping: pollWithout(pollWantOf(mode)))
 	end 'pollUnwant'
 
 	// pollDisarm takes back the want of a mode of a socket's entry whose posted record was taken back, leaving a poll that is
@@ -223,27 +237,78 @@
 		_ = pollStateChange(entry, add: 0, keeping: pollWithout(pollWantOf(mode)))
 	end 'pollDisarm'
 
-	// pollKick starts the poll that the modes wanted ask for where none is pending, and cancels the one that is pending where it
-	// does not ask for all of them, whose completion then starts the poll; it says false where the poll could not be started.
+	// pollKick starts the poll that the modes wanted ask for where none is pending, and says false where the system refused it, which
+	// is then still the caller's to end.
 	function pollKick(entry Count) returns bool
 		while true 'kick'
 			let state = __Raw.loadAcquire(entry, offset: pollStateOffset)
-			if (state and pollClosing) != 0 or (state and pollWants) == 0 then return true
-			if (state and pollPending) != 0 'pending'
-				let wanted = pollEventsOf(state)
-				if (__Raw.loadWord32(entry, offset: pollEventsOffset) and wanted) != wanted then pollCancel(entry)
-				return true
-			end 'pending'
-			if __Raw.compareExchange(entry, offset: pollStateOffset, expected: state, desired: state or pollPending) == state 'taken'
-				if not pollStart(entry, state: state) 'refused'
-					_ = pollStateChange(entry, add: 0, keeping: pollWithout(pollPending))
-					return false
-				end 'refused'
-				return true
-			end 'taken'
+			if (state and (pollPending or pollClosing)) != 0 or (state and pollWants) == 0 then return true
+			if __Raw.compareExchange(entry, offset: pollStateOffset, expected: state, desired: pollStarting(state)) == state then return pollStarted(entry, state: state)
 		end 'kick'
 		panic("pollKick's loop left without a return")
 	end 'pollKick'
+
+	// pollStarting is the state word of an entry whose poll a thread starts for the modes that a state wants, and holds meanwhile.
+	function pollStarting(state Count) returns Count
+		let rest = state and pollWithout(pollAsked or pollOwed)
+		return rest or pollPending or pollHeld or ((state and pollWants) * pollAskedFactor)
+	end 'pollStarting'
+
+	// pollUnfit is whether a state's pending poll is to be cancelled, where it was not yet: the socket is closing, nothing is wanted, or a
+	// mode is that the poll does not ask for.
+	function pollUnfit(state Count) returns bool
+		if (state and pollPending) == 0 or (state and pollOwed) != 0 then return false
+		let wanted = state and pollWants
+		return (state and pollClosing) != 0 or wanted == 0 or (wanted and (state / pollAskedFactor)) != wanted
+	end 'pollUnfit'
+
+	// pollChange is pollStateChange for a change that may leave the pending poll unfit, and has it cancelled then: by its holder where
+	// it is held, and otherwise by this thread, which takes hold of it in the step of the change.
+	function pollChange(entry Count, add Count, keeping Count) returns Count
+		while true 'change'
+			let old = __Raw.loadAcquire(entry, offset: pollStateOffset)
+			let next = (old or add) and keeping
+			let takes = (next and pollHeld) == 0 and pollUnfit(next)
+			if __Raw.compareExchange(entry, offset: pollStateOffset, expected: old, desired: (next or pollHeld) if takes else next) == old 'changed'
+				if takes then pollSettle(entry)
+				return old
+			end 'changed'
+		end 'change'
+		panic("pollChange's loop left without a return")
+	end 'pollChange'
+
+	// pollSettle is the end of a thread's hold of the pending poll, which it cancels first where the poll is unfit by then. The
+	// completion is owed from before the cancel (schedOwedOffset). The hold is let go last: the completion waits for that (pollNext),
+	// and may then give the entry back.
+	function pollSettle(entry Count)
+		let scheduler = schedulerOf(__Raw.threadContext())
+		while true 'settle'
+			let state = __Raw.loadAcquire(entry, offset: pollStateOffset)
+			if pollUnfit(state) 'cancels'
+				_ = __Raw.atomicAdd(scheduler, offset: schedOwedOffset, value: 1)
+				_ = pollStateChange(entry, add: pollOwed, keeping: pollAll)
+				_ = holdAt(scheduler, hold: testHoldPollCancelCall, mark: testPollCancelHeld, bits: testPollCancelHeld, value: 0, blocking: false)
+				if not bitsSet(scheduler, offset: schedTestHoldsOffset, bits: testHoldPollCancel) then pollCancel(entry)
+				continue 'settle'
+			end 'cancels'
+			if __Raw.compareExchange(entry, offset: pollStateOffset, expected: state, desired: state and pollWithout(pollHeld)) == state then return
+		end 'settle'
+	end 'pollSettle'
+
+	// pollOwedDone is the end of what a completion was owed for, where the state it was found in says that it was.
+	function pollOwedDone(state Count)
+		if (state and pollOwed) != 0 then _ = __Raw.atomicAdd(schedulerOf(__Raw.threadContext()), offset: schedOwedOffset, value: stepDown)
+	end 'pollOwedDone'
+
+	// pollStarted makes the poll of an entry for the modes of a state, which the caller holds (pollStarting), and says whether the
+	// system took it; one that it did not take leaves the hold to the caller. A change that came since found the poll held, so what it
+	// asks for is seen to here (pollSettle).
+	function pollStarted(entry Count, state Count) returns bool
+		_ = holdAt(schedulerOf(__Raw.threadContext()), hold: testHoldPollStart, mark: testPollStartHeld, bits: testPollStartHeld, value: 0, blocking: false)
+		if not pollStart(entry, state: state) then return false
+		pollSettle(entry)
+		return true
+	end 'pollStarted'
 
 	// pollStart makes the poll of a socket's entry for the modes of a state word, and says whether the system took it.
 	function pollStart(entry Count, state Count) returns bool
@@ -262,22 +327,18 @@
 		return status == statusSuccess or status == statusPending
 	end 'pollStart'
 
-	// pollCancel cancels the poll of a socket's entry, whose completion comes whether the cancel took hold or the poll had
-	// completed.
+	// pollCancel is the system call that cancels the poll of a socket's entry, for pollSettle alone: the poll's completion comes whether
+	// the cancel took hold or the poll had completed.
 	function pollCancel(entry Count)
 		let handle = __Raw.loadWord(__Raw.loadWord(entry, offset: pollGroupOffset), offset: groupHandleOffset)
 		_ = __Raw.callHost3(winsockFunction(ntCancelIoFileExSlot), arg1: handle, arg2: __Raw.wrappingAdd(entry, right: pollStatusOffset), arg3: __Raw.wrappingAdd(threadBlockSwitch(__Raw.threadContext()), right: threadBlockClockOffset))
 	end 'pollCancel'
 
-	// pollRelease is the close of a socket's entry: it says the socket is closing and wants nothing, and cancels the poll that is
-	// pending, whose completion gives the entry back; where none is, it gives the entry back at once.
+	// pollRelease is the close of a socket's entry: it says the socket is closing and wants nothing, which has the poll that is pending
+	// cancelled, whose completion gives the entry back; where none is, it gives the entry back at once.
 	function pollRelease(scheduler Count, entry Count)
-		let old = pollStateChange(entry, add: pollClosing, keeping: pollWithout(pollWants))
-		if (old and pollPending) != 0 'pending'
-			pollCancel(entry)
-			return
-		end 'pending'
-		pollClosed(scheduler, entry: entry)
+		let old = pollChange(entry, add: pollClosing, keeping: pollWithout(pollWants))
+		if (old and pollPending) == 0 then pollClosed(scheduler, entry: entry)
 	end 'pollRelease'
 
 	// pollClosed gives back the entry of a closed socket, and its place in its group, once no poll of it is pending.
@@ -305,7 +366,7 @@
 	// pollCompleted is what the completion of a socket's poll does, its IO_STATUS_BLOCK at an address: it tells each mode that is
 	// wanted and ready, joining what it readies to the list, which it gives back, and then starts the next poll in the place of
 	// this one where a mode is still wanted. The entry is the poll's until the completion has finished with it.
-	function pollCompleted(operation Count, list Count) returns Count
+	function pollCompleted(operation Count, list Count, mutates more bool) returns Count
 		let entry = __Raw.wrappingSub(operation, right: pollStatusOffset)
 		var told = list
 		let ready = pollReadyOf(entry)
@@ -313,28 +374,57 @@
 		let telling = ready and state
 		if telling != 0 'tell'
 			_ = pollStateChange(entry, add: 0, keeping: pollWithout(telling))
-			if (telling and pollWantRead) != 0 then told = eventQueuedInto(entry, mode: eventRead, list: told)
-			if (telling and pollWantWrite) != 0 then told = eventQueuedInto(entry, mode: eventWrite, list: told)
+			told = pollTold(entry, modes: telling, list: told)
 		end 'tell'
-		return pollNext(entry, list: told)
+		return pollNext(entry, list: told, more: more)
 	end 'pollCompleted'
+
+	// pollRefused ends the start of a poll that the system refused: every want is spent, and each mode wanted but the one whose bit is
+	// besides, whose caller knows, is told, so that its call is made and gives the error.
+	function pollRefused(entry Count, besides Count, list Count) returns Count
+		let wanted = pollStateChange(entry, add: 0, keeping: pollWithout(pollWants or pollHeld)) and pollWithout(besides)
+		return pollTold(entry, modes: wanted, list: list)
+	end 'pollRefused'
+
+	// pollTold tells the modes whose bits modes holds of an event, joining what that readies to the list, which it gives back.
+	function pollTold(entry Count, modes Count, list Count) returns Count
+		var told = list
+		if (modes and pollWantRead) != 0 then told = eventQueuedInto(entry, mode: eventRead, list: told)
+		if (modes and pollWantWrite) != 0 then told = eventQueuedInto(entry, mode: eventWrite, list: told)
+		return told
+	end 'pollTold'
 
 	// pollNext starts the poll that follows a completion where a mode is still wanted, in the entry's place, and otherwise ends the
 	// poll: the entry is given back where its socket was closed meanwhile. A poll that the system refuses tells the modes wanted,
-	// whose calls then give the error.
-	function pollNext(entry Count, list Count) returns Count
+	// whose calls then give the error. A poll of a socket that is ready already completes as it is made, so one that is started sets
+	// more: the event queue may hold an event that had come before this take. A thread that holds the poll is waited for: it uses the entry,
+	// and its cancel is of this poll.
+	function pollNext(entry Count, list Count, mutates more bool) returns Count
+		let context = __Raw.threadContext()
 		var told = list
+		var lap = 0 as Count
 		while true 'next'
 			let state = __Raw.loadAcquire(entry, offset: pollStateOffset)
+			if (state and pollHeld) != 0 'held'
+				testMarkOnce(schedulerOf(context), hold: testHoldPollCancelCall, mark: testPollTakeWaits)
+				lapWait(context, lap: lap)
+				lap = __Raw.wrappingAdd(lap, right: 1)
+				continue 'next'
+			end 'held'
 			if (state and pollWants) != 0 and (state and pollClosing) == 0 'wanted'
-				if pollStart(entry, state: state) then return told
-				_ = pollStateChange(entry, add: 0, keeping: pollWithout(pollWants))
-				if (state and pollWantRead) != 0 then told = eventQueuedInto(entry, mode: eventRead, list: told)
-				if (state and pollWantWrite) != 0 then told = eventQueuedInto(entry, mode: eventWrite, list: told)
+				if __Raw.compareExchange(entry, offset: pollStateOffset, expected: state, desired: pollStarting(state)) != state then continue 'next'
+				let started = pollStarted(entry, state: state)
+				pollOwedDone(state)
+				if started 'started'
+					more = true
+					return told
+				end 'started'
+				told = pollRefused(entry, besides: 0, list: told)
 				continue 'next'
 			end 'wanted'
-			if __Raw.compareExchange(entry, offset: pollStateOffset, expected: state, desired: state and pollWithout(pollPending)) == state 'ended'
-				if (state and pollClosing) != 0 then pollClosed(schedulerOf(__Raw.threadContext()), entry: entry)
+			if __Raw.compareExchange(entry, offset: pollStateOffset, expected: state, desired: state and pollWithout(pollPending or pollOwed)) == state 'ended'
+				pollOwedDone(state)
+				if (state and pollClosing) != 0 then pollClosed(schedulerOf(context), entry: entry)
 				return told
 			end 'ended'
 		end 'next'

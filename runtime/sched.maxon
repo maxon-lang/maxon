@@ -35,14 +35,9 @@ let unset = 0 as Count
 let set = 1 as Count
 
 // What schedMainEndedOffset holds: unset while main runs; set once main has returned in an executable that counts its
-// allocations, from when nothing new starts; drainDecided once the drain's end has been decided (endDrain), which is final: from
+// allocations, from when nothing new starts; drainDecided once the drain's end has been decided (letHandGo), which is final: from
 // then on no thread is given a processor (idleProcGet), so nothing runs and no count changes.
 let drainDecided = 2 as Count
-
-// What schedLastTakeOffset holds, besides the time of the last take: takeInHand while the monitor holds events it has taken and not
-// queued (takeEventsIfStale): no time, so no thread reads it as a take that is stale or fresh. It is not 0, which says that a thread
-// holds the claim of the event queue and waits there.
-let takeInHand = 2 as Count
 
 // What a processor is doing (procStatusOffset).
 let procIdle = 0 as Count
@@ -218,7 +213,7 @@ function schedDrain(code Count) returns Count
 end 'schedDrain'
 
 // drainScheduler has the main thread run the scheduler, which in an executable that counts its allocations ends once main
-// has returned, every processor is idle and the end is decided (endDrain, drainEnded), and takes the exit claim, since the thread that returns from it
+// has returned, every processor is idle and the end is decided (letHandGo, drainEnded), and takes the exit claim, since the thread that returns from it
 // ends the process; where MAXON_COUNT_SLOWED_SENDS or MAXON_COUNT_PREEMPTS is on, it writes the counts. In any other
 // executable it never returns: the thread that runs main's green thread ends the process (endProcess).
 function drainScheduler(context Count)
@@ -682,6 +677,50 @@ let testHoldEventWait = 4194304 as Count
 // never made.
 let testHoldEmptyClaim = 8589934592 as Count
 
+// testHoldInHand is the bit of schedTestHoldsOffset that a test of the runtime sets to hold the first take that does not wait by a
+// party with no processor, the monitor's or the drain's end's, once it is made and before the lock that queues it (inHandHold).
+let testHoldInHand = 140737488355328 as Count
+
+// testHoldDrainTake is the bit of schedTestHoldsOffset that a test of the runtime sets to hold a thread that has idled the last
+// processor after main returned and not yet taken the events (endDrain), until the test clears testDrainTakeHeld, its mark.
+let testHoldDrainTake = 281474976710656 as Count
+
+let testDrainTakeHeld = 562949953421312 as Count
+
+// testHoldPollStart is the bit of schedTestHoldsOffset that a test of the runtime sets on Windows to hold a thread that has claimed the
+// start of a socket's poll and not yet made it (pollStarted), until the test ends the hold, its mark testPollStartHeld.
+let testHoldPollStart = 1125899906842624 as Count
+
+let testPollStartHeld = 2251799813685248 as Count
+
+// testHoldPollCancel is the bit of schedTestHoldsOffset that a test of the runtime sets on Windows to have the cancel of a socket's poll
+// (pollSettle) left to the test, so that the completion comes when the test says; testOwedAwaited marks that a party waits for it
+// (takeInHand).
+let testHoldPollCancel = 4503599627370496 as Count
+
+let testOwedAwaited = 9007199254740992 as Count
+
+// testHoldPollCancelCall is the bit of schedTestHoldsOffset that a test of the runtime sets on Windows to hold a thread that is about to
+// cancel a socket's poll (pollSettle), until the test ends the hold, its mark testPollCancelHeld; testPollTakeWaits marks that the take of
+// that poll's completion waits for the thread (pollNext).
+let testHoldPollCancelCall = 18014398509481984 as Count
+
+let testPollCancelHeld = 36028797018963968 as Count
+
+let testPollTakeWaits = 72057594037927936 as Count
+
+// testMarkOnce tells a test that sets hold of a state that a thread comes to again and again: it sets the mark the first time.
+function testMarkOnce(scheduler Count, hold Count, mark Count)
+	if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and (hold or mark)) == hold then testHoldsChange(scheduler, clear: 0, add: mark)
+end 'testMarkOnce'
+
+// inHandHold is endHold of testHoldInHand for the first take that comes to it: a later one passes while the mark stands, so that a
+// test holds one take beside another.
+function inHandHold(scheduler Count)
+	if bitsSet(scheduler, offset: schedTestHoldsOffset, bits: testEndHeld) then return
+	endHold(false, hold: testHoldInHand)
+end 'inHandHold'
+
 // mayStartSpinning is whether the thread may look for work on the other processors, which it marks itself as doing: Go
 // limits the spinning threads to half the busy processors, so that a burst of wakes does not have every idle thread
 // steal at once.
@@ -816,7 +855,7 @@ end 'waitInEventQueue'
 // would leave it to no thread while every processor is idle. It says whether the thread got a processor: the first green thread
 // readied goes on that processor's ring, where the thread finds it, and the rest through injectGreenList; with none, every one of
 // them goes through injectGreenList and the thread stops, while a running thread will look at the timers. The claim is given back
-// inside the hold that puts what the take readied where a thread runs it, so that the decision of the drain's end (endDrain), which
+// inside the hold that puts what the take readied where a thread runs it, so that the decision of the drain's end (letHandGo), which
 // does not decide while the claim is held, never sees a thread that holds events and has not queued them as gone.
 function claimGivenBack(context Count, scheduler Count, list Count) returns bool
 	let took = nanotime(context)
@@ -853,13 +892,13 @@ function eventsReadied(scheduler Count, proc Count, list Count) returns Count
 end 'eventsReadied'
 
 // injectGreenList is Go's injectglist (proc.go), the one door of the green threads a take of events readied: findRunnable's take
-// and waitInEventQueue (through eventsReadied when they hold a processor), the monitor's takeEventsIfStale and endDrain. With no
+// and waitInEventQueue (through eventsReadied when they hold a processor), and the two takes in a hand (letHandGo). With no
 // processor, proc noProc, the whole list goes on the global run queue in one batch, and a thread is started on an idle processor
 // for each of its green threads while one is idle. With one, as many as there are idle processors go there, a thread is started
 // for each, and the rest go on proc's ring, so that a list readied at once runs at once rather than on one processor until a
 // thief or a preemption takes it. Where it differs from Go: with no processor the caller holds the scheduler's lock, which this
 // lets go, where Go's takes sched.lock itself, since the hold that queues a taken list must be the one that lets go of the take's
-// hand or decides the drain's end (endDrain), or that decision could miss the list. Go's last wakep, for a processor that went idle
+// hand or claim, or the decision of the drain's end could miss the list. Go's last wakep, for a processor that went idle
 // after the count of the idle ones was read, is made only where the ring was given some: the hold that idles a processor looks at the
 // global run queue (idleProc, handOffProc).
 function injectGreenList(scheduler Count, proc Count, list Count)
@@ -910,7 +949,7 @@ end 'startIdle'
 
 // stopThread is Go's stopm: the thread, holding no processor, waits on the list of idle threads until a thread that
 // starts work hands it a processor (startThreadFor), which it takes. It says false on the main thread's drain once it has
-// ended (drainEnded), which is checked under the lock that endDrain's decision takes, so the decision cannot be missed. It is
+// ended (drainEnded), which is checked under the lock that its decision takes (letHandGo), so the decision cannot be missed. It is
 // the thread's join of the idle ones, Go's mput, and asks the scheduler's deadlock question in the same hold (checkDead); when
 // that readies the quiesce waiter, the thread leaves the list again and runs it.
 function stopThread(context Count) returns bool
@@ -944,7 +983,7 @@ function stopThread(context Count) returns bool
 	return true
 end 'stopThread'
 
-// drainEnded is whether the thread is the main thread and the end of its drain has been decided (endDrain), read under the
+// drainEnded is whether the thread is the main thread and the end of its drain has been decided (letHandGo), read under the
 // lock: nothing runs and nothing starts again, since no thread is given a processor any more (idleProcGet).
 function drainEnded(context Count, scheduler Count) returns bool
 	if __Raw.loadWord(context, offset: contextDrainsOffset) != set then return false
@@ -952,12 +991,14 @@ function drainEnded(context Count, scheduler Count) returns bool
 end 'drainEnded'
 
 // drainDue is whether the drain may be over, under the lock: main has returned in an executable that counts its allocations,
-// every processor is idle and no exit is under way (exitUnderWay). It is what the thread that idles the last processor asks
-// (unlockForDrain); endDrain decides. A green thread takes the exit claim while it holds a processor, so the hold of the lock
-// that idles that processor, by its thread or by the monitor's retake of it, comes after the claim and reads it.
+// every processor is idle, no exit is under way (exitUnderWay) and no green thread is held by a debugger, whose release queues it and
+// so has the question asked again (releaseHeldGreens), as a held one is no deadlock either (heldBack). The thread that idles the last
+// processor asks it (unlockForDrain), and the one that lets a hand go, which decides (letHandGo). A green thread takes the exit claim
+// while it holds a processor, so the hold of the lock that idles that processor, by its thread or by the monitor's retake of it, comes
+// after the claim and reads it.
 function drainDue(scheduler Count) returns bool
 	if __Raw.loadWord(__Raw.loadWord(scheduler, offset: schedMainThreadOffset), offset: contextDrainsOffset) != set then return false
-	if exitUnderWay(scheduler) then return false
+	if exitUnderWay(scheduler) or __Raw.loadWord(scheduler, offset: schedHeldGreensOffset) != noGreen then return false
 	return __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == set and allProcsIdle(scheduler)
 end 'drainDue'
 
@@ -982,34 +1023,86 @@ function liveCount(scheduler Count) returns Count
 	return live
 end 'liveCount'
 
-// endDrain is what the thread that puts the last processor on the idle list, or the monitor as it lets go of a take, does once
-// the drain may be over (unlockForDrain): it decides, once and for good, under the lock.
-//
-// THE MECHANISM. Events are in a hand outside every processor in three places only: a thread that waits in the event queue (the
-// claim, schedLastTakeOffset 0, kept until waitInEventQueue has put what its take readied where a thread runs it, in one hold of
-// the lock), the monitor (takeInHand, kept the same way by takeEventsIfStale), and this function. Main has returned and every
-// processor is idle, but a program whose last events have already come must not be cut off, so it takes events once more without
-// waiting, and what that readied goes on the global queue, where it is runnable and the drain goes on (injectGreenList starts
-// threads for it). It does not decide while the claim or the monitor's take is held: the thread that holds it goes on and asks again when it
-// idles (a claimant takes a processor and idles it, the monitor calls this as it lets go), and the claimant's wait is broken. So
-// when it decides, under the lock, in this order: this function's take came after every take that finished before it looked at the
-// claim, nothing that a held take readied is outside the global queue or a processor, nothing is queued, and every processor is
-// idle. The decision is stored (drainDecided) and is final: no thread is given a processor after it (idleProcGet), so what a
-// take that starts later readies is put on the global queue and never run, and no count changes; the main thread is woken,
-// taken off the idle list, to read the counts. An event that comes after this function's take is after the decision.
+// endDrain is what the thread that puts the last processor on the idle list does once the drain may be over (unlockForDrain), its hand
+// raised: main has returned and every processor is idle, but a program whose last events have already come must not be cut off, so it
+// takes events once more without waiting, and lets its hand go.
 function endDrain(scheduler Count)
-	let main = __Raw.loadWord(scheduler, offset: schedMainThreadOffset)
-	let list = takeEventsAtOnce(__Raw.threadContext(), scheduler: scheduler)
+	_ = holdAt(scheduler, hold: testHoldDrainTake, mark: testDrainTakeHeld, bits: testDrainTakeHeld, value: 0, blocking: false)
+	takeInHand(__Raw.threadContext(), scheduler: scheduler)
+end 'endDrain'
+
+// lapYields is how many laps of a wait give the processor up before the laps sleep (lapWait).
+let lapYields = 100 as Count
+
+// lapWait is one lap, counted from 0, of a wait for what another thread or the system is about to do, which no event tells of and which
+// nearly always comes within microseconds: the first laps yield, and the later ones sleep, twice as long each, within the monitor's
+// bounds, so that a wait that lasts keeps no core busy.
+function lapWait(context Count, lap Count)
+	if lap < lapYields 'soon'
+		osyield()
+		return
+	end 'soon'
+	var delay = monitorFirstMicros
+	var slept = __Raw.wrappingSub(lap, right: lapYields)
+	while slept > 0 and delay < monitorLongestMicros 'doubles'
+		delay = __Raw.wrappingAdd(delay, right: delay)
+		slept = __Raw.wrappingSub(slept, right: 1)
+	end 'doubles'
+	sleepMicros(context, micros: monitorLongestMicros if delay > monitorLongestMicros else delay)
+end 'lapWait'
+
+// takeInHand is the one take of events by a party with no processor that does not wait, the monitor's (takeEventsIfStale) and the
+// drain's end's (endDrain). The party has raised its hand (schedHandsOffset) and lets it go with what the take readied (letHandGo).
+//
+// Where the drain may be over and a completion is owed (schedOwedOffset), the take may have come before it: a cancel that finds its
+// operation completing on another processor returns before the completion is on the port. The party waits for it, its hand up, and
+// takes again. The wait ends: the system completes every operation that was cancelled, and whoever takes the completion lowers the
+// count while it holds a processor, the claim or a hand of its own, which the decision is refused over. A driver may be
+// slow to honour the cancel, so the laps come to sleep (lapWait).
+function takeInHand(context Count, scheduler Count)
+	var lap = 0 as Count
+	var list = takeEventsAtOnce(context, scheduler: scheduler)
+	inHandHold(scheduler)
 	lock(scheduler, offset: schedLockOffset)
-	let claim = __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset)
-	let held = claim == 0 or claim == takeInHand
+	while list == noGreen and __Raw.loadAcquire(scheduler, offset: schedOwedOffset) != 0 and drainDue(scheduler) and not globalQueued(scheduler) 'owed'
+		unlock(scheduler, offset: schedLockOffset)
+		testMarkOnce(scheduler, hold: testHoldPollCancel, mark: testOwedAwaited)
+		lapWait(context, lap: lap)
+		lap = __Raw.wrappingAdd(lap, right: 1)
+		list = takeEventsAtOnce(context, scheduler: scheduler)
+		lock(scheduler, offset: schedLockOffset)
+	end 'owed'
+	letHandGo(scheduler, list: list)
+end 'takeInHand'
+
+// letHandGo lowers the caller's hand in the hold of the scheduler's lock that queues what its take readied, and lets the lock go. Where
+// the drain may be over (drainDue) it decides the drain's end, once and for good, or leaves it to a party that asks again.
+//
+// THE MECHANISM. An event that has come, and that no processor holds, is in one of three places until what it readies is
+// queued: in the event queue, with the thread that claimed the event queue (schedLastTakeOffset 0, until claimGivenBack), or in
+// a hand. One more may be on its way there, a completion owed, which a hand waits for (takeInHand). A hand is raised before its
+// take asks the system, so a take that finds an event gone finds the hand that has it. The decision is refused while the claim
+// or another hand is there, and neither loses the question: the claimant, its wait broken, takes a processor and idles it, and
+// of the hands, which the lock orders, the last to go finds none and decides. Where the drain may be over, the thread that
+// idles the last processor raises its hand in that hold (unlockForDrain), so with no hand left a take was made after that
+// processor went idle; and a take readies none only where it left nothing in the event queue that had come (eventsTakenOn). So
+// no event that had come by then is missed.
+//
+// The decision (drainDecided) is final: no thread is given a processor after it (idleProcGet), so what a later take readies is queued
+// and never run, and no count changes. The main thread is woken, taken off the idle list, to read the counts.
+function letHandGo(scheduler Count, list Count)
+	let hands = __Raw.atomicAdd(scheduler, offset: schedHandsOffset, value: stepDown)
+	if hands == 0 then panic("the count of hands that hold events went below 0")
+	if not drainDue(scheduler) 'undue'
+		injectGreenList(scheduler, proc: noProc, list: list)
+		return
+	end 'undue'
+	let claimed = __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0
 	let runnable = list != noGreen or globalQueued(scheduler)
-	if drainDue(scheduler) and not held and not runnable 'decided'
+	if hands == 1 and not claimed and not runnable 'decided'
+		let main = __Raw.loadWord(scheduler, offset: schedMainThreadOffset)
 		_ = __Raw.atomicExchange(scheduler, offset: schedMainEndedOffset, value: drainDecided)
-		var woken = false
-		if __Raw.loadWord(main, offset: contextStoppedOffset) == set and takeIdleThread(scheduler, context: main) 'stopped'
-			woken = true
-		end 'stopped'
+		let woken = __Raw.loadWord(main, offset: contextStoppedOffset) == set and takeIdleThread(scheduler, context: main)
 		unlock(scheduler, offset: schedLockOffset)
 		if woken then wakeThread(main)
 		// A thread that claimed the event queue after the claim was read above waits there for good unless it is broken, and may be
@@ -1021,8 +1114,8 @@ function endDrain(scheduler Count)
 	injectGreenList(scheduler, proc: noProc, list: list)
 	// Work already queued, with nothing taken now, gets one thread.
 	if list == noGreen and runnable then startThreadFor(scheduler, proc: noProc, spinning: false)
-	if claim == 0 then breakEventWait(scheduler)
-end 'endDrain'
+	if claimed then breakEventWait(scheduler)
+end 'letHandGo'
 
 // putIdleThread is Go's mput without its checkdead, under the lock: the thread, which holds no processor, joins the idle ones,
 // stopped until a waker takes it off. The list has three doors, this, takeIdleThread and getIdleThread, which step the count of
@@ -1187,9 +1280,11 @@ function idleProcPut(scheduler Count, proc Count)
 end 'idleProcPut'
 
 // unlockForDrain lets the scheduler's lock go after a change that may end the main thread's drain: whether it may is read
-// under the lock (drainDue), and endDrain, which takes the lock itself, decides only after it is let go.
+// under the lock (drainDue), and endDrain, which takes the lock itself, asks only after it is let go. The hand of its take is raised
+// in this hold: raised later, another party could decide between the two on a take made before this processor went idle.
 function unlockForDrain(scheduler Count)
 	let due = drainDue(scheduler)
+	if due then _ = __Raw.atomicAdd(scheduler, offset: schedHandsOffset, value: 1)
 	let asked = drainAskHeld(scheduler)
 	unlock(scheduler, offset: schedLockOffset)
 	if due then endDrain(scheduler)
@@ -2467,7 +2562,7 @@ end 'requestedWorkers'
 // pushes it under the scheduler's lock after its last change to its heap's counts (what it does after the push, giving back
 // its kept runs and waiting, touches no word heapLive reads), so the lock that takes it off is its acknowledgement, a full
 // barrier that publishes those changes. Taken off, it waits for good, since only a thread that took it off the list hands it
-// a processor or wakes it (takeThreadFor, endDrain, startPinned for a pinned one, and none is pinned). The monitor is no
+// a processor or wakes it (takeThreadFor, letHandGo, startPinned for a pinned one, and none is pinned). The monitor is no
 // thread of the list; liveBoxes walks its heap too (firstHeapThread), it allocates and frees no heap box (only keep() runs
 // on it, through the shared page heap, so its heap stays noHeap), and with nothing left it readies, wakes and starts nothing.
 //

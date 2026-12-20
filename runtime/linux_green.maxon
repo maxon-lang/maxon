@@ -156,26 +156,36 @@
 
 	let eventKeyOffset = linuxEpollEventDataOffset
 
-	// eventQueueWait is the epoll wait of eventsWaited.
+	// eventQueueWait is the epoll wait of eventsWaited. One that a signal ended gives none, but a take that does not wait is made again,
+	// as Go's netpoll makes it: its none says that nothing has come.
 	function eventQueueWait(context Count, scheduler Count, events Count, delay Count) returns Count
-		#if arch(arm64)
-			let got = __Raw.syscall6(linuxSysEpollPwait, arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: events, arg3: eventSlots, arg4: eventWaitArgument(context, delay: delay), arg5: noSignalMask, arg6: linuxSignalMaskBytes)
-		#else
-			let got = __Raw.syscall4(linuxSysEpollWait, arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: events, arg3: eventSlots, arg4: eventWaitArgument(context, delay: delay))
-		#endif
-		if failed(got) 'failed'
-			if interrupted(got) then return 0
-			panic("the event queue's wait failed")
-		end 'failed'
+		var got = epollTake(context, scheduler: scheduler, events: events, delay: delay)
+		while interrupted(got) and delay == takeEventsNoWait 'again'
+			got = epollTake(context, scheduler: scheduler, events: events, delay: delay)
+		end 'again'
+		if interrupted(got) then return 0
+		if failed(got) then panic("the event queue's wait failed")
 		return got
 	end 'eventQueueWait'
 
-	// eventsTaken gives the list of the green threads that the got events in the thread's
-	// block readied. A user event's eventfd that was readable is read, so it is not
-	// reported again, and its event is the take's whose read took its count (drainEventfd); a handle's event readies a wait to read, to write, or both, an error or a hang-up both, as Go's netpoll_epoll.go netpoll does; an error and no more is noted in the entry (entryEventTaken).
-	function eventsTaken(context Count, delay Count, got Count) returns Count
+	// epollTake takes at most eventSlots events of the event queue into events, waiting as delay says, and gives the count or -errno.
+	function epollTake(context Count, scheduler Count, events Count, delay Count) returns Count
+		#if arch(arm64)
+			return __Raw.syscall6(linuxSysEpollPwait, arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: events, arg3: eventSlots, arg4: eventWaitArgument(context, delay: delay), arg5: noSignalMask, arg6: linuxSignalMaskBytes)
+		#else
+			return __Raw.syscall4(linuxSysEpollWait, arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: events, arg3: eventSlots, arg4: eventWaitArgument(context, delay: delay))
+		#endif
+	end 'epollTake'
+
+	// eventsTaken gives the list of the green threads that the got events in the thread's block readied, and says in more whether the
+	// event queue may hold more that has come, as where they filled the block's slots. A user event's eventfd that was readable is read,
+	// so it is not reported again, and its event is the take's whose read took its count (drainEventfd); a handle's event readies a wait
+	// to read, to write, or both, an error or a hang-up both, as Go's netpoll_epoll.go netpoll does; an error and no more is noted in the
+	// entry (entryEventTaken).
+	function eventsTaken(context Count, delay Count, got Count, mutates more bool) returns Count
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		var list = noGreen
+		more = got == eventSlots
 		var event = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
 		for i in 0 upto got 'events'
 			let key = __Raw.loadWord(event, offset: linuxEpollEventDataOffset)

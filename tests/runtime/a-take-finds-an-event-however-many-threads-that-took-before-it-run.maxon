@@ -1,0 +1,60 @@
+// A take of events that does not wait finds an event that has come, however many threads that took from the event queue before it are
+// running: Windows's completion port gives such a take nothing once as many of them run as the port's concurrency allows, which is the
+// machine's processors where it is made with none named. More threads than that each make a take and go on running, then main signals
+// the event and takes.
+// with: runtime/drains
+// with: runtime/threads
+// with: runtime/watches
+//> the take found the event: true
+//> the green thread that main's last event readied ran
+
+// The record the threads share with main: how many have made their take, and whether they are to end.
+let tookOffset = 0 as Count
+
+let endOffset = 8 as Count
+
+let recordBytes = 16 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	let entry = claimedWaiter(scheduler)
+	awaitPlaced(scheduler, watching: 0)
+	let record = alloc(recordBytes)
+	let takers = __Raw.wrappingAdd(machineCpuCount(), right: 1)
+	__Raw.storeWord(record, offset: tookOffset, value: 0)
+	__Raw.storeWord(record, offset: endOffset, value: unset)
+	for _ in 0 upto takers 'takers'
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("taker"), argument: record)
+	end 'takers'
+	awaitCount(record, offset: tookOffset, count: takers)
+	eventSignal(entry)
+	let list = takeEventsAtOnce(__Raw.threadContext(), scheduler: scheduler)
+	__Raw.storeRelease(record, offset: endOffset, value: set)
+	watchOnThread(__Raw.codeAddress("onlyMainRuns"), argument: scheduler)
+	free(record)
+	print("the take found the event: {list != noGreen}\n")
+	// Read after the print, a blocking call from which main may come back on another thread and processor.
+	let proc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
+	let first = eventsReadied(scheduler, proc: proc, list: list)
+	if first != noGreen then runqPut(proc, g: first, next: false)
+	giveClaimBack(scheduler)
+	return 0
+end 'main'
+
+// taker takes once and runs on, waiting in no call, until main has taken, then stops on the idle list as a worker thread does.
+function taker(context Count) returns Count
+	setThreadIdentity(context)
+	let record = testThreadArgument(context)
+	let scheduler = schedulerOf(context)
+	if takeEventsAtOnce(context, scheduler: scheduler) != noGreen then panic("a take before the event readied a green thread")
+	countTold(record, offset: tookOffset)
+	while __Raw.loadAcquire(record, offset: endOffset) == unset 'runs'
+		__Raw.spinPause()
+	end 'runs'
+	endTestThread(context)
+	return 0
+end 'taker'
+
+function onlyMainRuns(scheduler Count) returns Count
+	return set if threadsRunning(scheduler) == 1 else unset
+end 'onlyMainRuns'

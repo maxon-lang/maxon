@@ -1,0 +1,39 @@
+// A green thread readied by the take of a thread that asks for the drain's end is run where another thread asks before the first has
+// queued it: the second does not decide while the first has events in hand. Main signals the event and returns; its thread idles the
+// last processor, takes the event and is held with the green thread in hand (testHoldInHand). A thread of the test's
+// own then readies the second asker, which finishes and idles the last processor again; its ask, once made, ends the hold
+// (testHoldDrainAsk).
+// with: runtime/drains
+// with: runtime/threads
+// with: runtime/watches
+//> main returns with an event signalled
+//> the green thread that main's last event readied ran
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	let entry = claimedWaiter(scheduler)
+	let asker = startParty(__Raw.codeAddress("secondAsker"), argument: 0)
+	awaitParked(asker)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("starter"), argument: asker)
+	awaitPlaced(scheduler, watching: 1)
+	testHoldsChange(scheduler, clear: 0, add: testHoldInHand or testHoldDrainAsk)
+	write(standardOutputStream, text: "main returns with an event signalled\n")
+	eventSignal(entry)
+	giveClaimBack(scheduler)
+	return 0
+end 'main'
+
+function secondAsker(g Count) returns Count
+	greenPark(awaitsWaitReason, subject: noParkSubject)
+	return 0
+end 'secondAsker'
+
+function starter(context Count) returns Count
+	setThreadIdentity(context)
+	let asker = testThreadArgument(context)
+	let scheduler = schedulerOf(context)
+	watchOnThread(__Raw.codeAddress("takeIsHeld"), argument: scheduler)
+	readyFromTestThread(scheduler, g: asker)
+	endTestThread(context)
+	return 0
+end 'starter'

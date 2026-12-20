@@ -8,6 +8,7 @@
 // them out. A virtual processor that is idle at a deadline is woken up to half the wait late, since its host gives its own wait
 // for the guest's timer that leeway, though the guest's xnu arms a critical timer with none: the median of the sleeps is held
 // to lateNanos, half a sleep, and that of the releases to releaseNanos, the monitor's longest round and half of it.
+// with: runtime/threads
 // unsupported-targets: x64-windows, x64-linux, arm64-linux
 // runs: manual
 //> the sleeps and the releases ended on time in the background tier
@@ -78,11 +79,7 @@ function heldRelease(context Count) returns Count
 	__Raw.storeWord(worker, offset: greenHoldOffset, value: greenHeld)
 	_ = __Raw.atomicExchange(scheduler, offset: schedHoldsOffset, value: 1)
 	greenReady(worker)
-	let lifterContext = newContext()
-	initThread(scheduler, context: lifterContext)
-	__Raw.storeWord(lifterContext, offset: contextHashOffset, value: record)
-	__Raw.storeWord(lifterContext, offset: contextStartCodeOffset, value: __Raw.codeAddress("lifter"))
-	startThread(lifterContext)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("lifter"), argument: record)
 	greenSleep(mainSleepNanos)
 	let ran = __Raw.loadAcquire(record, offset: ranOffset)
 	if ran == unset then panic("a hold lifted in the background tier was not seen within {mainSleepNanos} ns")
@@ -115,15 +112,15 @@ end 'slot'
 // the idle list as a worker thread does, which the leak check waits for.
 function lifter(context Count) returns Count
 	setThreadIdentity(context)
-	let record = __Raw.loadWord(context, offset: contextHashOffset)
+	let record = testThreadArgument(context)
 	let scheduler = schedulerOf(context)
 	sleepMicros(context, micros: liftAfterMicros)
 	if __Raw.loadAcquire(scheduler, offset: schedHeldGreensOffset) == noGreen then panic("the worker was not parked as held when its hold was lifted")
 	__Raw.storeRelease(record, offset: liftedOffset, value: nanotime(context))
 	__Raw.storeWord(__Raw.loadWord(record, offset: workerOffset), offset: greenHoldOffset, value: greenNotHeld)
 	_ = __Raw.atomicExchange(scheduler, offset: schedHoldsOffset, value: 0)
-	if stopThread(context) then scheduleLoop(context)
-	panic("the lifter was woken after the drain")
+	endTestThread(context)
+	return 0
 end 'lifter'
 
 // heldWorker records when it runs.

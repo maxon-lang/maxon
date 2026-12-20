@@ -1,5 +1,6 @@
 // The states of the runtime that its tests wait for most, each a watch of the runtime's own (watchUntil): a green thread has parked, a
-// green thread waits in an event entry, a reader of a run's stream waits holding it, and a count of the test's own has been reached.
+// green thread waits in an event entry, a debugger's hold has taken a green thread off the run queues, a reader of a run's stream waits
+// holding it, and a count of the test's own has been reached.
 // The test sets testWatch before it starts the party it waits for. A wait here keeps the strand of the green thread that makes it, so a
 // coroutine of that strand reaches no state meanwhile: its test yields to it first.
 
@@ -20,6 +21,21 @@ end 'hasParked'
 export function waitsInPark(g Count) returns bool
 	return __Raw.loadAcquire(g, offset: greenStatusOffset) == greenWaiting
 end 'waitsInPark'
+
+// holdGreen writes the words a debugger writes to hold a green thread or to release it.
+export function holdGreen(scheduler Count, g Count, held bool)
+	__Raw.storeWord(g, offset: greenHoldOffset, value: greenHeld if held else greenNotHeld)
+	_ = __Raw.atomicExchange(scheduler, offset: schedHoldsOffset, value: 1 if held else 0)
+end 'holdGreen'
+
+// awaitGreenHeld sleeps until a held green thread is the newest on the scheduler's list of held ones.
+export function awaitGreenHeld(g Count)
+	watchUntil(__Raw.codeAddress("heldListed"), argument: g)
+end 'awaitGreenHeld'
+
+function heldListed(g Count) returns Count
+	return set if __Raw.loadAcquire(schedulerOfThread(), offset: schedHeldGreensOffset) == g else unset
+end 'heldListed'
 
 // readWaits is whether a green thread that has published itself in an event entry's read word waits there in its park.
 export function readWaits(entry Count) returns bool

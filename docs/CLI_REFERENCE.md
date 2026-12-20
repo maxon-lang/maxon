@@ -697,7 +697,8 @@ signal's handler stops the program's other threads at their next schedule point,
 a few milliseconds at most), writes what the scheduler holds to standard error, whatever the processors are doing, and ends
 the program with exit code 2. The dump is
 line by line, between a first line `maxon: SIGQUIT: runtime state` and a last line `maxon: SIGQUIT: end of runtime state`: who
-holds the event queue's claim and when its waiter wakes, the counts of event waiters, live green threads and behaviours, made
+holds the event queue's claim and when its waiter wakes, the counts of takes of events in hand, event waiters, live
+green threads and behaviours, made
 processors, idle processors (a processor no thread has taken yet is not made and counts as idle) and idle threads, the earliest
 timer, the length of the global run queue, the count of spinning threads, main's green thread and its status (or that main
 returned), a line for each made processor (its status by name, its schedule tick, the thread that holds it, its run queue's

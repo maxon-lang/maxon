@@ -119,7 +119,7 @@
 	// gives kevent's result, -errno where it failed. Every change a thread makes is written in its block: not its events, which
 	// a take is still reading when it passes a break on or gives an orphan's entry back, and not a box, which would be live
 	// while the thread makes the change, after a drain whose last processor's thread breaks the wait as the main thread counts
-	// the live boxes (endDrain).
+	// the live boxes (letHandGo).
 	function submitChanges(queue Count, ident Count, flags Count, fflags Count, key Count, filter Count, changes Count, data Count) returns Count
 		let first = __Raw.wrappingAdd(threadBlockSwitch(__Raw.threadContext()), right: threadBlockChangesOffset)
 		fillKevent(first, ident: ident, filter: filter, flags: flags, fflags: fflags, key: key, data: data)
@@ -178,22 +178,26 @@
 
 	let eventKeyOffset = macosKeventUdataOffset
 
-	// eventQueueWait is the kqueue's wait of eventsWaited.
+	// eventQueueWait is the kqueue's wait of eventsWaited. One that ended early gives none, but a take that does not wait is made again,
+	// as Go's netpoll makes it: its none says that nothing has come.
 	function eventQueueWait(context Count, scheduler Count, events Count, delay Count) returns Count
-		let got = keventTake(__Raw.loadWord(scheduler, offset: schedEventQueueOffset), events: events, slots: eventSlots, timeout: eventWaitArgument(context, delay: delay))
-		if failed(got) 'failed'
-			if waitEndedEarly(got) then return 0
-			panic("the event queue's wait failed")
-		end 'failed'
+		let queue = __Raw.loadWord(scheduler, offset: schedEventQueueOffset)
+		var got = keventTake(queue, events: events, slots: eventSlots, timeout: eventWaitArgument(context, delay: delay))
+		while waitEndedEarly(got) and delay == takeEventsNoWait 'again'
+			got = keventTake(queue, events: events, slots: eventSlots, timeout: eventWaitArgument(context, delay: delay))
+		end 'again'
+		if waitEndedEarly(got) then return 0
+		if failed(got) then panic("the event queue's wait failed")
 		return got
 	end 'eventQueueWait'
 
-	// eventsTaken gives the list of the green threads that the got events in the thread's
-	// block readied. An event that came was reset as
+	// eventsTaken gives the list of the green threads that the got events in the thread's block readied, and says in more whether the
+	// event queue may hold more that has come, as where they filled the block's slots. An event that came was reset as
 	// it was reported (EV_CLEAR), and readies the waits that readiedModes says; an error is noted in the entry (entryEventTaken).
-	function eventsTaken(context Count, delay Count, got Count) returns Count
+	function eventsTaken(context Count, delay Count, got Count, mutates more bool) returns Count
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		var list = noGreen
+		more = got == eventSlots
 		var event = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
 		for i in 0 upto got 'events'
 			let key = __Raw.loadWord(event, offset: macosKeventUdataOffset)

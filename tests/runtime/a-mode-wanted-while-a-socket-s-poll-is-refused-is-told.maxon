@@ -1,0 +1,46 @@
+// A mode of a socket that comes to be wanted while another's poll is being made is told where the system refuses that poll: the one that
+// wants it left the poll to the thread that makes it, and its call is to give the error. The reader's thread is held before it makes
+// the poll, and a thread of the test's wants to write meanwhile and takes the socket's handle from the poll.
+// with: runtime/drains
+// with: runtime/members
+// with: runtime/polls
+// with: runtime/threads
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> the wait to read was refused
+//> the mode wanted meanwhile was told: true
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	let record = claimedPair(scheduler)
+	let entry = pairEntry(record)
+	let handle = __Raw.loadWord(entry, offset: pollBaseOffset)
+	testHoldsChange(scheduler, clear: 0, add: testHoldPollStart)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("wanter"), argument: entry)
+	_ = startParty(__Raw.codeAddress("refusedReader"), argument: entry)
+	awaitPlaced(scheduler, watching: 0)
+	let told = __Raw.loadAcquire(entry, offset: eventWrite) == eventQueued
+	print("the mode wanted meanwhile was told: {told}\n")
+	__Raw.storeWord(entry, offset: pollBaseOffset, value: handle)
+	pairClose(record)
+	giveClaimBack(scheduler)
+	return 0
+end 'main'
+
+function refusedReader(g Count) returns Count
+	if eventWait(greenArgument(g, index: 0), mode: eventRead, deadline: eventNoDeadline) != eventClosed then panic("the poll was not refused")
+	write(standardOutputStream, text: "the wait to read was refused\n")
+	return 0
+end 'refusedReader'
+
+// wanter wants to write once the reader's thread is held, then ends the hold over a poll that names no socket.
+function wanter(context Count) returns Count
+	setThreadIdentity(context)
+	let entry = testThreadArgument(context)
+	let scheduler = schedulerOf(context)
+	awaitPollStartHeld(scheduler)
+	if not pollWant(entry, mode: eventWrite) then panic("the want was refused")
+	__Raw.storeWord(entry, offset: pollBaseOffset, value: 0)
+	testHoldsChange(scheduler, clear: testHoldPollStart, add: 0)
+	endTestThread(context)
+	return 0
+end 'wanter'

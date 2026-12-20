@@ -176,29 +176,29 @@ function monitorRest(context Count, scheduler Count, pages Count) returns bool
 end 'monitorRest'
 
 // takeEventsIfStale is Go's sysmon poll: when no thread has taken events for eventsStaleNanos, the monitor takes them without waiting and
-// hands what that readied to injectGreenList with no processor, as Go's sysmon calls injectglist. Not once main has returned in
+// queues what that readied with no processor (injectGreenList), as Go's sysmon calls injectglist. Not once main has returned in
 // an executable that counts its allocations: the events that have come are the drain's to take, once, at its end (endDrain).
 //
-// While the monitor holds what it took, schedLastTakeOffset says takeInHand, as it says 0 while a thread holds the event queue's
-// claim, and endDrain does not decide the drain's end while either is held: the take is marked before the system is asked and the
-// mark is cleared in the hold of the scheduler's lock that puts what it readied on the global queue, so no events are ever in a
-// hand that the decision cannot see. The clear is a compare-exchange, which leaves a claim that a thread made meanwhile. The
-// monitor holds no processor, so when the drain may be over as it lets go, it asks endDrain itself.
+// The take is in a hand (takeInHand), raised before the system is asked: main may return meanwhile, and the drain's end is not decided
+// past a hand. The monitor holds no processor, so where it is the last to let go it decides that end itself (letHandGo).
 function takeEventsIfStale(context Count, scheduler Count, now Count)
 	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) != unset then return
 	let last = __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset)
-	if last == 0 or last == takeInHand or __Raw.wrappingAdd(last, right: eventsStaleNanos) > now then return
-	if __Raw.compareExchange(scheduler, offset: schedLastTakeOffset, expected: last, desired: takeInHand) != last then return
+	if last == 0 or __Raw.wrappingAdd(last, right: eventsStaleNanos) > now then return
+	// Raised before the exchange, so that a party that claims the event queue after it sees the hand.
+	_ = __Raw.atomicAdd(scheduler, offset: schedHandsOffset, value: 1)
+	// Go's lastpoll.CompareAndSwap: a claim that a thread made meanwhile stands, and its holder takes the events.
+	if __Raw.compareExchange(scheduler, offset: schedLastTakeOffset, expected: last, desired: now) != last 'claimed'
+		lock(scheduler, offset: schedLockOffset)
+		letHandGo(scheduler, list: noGreen)
+		testStateChanged(scheduler)
+		return
+	end 'claimed'
 	// The events taken, and the count of the waiters that their delivery lowers, are in no thread's hand until they are queued
 	// and a thread runs for them: the monitor counts as a running thread meanwhile (Go's incidlelocked round injectglist), and
 	// asks the scheduler again as it lets go.
 	decidleLocked(scheduler)
-	let list = takeEventsAtOnce(context, scheduler: scheduler)
-	lock(scheduler, offset: schedLockOffset)
-	_ = __Raw.compareExchange(scheduler, offset: schedLastTakeOffset, expected: takeInHand, desired: now)
-	let due = drainDue(scheduler)
-	injectGreenList(scheduler, proc: noProc, list: list)
-	if due then endDrain(scheduler)
+	takeInHand(context, scheduler: scheduler)
 	incidleLocked(scheduler)
 end 'takeEventsIfStale'
 
