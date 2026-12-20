@@ -122,20 +122,7 @@ let processInformationThreadOffset = 8 as Count
 
 let waitSignalled = 0 as Count
 
-// The process snapshot of the system (CreateToolhelp32Snapshot with TH32CS_SNAPPROCESS) and its PROCESSENTRY32W: its size, at 0,
-// the process's id at 8 and its parent's at 32.
-let snapProcesses = 2 as Count
-
-let entryBytes = 568 as Count
-
-let entryPidOffset = 8 as Count
-
-let entryParentOffset = 32 as Count
-
 let handleBytes = 8 as Count
-
-// The most children of this program that a snapshot is read for.
-let mostChildren = 64 as Count
 
 let roomBytes = 4096 as Count
 
@@ -310,28 +297,6 @@ function sayState(mode String, section String, state Count, code Count)
 	print(", child {childText(__Raw.loadAcquire(state, offset: stateChildOffset))} with {__Raw.loadAcquire(state, offset: stateCodeOffset)}, errors: {errorsOf(section)}\n")
 end 'sayState'
 
-// listChildren stores the ids of this program's children at an address with room for mostChildren words, and gives how many.
-function listChildren(ids Count) returns Count
-	let ownId = osProcessId()
-	let snapshot = __Raw.callImport2("CreateToolhelp32Snapshot", arg1: snapProcesses, arg2: 0)
-	if snapshot == invalidHandle then panic("the system lists no processes")
-	let entry = alloc(entryBytes)
-	__Raw.storeWord32(entry, offset: 0, value: entryBytes)
-	var count = 0 as Count
-	var listed = dword(__Raw.callImport2("Process32FirstW", arg1: snapshot, arg2: entry)) != 0
-	while listed 'entries'
-		if __Raw.loadWord32(entry, offset: entryParentOffset) == ownId 'own'
-			if count == mostChildren then panic("this program has more than {mostChildren} children")
-			__Raw.storeWord(ids, offset: collectionBytes(count, elementBytes: wordBytes), value: __Raw.loadWord32(entry, offset: entryPidOffset))
-			count = __Raw.wrappingAdd(count, right: 1)
-		end 'own'
-		listed = dword(__Raw.callImport2("Process32NextW", arg1: snapshot, arg2: entry)) != 0
-	end 'entries'
-	free(entry)
-	closeHandle(snapshot)
-	return count
-end 'listChildren'
-
 // holdsId is whether the first count words at an address hold an id.
 function holdsId(ids Count, count Count, id Count) returns bool
 	for at in 0 upto count 'ids'
@@ -345,7 +310,7 @@ end 'holdsId'
 // program was given. The harness waits for each host's end, so no id of those before is given to the new one.
 function consoleHostOf(before Count, count Count) returns Count
 	let now = alloc(mostChildren * wordBytes)
-	let nowCount = listChildren(now)
+	let nowCount = listedChildren(osProcessId(), ids: now)
 	var host = 0 as Count
 	for at in 0 upto nowCount 'children'
 		let id = __Raw.loadWord(now, offset: collectionBytes(at, elementBytes: wordBytes))
@@ -386,7 +351,7 @@ function runOnPseudoConsole(mode String, endsHost bool, expected Count, result C
 	free(outputEnds)
 	free(inputEnds)
 	let before = alloc(mostChildren * wordBytes)
-	let beforeCount = listChildren(before)
+	let beforeCount = listedChildren(osProcessId(), ids: before)
 	let consoleHandle = alloc(handleBytes)
 	let created = dword(__Raw.callImport5("CreatePseudoConsole", arg1: consoleSize, arg2: consoleInput, arg3: consoleOutput, arg4: 0, arg5: consoleHandle))
 	if created != 0 then panic("CreatePseudoConsole failed with {created}: no pseudo console on this system")

@@ -301,6 +301,25 @@ export function awaitHeld(hold Count) returns bool
 	return (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) != 0
 end 'awaitHeld'
 
+// startHeld sets the holds alone and starts a green thread with a code and an argument, which it gives once the thread stands at one of
+// them. The step names the thread in the panic of one that returned and never stood there.
+export function startHeld(code Count, argument Count, holds Count, step String) returns Count
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: holds)
+	let started = greenSpawn(__Raw.codeAddress("heldStartRunner"))
+	greenSetArgument(started, index: 0, value: argument)
+	greenSetArgument(started, index: 1, value: code)
+	greenReady(started)
+	if not awaitHeld(holds) then panic("{step} was never held")
+	return started
+end 'startHeld'
+
+// heldStartRunner is the code of startHeld's green thread. Its return ends the holds, so that the wait for one it never came to ends.
+function heldStartRunner(g Count) returns Count
+	let answer = __Raw.callCode1(greenArgument(g, index: 1), arg1: g)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return answer
+end 'heldStartRunner'
+
 // letHeldGo lets the thread that awaitHeld found go on to the next hold.
 export function letHeldGo()
 	testHoldsChange(schedulerOfThread(), clear: testEndHeld, add: 0)

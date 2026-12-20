@@ -3,8 +3,9 @@
 // child exited), for a collected run's reader (streamReaderMain) and a streaming child's reads (readStream). The reader is held before
 // it claims the stream (testHoldRunRead) until the child has written and the end has settled the stream (closeRunEnds), so the end
 // drains the pipe into the stream and the reader takes what the end drained; a reader that holds the stream when the end comes is
-// another test's (a read parked on a pipe a holder keeps open). Every wait here yields, so it runs at one processor as at four. The
-// bytes are more than one read takes, so the end drains in several reads.
+// another test's (a read parked on a pipe a holder keeps open). Every wait here gives up its processor, so it runs at one processor as
+// at four. The bytes are more than one read takes, so the end drains in several reads.
+// with: runtime/members
 //> collected, held open: the reader took 9900 of 9900 bytes, as written true, its end closed true
 //> collected, closed: the reader took 9900 of 9900 bytes, as written true, its end closed true
 //> streamed, held open: the reader took 9900 of 9900 bytes, as written true, its end closed true
@@ -49,9 +50,7 @@ function heldRead(writerCloses bool, streamed bool) returns String
 	end 'streaming' else 'collecting'
 		reader = startHelper(__Raw.codeAddress("streamReaderMain"), argument: output)
 	end 'collecting'
-	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'held'
-		greenYield()
-	end 'held'
+	if not awaitHeld(testHoldRunRead) then panic("the reader was never held")
 	let writer = endOf(ends, writeEnd: true)
 	for _ in 0 upto payloadLines 'lines'
 		writeTo(writer, text: payloadLine)

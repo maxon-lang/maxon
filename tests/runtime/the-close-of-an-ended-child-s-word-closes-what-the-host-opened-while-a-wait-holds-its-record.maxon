@@ -4,36 +4,27 @@
 // of its child once it has the child's status, beside the child's waitExit on another green thread: the test opens the child as its
 // spawn does, holds a wait for it at testHoldProcessUse with the record held, waits for the child and closes the word, and only then
 // lets the wait go.
+// with: runtime/members
 //> the wait for the child gave its exit code: 3
 //> the close closed what the host opened while the wait held the record: true
 //> the held wait answered that the process ended: true
 
 let childWaitMillis = 10000 as Count
 
-let holdLookNanos = 200000 as Count
-
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
 	let blob = exitThree()
 	let child = subprocessSpawnStreaming(blob, argc: exitThreeTokens, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
-	free(collectionData(blob))
-	free(blob)
+	dropBytes(blob)
 	if child == noHandle then panic("the child did not start")
 	let open = osProcessOpen(subprocessGetPid(child), start: 0, check: 0)
 	if failed(open) then panic("the child's process did not open")
 	let record = handleFindHolding(open, kind: processKind, remove: false, hold: holdNothing)
 	if record == 0 then panic("the open process has no record")
-	testHoldsChange(scheduler, clear: everyHold, add: testHoldProcessUse)
-	let waiter = greenSpawn(__Raw.codeAddress("heldWait"))
-	greenSetArgument(waiter, index: 0, value: open)
-	greenReady(waiter)
-	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'holding'
-		greenSleep(holdLookNanos)
-	end 'holding'
+	let waiter = startHeld(__Raw.codeAddress("heldWait"), argument: open, holds: testHoldProcessUse, step: "the wait for the child")
 	let code = subprocessWaitExit(child, ms: childWaitMillis)
 	osProcessClose(open)
 	let closed = __Raw.loadAcquire(record, offset: openHostStateOffset) == hostClosed
-	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	let answer = greenAwait(waiter)
 	subprocessReleaseHandle(child)
 	print("the wait for the child gave its exit code: {itoa(code, unsigned: false)}\n")
@@ -53,10 +44,10 @@ end 'heldWait'
 
 	function exitThree() returns Count
 		let blob = bytesNew()
-		appendToken(blob, text: "cmd.exe")
-		appendToken(blob, text: "/c")
-		appendToken(blob, text: "exit")
-		appendToken(blob, text: "3")
+		token(blob, text: "cmd.exe")
+		token(blob, text: "/c")
+		token(blob, text: "exit")
+		token(blob, text: "3")
 		return blob
 	end 'exitThree'
 #else
@@ -64,16 +55,9 @@ end 'heldWait'
 
 	function exitThree() returns Count
 		let blob = bytesNew()
-		appendToken(blob, text: "sh")
-		appendToken(blob, text: "-c")
-		appendToken(blob, text: "exit 3")
+		token(blob, text: "sh")
+		token(blob, text: "-c")
+		token(blob, text: "exit 3")
 		return blob
 	end 'exitThree'
 #endif
-
-// appendToken adds a text and its NUL to a blob of tokens.
-function appendToken(blob Count, text String)
-	appendBytesOf(blob, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
-	let at = collectionExtend(blob, count: 1, elementBytes: byteBytes)
-	__Raw.storeByte(at, offset: 0, value: 0)
-end 'appendToken'

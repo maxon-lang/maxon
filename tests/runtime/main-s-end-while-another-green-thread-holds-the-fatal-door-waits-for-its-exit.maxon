@@ -1,23 +1,21 @@
 // Main's end that comes while another green thread holds the fatal door waits for it, as Go's main parks while panicking: the
 // panic's line and the listing are written and the process exits with 2, never with main's 0. The door's hold (testHoldDoorClaimed)
 // keeps the panicking thread, once it has taken the exit claim, from writing until main lets it go as it returns, so main's end
-// always comes while the panic holds the door. At one processor main could not run while the panic waits, so there it runs unheld.
+// always comes while the panic holds the door. A case counts its allocations, and where its main returns
+// the program waits for every green thread, the panic's too, before it ends. So main ends as any other program's does (endProcess),
+// but at one processor: main waits for the claim on it, and the panic, which only the test's hold puts in a blocking call, has none to
+// come back to.
+// with: runtime/members
 // expect-exit: 2
 // expect-stderr: panic at
 // expect-stderr: : the panic wins
 //> main returns while a panic holds the door
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
 	write(standardOutputStream, text: "main returns while a panic holds the door\n")
-	if procCount(scheduler) == 1 then panic("the panic wins")
-	testHoldsChange(scheduler, clear: everyHold, add: testHoldDoorClaimed)
-	let failing = greenSpawn(__Raw.codeAddress("failing"))
-	greenReady(failing)
-	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'unclaimed'
-		greenYield()
-	end 'unclaimed'
-	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	_ = startHeld(__Raw.codeAddress("failing"), argument: 0, holds: testHoldDoorClaimed, step: "the panic")
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	if procCount(schedulerOfThread()) != 1 then endProcess(schedulerOfThread(), code: 0)
 	return 0
 end 'main'
 

@@ -5,151 +5,81 @@
 // waiting after a while that an end which did not wait finishes well within, then lets the start go: the end ends the child that
 // the start made, and answers it alone. It does so for the end of the descendants, then for the exit's end, which closes the process
 // to new starts first and waits for the ones on their way all the same. A last end leaves nothing running whatever the trials answered.
-// The child is this program in its idle mode, detached.
+// The child is a member (runtime/members).
+// with: runtime/members
+// with: runtime/ends
 //> endDescendants: the end waited for the start on its way: true
 //> endDescendants: the end answered the child of that start alone: true
 //> endDescendantsForExit: the end waited for the start on its way: true
 //> endDescendantsForExit: the end answered the child of that start alone: true
 
-let idleArgument = "idle"
-
-let idleNanos = 60000 * nanosPerMilli
-
 // How long the end is given to finish while the start is held: an end that took its last round then finishes in a few milliseconds.
 let waitingNanos = 300 * nanosPerMilli
 
-let holdLookNanos = 200000 as Count
+// The record that the start's and the end's green threads share with main: the child's id, what the end answered, whether it has
+// returned, its report, and the rendezvous of the child.
+let trialChildOffset = 0 as Count
 
-let holdWaitNanos = 5000 * nanosPerMilli
+let trialAnswerOffset = 8 as Count
 
-let reportRoom = 4096 as Count
+let trialDoneOffset = 16 as Count
 
-// The record that the start's and the end's green threads share with main: the child's id, whether the start has returned, what the
-// end answered, whether it has returned, and its report.
-let startPidOffset = 0 as Count
+let trialReportOffset = 24 as Count
 
-let startDoneOffset = 8 as Count
+let trialRendezvousOffset = 32 as Count
 
-let endAnswerOffset = 16 as Count
-
-let endDoneOffset = 24 as Count
-
-let endReportOffset = 32 as Count
-
-let recordBytes = 40 as Count
+let trialBytes = 40 as Count
 
 function main() returns ExitCode
-	let argument = osCommandLineArg(1)
-	let idle = collectionLength(argument) > 0
-	dropBytes(argument)
-	if idle 'idle'
-		greenSleep(idleNanos)
-		return 0
-	end 'idle'
-	trial("endDescendants", ender: __Raw.codeAddress("endRunner"))
-	trial("endDescendantsForExit", ender: __Raw.codeAddress("exitEndRunner"))
-	let rest = bytesNew()
-	bytesFill(rest, count: reportRoom, value: 0)
-	_ = osEndDescendants(rest, capacity: reportRoom)
-	dropBytes(rest)
+	if servedAsMember() then return 0
+	trial("endDescendants", ender: __Raw.codeAddress("descendantsEnder"))
+	trial("endDescendantsForExit", ender: __Raw.codeAddress("exitEnder"))
+	_ = descendantsEnded()
 	return 0
 end 'main'
 
-// trial holds a start of the idle child on its way, runs the end by the ender, the code of a function, on a green thread of its own,
+// trial holds a start of the child on its way, runs the end by the ender, the code of a function, on a green thread of its own,
 // and lets the start go once the end has had the while to finish.
 function trial(label String, ender Count)
-	let scheduler = schedulerOf(__Raw.threadContext())
-	testHoldsChange(scheduler, clear: everyHold, add: testHoldStartOnWay)
-	let record = alloc(recordBytes)
-	__Raw.storeWord(record, offset: startDoneOffset, value: unset)
-	__Raw.storeWord(record, offset: endDoneOffset, value: unset)
-	let report = bytesNew()
-	bytesFill(report, count: reportRoom, value: 0)
-	__Raw.storeWord(record, offset: endReportOffset, value: report)
-	let starter = greenSpawn(__Raw.codeAddress("startRunner"))
-	greenSetArgument(starter, index: 0, value: record)
-	greenReady(starter)
-	awaitHeld(scheduler)
-	let ending = greenSpawn(ender)
-	greenSetArgument(ending, index: 0, value: record)
-	greenReady(ending)
+	let rendezvous = rendezvousOpen()
+	let report = reportNew()
+	let record = alloc(trialBytes)
+	__Raw.storeWord(record, offset: trialDoneOffset, value: unset)
+	__Raw.storeWord(record, offset: trialReportOffset, value: report)
+	__Raw.storeWord(record, offset: trialRendezvousOffset, value: rendezvous)
+	let starter = startHeld(__Raw.codeAddress("startRunner"), argument: record, holds: testHoldStartOnWay, step: "{label}: the start on its way")
+	let ending = startHelper(ender, argument: record)
 	greenSleep(waitingNanos)
-	let waited = __Raw.loadAcquire(record, offset: endDoneOffset) == unset
-	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	let waited = __Raw.loadAcquire(record, offset: trialDoneOffset) == unset
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	_ = greenAwait(starter)
 	_ = greenAwait(ending)
-	let needed = __Raw.loadWord(record, offset: endAnswerOffset)
-	let pid = __Raw.loadWord(record, offset: startPidOffset)
+	let answer = __Raw.loadWord(record, offset: trialAnswerOffset)
+	let pid = __Raw.loadWord(record, offset: trialChildOffset)
 	print("{label}: the end waited for the start on its way: {waited}\n")
-	print("{label}: the end answered the child of that start alone: {answersAlone(report, needed: needed, pid: pid)}\n")
+	print("{label}: the end answered the child of that start alone: {namesAlone(reportOf(report, needed: answer), answer: answer, pid: pid)}\n")
 	dropBytes(report)
 	free(record)
+	rendezvousClose(rendezvous)
 end 'trial'
 
-// awaitHeld waits until the held start has set the bit that says it waits.
-function awaitHeld(scheduler Count)
-	let deadline = eventDeadline(holdWaitNanos)
-	while true 'looks'
-		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) != 0 then return
-		if monotonicNanos() >= deadline then break 'looks'
-		greenSleep(holdLookNanos)
-	end 'looks'
-	panic("the start was never held on its way")
-end 'awaitHeld'
-
-// answersAlone is whether an end's answer is complete and its report one line, that of the process of an id.
-function answersAlone(report Count, needed Count, pid Count) returns bool
-	if not descendantsEndComplete(needed) or needed > reportRoom then return false
-	let prefix = "{pid} "
-	var lines = 0 as Count
-	for at in 0 upto needed 'bytes'
-		if __Raw.loadByte(collectionData(report), offset: at) == lineFeedByte then lines = lines + 1
-	end 'bytes'
-	return lines == 1 and needed > __Raw.stringLength(prefix) and bytesToStringSpan(report, at: 0, count: __Raw.stringLength(prefix)) == prefix
-end 'answersAlone'
-
-// startRunner starts the idle child on its own green thread and says its id in the record.
+// startRunner starts the child on its own green thread and says its id in the record.
 function startRunner(g Count) returns Count
 	let record = greenArgument(g, index: 0)
-	__Raw.storeWord(record, offset: startPidOffset, value: spawnIdle())
-	__Raw.storeRelease(record, offset: startDoneOffset, value: set)
+	__Raw.storeWord(record, offset: trialChildOffset, value: spawnMember("started", rendezvous: __Raw.loadWord(record, offset: trialRendezvousOffset)))
 	return 0
 end 'startRunner'
 
-function endRunner(g Count) returns Count
+function descendantsEnder(g Count) returns Count
 	let record = greenArgument(g, index: 0)
-	__Raw.storeWord(record, offset: endAnswerOffset, value: osEndDescendants(__Raw.loadWord(record, offset: endReportOffset), capacity: reportRoom))
-	__Raw.storeRelease(record, offset: endDoneOffset, value: set)
+	__Raw.storeWord(record, offset: trialAnswerOffset, value: osEndDescendants(__Raw.loadWord(record, offset: trialReportOffset), capacity: reportRoom))
+	__Raw.storeRelease(record, offset: trialDoneOffset, value: set)
 	return 0
-end 'endRunner'
+end 'descendantsEnder'
 
-function exitEndRunner(g Count) returns Count
+function exitEnder(g Count) returns Count
 	let record = greenArgument(g, index: 0)
-	__Raw.storeWord(record, offset: endAnswerOffset, value: osEndDescendantsForExit(__Raw.loadWord(record, offset: endReportOffset), capacity: reportRoom))
-	__Raw.storeRelease(record, offset: endDoneOffset, value: set)
+	__Raw.storeWord(record, offset: trialAnswerOffset, value: osEndDescendantsForExit(__Raw.loadWord(record, offset: trialReportOffset), capacity: reportRoom))
+	__Raw.storeRelease(record, offset: trialDoneOffset, value: set)
 	return 0
-end 'exitEndRunner'
-
-// spawnIdle starts this program in its idle mode as a detached child, its streams discarded, and gives its id.
-function spawnIdle() returns Count
-	let argv = osExecutablePathBytes()
-	if collectionLength(argv) == 0 then panic("this program's path is unknown")
-	let nul = collectionExtend(argv, count: 1, elementBytes: byteBytes)
-	__Raw.storeByte(nul, offset: 0, value: 0)
-	let tail = "{idleArgument}\0"
-	appendBytesOf(argv, address: __Raw.stringBytes(tail), length: __Raw.stringLength(tail))
-	let env = bytesNew()
-	let word = subprocessSpawn(argv, argc: 2, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
-	dropBytes(env)
-	dropBytes(argv)
-	if word == noHandle then panic("the idle child did not start")
-	let pid = osProcessIdentityPid(word)
-	osProcessClose(word)
-	return pid
-end 'spawnIdle'
-
-function dropBytes(array Count)
-	let data = __Raw.loadWord(array, offset: arrayDataOffset)
-	if data != 0 then free(data)
-	free(array)
-end 'dropBytes'
+end 'exitEnder'

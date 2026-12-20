@@ -5,6 +5,8 @@
 // outlasts the bound, so the end, whose first round found the sleeper, is not complete. The end still kills what it found. The run
 // waits on a green thread of its own while main answers the holds. Linux counts an end complete by what still runs after it, which
 // the reaper's test makes (the end at a child's exit and the reaper), and Windows's end of a job has no round to hold.
+// with: runtime/members
+// with: runtime/runs
 // unsupported-targets: x64-windows, x64-linux, arm64-linux
 //> the run answers its tree not ended: true
 //> the run names its output and its error held: true
@@ -13,77 +15,39 @@ let childScript = "sleep 60 & exit 0"
 
 let runDeadlineMs = 500 as Count
 
-let holdLookNanos = 200000 as Count
-
 // How long the first hold keeps the end: past its short bound.
 let pastBoundNanos = (shortTreeEndMs + 200) * nanosPerMilli
 
-// The record that the run's green thread shares with main: the kind of the run's result, the streams that it names held, and
-// whether the run has returned.
+// The record that the run's green thread shares with main: the kind of the run's result and the streams that it names held.
 let runKindOffset = 0 as Count
 
 let runHeldOffset = 8 as Count
 
-let runDoneOffset = 16 as Count
-
-let runRecordBytes = 24 as Count
+let runRecordBytes = 16 as Count
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
-	testHoldsChange(scheduler, clear: everyHold, add: testShortTreeEnd or testHoldEndRound)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testShortTreeEnd or testHoldEndRound)
 	let record = alloc(runRecordBytes)
-	__Raw.storeWord(record, offset: runDoneOffset, value: unset)
-	let runner = greenSpawn(__Raw.codeAddress("runChildMain"))
-	greenSetArgument(runner, index: 0, value: record)
-	greenReady(runner)
+	let runner = startHelper(__Raw.codeAddress("runChildMain"), argument: record)
 	var first = true
-	while __Raw.loadAcquire(record, offset: runDoneOffset) == unset 'holds'
-		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'running'
-			greenSleep(holdLookNanos)
-			continue 'holds'
-		end 'running'
+	while awaitHeld(testHoldEndRound) 'holds'
 		if first then greenSleep(pastBoundNanos)
 		first = false
-		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+		letHeldGo()
 	end 'holds'
 	_ = greenAwait(runner)
-	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	print("the run answers its tree not ended: {__Raw.loadWord(record, offset: runKindOffset) == resultTreeNotEnded}\n")
 	print("the run names its output and its error held: {__Raw.loadWord(record, offset: runHeldOffset) == (resultHeldStdout or resultHeldStderr)}\n")
 	free(record)
 	return 0
 end 'main'
 
-// runChildMain runs the child script with its output collected, until runDeadlineMs, and says in the record that is its argument what
-// the result says.
+// runChildMain runs the child script with its output collected, until runDeadlineMs, says in the record that is its argument what
+// the result says, and ends the holds, of which none is to come.
 function runChildMain(g Count) returns Count
 	let record = greenArgument(g, index: 0)
-	let argv = bytesNew()
-	token(argv, text: "sh")
-	token(argv, text: "-c")
-	token(argv, text: childScript)
-	let env = bytesNew()
-	let handle = subprocessSpawn(argv, argc: 3, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputCollect, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputCollect, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
-	dropBytes(env)
-	dropBytes(argv)
-	if handle == noHandle then panic("the child did not start")
-	let result = subprocessWaitCollect(handle, ms: runDeadlineMs)
-	if result == noHandle then panic("the run gave no result")
-	__Raw.storeWord(record, offset: runKindOffset, value: subprocessResultStatusKind(result))
-	__Raw.storeWord(record, offset: runHeldOffset, value: subprocessResultHeld(result))
-	subprocessResultRelease(result)
-	subprocessReleaseHandle(handle)
-	__Raw.storeRelease(record, offset: runDoneOffset, value: set)
+	let handle = scriptRun(childScript, port: "", output: spawnOutputCollect)
+	runEnded(handle, ms: runDeadlineMs, kindAddress: fieldAt(record, offset: runKindOffset), heldAddress: fieldAt(record, offset: runHeldOffset))
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	return 0
 end 'runChildMain'
-
-function dropBytes(array Count)
-	let data = __Raw.loadWord(array, offset: arrayDataOffset)
-	if data != 0 then free(data)
-	free(array)
-end 'dropBytes'
-
-function token(argv Count, text String)
-	bytesAppendStr(argv, text: text)
-	bytesInsert(argv, index: bytesLength(argv), value: 0 as Byte)
-end 'token'

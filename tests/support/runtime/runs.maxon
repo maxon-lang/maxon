@@ -24,6 +24,16 @@ export function runOutput(run Count, ms Count) returns String
 	return text
 end 'runOutput'
 
+// runEnded waits for a run for ms, and stores at two addresses the kind of its result and the streams that its result names held.
+export function runEnded(run Count, ms Count, kindAddress Count, heldAddress Count)
+	let result = subprocessWaitCollect(run, ms: ms)
+	if result == noHandle then panic("a run of the test gave no result")
+	__Raw.storeWord(kindAddress, offset: 0, value: subprocessResultStatusKind(result))
+	__Raw.storeWord(heldAddress, offset: 0, value: subprocessResultHeld(result))
+	subprocessResultRelease(result)
+	subprocessReleaseHandle(run)
+end 'runEnded'
+
 // takenText is the text of a byte array, which it drops.
 function takenText(bytes Count) returns String
 	let text = bytesToStringSpan(bytes, at: 0, count: bytesLength(bytes))
@@ -66,6 +76,42 @@ end 'fourTokens'
 		token(argv, text: mode)
 		return runOutput(runStarted(argv, argc: 2, output: spawnOutputCollect, flags: spawnFlagHideWindow), ms: ms)
 	end 'middleOutput'
+
+	// The process snapshot of the system (CreateToolhelp32Snapshot with TH32CS_SNAPPROCESS) and its PROCESSENTRY32W: its size, at 0,
+	// the process's id at 8 and its parent's at 32.
+	let snapProcesses = 2 as Count
+
+	let entryBytes = 568 as Count
+
+	let entryPidOffset = 8 as Count
+
+	let entryParentOffset = 32 as Count
+
+	// The most children of one process that a snapshot is read for.
+	export let mostChildren = 64 as Count
+
+	// listedChildren stores the ids of the processes that list one as their parent at an address with room for mostChildren words, and
+	// gives how many. A process lists the id of the parent that made it for as long as it runs, though that parent has ended and the
+	// id is another process's.
+	export function listedChildren(parent Count, ids Count) returns Count
+		let snapshot = __Raw.callImport2("CreateToolhelp32Snapshot", arg1: snapProcesses, arg2: 0)
+		if snapshot == invalidHandle then panic("the system lists no processes")
+		let entry = alloc(entryBytes)
+		__Raw.storeWord32(entry, offset: 0, value: entryBytes)
+		var count = 0 as Count
+		var listed = dword(__Raw.callImport2("Process32FirstW", arg1: snapshot, arg2: entry)) != 0
+		while listed 'entries'
+			if __Raw.loadWord32(entry, offset: entryParentOffset) == parent 'child'
+				if count == mostChildren then panic("the process {parent} has more than {mostChildren} children")
+				__Raw.storeWord(ids, offset: entriesBytes(count, each: wordBytes), value: __Raw.loadWord32(entry, offset: entryPidOffset))
+				count = __Raw.wrappingAdd(count, right: 1)
+			end 'child'
+			listed = dword(__Raw.callImport2("Process32NextW", arg1: snapshot, arg2: entry)) != 0
+		end 'entries'
+		free(entry)
+		closeHandle(snapshot)
+		return count
+	end 'listedChildren'
 
 	let shellName = "cmd.exe"
 

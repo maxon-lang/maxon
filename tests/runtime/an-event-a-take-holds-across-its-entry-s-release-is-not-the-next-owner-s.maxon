@@ -20,23 +20,16 @@ end 'main'
 // heldRound holds the take of a pipe's read event at one point of a hold, and writes what the fresh owner of its entry was left.
 function heldRound(scheduler Count, hold Count, name String)
 	let ends = allocUncounted(2 * wordBytes)
-	if not eventPipe(ends) then panic("cannot make the first pipe")
-	let first = eventRegister(__Raw.loadWord(ends, offset: 0))
-	if first == noEntry then panic("cannot register the first pipe")
+	let first = pipeEntry(ends, which: "first")
 	testHoldsChange(scheduler, clear: everyHold, add: hold)
 	writeTo(__Raw.loadWord(ends, offset: wordBytes), text: "x")
-	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testTakenReadHeld) == 0 'pulled'
-		greenYield()
-	end 'pulled'
+	awaitTake(scheduler, hold: hold, value: testTakenReadHeld)
 	eventRelease(first)
 	closeEnds(ends)
-	if not eventPipe(ends) then panic("cannot make the fresh pipe")
-	let fresh = eventRegister(__Raw.loadWord(ends, offset: 0))
+	let fresh = pipeEntry(ends, which: "fresh")
 	if fresh != first then panic("the fresh pipe took another entry")
 	testHoldsChange(scheduler, clear: hold, add: 0)
-	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testTakenReadHeld) != 0 'delivering'
-		greenYield()
-	end 'delivering'
+	awaitTake(scheduler, hold: testTakenReadHeld, value: 0)
 	let waited = "yes" if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testReleaseDraining) != 0 else "no"
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	let state = "empty" if __Raw.loadAcquire(fresh, offset: eventRead) == eventNobody else "holds the old pipe's event"
@@ -45,6 +38,22 @@ function heldRound(scheduler Count, hold Count, name String)
 	closeEnds(ends)
 	freeUncounted(ends)
 end 'heldRound'
+
+// awaitTake sleeps until testTakenReadHeld is `value`, which is until a take is held at the hold or, with testTakenReadHeld as the hold
+// and 0, until the take that was held has delivered.
+function awaitTake(scheduler Count, hold Count, value Count)
+	enterBlocking()
+	holdUntil(scheduler, hold: hold, bits: testTakenReadHeld, value: value)
+	exitBlocking()
+end 'awaitTake'
+
+// pipeEntry makes a pipe into the two words at ends and registers its read end, and gives the entry.
+function pipeEntry(ends Count, which String) returns Count
+	if not eventPipe(ends) then panic("cannot make the {which} pipe")
+	let entry = eventRegister(__Raw.loadWord(ends, offset: 0))
+	if entry == noEntry then panic("cannot register the {which} pipe")
+	return entry
+end 'pipeEntry'
 
 // closeEnds closes both ends of a pipe.
 function closeEnds(ends Count)

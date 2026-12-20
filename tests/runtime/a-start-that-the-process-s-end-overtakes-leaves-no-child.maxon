@@ -7,6 +7,8 @@
 // listing the id of a parent that is gone and whose id the runner was given is not taken for one) exits within a bound that is far
 // below that. A child that is left is ended by the test.
 // deadline-ms: 30000
+// with: runtime/members
+// with: runtime/runs
 //> the runner ended while its start held the child: true
 //> no child of the runner is left: true
 
@@ -14,81 +16,22 @@ let runnerMode = "runner"
 
 let sleeperMode = "sleeper"
 
-// How long the runner waits for its start to be held.
-let holdWaitMs = 5000 as Count
+// What the runner says once its start is held, the last thing it does before it ends.
+let heldLine = "held"
 
-// The deadline of the wait for the runner, past the runner's own, and how long its child is waited for after it. The child would
-// sleep for sleeperMs.
-let runnerDeadlineMs = holdWaitMs + 2000
+// How long the runner is given to reach the hold and end, and how long its child is waited for after it. The child would sleep for
+// sleeperMs.
+let runnerDeadlineMs = 7000 as Count
 
 let goneBoundMs = 10000 as Count
 
 let sleeperMs = 20000 as Count
 
-let holdLookMs = 1 as Count
-
-let runnerUnheld = 4 as Count
-
 function say(text String)
 	write(standardOutputStream, text: text)
 end 'say'
 
-// appendToken adds a text and its NUL to a blob of tokens.
-function appendToken(blob Count, text String)
-	appendBytesOf(blob, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
-	let at = collectionExtend(blob, count: 1, elementBytes: byteBytes)
-	__Raw.storeByte(at, offset: 0, value: 0)
-end 'appendToken'
-
-// spawnSelf starts this program as a child of a mode, its output discarded, and gives its handle.
-function spawnSelf(mode String) returns Count
-	var unset = 0 as Count
-	let executable = osExecutablePath(__Raw.addressOf(unset))
-	if unset != 0 then panic("the program's own path is unknown")
-	let blob = bytesNew()
-	appendToken(blob, text: executable)
-	appendToken(blob, text: mode)
-	let handle = subprocessSpawn(blob, argc: 2, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
-	free(collectionData(blob))
-	free(blob)
-	return handle
-end 'spawnSelf'
-
-// modeOf is the mode that this program was started with, the text of its first argument, or empty for none.
-function modeOf(args Count) returns String
-	if collectionLength(args) < 2 then return ""
-	let offset = collectionBytes(1, elementBytes: __Raw.stringSize())
-	let data = __Raw.loadWord(args, offset: arrayDataOffset)
-	let length = __Raw.stringLengthAt(data, offset: offset)
-	let room = __Raw.stringRoom(length)
-	if length != 0 then copyBytes(__Raw.stringBytesAt(data, offset: offset), target: room, count: length)
-	return stringOfRoom(room, length: length)
-end 'modeOf'
-
-// dropArguments frees an array of strings that osArgs made: the room of each string that is not held inline, the buffer and the box.
-function dropArguments(args Count)
-	let data = __Raw.loadWord(args, offset: arrayDataOffset)
-	for index in 0 upto collectionLength(args) 'each'
-		let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
-		if not holdsInline(__Raw.stringLengthAt(data, offset: offset)) 'room'
-			__Raw.freeStringRoom(__Raw.stringBytesAt(data, offset: offset))
-		end 'room'
-	end 'each'
-	free(data)
-	free(args)
-end 'dropArguments'
-
 #if os(Windows)
-	// The process snapshot of the system (CreateToolhelp32Snapshot with TH32CS_SNAPPROCESS) and its PROCESSENTRY32W: its size, at 0,
-	// the process's id at 8 and its parent's at 32.
-	let snapProcesses = 2 as Count
-
-	let entryBytes = 568 as Count
-
-	let entryPidOffset = 8 as Count
-
-	let entryParentOffset = 32 as Count
-
 	// createdAt is when a process was created, in FILETIME ticks, or 0 where the system does not say.
 	function createdAt(process Count) returns Count
 		let times = alloc(processTimesBytes)
@@ -98,30 +41,21 @@ end 'dropArguments'
 	end 'createdAt'
 
 	// childOf opens the child that a parent made, whose id it holds while its handle is open, and gives its handle, or 0 where the
-	// system lists none. A process lists the id of the parent that made it for as long as it runs, and the system gives a parent's
-	// id to another process once the parent is gone, so a process listing it is the parent's child only if it was created after it.
+	// system lists none. The system gives a parent's id to another process once the parent is gone, so a process listing it is the
+	// parent's child only if it was created after it.
 	function childOf(parent Count, parentCreated Count) returns Count
-		let snapshot = __Raw.callImport2("CreateToolhelp32Snapshot", arg1: snapProcesses, arg2: 0)
-		if snapshot == invalidHandle then panic("the system lists no processes")
-		let entry = alloc(entryBytes)
-		__Raw.storeWord32(entry, offset: 0, value: entryBytes)
+		let ids = alloc(entriesBytes(mostChildren, each: wordBytes))
 		var found = 0 as Count
-		var listed = dword(__Raw.callImport2("Process32FirstW", arg1: snapshot, arg2: entry)) != 0
-		while listed and found == 0 'entries'
-			if __Raw.loadWord32(entry, offset: entryParentOffset) == parent 'listsParent'
-				let process = __Raw.callImport3("OpenProcess", arg1: processTerminate or processQueryLimited or processSynchronize, arg2: 0, arg3: __Raw.loadWord32(entry, offset: entryPidOffset))
-				if process != 0 'opened'
-					if createdAt(process) >= parentCreated 'after'
-						found = process
-					end 'after' else 'before'
-						closeHandle(process)
-					end 'before'
-				end 'opened'
-			end 'listsParent'
-			listed = dword(__Raw.callImport2("Process32NextW", arg1: snapshot, arg2: entry)) != 0
-		end 'entries'
-		free(entry)
-		closeHandle(snapshot)
+		for at in 0 upto listedChildren(parent, ids: ids) 'children'
+			let process = __Raw.callImport3("OpenProcess", arg1: processTerminate or processQueryLimited or processSynchronize, arg2: 0, arg3: __Raw.loadWord(ids, offset: entriesBytes(at, each: wordBytes)))
+			if process == 0 then continue 'children'
+			if createdAt(process) >= parentCreated 'after'
+				found = process
+				break 'children'
+			end 'after'
+			closeHandle(process)
+		end 'children'
+		free(ids)
 		return found
 	end 'childOf'
 
@@ -138,28 +72,28 @@ end 'dropArguments'
 
 	// runner holds its start of the sleeping child once the child is created, and ends at once, with nothing freed.
 	function runner() returns ExitCode
-		let scheduler = schedulerOf(__Raw.threadContext())
-		testHoldsChange(scheduler, clear: everyHold, add: testHoldStartCreated)
-		let starter = greenSpawn(__Raw.codeAddress("startRunner"))
-		greenReady(starter)
-		let deadline = eventDeadline(holdWaitMs * nanosPerMilli)
-		while true 'looks'
-			if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) != 0 then osExitAtOnce(0)
-			if monotonicNanos() >= deadline then break 'looks'
-			sleepMs(holdLookMs)
-		end 'looks'
-		return runnerUnheld
+		_ = startHeld(__Raw.codeAddress("startRunner"), argument: 0, holds: testHoldStartCreated, step: "the start of the sleeper")
+		say(heldLine)
+		osExitAtOnce(0)
+		return 0
 	end 'runner'
 
 	function startRunner(g Count) returns Count
-		_ = spawnSelf(sleeperMode)
+		_ = modeRun(sleeperMode, output: spawnOutputDiscard)
 		return 0
 	end 'startRunner'
 
+	// modeRun starts this program as a run in a mode, its first argument, and gives its handle.
+	function modeRun(mode String, output Count) returns Count
+		let argv = bytesNew()
+		token(argv, text: ownPath())
+		token(argv, text: mode)
+		return runStarted(argv, argc: 2, output: output, flags: 0)
+	end 'modeRun'
+
 	// harness starts the runner, waits for it to end and says whether a child of it is left.
 	function harness() returns ExitCode
-		let handle = spawnSelf(runnerMode)
-		if handle == noHandle then panic("the runner did not start")
+		let handle = modeRun(runnerMode, output: spawnOutputCollect)
 		let runnerPid = subprocessGetPid(handle)
 		// The run holds the runner's process until its wait ends; this handle holds the runner's id from then until the look for its
 		// child is over, so that no other process is given the id meanwhile.
@@ -167,11 +101,8 @@ end 'dropArguments'
 		if runner == 0 then panic("the runner cannot be opened")
 		let runnerCreated = createdAt(runner)
 		if runnerCreated == 0 then panic("the system gives no creation time of the runner")
-		let result = subprocessWaitCollect(handle, ms: runnerDeadlineMs)
-		let code = subprocessResultStatusCode(result)
-		subprocessResultRelease(result)
-		subprocessReleaseHandle(handle)
-		say("the runner ended while its start held the child: {code == 0}\n")
+		let said = runOutput(handle, ms: runnerDeadlineMs)
+		say("the runner ended while its start held the child: {streq(said, right: heldLine)}\n")
 		let left = childLeft(runnerPid, runnerCreated: runnerCreated)
 		closeHandle(runner)
 		say("no child of the runner is left: {not left}\n")
@@ -190,9 +121,7 @@ end 'dropArguments'
 #endif
 
 function main() returns ExitCode
-	let own = osArgs()
-	let mode = modeOf(own)
-	dropArguments(own)
+	let mode = ownArgument(1)
 	if streq(mode, right: sleeperMode) 'sleeper'
 		sleepMs(sleeperMs)
 		return 0

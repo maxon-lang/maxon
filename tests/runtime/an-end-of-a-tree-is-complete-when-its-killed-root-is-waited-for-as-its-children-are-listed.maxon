@@ -21,13 +21,6 @@ let shellScript = "\"$0\" await \"$1\" root & exec \"$0\" await \"$1\" parent"
 
 let endedWithinMs = 5000 as Count
 
-// The record that the end's green thread shares with main: the word of the open root, and what the end answered.
-let endOpenOffset = 0 as Count
-
-let endAnsweredOffset = 8 as Count
-
-let endRecordBytes = 16 as Count
-
 function main() returns ExitCode
 	if servedAsMember() then return 0
 	// Before the shell starts: the role holds for what is started under it, and without it an unknown process above waits for the root.
@@ -41,12 +34,7 @@ function main() returns ExitCode
 	if memberPid(parent) != shell then panic("the parent that came is {memberPid(parent)} and not the shell {shell}")
 	let rootOpen = opened(memberPid(root))
 	let shellOpen = opened(shell)
-	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testHoldChildrenOpened)
-	let record = alloc(endRecordBytes)
-	__Raw.storeWord(record, offset: endOpenOffset, value: rootOpen)
-	let ender = greenSpawn(__Raw.codeAddress("treeEnder"))
-	greenSetArgument(ender, index: 0, value: record)
-	greenReady(ender)
+	let ending = treeEndBegun(rootOpen, hold: testHoldChildrenOpened)
 	var reaped = false
 	var shellKilled = false
 	while awaitHeld(testHoldChildrenOpened) 'holds'
@@ -58,11 +46,11 @@ function main() returns ExitCode
 		end 'rootEnded'
 		letHeldGo()
 	end 'holds'
-	_ = greenAwait(ender)
+	endReturned(ending)
 	if not shellKilled then _ = signalProcess(shell, signal: linuxSigkill)
 	print("the root was waited for while its directory was open: {reaped}\n")
-	print("the end of the tree ended it: {__Raw.loadWord(record, offset: endAnsweredOffset) == 0}\n")
-	free(record)
+	print("the end of the tree ended it: {endAnswer(ending) == 0}\n")
+	endDropped(ending)
 	osProcessClose(rootOpen)
 	osProcessClose(shellOpen)
 	memberLetGo(root)
@@ -78,12 +66,3 @@ function lookOfPid(pid Count) returns Count
 	free(look)
 	return state
 end 'lookOfPid'
-
-// treeEnder ends the tree of the open root on its own green thread, says in the record what the end answered, and ends the holds, of
-// which none is to come.
-function treeEnder(g Count) returns Count
-	let record = greenArgument(g, index: 0)
-	__Raw.storeWord(record, offset: endAnsweredOffset, value: osProcessEndTree(__Raw.loadWord(record, offset: endOpenOffset)))
-	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
-	return 0
-end 'treeEnder'

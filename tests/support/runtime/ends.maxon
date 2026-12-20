@@ -9,34 +9,44 @@
 // runtime/members too.
 // with: runtime/members
 
-let reportRoom = 4096 as Count
+export let reportRoom = 4096 as Count
 
 let detailsRoomBytes = 4096 as Count
 
-// The record that the end's green thread shares with the test: the green thread, what the end answered, and the byte array of its
-// report.
+// The record that the end's green thread shares with the test: the green thread, what the end answered, the byte array of its report,
+// and the open process whose tree it ends where it is the end of one (treeEndBegun).
 let endGreenOffset = 0 as Count
 
 let endAnswerOffset = 8 as Count
 
 let endReportOffset = 16 as Count
 
-let endBytes = 24 as Count
+let endOpenOffset = 24 as Count
+
+let endBytes = 32 as Count
 
 // endBegun sets a hold alone and starts an end of the descendants, and gives its record, which endDropped gives back.
 export function endBegun(hold Count) returns Count
-	testHoldsChange(schedulerOfThread(), clear: everyHold, add: hold)
-	let report = reportNew()
-	let ending = alloc(endBytes)
-	let ender = greenSpawn(__Raw.codeAddress("endRunner"))
-	__Raw.storeWord(ending, offset: endGreenOffset, value: ender)
-	__Raw.storeWord(ending, offset: endReportOffset, value: report)
-	greenSetArgument(ender, index: 0, value: ending)
-	greenReady(ender)
-	return ending
+	return begun(__Raw.codeAddress("endRunner"), open: 0, hold: hold)
 end 'endBegun'
 
-function reportNew() returns Count
+// treeEndBegun is endBegun of the end of an open process's tree, which writes no report.
+export function treeEndBegun(open Count, hold Count) returns Count
+	return begun(__Raw.codeAddress("treeEndRunner"), open: open, hold: hold)
+end 'treeEndBegun'
+
+// begun sets a hold alone and starts an end by the code of its green thread, and gives its record.
+function begun(runner Count, open Count, hold Count) returns Count
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: hold)
+	let ending = alloc(endBytes)
+	__Raw.storeWord(ending, offset: endReportOffset, value: reportNew())
+	__Raw.storeWord(ending, offset: endOpenOffset, value: open)
+	__Raw.storeWord(ending, offset: endGreenOffset, value: startHelper(runner, argument: ending))
+	return ending
+end 'begun'
+
+// reportNew is a new byte array with the room of an end's report, reportRoom.
+export function reportNew() returns Count
 	let report = bytesNew()
 	bytesFill(report, count: reportRoom, value: 0)
 	return report
@@ -49,26 +59,51 @@ function endRunner(g Count) returns Count
 	return 0
 end 'endRunner'
 
+function treeEndRunner(g Count) returns Count
+	let ending = greenArgument(g, index: 0)
+	__Raw.storeWord(ending, offset: endAnswerOffset, value: osProcessEndTree(__Raw.loadWord(ending, offset: endOpenOffset)))
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'treeEndRunner'
+
 // endReturned waits until the end has returned, which the reads below come after.
 export function endReturned(ending Count)
 	_ = greenAwait(__Raw.loadWord(ending, offset: endGreenOffset))
 end 'endReturned'
 
+// endAnswer is what the end answered, the runtime's own word.
+export function endAnswer(ending Count) returns Count
+	return __Raw.loadWord(ending, offset: endAnswerOffset)
+end 'endAnswer'
+
 export function endIsComplete(ending Count) returns bool
-	return descendantsEndComplete(__Raw.loadWord(ending, offset: endAnswerOffset))
+	return descendantsEndComplete(endAnswer(ending))
 end 'endIsComplete'
 
 // endReport is the report of an end that is complete, a line of an id and a name for each process it ended, and no line of any other.
 export function endReport(ending Count) returns String
-	return reportOf(__Raw.loadWord(ending, offset: endReportOffset), needed: __Raw.loadWord(ending, offset: endAnswerOffset))
+	return reportOf(__Raw.loadWord(ending, offset: endReportOffset), needed: endAnswer(ending))
 end 'endReport'
 
 // reportOf is what an end that answered needed wrote into the byte array of its report, empty for one that is not complete.
-function reportOf(report Count, needed Count) returns String
+export function reportOf(report Count, needed Count) returns String
 	if not descendantsEndComplete(needed) then return ""
 	if needed > reportRoom then panic("the end's report of {needed} bytes is past its room")
 	return bytesToStringSpan(report, at: 0, count: needed)
 end 'reportOf'
+
+// namesAlone is whether the report of an end, whose answer is given too, is one line and that line the process of an id. Where it is
+// not, a line of the test's output says what the end answered and what its report held: a case whose output is wrong is reported with
+// its output and without its errors.
+export function namesAlone(report String, answer Count, pid Count) returns bool
+	let length = __Raw.stringLength(report)
+	let id = "{pid} "
+	let idLength = __Raw.stringLength(id)
+	let firstEnd = __Raw.wrappingAdd(bytesStop(__Raw.stringBytes(report), from: 0, limit: length, sought: lineFeedByte), right: 1)
+	let alone = length > idLength and firstEnd == length and bytesEqual(__Raw.stringBytes(report), other: __Raw.stringBytes(id), count: idLength)
+	if not alone then write(standardOutputStream, text: "the end answered {answer}, complete {descendantsEndComplete(answer)}, for the process {pid}, and reported: {report}\n")
+	return alone
+end 'namesAlone'
 
 // descendantsEnded ends the descendants on the caller's own thread, where no hold is set, and gives the report (endReport).
 export function descendantsEnded() returns String
@@ -81,7 +116,7 @@ end 'descendantsEnded'
 
 // endNames is whether an end that is complete has a line for the process of an id.
 export function endNames(ending Count, pid Count) returns bool
-	let needed = __Raw.loadWord(ending, offset: endAnswerOffset)
+	let needed = endAnswer(ending)
 	if not descendantsEndComplete(needed) then return false
 	let report = __Raw.loadWord(ending, offset: endReportOffset)
 	let id = "{pid} "
@@ -148,7 +183,8 @@ end 'openHasEnded'
 	// The room of a sleeper's seconds and of the terminators of its texts.
 	let sleeperTextsBytes = 24 as Count
 
-	// sleeperSpawn starts a sleeper into a group, which nothing but this program waits for (reaped), and gives its id or -errno.
+	// sleeperSpawn starts a sleeper into a group, or one of its own for 0, which nothing but this program waits for (reaped), and gives
+	// its id or -errno.
 	export function sleeperSpawn(group Count) returns Count
 		var at = 0 as Count
 		let words = 3 as Count
@@ -163,6 +199,13 @@ end 'openHasEnded'
 		freeUncounted(vector)
 		return pid
 	end 'sleeperSpawn'
+
+	// rootSpawned starts a sleeper that leads a group of its own, the root of a tree, and gives its id, which is the group's.
+	export function rootSpawned() returns Count
+		let root = sleeperSpawn(0)
+		if failed(root) then panic("the root did not start")
+		return root
+	end 'rootSpawned'
 
 	// groupOfPid is the group of the process of an id.
 	export function groupOfPid(pid Count) returns Count
