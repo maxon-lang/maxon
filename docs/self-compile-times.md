@@ -1067,6 +1067,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-19 | 4cfeb020 | A sampler's hold of a thread entering an uninterruptible wait harms nothing | 293951 | 15525 | 13111 | 14355 | 13262820 | 1195.0 | 1246.7 | desky x64-windows | busy machine | 2760 | 86251 | 76.8 | 11.3 | 1.6 | 14144 | 7.7 |
 | 2026-12-19 | ddfe7855 | The machine model runs a runtime-tier program with no scheduler (#774 T1) | 299832 | 3114 | 3230 | 3227 | 13261996 | 1236.6 | — | joyces-macbook-pro.local arm64-macos |  | 1650 | 86196 | 6.7 | 1.7 | 1.2 | 5847 | 1.1 |
 | 2026-12-19 | 4f6ec925 | The server tests' harness, lsp and mcp waits end at the event they are for | 300028 | 5932 | 6595 | 5222 | 13528676 | 1234.2 | 1284.8 | desky x64-windows | busy machine | 2813 | 86338 | 8.1 | 9.6 | 1.3 | 10996 | 3.4 |
+| 2026-12-19 | 8f7170a4 | The tests share one way to wait for another process, and one for a state nothing reports | 300027 | 4955 | 5619 | 5029 | 13529380 | 1233.5 | 1285.0 | desky x64-windows | busy machine | 2927 | 86338 | 4.3 | 14.8 | 0.4 | 11080 | 4.9 |
 
 ## Growth with the size of a program
 
@@ -1292,6 +1293,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-19 | 4cfeb020 | desky x64-windows | 6 | 68319740 | 10489.4 | 9531 | 1117.0 | 2.025 | 2.00 | 1.75 | — | 49935659 | 2.032 |
 | 2026-12-19 | ddfe7855 | joyces-macbook-pro.local arm64-macos | 6 | 68482630 | 10535.8 | 5444 | 1128.6 | 2.026 | 2.24 | 1.91 | — | 49933675 | 2.032 |
 | 2026-12-19 | 4f6ec925 | desky x64-windows | 6 | 68852211 | 10541.2 | 9296 | 1125.8 | 2.025 | 1.83 | 1.77 | — | 49938964 | 2.032 |
+| 2026-12-19 | 8f7170a4 | desky x64-windows | 6 | 68852211 | 10541.2 | 9328 | 1125.7 | 2.025 | 2.29 | 1.90 | — | 49938964 | 2.032 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
