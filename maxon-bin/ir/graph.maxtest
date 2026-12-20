@@ -43,3 +43,22 @@ test 'dominance answers from the numbered dominator tree'
 	end 'diamonds'
 	if not g.dominates(handler, b: handler) or not g.dominates(0, b: handler) then panic("a node's own dominance")
 end 'dominance answers from the numbered dominator tree'
+
+test 'Flow.buildOrder records segments, fail edges, and reachability without dominators'
+	var b = FnBuilder.new(ast.noFunc, name: "flowOrder", paramCount: 0)
+	let x = b.constant(1)
+	let a = b.bin(BinOp.binAdd, left: x, right: x, unsigned: false, fail: block(1))
+	let c = b.bin(BinOp.binAdd, left: a, right: x, unsigned: false, fail: block(2))
+	b.finish(newRet(c))
+	b.finish(newRet(x))
+	b.finish(newRet(x))
+	b.finish(newJump(block(1)))
+	var flow = Flow.new()
+	flow.buildOrder(b.f)
+	if flow.segCount() != 6 then panic("expected 6 segments, got {flow.segCount()}")
+	if not flow.graph.reachedAt(flow.segBaseAt(0)) or not flow.graph.reachedAt(flow.segBaseAt(1)) or not flow.graph.reachedAt(flow.segBaseAt(2)) then panic("entry and handlers should be reached")
+	if flow.graph.reachedAt(flow.segBaseAt(3)) then panic("dead block should be unreachable")
+	if flow.graph.order.count() != 5 then panic("expected 5 reached segments, got {flow.graph.order.count()}")
+	if flow.segBlockAt(flow.graph.succ.entryAt(flow.graph.succ.rowStart(0))) != 1 then panic("first fail segment should target block 1")
+	if flow.segBlockAt(flow.graph.succ.entryAt(flow.graph.succ.rowStart(1))) != 2 then panic("second fail segment should target block 2")
+end 'Flow.buildOrder records segments, fail edges, and reachability without dominators'

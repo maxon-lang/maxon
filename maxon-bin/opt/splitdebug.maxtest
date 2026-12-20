@@ -80,13 +80,17 @@ function emitLoadField(mutates b ir.BpFn, blk ir.BlockID, obj ir.Reg, offset Cou
 	return dst
 end 'emitLoadField'
 
+function promoteBoxes(mutates f ir.IrFunction, p ast.Project, mutates split SplitDebug, mutates ssa Ssa)
+	var boxes = BoxSlots.new()
+	var joins = BoxJoins.new()
+	if not boxes.promote(f, joins: joins, split: split, ssa: ssa, tt: ast.TypeSlot.none(), reads: p.types, b: p.builtins) then panic("expected BoxSlots promotion")
+end 'promoteBoxes'
+
 function runSplitAndVerify(mutates f ir.IrFunction, p ast.Project, isBox bool, label String)
 	var split = SplitDebug.new()
 	var ssa = Ssa.new()
 	if isBox 'box'
-		var boxes = BoxSlots.new()
-		var joins = BoxJoins.new()
-		if not boxes.promote(f, joins: joins, split: split, ssa: ssa, tt: ast.TypeSlot.none(), reads: p.types, b: p.builtins) then panic("expected BoxSlots promotion")
+		promoteBoxes(f, p: p, split: split, ssa: ssa)
 	end 'box' else 'area'
 		var areas = FrameAreas.new()
 		if not areas.promote(f, split: split, ssa: ssa) then panic("expected FrameAreas promotion")
@@ -323,29 +327,34 @@ test 'SplitDebug loop header requires preheader and backedge agreement'
 	verifyLoopHeaderCase(p, ty: ty, defInPreheader: true, label: "loop preheader and backedge")
 end 'SplitDebug loop header requires preheader and backedge agreement'
 
-function verifyMergeSplit(mutates p ast.Project, ty ast.TypeID, useFailEdge bool, defInRight bool, label String)
+function buildMergeSplitFn(mutates p ast.Project, ty ast.TypeID, useFailEdge bool, defInRight bool, sets joinOut ir.BlockID, sets storeReg ir.Reg) returns ir.IrFunction
 	var cond as ir.Reg
 	var box as ir.Reg
 	var left as ir.BlockID
 	var right as ir.BlockID
-	var join as ir.BlockID
-	var b = startFourBlockPair(p, ty: ty, cond: cond, box: box, b1: left, b2: right, b3: join)
+	var b = startFourBlockPair(p, ty: ty, cond: cond, box: box, b1: left, b2: right, b3: joinOut)
 	b.b.terminate(ir.blockOf(0), t: ir.newBranch(cond, ifTrue: left, ifFalse: right))
 	_ = storeFieldWord(b, blk: left, obj: box, offset: 8, value: 30)
 	if useFailEdge 'fail'
-		let sum = b.bin(left, op: ir.BinOp.binAdd, left: cond, right: cond, fail: join)
+		let sum = b.bin(left, op: ir.BinOp.binAdd, left: cond, right: cond, fail: joinOut)
 		b.b.terminate(left, t: ir.newRet(sum))
 	end 'fail' else 'jump'
-		b.b.terminate(left, t: ir.newJump(join))
+		b.b.terminate(left, t: ir.newJump(joinOut))
 	end 'jump'
 	_ = storeFieldWord(b, blk: right, obj: box, offset: 8, value: 40)
-	b.b.terminate(right, t: ir.newJump(join))
-	let before = emitLoadField(b, blk: join, obj: box, offset: 8)
-	var storeReg as ir.Reg
-	var f = finishAfterFieldStore(b, join: join, obj: box, offset: 8, value: 50, left: before, stored: storeReg)
+	b.b.terminate(right, t: ir.newJump(joinOut))
+	let before = emitLoadField(b, blk: joinOut, obj: box, offset: 8)
+	var f = finishAfterFieldStore(b, join: joinOut, obj: box, offset: 8, value: 50, left: before, stored: storeReg)
 	let leftDefOff = table.predecessor(blockLen(f, blk: 1)) if useFailEdge else blockLen(f, blk: 1)
 	let loc = addLocal(f, name: "pt", ty: ty, body: ir.ownBody, reg: box, block: 1, offset: leftDefOff)
 	if defInRight then f.debug.push(ir.DebugEntry.value(loc, reg: box, block: 2, offset: blockLen(f, blk: 2)))
+	return f
+end 'buildMergeSplitFn'
+
+function verifyMergeSplit(mutates p ast.Project, ty ast.TypeID, useFailEdge bool, defInRight bool, label String)
+	var join as ir.BlockID
+	var storeReg as ir.Reg
+	var f = buildMergeSplitFn(p, ty: ty, useFailEdge: useFailEdge, defInRight: defInRight, joinOut: join, storeReg: storeReg)
 	runSplitAndVerify(f, p: p, isBox: true, label: label)
 	expectJoinWatchAndStore(f, block: 3, storeReg: storeReg, agreed: defInRight, label: label)
 end 'verifyMergeSplit'
@@ -358,3 +367,120 @@ test 'SplitDebug diamond and failTarget merges require all incoming edges to agr
 	verifyMergeSplit(p, ty: ty, useFailEdge: true, defInRight: false, label: "failTarget partial catch")
 	verifyMergeSplit(p, ty: ty, useFailEdge: true, defInRight: true, label: "failTarget agreed catch")
 end 'SplitDebug diamond and failTarget merges require all incoming edges to agree'
+
+function emitStoredSlot(mutates b ir.BpFn, blk ir.BlockID, value ir.Word, sets stored ir.Reg) returns Count
+	let s = b.b.f.newSlot(ir.IrKind.kindScalar)
+	stored = b.konst(blk, value: value)
+	b.b.emit(blk, i: ir.newStoreSlot(s, src: stored, borrow: false))
+	return s
+end 'emitStoredSlot'
+
+function emitSlotStoreLoad(mutates b ir.BpFn, blk ir.BlockID, value ir.Word, sets stored ir.Reg) returns ir.Reg
+	let s = emitStoredSlot(b, blk: blk, value: value, stored: stored)
+	let loaded = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(blk, i: ir.newLoadSlot(loaded, slot: s))
+	return loaded
+end 'emitSlotStoreLoad'
+
+function verifyRenamedLocal(mutates f ir.IrFunction, p ast.Project, consumes name String, fromReg ir.Reg, toReg ir.Reg, promoteBox bool, label String)
+	let id = addLocal(f, name: name, ty: p.builtins.countTy, body: ir.ownBody, reg: fromReg, block: 0, offset: blockLen(f, blk: 0))
+	if promoteBox 'box'
+		runSplitAndVerify(f, p: p, isBox: true, label: label)
+	end 'box' else 'ssa'
+		var ssa = Ssa.new()
+		ssa.construct(f)
+		splitVerify(p, f: f, label: label)
+	end 'ssa'
+	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: id, reg: toReg, block: 0, label: label)
+end 'verifyRenamedLocal'
+
+test 'Ssa renameBound updates whole locals bound to deleted loadSlot regs'
+	var p = ir.irProject()
+	let ty = splitRecordType(p, name: "ValPair", hasString: false)
+	// BoxSlots + Ssa: whole local bound to loadField(box, 0), rewritten to loadSlot then deleted by Ssa.
+	var b1 = keptBp(p)
+	let tyIdx = ir.indexOf(b1.b.f.types.count())
+	b1.b.f.types.push(ty)
+	let e1 = b1.block()
+	let box = allocInitPairBox(b1, blk: e1, tyIdx: tyIdx, first: 42, second: 99)
+	let loaded = emitLoadField(b1, blk: e1, obj: box, offset: 0)
+	b1.b.terminate(e1, t: ir.newRet(loaded))
+	var f1 = finishKept(b1)
+	verifyRenamedLocal(f1, p: p, name: "val", fromReg: loaded, toReg: ir.regOf(1), promoteBox: true, label: "BoxSlots renameBound")
+	// Pure Ssa: whole local bound to r = loadSlot(s0) with no BoxSlots or SplitDebug.
+	var b2 = keptBp(p)
+	let e2 = b2.block()
+	var cv as ir.Reg
+	let r = emitSlotStoreLoad(b2, blk: e2, value: 77, stored: cv)
+	b2.b.terminate(e2, t: ir.newRet(r))
+	var f2 = finishKept(b2)
+	verifyRenamedLocal(f2, p: p, name: "x", fromReg: r, toReg: cv, promoteBox: false, label: "pure Ssa renameBound")
+end 'Ssa renameBound updates whole locals bound to deleted loadSlot regs'
+
+function verifyKeptPartSlot(mutates p ast.Project, withPromotedSibling bool, label String)
+	var b = keptBp(p)
+	let entry = b.block()
+	var c0 as ir.Reg
+	let sKept = emitStoredSlot(b, blk: entry, value: 7, stored: c0)
+	let addr = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(entry, i: ir.newSlotAddr(addr, slot: sKept))
+	var retReg = c0
+	if withPromotedSibling 'sibling'
+		var unused as ir.Reg
+		retReg = emitSlotStoreLoad(b, blk: entry, value: 9, stored: unused)
+	end 'sibling'
+	b.b.terminate(entry, t: ir.newRet(retReg))
+	var f = finishKept(b)
+	let pieceId = f.debug.count()
+	var local = ir.DebugEntry.local("p", ty: p.builtins.countTy, param: ir.noBinding, slot: ir.noBinding, byRef: false, body: ir.ownBody)
+	local.piece = 0
+	f.debug.push(local)
+	let entryIdx = f.debug.count()
+	emitSplitValue(f, binding: pieceId, slot: sKept, block: 0, offset: blockLen(f, blk: 0), edge: ir.noAnchor)
+	var ssa = Ssa.new()
+	ssa.construct(f)
+	splitVerify(p, f: f, label: label)
+	let ended = f.debugAt(entryIdx)
+	if ended.kind != ir.DebugKind.debugEnd or ended.slot != ir.noBinding or ended.binding != pieceId 'bad'
+		panic("{label}: expected debugEnd(binding={pieceId}, slot=noBinding), got {ended.kind.name}(binding={ended.binding}, slot={ended.slot})")
+	end 'bad'
+end 'verifyKeptPartSlot'
+
+test 'Ssa degrades kept split-piece slots cleanly in both promoted and allStay paths'
+	var p = ir.irProject()
+	verifyKeptPartSlot(p, withPromotedSibling: true, label: "kept part slot with promoted sibling")
+	verifyKeptPartSlot(p, withPromotedSibling: false, label: "kept part slot allStay")
+end 'Ssa degrades kept split-piece slots cleanly in both promoted and allStay paths'
+
+function hasSplitWatch(ssa Ssa, block Count, binding Count) returns bool
+	for w in 0 upto ssa.splitWatches.count() 'watches'
+		let sw = ssa.splitWatches.get(w)
+		if sw.block == block and sw.binding == binding then return true
+	end 'watches'
+	return false
+end 'hasSplitWatch'
+
+function hasTransientSplitValue(f ir.IrFunction, binding Count, block Count) returns bool
+	for i in 0 upto f.debug.count() 'entries'
+		let e = f.debugAt(i)
+		if e.kind == ir.DebugKind.debugValue and e.binding == binding and e.block == block and e.slot != ir.noBinding then return true
+	end 'entries'
+	return false
+end 'hasTransientSplitValue'
+
+test 'SplitDebug ignores unreachable predecessors alongside failTarget edges under Flow.buildOrder'
+	var p = ir.irProject()
+	let ty = splitRecordType(p, name: "UnreachPair", hasString: false)
+	var join as ir.BlockID
+	var storeReg as ir.Reg
+	var f = buildMergeSplitFn(p, ty: ty, useFailEdge: true, defInRight: true, joinOut: join, storeReg: storeReg)
+	// Append an unreachable block jumping into join without defining pt; must not poison join's reachable pred count.
+	f.blocks.push(ir.Block.make(f.instrs.count(), endAt: f.instrs.count(), params: 0, paramCount: 0, term: ir.newJump(join)))
+	var split = SplitDebug.new()
+	var ssa = Ssa.new()
+	promoteBoxes(f, p: p, split: split, ssa: ssa)
+	if ssa.analysis.flow.graph.order.count() >= ssa.analysis.flow.segCount() then panic("expected unreachable segments in flow")
+	let p8 = expectPiece(f, name: "pt", piece: 8, body: ir.ownBody, label: "unreachable+8")
+	if not hasSplitWatch(ssa, block: 3, binding: p8) then panic("unreachable predecessor poisoned join watch for pt+8")
+	if not hasTransientSplitValue(f, binding: p8, block: 3) then panic("missing split transition for pt+8 store in join")
+end 'SplitDebug ignores unreachable predecessors alongside failTarget edges under Flow.buildOrder'
