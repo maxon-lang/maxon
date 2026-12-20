@@ -86,12 +86,15 @@ type SplitDebug
 	var lastClass as Array with Count
 	var touched as Array with Count
 	var work as Array with Count
-	var scratchA as Array with Count
-	var scratchB as Array with Count
-	var scratchC as Array with Count
+	// Reused across setup phases: findAffected (CSR keys, sorted part order), mintPieces (offsets), prepareFunction (last slot block per class), computeClassBarriers (part read/write state), indexEvents (CSR keys).
+	var scratchKeys as Array with Count
+	// Reused across setup phases: findAffected (CSR targets, part classes), prepareFunction (classSlotBlocks keys), computeClassBarriers (written part counts per class), indexEvents (defBlocksByAff keys).
+	var scratchVals as Array with Count
+	// Block-index CSR targets in prepareFunction (classSlotBlocks) and indexEvents (defBlocksByAff).
+	var csrBlocks as Array with Count
 
 	static function new() returns SplitDebug
-		return SplitDebug{classCount: 0, regClass: Array.create(0), partClass: Array.create(0), partOffset: Array.create(0), partSlot: Array.create(0), slotToPart: Array.create(0), sortedPartOff: Array.create(0), sortedPartSlot: Array.create(0), partsByClass: table.Csr.new(), affectedIdx: Array.create(0), affected: Array.create(0), classesByAff: table.Csr.new(), affPieceStart: Array.create(0), pieceOff: Array.create(0), pieceBind: Array.create(0), blockSlotStart: Array.create(0), slotOpInstr: Array.create(0), classDefBlock: Array.create(0), classBarrier: Array.create(0), classSlotBlocks: table.Csr.new(), blockMinScopeDepth: Array.create(0), blockMinEdgeScopeDepth: Array.create(0), scopeEvEntry: Array.create(0), scopesByBlock: table.Csr.new(), edgeScopeEntry: Array.create(0), edgeScopesByBlock: table.Csr.new(), affEvEntry: Array.create(0), nonEdgeByAff: table.Csr.new(), affEdgeEvEntry: Array.create(0), edgeByAff: table.Csr.new(), defBlocksByAff: table.Csr.new(), gen: 0, classGen: 0, stamp: Array.create(0), activeStamp: Array.create(0), classActiveStamp: Array.create(0), seenClassStamp: Array.create(0), affBlkStamp: Array.create(0), affBlkStart: Array.create(0), affBlkEnd: Array.create(0), affEdgeStamp: Array.create(0), affEdgeStart: Array.create(0), affEdgeEnd: Array.create(0), inClass: Array.create(0), inWork: Array.create(0), goodPreds: Array.create(0), lastClass: Array.create(0), touched: Array.create(0), work: Array.create(0), scratchA: Array.create(0), scratchB: Array.create(0), scratchC: Array.create(0)}
+		return SplitDebug{classCount: 0, regClass: Array.create(0), partClass: Array.create(0), partOffset: Array.create(0), partSlot: Array.create(0), slotToPart: Array.create(0), sortedPartOff: Array.create(0), sortedPartSlot: Array.create(0), partsByClass: table.Csr.new(), affectedIdx: Array.create(0), affected: Array.create(0), classesByAff: table.Csr.new(), affPieceStart: Array.create(0), pieceOff: Array.create(0), pieceBind: Array.create(0), blockSlotStart: Array.create(0), slotOpInstr: Array.create(0), classDefBlock: Array.create(0), classBarrier: Array.create(0), classSlotBlocks: table.Csr.new(), blockMinScopeDepth: Array.create(0), blockMinEdgeScopeDepth: Array.create(0), scopeEvEntry: Array.create(0), scopesByBlock: table.Csr.new(), edgeScopeEntry: Array.create(0), edgeScopesByBlock: table.Csr.new(), affEvEntry: Array.create(0), nonEdgeByAff: table.Csr.new(), affEdgeEvEntry: Array.create(0), edgeByAff: table.Csr.new(), defBlocksByAff: table.Csr.new(), gen: 0, classGen: 0, stamp: Array.create(0), activeStamp: Array.create(0), classActiveStamp: Array.create(0), seenClassStamp: Array.create(0), affBlkStamp: Array.create(0), affBlkStart: Array.create(0), affBlkEnd: Array.create(0), affEdgeStamp: Array.create(0), affEdgeStart: Array.create(0), affEdgeEnd: Array.create(0), inClass: Array.create(0), inWork: Array.create(0), goodPreds: Array.create(0), lastClass: Array.create(0), touched: Array.create(0), work: Array.create(0), scratchKeys: Array.create(0), scratchVals: Array.create(0), csrBlocks: Array.create(0)}
 	end 'new'
 
 	function begin(mutates self, f ir.IrFunction, classes Count)
@@ -142,8 +145,8 @@ type SplitDebug
 	function findAffected(mutates self, mutates f ir.IrFunction, origCount Count) returns bool
 		fillCounts(affectedIdx, n: origCount, value: noAffected)
 		affected.clear()
-		scratchA.clear()
-		scratchB.clear()
+		scratchKeys.clear()
+		scratchVals.clear()
 		for i in 0 upto origCount 'scan'
 			let c = self.promotedClassAt(f, i: i)
 			if c == noSplitClass then continue 'scan'
@@ -168,25 +171,25 @@ type SplitDebug
 			if c == noSplitClass then continue 'classes'
 			let a = table.itemAt(affectedIdx, at: f.debugAt(i).binding)
 			if a != noAffected 'held'
-				scratchA.push(a)
-				scratchB.push(c)
+				scratchKeys.push(a)
+				scratchVals.push(c)
 			end 'held'
 		end 'classes'
-		classesByAff.build(scratchA, targets: scratchB, nodes: affected.count())
-		sortPartOrder(scratchA, partClass: partClass, partOffset: partOffset)
-		scratchB.clear()
-		scratchB.reserve(scratchA.count())
+		classesByAff.build(scratchKeys, targets: scratchVals, nodes: affected.count())
+		sortPartOrder(scratchKeys, partClass: partClass, partOffset: partOffset)
+		scratchVals.clear()
+		scratchVals.reserve(scratchKeys.count())
 		sortedPartOff.clear()
-		sortedPartOff.reserve(scratchA.count())
+		sortedPartOff.reserve(scratchKeys.count())
 		sortedPartSlot.clear()
-		sortedPartSlot.reserve(scratchA.count())
-		for i in 0 upto scratchA.count() 'partClasses'
-			let p = table.itemAt(scratchA, at: i)
-			scratchB.push(table.itemAt(partClass, at: p))
+		sortedPartSlot.reserve(scratchKeys.count())
+		for i in 0 upto scratchKeys.count() 'partClasses'
+			let p = table.itemAt(scratchKeys, at: i)
+			scratchVals.push(table.itemAt(partClass, at: p))
 			sortedPartOff.push(table.itemAt(partOffset, at: p))
 			sortedPartSlot.push(table.itemAt(partSlot, at: p))
 		end 'partClasses'
-		partsByClass.buildAscending(scratchB, targets: scratchA, nodes: classCount)
+		partsByClass.buildAscending(scratchVals, targets: scratchKeys, nodes: classCount)
 		return true
 	end 'findAffected'
 
@@ -205,17 +208,17 @@ type SplitDebug
 		for a in 0 upto affected.count() 'bindings'
 			let b = table.itemAt(affected, at: a)
 			affPieceStart.push(pieceOff.count())
-			scratchA.clear()
+			scratchKeys.clear()
 			for e in classesByAff.rowStart(a) upto classesByAff.rowEnd(a) 'classes'
 				let c = classesByAff.entryAt(e)
 				for pe in partsByClass.rowStart(c) upto partsByClass.rowEnd(c) 'parts'
-					scratchA.push(table.itemAt(sortedPartOff, at: pe))
+					scratchKeys.push(table.itemAt(sortedPartOff, at: pe))
 				end 'parts'
 			end 'classes'
-			scratchA.sort()
-			for j in 0 upto scratchA.count() 'offsets'
-				let off = table.itemAt(scratchA, at: j)
-				if j > 0 and table.itemAt(scratchA, at: table.predecessor(j)) == off then continue 'offsets'
+			scratchKeys.sort()
+			for j in 0 upto scratchKeys.count() 'offsets'
+				let off = table.itemAt(scratchKeys, at: j)
+				if j > 0 and table.itemAt(scratchKeys, at: table.predecessor(j)) == off then continue 'offsets'
 				let newBind = f.debug.count()
 				var local = ir.DebugEntry.local(f.debugAt(b).name.clone(), ty: f.debugAt(b).ty, param: ir.noBinding, slot: ir.noBinding, byRef: false, body: f.debugAt(b).body)
 				local.depth = f.debugAt(b).depth
@@ -251,9 +254,9 @@ type SplitDebug
 		blockSlotStart.reserve(table.successor(n))
 		slotOpInstr.clear()
 		fillCounts(classDefBlock, n: classCount, value: ir.noAnchor)
-		fillCounts(scratchA, n: classCount, value: ir.noAnchor)
-		scratchB.clear()
-		scratchC.clear()
+		fillCounts(scratchKeys, n: classCount, value: ir.noAnchor)
+		scratchVals.clear()
+		csrBlocks.clear()
 		for blk in 0 upto n 'blocks'
 			blockSlotStart.push(slotOpInstr.count())
 			for pi in 0 upto f.blockAt(blk).paramCount 'params'
@@ -268,10 +271,10 @@ type SplitDebug
 					let p = table.itemAt(slotToPart, at: s)
 					if p != noSplitPart 'promoted'
 						let c = table.itemAt(partClass, at: p)
-						if table.itemAt(scratchA, at: c) != blk 'firstSlotBlk'
-							table.setItemAt(scratchA, at: c, value: blk)
-							scratchB.push(c)
-							scratchC.push(blk)
+						if table.itemAt(scratchKeys, at: c) != blk 'firstSlotBlk'
+							table.setItemAt(scratchKeys, at: c, value: blk)
+							scratchVals.push(c)
+							csrBlocks.push(blk)
 						end 'firstSlotBlk'
 						let op = ins.op
 						if op == ir.Opcode.opStoreSlot or op == ir.Opcode.opMoveSlot or op == ir.Opcode.opDropSlot 'mut'
@@ -282,7 +285,7 @@ type SplitDebug
 			end 'instrs'
 		end 'blocks'
 		blockSlotStart.push(slotOpInstr.count())
-		classSlotBlocks.build(scratchB, targets: scratchC, nodes: classCount)
+		classSlotBlocks.build(scratchVals, targets: csrBlocks, nodes: classCount)
 		self.computeClassBarriers(f, flow: flow)
 	end 'prepareFunction'
 
@@ -303,8 +306,8 @@ type SplitDebug
 			end 'multiPred'
 		end 'direct'
 		if work.count() == 0 then return
-		table.resetCounts(scratchA, n: partClass.count())
-		table.resetCounts(scratchB, n: classCount)
+		table.resetCounts(scratchKeys, n: partClass.count())
+		table.resetCounts(scratchVals, n: classCount)
 		for wi in 0 upto work.count() 'scan'
 			let blk = table.itemAt(work, at: wi)
 			for k in f.blockAt(blk).first upto f.blockAt(blk).endAt 'instrs'
@@ -314,12 +317,12 @@ type SplitDebug
 				if p == noSplitPart then continue 'instrs'
 				let c = table.itemAt(partClass, at: p)
 				if table.itemAt(classDefBlock, at: c) != blk then continue 'instrs'
-				if table.itemAt(scratchA, at: p) != partUntouched then continue 'instrs'
+				if table.itemAt(scratchKeys, at: p) != partUntouched then continue 'instrs'
 				if ins.op == ir.Opcode.opStoreSlot 'write'
-					table.setItemAt(scratchA, at: p, value: partWritten)
-					table.countUp(scratchB, at: c)
+					table.setItemAt(scratchKeys, at: p, value: partWritten)
+					table.countUp(scratchVals, at: c)
 				end 'write' else 'read'
-					table.setItemAt(scratchA, at: p, value: partReadFirst)
+					table.setItemAt(scratchKeys, at: p, value: partReadFirst)
 				end 'read'
 			end 'instrs'
 		end 'scan'
@@ -327,7 +330,7 @@ type SplitDebug
 			if table.itemAt(classBarrier, at: c) != ir.noAnchor then continue 'finish'
 			let blk = table.itemAt(classDefBlock, at: c)
 			if blk == ir.noAnchor or blk == multiDefBlock then continue 'finish'
-			if table.itemAt(inWork, at: blk) and table.itemAt(scratchB, at: c) == partsByClass.rowLength(c) 'allWritten'
+			if table.itemAt(inWork, at: blk) and table.itemAt(scratchVals, at: c) == partsByClass.rowLength(c) 'allWritten'
 				table.setItemAt(classBarrier, at: c, value: blk)
 			end 'allWritten'
 		end 'finish'
@@ -351,8 +354,8 @@ type SplitDebug
 		edgeScopeEntry.clear()
 		affEvEntry.clear()
 		affEdgeEvEntry.clear()
-		scratchB.clear()
-		scratchC.clear()
+		scratchVals.clear()
+		csrBlocks.clear()
 		for i in 0 upto origCount 'entries'
 			if not f.debugAt(i).anchored() or f.debugAt(i).block == ir.noAnchor then continue 'entries'
 			let blk = f.debugAt(i).block
@@ -371,8 +374,8 @@ type SplitDebug
 			let a = table.itemAt(affectedIdx, at: f.debugAt(i).binding)
 			if a == noAffected then continue 'entries'
 			if self.promotedClassAt(f, i: i) != noSplitClass 'def'
-				scratchB.push(a)
-				scratchC.push(blk)
+				scratchVals.push(a)
+				csrBlocks.push(blk)
 			end 'def'
 			if f.debugAt(i).edge == ir.noAnchor 'nonEdge'
 				affEvEntry.push(i)
@@ -380,14 +383,14 @@ type SplitDebug
 				affEdgeEvEntry.push(i)
 			end 'edge'
 		end 'entries'
-		defBlocksByAff.build(scratchB, targets: scratchC, nodes: affected.count())
+		defBlocksByAff.build(scratchVals, targets: csrBlocks, nodes: affected.count())
 		scopeEvEntry.sortBy(function(a Count, b Count) gives splitEventOrder(f, a: a, b: b))
-		buildBlockCsr(scopesByBlock, f: f, entries: scopeEvEntry, keys: scratchA, nodes: n)
-		buildBlockCsr(edgeScopesByBlock, f: f, entries: edgeScopeEntry, keys: scratchA, nodes: n)
+		buildBlockCsr(scopesByBlock, f: f, entries: scopeEvEntry, keys: scratchKeys, nodes: n)
+		buildBlockCsr(edgeScopesByBlock, f: f, entries: edgeScopeEntry, keys: scratchKeys, nodes: n)
 		affEvEntry.sortBy(function(a Count, b Count) gives splitAffEventOrder(f, a: a, b: b))
-		buildAffCsr(nonEdgeByAff, f: f, affectedIdx: affectedIdx, entries: affEvEntry, keys: scratchA, nodes: affected.count())
+		buildAffCsr(nonEdgeByAff, f: f, affectedIdx: affectedIdx, entries: affEvEntry, keys: scratchKeys, nodes: affected.count())
 		affEdgeEvEntry.sortBy(function(a Count, b Count) gives splitAffEdgeOrder(f, a: a, b: b))
-		buildAffCsr(edgeByAff, f: f, affectedIdx: affectedIdx, entries: affEdgeEvEntry, keys: scratchA, nodes: affected.count())
+		buildAffCsr(edgeByAff, f: f, affectedIdx: affectedIdx, entries: affEdgeEvEntry, keys: scratchKeys, nodes: affected.count())
 	end 'indexEvents'
 
 	function nextGen(mutates self)

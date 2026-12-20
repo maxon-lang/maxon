@@ -417,40 +417,51 @@ test 'Ssa renameBound updates whole locals bound to deleted loadSlot regs'
 	verifyRenamedLocal(f2, p: p, name: "x", fromReg: r, toReg: cv, promoteBox: false, label: "pure Ssa renameBound")
 end 'Ssa renameBound updates whole locals bound to deleted loadSlot regs'
 
-function verifyKeptPartSlot(mutates p ast.Project, withPromotedSibling bool, label String)
+function expectNoPieces(f ir.IrFunction, name String, label String)
+	for i in 0 upto f.debug.count() 'entries'
+		let e = f.debugAt(i)
+		if e.kind == ir.DebugKind.debugLocal and e.name == name and e.piece != ir.noPiece then panic("{label}: unexpected piece for '{name}'")
+	end 'entries'
+end 'expectNoPieces'
+
+function verifyMixedKindKept(mutates p ast.Project, ty ast.TypeID, isBox bool, consumes name String, label String)
 	var b = keptBp(p)
 	let entry = b.block()
-	var c0 as ir.Reg
-	let sKept = emitStoredSlot(b, blk: entry, value: 7, stored: c0)
-	let addr = b.b.f.newReg(ir.IrKind.kindScalar)
-	b.b.emit(entry, i: ir.newSlotAddr(addr, slot: sKept))
-	var retReg = c0
-	if withPromotedSibling 'sibling'
-		var unused as ir.Reg
-		retReg = emitSlotStoreLoad(b, blk: entry, value: 9, stored: unused)
-	end 'sibling'
-	b.b.terminate(entry, t: ir.newRet(retReg))
+	var obj as ir.Reg
+	if isBox 'box'
+		let tyIdx = ir.indexOf(b.b.f.types.count())
+		b.b.f.types.push(ty)
+		obj = allocBox(b, blk: entry, bytes: 16, tyIdx: tyIdx)
+	end 'box' else 'area'
+		b.b.f.frameBoxes = 1
+		obj = b.b.f.newReg(ir.IrKind.kindScalar)
+		b.b.emit(entry, i: ir.newFrameArea(obj, words: 2, box: 0))
+	end 'area'
+	let val = storeFieldWord(b, blk: entry, obj: obj, offset: 0, value: 7)
+	let mLoad = b.b.f.newReg(ir.IrKind.kindManaged)
+	b.b.emit(entry, i: ir.newLoadField(mLoad, obj: obj, offset: 0))
+	b.b.terminate(entry, t: ir.newRet(val))
 	var f = finishKept(b)
-	let pieceId = f.debug.count()
-	var local = ir.DebugEntry.local("p", ty: p.builtins.countTy, param: ir.noBinding, slot: ir.noBinding, byRef: false, body: ir.ownBody)
-	local.piece = 0
-	f.debug.push(local)
-	let entryIdx = f.debug.count()
-	emitSplitValue(f, binding: pieceId, slot: sKept, block: 0, offset: blockLen(f, blk: 0), edge: ir.noAnchor)
+	let id = addLocal(f, name: name.clone(), ty: ty, body: ir.ownBody, reg: obj, block: 0, offset: 1)
+	var split = SplitDebug.new()
 	var ssa = Ssa.new()
+	var boxes = BoxSlots.new()
+	var joins = BoxJoins.new()
+	var areas = FrameAreas.new()
+	let promoted = boxes.promote(f, joins: joins, split: split, ssa: ssa, tt: ast.TypeSlot.none(), reads: p.types, b: p.builtins) if isBox else areas.promote(f, split: split, ssa: ssa)
+	if promoted then panic("{label}: expected mixed-kind aggregate to stay unsplit")
 	ssa.construct(f)
 	splitVerify(p, f: f, label: label)
-	let ended = f.debugAt(entryIdx)
-	if ended.kind != ir.DebugKind.debugEnd or ended.slot != ir.noBinding or ended.binding != pieceId 'bad'
-		panic("{label}: expected debugEnd(binding={pieceId}, slot=noBinding), got {ended.kind.name}(binding={ended.binding}, slot={ended.slot})")
-	end 'bad'
-end 'verifyKeptPartSlot'
+	expectNoPieces(f, name: name, label: label)
+	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: id, reg: obj, block: 0, label: label)
+end 'verifyMixedKindKept'
 
-test 'Ssa degrades kept split-piece slots cleanly in both promoted and allStay paths'
+test 'BoxSlots and FrameAreas keep mixed-kind fields unsplit so no unpromotable part slot reaches Ssa'
 	var p = ir.irProject()
-	verifyKeptPartSlot(p, withPromotedSibling: true, label: "kept part slot with promoted sibling")
-	verifyKeptPartSlot(p, withPromotedSibling: false, label: "kept part slot allStay")
-end 'Ssa degrades kept split-piece slots cleanly in both promoted and allStay paths'
+	let ty = splitRecordType(p, name: "MixedBox", hasString: false)
+	verifyMixedKindKept(p, ty: ty, isBox: true, name: "box", label: "mixed-kind BoxSlots")
+	verifyMixedKindKept(p, ty: ty, isBox: false, name: "area", label: "mixed-kind FrameAreas")
+end 'BoxSlots and FrameAreas keep mixed-kind fields unsplit so no unpromotable part slot reaches Ssa'
 
 function hasSplitWatch(ssa Ssa, block Count, binding Count) returns bool
 	for w in 0 upto ssa.splitWatches.count() 'watches'

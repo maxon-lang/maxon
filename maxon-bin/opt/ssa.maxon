@@ -190,9 +190,10 @@ export type Ssa
 			end 'stores'
 		end 'blocks'
 		if not promotes 'allStay'
-			// No slot was promoted so renaming did not run; end any transient split-piece entries so none reach verifyIr.
 			for i in 0 upto f.debug.count() 'transient'
-				if f.debugAt(i).kind == ir.DebugKind.debugValue and f.debugAt(i).slot != ir.noBinding then endDebugValue(f, i: i)
+				if f.debugAt(i).kind == ir.DebugKind.debugValue and f.debugAt(i).slot != ir.noBinding 'unpromoted'
+					panic("opt: split piece slot {f.debugAt(i).slot} was not promoted in {f.name}")
+				end 'unpromoted'
 			end 'transient'
 			return
 		end 'allStay'
@@ -499,19 +500,17 @@ export type Ssa
 		while i != ir.noDefinition 'chain'
 			let entrySlot = f.debugAt(i).slot
 			if entrySlot != ir.noBinding 'split'
-				// A split-piece slot kept in the frame cannot resolve to an SSA register, so end the piece instead of leaving a transient slot.
 				if not table.itemAt(promotable, at: entrySlot) 'keptSplit'
+					panic("opt: split piece slot {entrySlot} was not promoted in {f.name}")
+				end 'keptSplit'
+				// Read cur directly without valueOf so debug info never allocates registers or zero-constants.
+				let value = try cur.get(entrySlot) otherwise panic("cur: index out of range")
+				if value != knownEmpty 'held'
+					(try f.debug.get(i) otherwise panic("opt: a definition past the debug list")).reg = value
+					(try f.debug.get(i) otherwise panic("opt: a definition past the debug list")).slot = ir.noBinding
+				end 'held' else 'empty'
 					endDebugValue(f, i: i)
-				end 'keptSplit' else 'promotedSplit'
-					// Read cur directly without valueOf so debug info never allocates registers or zero-constants.
-					let value = try cur.get(entrySlot) otherwise panic("cur: index out of range")
-					if value != knownEmpty 'held'
-						(try f.debug.get(i) otherwise panic("opt: a definition past the debug list")).reg = value
-						(try f.debug.get(i) otherwise panic("opt: a definition past the debug list")).slot = ir.noBinding
-					end 'held' else 'empty'
-						endDebugValue(f, i: i)
-					end 'empty'
-				end 'promotedSplit'
+				end 'empty'
 				i = definitions.nextAt(i)
 				continue 'chain'
 			end 'split'
