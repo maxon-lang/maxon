@@ -51,15 +51,23 @@ function parkedWait(handle FullRangeInt) returns FullRangeInt
 	return __Builtins.subprocessWaitExit(handle, 0)
 end 'parkedWait'
 
+// parkedWritable waits for the input until the release. The wait takes without a park an event that the pipe kept from when it had
+// room, so each is followed by a push, which finds the pipe full, and the next one parks.
 function parkedWritable(handle FullRangeInt) returns FullRangeInt
-	return __Builtins.subprocessAwaitStdinWritable(handle, 0)
+	var answer = __Builtins.subprocessAwaitStdinWritable(handle, 0)
+	while __Builtins.subprocessPushStdin(handle) > 0 'left'
+		answer = __Builtins.subprocessAwaitStdinWritable(handle, 0)
+	end 'left'
+	return answer
 end 'parkedWritable'
 
-function yieldsToParked()
-	for _ in 0 upto 10 'yields'
-		Scheduler.yield()
-	end 'yields'
-	sleep(200)
+// yieldsToParked gives the turn to the calls started since the scheduler had counted `before` parks on the event queue. A coroutine
+// gives its turn up only where it waits, so one yield comes back once each has. The count holds each, and may hold a park of the
+// runtime's own watch of the child besides.
+function yieldsToParked(before SchedulerEventCount, calls SchedulerEventCount)
+	Scheduler.yield()
+	let parked = try Scheduler.counters().netpollBlocks - before otherwise panic("the count of parks went down")
+	if parked < calls then panic("{parked} of {calls} calls parked on the event queue")
 end 'yieldsToParked'
 
 function payload() returns String
@@ -111,6 +119,7 @@ function main() returns ExitCode
 	end 'child'
 	let h = spawnSelf("sleeper")
 	if h == -1 then return 3
+	let before = Scheduler.counters().netpollBlocks
 	let reader = async parkedRead(h)
 	let waiter = async parkedWait(h)
 	let text = payload()
@@ -118,7 +127,7 @@ function main() returns ExitCode
 	_ = __Builtins.subprocessPushStdin(h)
 	let pending = __Builtins.subprocessPushStdin(h)
 	let writable = async parkedWritable(h)
-	yieldsToParked()
+	yieldsToParked(before, calls: 3)
 	let sleeper = processOf(__Builtins.subprocessGetPid(h))
 	__Builtins.subprocessReleaseHandle(h)
 	let read = await reader

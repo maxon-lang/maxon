@@ -13,10 +13,8 @@
 
 let script = "/usr/bin/perl -e 'setpgrp(0, 0); print \"$$\\n\"; close STDOUT; exec \"/bin/sleep\", \"61\"' </dev/null 2>/dev/null & exec /bin/sleep 60"
 
-// How long the program looks for the job to have ended once it is killed, and how long it pauses between two looks.
-let endBoundMs = 10000
-
-let lookMs = 10 as Milliseconds
+// The wait that the job is given to end once it is killed.
+let endBoundMs = 10000 as WaitDeadlineMs
 
 // jobOf is the id that the job said, the first line of the shell's output.
 function jobOf(mutates shell StreamingSubprocess) returns Pid throws MxSubprocessError
@@ -30,22 +28,14 @@ function jobOf(mutates shell StreamingSubprocess) returns Pid throws MxSubproces
 	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the job said an id that is none")
 end 'jobOf'
 
-// endsSoon says whether the process of a handle has ended within endBoundMs.
-function endsSoon(handle ProcessHandle) returns bool
-	let begun = Clock.nowMs()
-	while true 'looks'
-		let ended = try handle.hasEnded() otherwise true
-		if ended then return true
-		if Clock.elapsedMs(begun) >= endBoundMs then break 'looks'
-		sleep(lookMs)
-	end 'looks'
-	return false
-end 'endsSoon'
-
 // endedByItsKill says whether the process of a handle ends within endBoundMs once it is killed.
 function endedByItsKill(handle ProcessHandle) returns bool
 	try handle.kill() otherwise return false
-	return endsSoon(handle)
+	let found = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise return false
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
 end 'endedByItsKill'
 
 function main() returns ExitCode

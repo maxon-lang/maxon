@@ -1,14 +1,14 @@
 // A released child that still runs goes on running, as maxon's release only closes the handles a child owns: the streaming child and the
-// attached child that no wait took each write a file after a while that shows it was alive after its release, and once it has ended the
-// event queue has waited for it, so that no zombie of it is left (where `ps` can say: on a system with /bin/sh). The children are this
-// program run again, which waits a second, writes its file and ends.
+// attached child that no wait took are each held until both are released, and then write a file, and once each has ended the event
+// queue has waited for it, so that no process has its id (Windows has no zombies, and the line is taken as true there). The children
+// are this program run again.
+// with: rendezvous
+// with: looks
 // deadline-ms: 60000
 // native-only: streams
 //> the file was not there at the release, a streaming child wrote it after it: true
 //> the file was not there at the release, an attached child wrote it after it: true
 //> neither child is a zombie once it has ended, with no wait and no later spawn: true
-
-let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 typealias Blob = Array with Byte
 
@@ -16,11 +16,13 @@ let terminator = 0 as Byte
 
 let parentEnvironment = 1
 
-let waitMs = 50
-
+// The wait that each child is given to come, to end and to be reaped.
 let waitLimitMs = 10000
 
-let lateMs = 1000
+let childCount = 2
+
+// The arguments of a child: the program, the mode, the file and the port.
+let childArgumentCount = 4
 
 function appendToken(mutates out Blob, token String)
 	for b in token.bytes() 'each'
@@ -33,11 +35,12 @@ function pathOf(text String) returns FilePath
 	return try FilePath.from(text) otherwise panic("not a path")
 end 'pathOf'
 
-function blobOf(executable String, file String) returns Blob
+function blobOf(executable String, file String, port String) returns Blob
 	var argv = Blob.create(0)
 	appendToken(argv, token: executable)
 	appendToken(argv, token: "late")
 	appendToken(argv, token: file)
+	appendToken(argv, token: port)
 	return argv
 end 'blobOf'
 
@@ -47,53 +50,36 @@ function environment() returns Blob
 	return env
 end 'environment'
 
-// spawnStreaming starts this program as a streaming child that writes the file late, and gives its handle.
-function spawnStreaming(executable String, file String) returns FullRangeInt
-	let argv = blobOf(executable, file: file)
+// spawnStreaming starts this program as a streaming child that writes the file once it is let go, and gives its handle.
+function spawnStreaming(executable String, file String, port String) returns FullRangeInt
+	let argv = blobOf(executable, file: file, port: port)
 	let env = environment()
 	let empty = ""
-	return __Builtins.subprocessSpawnStreaming(argv.managed, 3, empty.cstr(), 0, env.managed, parentEnvironment)
+	return __Builtins.subprocessSpawnStreaming(argv.managed, childArgumentCount, empty.cstr(), 0, env.managed, parentEnvironment)
 end 'spawnStreaming'
 
 // spawnAttached starts it as an attached child, its output collected, which no wait takes.
-function spawnAttached(executable String, file String) returns FullRangeInt
-	let argv = blobOf(executable, file: file)
+function spawnAttached(executable String, file String, port String) returns FullRangeInt
+	let argv = blobOf(executable, file: file, port: port)
 	let env = environment()
 	let empty = ""
-	return __Builtins.subprocessSpawn(argv.managed, 3, empty.cstr(), env.managed, parentEnvironment, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	return __Builtins.subprocessSpawn(argv.managed, childArgumentCount, empty.cstr(), env.managed, parentEnvironment, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
 end 'spawnAttached'
 
-function waitForFile(path String) returns String
-	let begun = Clock.nowMs()
-	var text = ""
-	while true 'poll'
-		if File.exists(pathOf(path)) 'present'
-			text = try File.readText(pathOf(path)) otherwise ""
-			if text.byteLength() > 0 then return text
-		end 'present'
-		if Clock.elapsedMs(begun) >= waitLimitMs then break 'poll'
-		sleep(waitMs)
-	end 'poll'
-	return text
-end 'waitForFile'
-
-function stateOf(pid FullRangeInt) returns String
-	var arguments = StringArray.create(0)
-	arguments.push("-c")
-	arguments.push("ps -o stat= -p {pid}")
-	let out = try Subprocess.run(Executable.path(pathOf("/bin/sh")), arguments: arguments, deadline: childRunDeadlineMs) otherwise return "unknown"
-	return out.stdout.trim().clone()
-end 'stateOf'
-
+// zombieGone says whether the ended child is no zombie within the limit, which is what it stays when nothing waits for it.
 function zombieGone(pid FullRangeInt) returns bool
-	let begun = Clock.nowMs()
-	while true 'poll'
-		if not stateOf(pid).startsWith("Z") then return true
-		if Clock.elapsedMs(begun) >= waitLimitMs then break 'poll'
-		sleep(waitMs)
-	end 'poll'
-	return false
+	#if os(Windows)
+		return pid > 0
+	#else
+		let id = try pid as Pid otherwise panic("the released child has no id: {pid}")
+		return lookUntil(UnsignalledState.reapedByAnother(id), withinMs: waitLimitMs)
+	#endif
 end 'zombieGone'
+
+// wroteLate says whether the ended child at path wrote its file.
+function wroteLate(path String) returns bool
+	return (try File.readText(pathOf(path)) otherwise "") == "late"
+end 'wroteLate'
 
 function removed(path String)
 	if File.exists(pathOf(path)) then try File.delete(pathOf(path)) otherwise return
@@ -107,8 +93,6 @@ let noOpenWord = 0 as FullRangeInt
 let opensAnyStart = 0 as Count
 
 let checksNothing = 0 as Count
-
-let noDeadline = 0 as Count
 
 let waitEnded = 0 as FullRangeInt
 
@@ -126,16 +110,16 @@ end 'processOf'
 // ends while a process it started still runs.
 function endWaited(word FullRangeInt)
 	if word == noOpenWord then return
-	let answer = __Builtins.processWait(word, noDeadline)
+	let answer = __Builtins.processWait(word, waitLimitMs)
 	__Builtins.processClose(word)
 	if answer != waitEnded then panic("the wait for the end of a child answered {answer}")
 end 'endWaited'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
-	if args.count() > 2 'child'
+	if args.count() == childArgumentCount 'child'
 		let file = args.get(2)
-		sleep(lateMs)
+		heldByTest(args.get(3), line: "released")
 		try File.writeText(pathOf("{file}.partial"), content: "late") otherwise return 3
 		try File.rename(pathOf("{file}.partial"), to: pathOf(file)) otherwise return 4
 		return 0
@@ -144,21 +128,25 @@ function main() returns ExitCode
 	let stem = "rows-release-{Process.id()}"
 	let streamed = "{stem}-streaming.tmp"
 	let attached = "{stem}-attached.tmp"
-	let streamingHandle = spawnStreaming(executable.path, file: streamed)
+	var rendezvous = Rendezvous.open(waitLimitMs)
+	let streamingHandle = spawnStreaming(executable.path, file: streamed, port: rendezvous.port())
 	let streamingPid = __Builtins.subprocessGetPid(streamingHandle)
 	let streamingProcess = processOf(streamingPid)
 	__Builtins.subprocessReleaseHandle(streamingHandle)
-	let attachedHandle = spawnAttached(executable.path, file: attached)
+	let attachedHandle = spawnAttached(executable.path, file: attached, port: rendezvous.port())
 	let attachedPid = __Builtins.subprocessGetPid(attachedHandle)
 	let attachedProcess = processOf(attachedPid)
 	__Builtins.subprocessReleaseHandle(attachedHandle)
 	let absentAtRelease = not File.exists(pathOf(streamed)) and not File.exists(pathOf(attached))
-	print("the file was not there at the release, a streaming child wrote it after it: {absentAtRelease and waitForFile(streamed) == "late"}\n")
-	print("the file was not there at the release, an attached child wrote it after it: {absentAtRelease and waitForFile(attached) == "late"}\n")
+	for _ in 0 upto childCount 'released'
+		rendezvous.met("a released child").letGo()
+	end 'released'
+	rendezvous.close()
 	endWaited(streamingProcess)
 	endWaited(attachedProcess)
-	var reaped = true
-	if File.exists(pathOf("/bin/sh")) then reaped = zombieGone(streamingPid) and zombieGone(attachedPid)
+	print("the file was not there at the release, a streaming child wrote it after it: {absentAtRelease and wroteLate(streamed)}\n")
+	print("the file was not there at the release, an attached child wrote it after it: {absentAtRelease and wroteLate(attached)}\n")
+	let reaped = zombieGone(streamingPid) and zombieGone(attachedPid)
 	print("neither child is a zombie once it has ended, with no wait and no later spawn: {reaped}\n")
 	removed(streamed)
 	removed(attached)

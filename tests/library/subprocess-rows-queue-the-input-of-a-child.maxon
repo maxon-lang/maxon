@@ -3,7 +3,8 @@
 // written before a push, and the input is closed once the payload is out. The caller waits for the input to take more
 // (subprocessAwaitStdinWritable) where a push met a pipe that took no more, so that a child that writes a megabyte before it reads
 // anything, which would block a caller that wrote its input itself, goes on while a coroutine reads its output. A second payload is
-// refused while one is queued, and a write of the input is too. The child is this program run again.
+// refused while one is queued, and a write of the input is too. The child is this program run again. The last child says on its output
+// that it is about to read, and the program gives it a window in which nothing may reach it before the push.
 // deadline-ms: 60000
 // native-only: streams
 //> queued: 0, a second queue: 2, a write: 2
@@ -26,9 +27,12 @@ let streamError = 1 as FullRangeInt
 
 let megabyte = 1048576
 
-let waitMs = 700
+// How long nothing may reach the child that reads, and how long it is given to end once its input has been pushed.
+let windowMs = 700
 
 let waitLimitMs = 10000
+
+let readsLine = "reads\n"
 
 // readAllInput counts the bytes of the input of this program up to its end.
 function readAllInput() returns Count
@@ -63,10 +67,11 @@ function child(mode String) returns ExitCode
 	return 0
 end 'child'
 
-// touchFile reads one byte of the input and then writes the file that its second argument names.
+// touchFile says that it reads, reads one byte of the input and then writes the file that its second argument names.
 function touchFile() returns ExitCode
 	let args = CommandLine.args()
 	let file = try args.get(2) otherwise return 2
+	print(readsLine)
 	let got = __Builtins.readStdin(1)
 	if got.length() == 0 then return 3
 	try File.writeText(pathOf("{file}.partial"), content: "read") otherwise return 4
@@ -180,16 +185,14 @@ function main() returns ExitCode
 	let marker = "rows-queue-{Process.id()}.tmp"
 	let toucher = spawnWith("touch", file: marker)
 	_ = __Builtins.subprocessQueueStdin(toucher, "x".cstr(), 1)
-	sleep(waitMs)
+	let said = readOf(toucher, stream: streamOutput, most: 100)
+	if said != readsLine then panic("the child said {said} and not that it reads")
+	sleep(windowMs)
 	let early = File.exists(pathOf(marker))
 	print("a queued payload that nothing pushed reached the child: {early}\n")
 	_ = pushToEnd(toucher)
-	let begun = Clock.nowMs()
-	while Clock.elapsedMs(begun) < waitLimitMs and not File.exists(pathOf(marker)) 'poll'
-		sleep(50)
-	end 'poll'
+	_ = __Builtins.subprocessWaitExit(toucher, waitLimitMs)
 	print("after the push the child read it and wrote its file: {File.exists(pathOf(marker))}\n")
-	_ = __Builtins.subprocessWaitExit(toucher, 0)
 	__Builtins.subprocessReleaseHandle(toucher)
 	if File.exists(pathOf(marker)) then try File.delete(pathOf(marker)) otherwise return 6
 	return 0

@@ -1,38 +1,68 @@
-// A deadline of a run's wait that comes after the child's exit ends a process of the child's group that holds the child's output.
-// The child, a shell, starts a job in its group, says the job's id and exits; the job waits until the shell's id is gone (kill -0
-// finds a zombie) and then executes a sleeper. On macOS the run's wait reaps the shell at its exit, so the job executes the sleeper,
-// which is of the group of the run's anchor, the tree there; on Linux the run's reaper keeps the shell a zombie until the run is let
-// go, so the job goes on waiting. Either way the job holds the shell's output past the exit, so the run waits for that output until
-// its deadline, where it fails with outputHeld, which carries what the shell wrote, and ends the tree, the job with it.
+// A deadline that comes after the child's exit ends a process of the child's group that holds the child's output. The child, a shell,
+// starts a job in its group, says the job's identity and exits; the job waits until this program lets it go, once the shell has
+// ended, and then executes this program as a member, which is held. The job holds the shell's output past the exit, so the deadline
+// fails the run with its output held, keeps what the shell wrote and ends the tree, the job with it. No deadline here can come before
+// the job has executed:
+// - a run's own deadline counts from the wait for it, which begins once the job has executed; the shell is unreaped until then;
+// - a deadline that the caller keeps (StreamingSubprocess.endAtDeadline) comes once a wait has reaped the shell and the job has
+//   executed after that. On macOS the tree is then the group of the run's anchor alone, which the member is of.
+// with: rendezvous
+// deadline-ms: 60000
 // native-only: foreignProgram
 // unsupported-targets: x64-windows
-//> the deadline ended the run with its output held: true
-//> the shell said the job: true
-//> the job has ended: true
+//> the run's own deadline: the job executed: true
+//> the run's own deadline: the shell exited and its output was held: true
+//> the run's own deadline: the job has ended: true
+//> the caller's deadline: the job executed: true
+//> the caller's deadline: the end of the tree: ended
+//> the caller's deadline: the shell's output was held: true
+//> the caller's deadline: the job has ended: true
+
+typealias Blob = Array with Byte
+
+let terminator = 0 as Byte
 
 let identifyMode = "identify"
 
-let deadlineMilliseconds = 1000 as WaitDeadlineMs
+// The wait that each step of the job and of the shell is given.
+let stepWithinMs = 5000
 
 // The wait that a job left running is given once this program has killed it.
 let endsWithinMs = 5000 as WaitDeadlineMs
 
-// reportHeld says that the deadline ended the run with its output held, and of the job that the shell said in that output.
-function reportHeld(output String)
-	print("the deadline ended the run with its output held: true\n")
-	let job = try ProcessIdentity.fromString(output.trim()) otherwise 'unsaid'
-		print("the shell said the job: false\n")
-		return
-	end 'unsaid'
-	print("the shell said the job: true\n")
-	print("the job has ended: {endedOrLeft(job)}\n")
-end 'reportHeld'
+// The deadline of the run's wait. The shell has exited by the time the wait begins, so any is one after the exit.
+let runDeadlineMs = 200 as Count
+
+let shellPath = "/bin/sh"
+
+// The operands of a run: the parent's environment, no input, an output collected with no limit, an error discarded, no flags.
+let parentEnvironment = 1
+
+let stdinNone = 0
+
+let outputDiscard = 0
+
+let outputCollect = 2
+
+let noLimit = 0
+
+let noFlags = 0
+
+// What a result says of a child that exited, and of an output alone that another process held.
+let resultExited = 0 as FullRangeInt
+
+let resultHeldStdout = 1 as FullRangeInt
 
 // The shell starts the job and runs this program again, which says the identity of the job while the shell, the job's parent, is
 // alive and holds it.
 function script() returns String
-	return "p=$$; (while kill -0 $p 2>/dev/null; do :; done; exec sleep 61) & \"$0\" {identifyMode} $!"
+	return "(\"$0\" await \"$1\" waits; exec \"$0\" await \"$1\" executed) & \"$0\" {identifyMode} $!"
 end 'script'
+
+// shellArguments are the arguments of the shell: the script, this program and the port of the rendezvous.
+function shellArguments(own FilePath, port String) returns StringArray
+	return ["-c".clone(), script(), own.path.clone(), port.clone()]
+end 'shellArguments'
 
 // identify says the identity of the process of the id it is given.
 function identify(id String) returns ExitCode
@@ -42,6 +72,10 @@ function identify(id String) returns ExitCode
 	job.close()
 	return 0
 end 'identify'
+
+function jobOf(said String) returns ProcessIdentity
+	return try ProcessIdentity.fromString(said.trim()) otherwise panic("the shell did not say the job: {said}")
+end 'jobOf'
 
 // endedOrLeft says whether the process of an identity has ended; one that has not is ended by this program's own kill, so that
 // nothing outlives the test.
@@ -59,32 +93,126 @@ function endedOrLeft(identity ProcessIdentity) returns bool
 	return ended
 end 'endedOrLeft'
 
+// executed lets the job, held in its first member, go and returns once it has executed the second.
+function executed(mutates rendezvous Rendezvous, consumes waiting HeldMember) returns HeldMember
+	waiting.letEnd(stepWithinMs as WaitDeadlineMs)
+	return rendezvous.met("the member that the job executes")
+end 'executed'
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// spawnRun starts the shell as a run whose wait is this program's to begin, and gives its handle.
+function spawnRun(arguments StringArray) returns FullRangeInt
+	var argv = Blob.create(0)
+	appendToken(argv, token: shellPath)
+	for argument in arguments 'each'
+		appendToken(argv, token: argument)
+	end 'each'
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	let handle = __Builtins.subprocessSpawn(argv.managed, arguments.count() + 1, empty.cstr(), env.managed, parentEnvironment, stdinNone, empty.cstr(), outputCollect, empty.cstr(), noLimit, outputDiscard, empty.cstr(), 0, noFlags, 0)
+	if handle < 0 then panic("the shell did not start: {String.init(__Builtins.subprocessLastErrorMessage())}")
+	return handle
+end 'spawnRun'
+
+// shellEnds waits for the end of the shell of a run on a handle of its own, which reaps nothing.
+function shellEnds(run FullRangeInt)
+	let pid = try __Builtins.subprocessGetPid(run) as Pid otherwise panic("the shell has no id")
+	let shell = try Process.open(pid) otherwise (e) 'unopened'
+		panic("the shell {pid} did not open: {e}")
+	end 'unopened'
+	let found = try shell.waitExit(WaitDeadline.within(stepWithinMs as WaitDeadlineMs)) otherwise panic("the shell's end cannot be waited for")
+	shell.close()
+	match found 'found'
+		ended then return
+		stillRunning then panic("the shell still runs after {stepWithinMs} ms")
+	end 'found'
+end 'shellEnds'
+
+// runsDeadline is the part whose deadline is the run's own.
+function runsDeadline(mutates rendezvous Rendezvous, own FilePath)
+	let run = spawnRun(shellArguments(own, port: rendezvous.port()))
+	let waiting = rendezvous.met("the job of the run before it executes")
+	shellEnds(run)
+	let member = executed(rendezvous, waiting: waiting)
+	let result = __Builtins.subprocessWaitCollect(run, runDeadlineMs)
+	let kind = __Builtins.subprocessResultStatusKind(result)
+	let held = __Builtins.subprocessResultHeld(result)
+	let job = jobOf(String.init(__Builtins.subprocessResultStdout(result)))
+	__Builtins.subprocessResultRelease(result)
+	__Builtins.subprocessReleaseHandle(run)
+	print("the run's own deadline: the job executed: {member.pid == job.pid}\n")
+	print("the run's own deadline: the shell exited and its output was held: {kind == resultExited and held == resultHeldStdout}\n")
+	print("the run's own deadline: the job has ended: {endedOrLeft(job)}\n")
+	member.letGo()
+end 'runsDeadline'
+
+// lineSaid is the next line of the shell's output, which has one.
+function lineSaid(mutates out ChildOutputReader) returns String
+	let said = try out.readLine() otherwise (e) 'unread'
+		panic("the shell's output could not be read: {e.displayReason()}")
+	end 'unread'
+	return match said 'said'
+		line(text) gives text.clone()
+		ended gives panic("the shell said nothing")
+	end 'said'
+end 'lineSaid'
+
+// heldAtTheEnd says whether the rest of the shell's output ends as one that another process held.
+function heldAtTheEnd(mutates out ChildOutputReader) returns bool
+	_ = try out.readLine() otherwise (e) 'failed'
+		return match e 'kind'
+			outputHeld gives true
+			timedOut or
+			closed or
+			failed or
+			secure gives false
+		end 'kind'
+	end 'failed'
+	return false
+end 'heldAtTheEnd'
+
+function treeText(found TreeEnd) returns String
+	return match found 'found'
+		ended gives "ended"
+		survived(code) gives "survived {code}"
+		unconfirmed(reason) gives "unconfirmed: {reason}"
+	end 'found'
+end 'treeText'
+
+// callersDeadline is the part whose deadline the caller keeps.
+function callersDeadline(mutates rendezvous Rendezvous, own FilePath)
+	let shell = try FilePath.from(shellPath) otherwise panic("{shellPath} is no path")
+	var streaming = try StreamingSubprocess.spawn(Executable.path(shell), arguments: shellArguments(own, port: rendezvous.port())) otherwise (e) 'unstarted'
+		panic("the shell did not start: {e.displayReason()}")
+	end 'unstarted'
+	var out = try streaming.takeStdout() otherwise panic("the shell has no output")
+	let job = jobOf(lineSaid(out))
+	let waiting = rendezvous.met("the job of the streaming child before it executes")
+	_ = try streaming.wait() otherwise panic("the shell was not waited for")
+	let member = executed(rendezvous, waiting: waiting)
+	print("the caller's deadline: the job executed: {member.pid == job.pid}\n")
+	print("the caller's deadline: the end of the tree: {treeText(streaming.endAtDeadline())}\n")
+	print("the caller's deadline: the shell's output was held: {heldAtTheEnd(out)}\n")
+	print("the caller's deadline: the job has ended: {endedOrLeft(job)}\n")
+	streaming.release()
+	member.letGo()
+end 'callersDeadline'
+
 function main() returns ExitCode
+	if servedAsMember() then return 0
 	let args = CommandLine.args()
 	if args.count() > 2 and args.get(1) == identifyMode then return identify(args.get(2))
 	let own = try Process.executablePath() otherwise return 1
-	var arguments = StringArray.create(0)
-	arguments.push("-c")
-	arguments.push(script())
-	arguments.push(own.path.clone())
-	let shell = try FilePath.from("/bin/sh") otherwise return 1
-	try 'run'
-		_ = MxSubprocess.run(Executable.path(shell), arguments: arguments, deadline: deadlineMilliseconds)
-		print("the run ended before its deadline\n")
-		return 1
-	end 'run' otherwise (e) 'ended'
-		match e 'kind'
-			outputHeld(_, _, output, _, _) then reportHeld(output)
-			timeout or
-			treeNotEnded or
-			executableNotFound or
-			spawnFailed or
-			busy or
-			ioFailed or
-			detachRefused or
-			inputTooLarge or
-			statusLost then print("the deadline ended the run with its output held: false ({e.displayReason()})\n")
-		end 'kind'
-	end 'ended'
+	var rendezvous = Rendezvous.open(stepWithinMs)
+	runsDeadline(rendezvous, own: own)
+	callersDeadline(rendezvous, own: own)
+	rendezvous.close()
 	return 0
 end 'main'

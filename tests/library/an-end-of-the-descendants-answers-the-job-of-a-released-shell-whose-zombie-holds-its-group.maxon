@@ -1,24 +1,21 @@
 // An end of the descendants answers a job that a released shell left in its group. The shell starts the job in its own group, says
-// its id and ends; the job waits until its parent is no longer the shell and executes a sleeper. Once the shell has ended this program
-// releases it, so that its reap is the event queue's, which no wait needs: on macOS that reap leaves the shell a zombie while its
-// group has another member that has not ended, and the zombie holds the group's id. The tree there is the groups that this program's
-// runs hold, and the sleeper is of it as a member of the shell's group.
+// its id and ends; the job waits until this program lets it go and then executes this program as a member, which is held. Once the
+// shell has ended this program releases it, and only then lets the job go, so that its reap is the event queue's, which no wait needs.
+// On macOS the shell leads no group: it was started into the group of its run's anchor, which holds the group's id once the shell is
+// reaped. The tree there is the groups that the anchors of this program hold, and the member is of it as a member of that group.
+// with: rendezvous
 // deadline-ms: 60000
 // native-only: hostProcesses
 // unsupported-targets: x64-windows
 //> the shell has ended: true
-//> the job became the sleeper: true
+//> the job executed the member: true
 //> the end answered the job: true
 //> the end answered only the job: true
 
 let identifyMode = "identify"
 
-let sleeperName = "sleep"
-
-// How long the program looks for a process to reach a state, and how long it pauses between two looks.
-let lookBoundMs = 10000
-
-let lookPauseMs = 10 as Milliseconds
+// The wait that each step of the shell and of its job is given.
+let stepWithinMs = 10000
 
 // The wait that a job left running is given once this program has killed it.
 let endsWithinMs = 5000 as WaitDeadlineMs
@@ -26,7 +23,7 @@ let endsWithinMs = 5000 as WaitDeadlineMs
 // The shell starts the job and runs this program again, which says the identity of the job while the shell, the job's parent, is
 // alive and holds it.
 function script() returns String
-	return "sh -c 'while [ $(ps -o ppid= -p $$) -eq \"$1\" ]; do :; done; exec sleep 61' sh $$ >/dev/null 2>&1 & \"$0\" {identifyMode} $!"
+	return "(\"$0\" await \"$1\" waits; exec \"$0\" await \"$1\" executed) >/dev/null 2>&1 & \"$0\" {identifyMode} $!"
 end 'script'
 
 // identify says the identity of the process of the id it is given.
@@ -49,35 +46,16 @@ function jobOf(mutates shell StreamingSubprocess) returns ProcessIdentity throws
 	return try ProcessIdentity.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the shell did not say an identity")
 end 'jobOf'
 
-// shellEnded looks, as long as lookBoundMs, for the shell to have ended, which reaps nothing.
+// shellEnded waits for the shell to have ended on a handle of its own, which reaps nothing, as the shell's own wait would.
 function shellEnded(shell StreamingSubprocess) returns bool
-	let begun = Clock.nowMs()
-	while true 'looks'
-		let ended = try shell.hasEnded() otherwise return false
-		if ended then return true
-		if Clock.elapsedMs(begun) >= lookBoundMs then break 'looks'
-		sleep(lookPauseMs)
-	end 'looks'
-	return false
+	let handle = try shell.openProcess() otherwise return false
+	let found = try handle.waitExit(WaitDeadline.within(stepWithinMs as WaitDeadlineMs)) otherwise panic("the shell's end cannot be waited for")
+	handle.close()
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
 end 'shellEnded'
-
-// becameSleeper looks, as long as lookBoundMs, for the process of an identity to be the sleeper.
-function becameSleeper(job ProcessIdentity) returns bool
-	let begun = Clock.nowMs()
-	while true 'looks'
-		let entry = try Process.entry(job.pid) otherwise return false
-		let isJob = match entry.identity() 'read'
-			value(identity) gives identity == job
-			unsupported gives false
-			denied gives false
-			ended gives false
-		end 'read'
-		if isJob and entry.name() == sleeperName then return true
-		if Clock.elapsedMs(begun) >= lookBoundMs then break 'looks'
-		sleep(lookPauseMs)
-	end 'looks'
-	return false
-end 'becameSleeper'
 
 // endedOrLeft says whether the process of an identity has ended; one that has not is ended by this program's own kill, so that
 // nothing outlives the test.
@@ -96,6 +74,7 @@ function endedOrLeft(identity ProcessIdentity) returns bool
 end 'endedOrLeft'
 
 function main() returns ExitCode
+	if servedAsMember() then return 0
 	let args = CommandLine.args()
 	if args.count() > 2 and args.get(1) == identifyMode then return identify(args.get(2))
 	// The first end arms the tracking of the descendants, as every program that ends them does.
@@ -103,20 +82,21 @@ function main() returns ExitCode
 		panic("the descendants did not end: {unended.text()}")
 	end 'unended1'
 	let own = try Process.executablePath() otherwise return 1
-	var arguments = StringArray.create(0)
-	arguments.push("-c")
-	arguments.push(script())
-	arguments.push(own.path.clone())
 	let path = try FilePath.from("/bin/sh") otherwise return 1
-	var shell = try StreamingSubprocess.spawn(Executable.path(path), arguments: arguments) otherwise return 1
+	var rendezvous = Rendezvous.open(stepWithinMs)
+	let arguments = ["-c".clone(), script(), own.path.clone(), rendezvous.port()]
+	var shell = try StreamingSubprocess.spawn(Executable.path(path), arguments: arguments) otherwise (e) 'unstarted'
+		panic("the shell did not start: {e.displayReason()}")
+	end 'unstarted'
 	let job = try jobOf(shell) otherwise (e) 'unsaid'
-		shell.release()
-		print("the shell did not say its job: {e.displayReason()}\n")
-		return 1
+		panic("the shell did not say its job: {e.displayReason()}")
 	end 'unsaid'
+	let waiting = rendezvous.met("the job before it executes")
 	print("the shell has ended: {shellEnded(shell)}\n")
 	shell.release()
-	print("the job became the sleeper: {becameSleeper(job)}\n")
+	waiting.letEnd(stepWithinMs as WaitDeadlineMs)
+	let executed = rendezvous.met("the member that the job executes")
+	print("the job executed the member: {executed.pid == job.pid}\n")
 	let found = try Process.endDescendants() otherwise (unended) 'unended2'
 		panic("the descendants did not end: {unended.text()}")
 	end 'unended2'
@@ -132,5 +112,7 @@ function main() returns ExitCode
 	print("the end answered the job: {answered}\n")
 	print("the end answered only the job: {others == 0}\n")
 	_ = endedOrLeft(job)
+	executed.letGo()
+	rendezvous.close()
 	return 0
 end 'main'

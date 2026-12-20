@@ -2,18 +2,22 @@
 // read that comes before the writer has written parks the green thread until it has, and gives 0 once the writer has closed it,
 // and a write to a FIFO that a reader reads writes all of it. On macOS, whose kqueue gives a FIFO's reader no event for its
 // writer's close, a FIFO has no entry: its writes block, and its reads wait in a bounded poll, since a blocking read can miss
-// that close and wait for good (runtime/macos.maxon, readSlot); this test caught that, about once in 140 runs.
-// /dev/null, a character device that epoll refuses on Linux, is read and written as a plain file. The other end of each FIFO
-// is the shell's, started detached,
-// so the opens, which wait for the other end, wait on another process and not on this program. Each step is watched by a timer
-// re-armed before it with a message that names it: a step that waits past 6 s, within the runner's deadline, says which it was,
-// with the identity of the shell at the FIFO's other end and the FIFO's path, and ends the program (a handler may not run a
-// child to look, E3221: the gate's sampler records the pid's `ps` line and who holds the FIFO open once a FIFO is 4 s old);
-// the copy is waited for 4 s at most. Paths left by an earlier run whose pid this one has are removed first, mkfifo's exit is
-// checked, and each path is checked to be a FIFO before a shell opens it. Each child is started beside a guard that ends it
-// and removes the FIFOs once the program has ended, so a run the watchdog ended leaves nothing behind; a run that returns ends the
-// guards itself (Process.endDescendants), so it leaves nothing running either. A read, write or /dev/null call that fails panics
-// with the error's name, on standard error, which the runner shows where it hides standard output.
+// that close and wait for good (readSlot). /dev/null, a character device that epoll refuses on Linux, is read and written as a plain
+// file. The other end of each FIFO is the shell's, started detached, so the opens, which wait for the other end, wait on another
+// process and not on this program. On Linux the writer, once it has the FIFO open, waits for this program to let it go, which it does
+// once the read has parked: the read is a coroutine's, which gives its turn up only where it waits, so one yield comes back once it
+// has, and the scheduler's count of parks on the event queue says that it waits there. On macOS the read never gives its turn up, so
+// this program cannot tell when it waits, and the writer writes a second after it has opened the FIFO. Each step is watched by a timer
+// re-armed before it with a message that names it: a step that waits past stepBudgetMs says which it was, with the identity of the
+// shell at the FIFO's other end and the FIFO's path, and ends the program (a handler may not run a child to look, E3221: the gate's
+// sampler records the pid's `ps` line and who holds the FIFO open once a FIFO is 4 s old); the steps together are within the runner's
+// deadline. The copy is read once its writer has ended, waited for copyWaitMs at most. Paths left by an earlier run whose pid this one
+// has are removed first, mkfifo's exit is checked, and each path is checked to be a FIFO before a shell opens it. Each child is started
+// beside a guard that ends it and removes the FIFOs once the program has ended, so a run the watchdog ended leaves nothing behind; a
+// run that returns ends the guards itself (Process.endDescendants), so it leaves nothing running either. A read, write or /dev/null
+// call that fails panics with the error's name, on standard error, which the runner shows where it hides standard output.
+// with: rendezvous
+// deadline-ms: 60000
 // unsupported-targets: x64-windows
 // native-only: foreignProgram
 // runs: alone
@@ -25,7 +29,7 @@ let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 typealias Bytes = __ManagedMemory with Byte
 
-let copyWaitMs = 4000
+let copyWaitMs = 4000 as WaitDeadlineMs
 
 let stepBudgetMs = 6000
 
@@ -52,29 +56,20 @@ service Watchdog
 	end 'stuck'
 end 'Watchdog'
 
-function shellArguments(script String) returns StringArray
-	var arguments = StringArray.create(0)
-	arguments.push("-c")
-	arguments.push(script.clone())
-	return arguments
-end 'shellArguments'
-
 // shell runs a script to its end and says whether it ran and exited with 0.
 function shell(script String) returns bool
 	let sh = try FilePath.from("/bin/sh") otherwise return false
-	let out = try Subprocess.run(Executable.path(sh), arguments: shellArguments(script), deadline: childRunDeadlineMs) otherwise return false
+	let out = try Subprocess.run(Executable.path(sh), arguments: ["-c".clone(), script.clone()], deadline: childRunDeadlineMs) otherwise return false
 	return out.succeeded()
 end 'shell'
 
-// detached starts a script that this program does not wait for, and gives its identity.
-function detached(script String) returns ProcessIdentity throws MxSubprocessError
+// detached starts a script on its own, with the port of the test's rendezvous, and gives its process.
+function detached(script String, port String) returns ProcessHandle throws MxSubprocessError
 	let sh = try FilePath.from("/bin/sh") otherwise throw MxSubprocessError.spawnFailed("the path of the shell is none")
+	let me = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
 	var configuration = Configuration.create(Executable.path(sh), deadline: childRunDeadlineMs)
-	configuration.arguments = shellArguments(script)
-	let started = try configuration.runDetached()
-	let identity = started.identity()
-	started.close()
-	return identity
+	configuration.arguments = ["-c".clone(), script.clone(), me.path.clone(), port.clone()]
+	return try configuration.runDetached()
 end 'detached'
 
 // ownIdentity is the identity of this process, opened by its own id, which no other process has.
@@ -144,8 +139,29 @@ function failureName(e __ManagedFileError) returns String
 	end 'kind'
 end 'failureName'
 
-// readFifo reads a FIFO whose writer opens it at once and writes only a second later, so the first read parks.
-function readFifo(path String, mutates buffer Bytes) returns String throws __ManagedFileError
+// pingScript opens the FIFO for writing, writes to it once it may, and closes it.
+function pingScript(path String) returns String
+	#if os(macOS)
+		let until = "sleep 1"
+	#else
+		let until = "\"$0\" await \"$1\" opened"
+	#endif
+	return "exec 3>'{path}'; {until}; printf ping >&3; exec 3>&-"
+end 'pingScript'
+
+#if os(Linux)
+	// letPing gives the turn to the read started since the scheduler had counted `before` parks on the event queue, and once the read
+	// waits there lets the writer write.
+	function letPing(mutates rendezvous Rendezvous, before SchedulerEventCount)
+		Scheduler.yield()
+		if Scheduler.counters().netpollBlocks == before then panic("the read of the inbound FIFO gave its turn up without a park on the event queue")
+		rendezvous.met("the writer, which has the inbound FIFO open").letGo()
+	end 'letPing'
+#endif
+
+// readFifo reads a FIFO whose writer opens it at once and writes only once the first read waits.
+function readFifo(path String) returns String throws __ManagedFileError
+	var buffer = try Bytes.create(16, elementSize: 1) otherwise panic("a buffer of 16 bytes")
 	var file = try __ManagedFile.openRead(path.addressableBytes())
 	let first = try file.readAppending(buffer, most: 8) otherwise (e) 'first'
 		try file.close() otherwise ignore
@@ -156,7 +172,7 @@ function readFifo(path String, mutates buffer Bytes) returns String throws __Man
 		throw e
 	end 'second'
 	try file.close()
-	return "{first} then {second}"
+	return "{first} then {second}: {String.from(ByteArray.init(buffer))}"
 end 'readFifo'
 
 // writeFifo writes a FIFO whose reader copies it to a file.
@@ -170,15 +186,14 @@ function writeFifo(path String) returns Count throws __ManagedFileError
 	return wrote
 end 'writeFifo'
 
-// copied is what the reader of the FIFO wrote to its file, once it has written all of it.
-function copied(out FilePath) returns String
-	let begun = Clock.nowMs()
-	while true 'wait'
-		let text = try File.readText(out) otherwise ""
-		if text == "pong" then return text
-		if Clock.elapsedMs(begun) >= copyWaitMs then return "nothing"
-		sleep(50)
-	end 'wait'
+// copied is what the reader of the FIFO, which it closes, wrote to its file, once the reader has ended.
+function copied(consumes reader ProcessHandle, out FilePath) returns String
+	let found = try reader.waitExit(WaitDeadline.within(copyWaitMs)) otherwise panic("the end of the FIFO's reader cannot be waited for")
+	reader.close()
+	return match found 'found'
+		ended gives try File.readText(out) otherwise "nothing"
+		stillRunning gives panic("the FIFO's reader still runs after {copyWaitMs} ms")
+	end 'found'
 end 'copied'
 
 function devNull() returns String throws __ManagedFileError
@@ -204,35 +219,34 @@ function steps(dog Watchdog.handle, mutates step Timer, inbound String, outbound
 		print("the FIFOs were not made\n")
 		return 1
 	end 'unmade'
-	let writer = try detached("exec 3>'{inbound}'; sleep 1; printf ping >&3; exec 3>&-") otherwise 'writer'
-		print("the writer did not start\n")
-		return 2
-	end 'writer'
-	try guard(writer, paths: [inbound.clone(), outbound.clone(), copy.clone()]) otherwise 'guarded'
-		print("the guard did not start\n")
-		return 8
-	end 'guarded'
+	var rendezvous = Rendezvous.open(stepBudgetMs)
+	let writing = try detached(pingScript(inbound), port: rendezvous.port()) otherwise panic("the writer did not start")
+	let writer = writing.identity()
+	writing.close()
+	try guard(writer, paths: [inbound.clone(), outbound.clone(), copy.clone()]) otherwise panic("the guard did not start")
 	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("the open and read of the inbound FIFO, the writer's ping", who: "its other end the detached child {writer}", path: inbound.clone())))
-	var buffer = try Bytes.create(16, elementSize: 1) otherwise return 3
-	let reads = try readFifo(inbound, buffer: buffer) otherwise (e) 'unread'
+	#if os(Linux)
+		let before = Scheduler.counters().netpollBlocks
+	#endif
+	let reading = async readFifo(inbound)
+	#if os(Linux)
+		letPing(rendezvous, before: before)
+	#endif
+	let reads = try await reading otherwise (e) 'unread'
 		panic("the read of the inbound FIFO failed: {failureName(e)}")
 	end 'unread'
-	print("read: {reads}: {String.from(ByteArray.init(buffer))}\n")
-	let reader = try detached("cat '{outbound}' > '{copy}'") otherwise 'reader'
-		print("the reader did not start\n")
-		return 5
-	end 'reader'
-	try guard(reader, paths: [copy.clone()]) otherwise 'guarded'
-		print("the guard did not start\n")
-		return 9
-	end 'guarded'
+	print("read: {reads}\n")
+	let copying = try detached("cat '{outbound}' > '{copy}'", port: rendezvous.port()) otherwise panic("the reader did not start")
+	rendezvous.close()
+	let reader = copying.identity()
+	try guard(reader, paths: [copy.clone()]) otherwise panic("the guard did not start")
 	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("the open and write of the outbound FIFO, its reader", who: "its other end the detached child {reader}", path: outbound.clone())))
 	let wrote = try writeFifo(outbound) otherwise (e) 'unwritten'
 		panic("the write of the outbound FIFO failed: {failureName(e)}")
 	end 'unwritten'
 	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("the copy of the outbound FIFO", who: "its other end the detached child {reader}", path: copy.clone())))
-	let out = try FilePath.from(copy) otherwise return 7
-	print("wrote: {wrote}, the reader got {copied(out)}\n")
+	let out = try FilePath.from(copy) otherwise panic("{copy} is no path")
+	print("wrote: {wrote}, the reader got {copied(copying, out: out)}\n")
 	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("/dev/null", who: NoChild, path: "/dev/null")))
 	let null = try devNull() otherwise (e) 'nulled'
 		panic("/dev/null failed: {failureName(e)}")
@@ -242,6 +256,7 @@ function steps(dog Watchdog.handle, mutates step Timer, inbound String, outbound
 end 'steps'
 
 function main() returns ExitCode
+	if servedAsMember() then return 0
 	let given = CommandLine.args()
 	if given.count() > 1 and given.get(1) == GuardWord then return guardMain(given)
 	let base = "/tmp/minimaxon_fifo_{Process.id()}"

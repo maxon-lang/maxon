@@ -1,13 +1,12 @@
 // A detached child that ends is waited for by the event queue when it takes the child's exit, with no spawn after it and no thread of
-// the runtime that waits: on a system that has zombies `ps` shows the child's state, which is never Z once it has ended and the program
-// has had the scheduler for a while (a sleep). The child is this program run again, which says it is going to end by writing a file
-// and ends at once. Where there is no /bin/sh (Windows, which has no zombies) the line is taken as true.
+// the runtime that waits: on a system that has zombies no process has the child's id once it has ended and the program has had the
+// scheduler for a while (a look's pause). The child is this program run again, which writes a file and ends at once. On Windows, which
+// has no zombies, the line is taken as true.
+// with: looks
 // deadline-ms: 60000
 // native-only: manages
 //> the detached child ended and wrote its file: written=[brief]
 //> no zombie of it is left, and no later spawn was made: true
-
-let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 typealias Blob = Array with Byte
 
@@ -23,8 +22,7 @@ let detachFlag = 4
 
 let parentEnvironment = 1
 
-let waitMs = 50
-
+// The wait that the child's end, and then its reap, is given.
 let waitLimitMs = 10000
 
 function appendToken(mutates out Blob, token String)
@@ -49,43 +47,17 @@ function detach(tokens Words) returns FullRangeInt
 	return __Builtins.subprocessDetach(argv.managed, tokens.count(), empty.cstr(), env.managed, parentEnvironment, stdinNone, empty.cstr(), outputDiscard, empty.cstr(), 0, outputDiscard, empty.cstr(), 0, detachFlag, 0)
 end 'detach'
 
-function waitForFile(path String) returns String
-	let begun = Clock.nowMs()
-	var text = ""
-	while true 'poll'
-		if File.exists(pathOf(path)) 'present'
-			text = try File.readText(pathOf(path)) otherwise ""
-			if text.byteLength() > 0 then return text
-		end 'present'
-		if Clock.elapsedMs(begun) >= waitLimitMs then break 'poll'
-		sleep(waitMs)
-	end 'poll'
-	return text
-end 'waitForFile'
-
-// stateOf is what `ps` says of a process's state, empty where there is no such process.
-function stateOf(pid FullRangeInt) returns String
-	var arguments = StringArray.create(0)
-	arguments.push("-c")
-	arguments.push("ps -o stat= -p {pid}")
-	let out = try Subprocess.run(Executable.path(pathOf("/bin/sh")), arguments: arguments, deadline: childRunDeadlineMs) otherwise return "unknown"
-	return out.stdout.trim().clone()
-end 'stateOf'
-
-// zombieGone says whether the process is no zombie within the limit, which is where it stays when nothing waits for it.
+// zombieGone says whether the ended process is no zombie within the limit, which is what it stays when nothing waits for it.
 function zombieGone(pid FullRangeInt) returns bool
-	let begun = Clock.nowMs()
-	while true 'poll'
-		if not stateOf(pid).startsWith("Z") then return true
-		if Clock.elapsedMs(begun) >= waitLimitMs then break 'poll'
-		sleep(waitMs)
-	end 'poll'
-	return false
+	#if os(Windows)
+		return pid > 0
+	#else
+		let id = try pid as Pid otherwise panic("the detached child has no id: {pid}")
+		return lookUntil(UnsignalledState.reapedByAnother(id), withinMs: waitLimitMs)
+	#endif
 end 'zombieGone'
 
 // The answers of the rows that wait for the end of an open process.
-let noDeadline = 0 as Count
-
 let waitEnded = 0 as FullRangeInt
 
 let noOpenWord = 0 as FullRangeInt
@@ -94,7 +66,7 @@ let noOpenWord = 0 as FullRangeInt
 // ends while a process it started still runs.
 function endWaited(word FullRangeInt)
 	if word <= noOpenWord then return
-	let answer = __Builtins.processWait(word, noDeadline)
+	let answer = __Builtins.processWait(word, waitLimitMs)
 	__Builtins.processClose(word)
 	if answer != waitEnded then panic("the wait for the end of a child answered {answer}")
 end 'endWaited'
@@ -115,11 +87,10 @@ function main() returns ExitCode
 	tokens.push(file.clone())
 	let writer = detach(tokens)
 	let pid = __Builtins.processIdentityPid(writer)
-	print("the detached child ended and wrote its file: written=[{waitForFile(file)}]\n")
 	endWaited(writer)
-	var reaped = true
-	if File.exists(pathOf("/bin/sh")) then reaped = zombieGone(pid)
-	print("no zombie of it is left, and no later spawn was made: {reaped}\n")
+	let written = try File.readText(pathOf(file)) otherwise ""
+	print("the detached child ended and wrote its file: written=[{written}]\n")
+	print("no zombie of it is left, and no later spawn was made: {zombieGone(pid)}\n")
 	if File.exists(pathOf(file)) then try File.delete(pathOf(file)) otherwise return 6
 	return 0
 end 'main'

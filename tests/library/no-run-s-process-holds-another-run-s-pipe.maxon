@@ -17,10 +17,10 @@
 	let hostHasReaper = false
 #endif
 
-// The wait that a read that is to end is given, and the pause between looks.
-let withinMs = 5000
+// The wait that a read that is to end is given.
+let withinMs = 5000 as Milliseconds
 
-let lookMs = 1
+typealias Endings = Array with Promise with bool
 
 function selfArguments(mode String) returns StringArray
 	var arguments = StringArray.create(0)
@@ -67,26 +67,30 @@ function firstLine(mutates reader ChildOutputReader) returns String throws MxSub
 	end 'said'
 end 'firstLine'
 
-// readsToEnd reads what is left of the output that a reader gives, to its end, and says how many bytes there were.
-function readsToEnd(mutates reader ChildOutputReader) returns Count
-	let rest = try reader.readToEnd() otherwise return 0
-	return rest.count()
+// readsToEnd reads what is left of the output that a reader gives, and says whether it came to its end.
+function readsToEnd(consumes reader ChildOutputReader) returns bool
+	var rest = reader
+	_ = try rest.readToEnd() otherwise return false
+	return true
 end 'readsToEnd'
+
+// boundPasses is the bound of a read: it says, once it has passed, that the read has not ended.
+function boundPasses() returns bool
+	sleep(withinMs)
+	return false
+end 'boundPasses'
 
 // endsWithinTheBound says whether the read of a reader comes to the end of the output within the bound; a read that does not is
 // cancelled.
-function endsWithinTheBound(mutates reader ChildOutputReader) returns bool
-	let read = async readsToEnd(reader)
-	let begun = Clock.nowMs()
-	while not read.isComplete() and Clock.elapsedMs(begun) < withinMs 'looks'
-		sleep(lookMs)
-	end 'looks'
-	if read.isComplete() 'ended'
-		_ = await read
-		return true
-	end 'ended'
-	read.cancel()
-	return false
+function endsWithinTheBound(consumes reader ChildOutputReader) returns bool
+	var endings = Endings.create(0)
+	endings.push(async readsToEnd(reader))
+	endings.push(async boundPasses())
+	let first = endings.awaitAny() as Count
+	let ended = await (try endings.remove(first) otherwise panic("awaitAny gives an index of the array"))
+	let other = try endings.remove(0) otherwise panic("one promise is left")
+	other.cancel()
+	return ended
 end 'endsWithinTheBound'
 
 // parentOf is the id that the child of a run said was its parent's, the second word of the line it said.

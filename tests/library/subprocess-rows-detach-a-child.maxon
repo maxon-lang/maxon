@@ -6,6 +6,7 @@
 // that could be compared, so there the line is taken as true, and the Mac's gate checks POSIX_SPAWN_SETSID by this program. The
 // children are this program run again, and a shell on a system that has one.
 // runs: manual
+// deadline-ms: 60000
 // native-only: manages
 //> a detached child answers an open process: true
 //> the word names no child of the table: true
@@ -29,12 +30,13 @@ let detachFlag = 4
 
 let parentEnvironment = 1
 
-let waitMs = 50
-
-// waitBudgetMs is how long the whole program waits for the children, all of its waits together: the runner ends a program at
-// ten seconds and says only that it timed out, and the whole run takes under two where a child answers, so
-// a child that does not finish its file is reported by this program's own output, long before.
+// waitBudgetMs is how long the program has, from its first spawn, for every spawn and every wait together: a child that has not
+// ended by then is ended, and this program's own output reports it, well inside the runner's deadline, which says only that the
+// program timed out.
 let waitBudgetMs = 6000
+
+// The least deadline of a wait, whose 0 is none: a wait past the budget only asks.
+let leastWaitMs = 1 as Count
 
 function appendToken(mutates out Blob, token String)
 	for b in token.bytes() 'each'
@@ -59,26 +61,6 @@ function detach(tokens Words) returns FullRangeInt
 	return __Builtins.subprocessDetach(argv.managed, tokens.count(), empty.cstr(), env.managed, parentEnvironment, stdinNone, empty.cstr(), outputDiscard, empty.cstr(), 0, outputDiscard, empty.cstr(), 0, detachFlag, 0)
 end 'detach'
 
-// writtenText is the text of a file when it holds some, and "" before.
-function writtenText(path String) returns String
-	if File.exists(pathOf(path)) 'present'
-		let text = try File.readText(pathOf(path)) otherwise ""
-		return text
-	end 'present'
-	return ""
-end 'writtenText'
-
-// waitForFile gives the text of a file once it holds some, or "" once the budget, which it spends as it waits, is used up.
-function waitForFile(path String, mutates budget Count) returns String
-	var text = writtenText(path)
-	while text.byteLength() == 0 and budget > 0 'poll'
-		sleep(waitMs)
-		budget = try budget - waitMs otherwise 0
-		text = writtenText(path)
-	end 'poll'
-	return text
-end 'waitForFile'
-
 function removed(path String)
 	if File.exists(pathOf(path)) then try File.delete(pathOf(path)) otherwise return
 end 'removed'
@@ -92,18 +74,31 @@ end 'removedWithPartial'
 // The answers of the rows that wait for the end of an open process.
 let noOpenWord = 0 as FullRangeInt
 
-let noDeadline = 0 as Count
-
 let waitEnded = 0 as FullRangeInt
 
-// endWaited waits for the end of the process that a detach answered, where it answered one, and closes its word: the runner fails a program that ends while
-// a process it started still runs.
-function endWaited(word FullRangeInt)
-	if word <= noOpenWord then return
-	let answer = __Builtins.processWait(word, noDeadline)
+let waitExpired = 1 as FullRangeInt
+
+// The answers of the end of an open process's tree: none is left of it, and its root had ended before.
+let treeEnded = 0 as FullRangeInt
+
+let rootGone = -1 as FullRangeInt
+
+// writtenAtEnd is the text of the file of a child that a detach answered, once the child has ended, whose word it closes; or "" for a
+// detach that answered none, and for a child that still runs when the budget, spent since begun, is used up. That one is ended with
+// what it started, so that nothing writes after its files are removed or outlives the program.
+function writtenAtEnd(word FullRangeInt, path String, begun InstantMs) returns String
+	if word <= noOpenWord then return ""
+	let left = Clock.remainingMs(begun, deadlineMs: waitBudgetMs) as Count
+	let answer = __Builtins.processWait(word, left if left > 0 else leastWaitMs)
+	if answer == waitExpired 'late'
+		let ended = __Builtins.processEndTree(word)
+		if ended != treeEnded and ended != rootGone then panic("the end of a child that ran past the budget answered {ended}")
+	end 'late'
 	__Builtins.processClose(word)
+	if answer == waitExpired then return ""
 	if answer != waitEnded then panic("the wait for the end of a child answered {answer}")
-end 'endWaited'
+	return try File.readText(pathOf(path)) otherwise ""
+end 'writtenAtEnd'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
@@ -115,7 +110,7 @@ function main() returns ExitCode
 	end 'child'
 	if args.count() > 1 then return 0
 	let executable = try Process.executablePath() otherwise return 5
-	var budget = waitBudgetMs as Count
+	let begun = Clock.nowMs()
 	let file = "rows-detach-{Process.id()}.tmp"
 	var tokens = Words.create(0)
 	tokens.push(executable.path.clone())
@@ -124,8 +119,7 @@ function main() returns ExitCode
 	let writer = detach(tokens)
 	print("a detached child answers an open process: {writer > noOpenWord}\n")
 	print("the word names no child of the table: {__Builtins.subprocessGetPid(writer) == -1}\n")
-	print("the child did its work alone: written=[{waitForFile(file, budget: budget)}]\n")
-	endWaited(writer)
+	print("the child did its work alone: written=[{writtenAtEnd(writer, path: file, begun: begun)}]\n")
 	removedWithPartial(file)
 	var own = true
 	if File.exists(pathOf("/bin/sh")) and File.exists(pathOf("/proc/self")) 'probe'
@@ -135,8 +129,7 @@ function main() returns ExitCode
 		shell.push("-c")
 		shell.push("if [ \"$(ps -o sid= -p $$ | tr -d ' ')\" = \"$$\" ]; then echo own > {probe}.partial; else echo shared > {probe}.partial; fi; mv {probe}.partial {probe}")
 		let shellProcess = detach(shell)
-		own = shellProcess > noOpenWord and waitForFile(probe, budget: budget).trim() == "own"
-		endWaited(shellProcess)
+		own = writtenAtEnd(shellProcess, path: probe, begun: begun).trim() == "own"
 		removedWithPartial(probe)
 	end 'probe'
 	print("the child leads a session of its own: {own}\n")
@@ -150,19 +143,14 @@ function main() returns ExitCode
 		many.push("write")
 		many.push(each)
 		let detached = detach(many)
-		if detached > noOpenWord 'answered'
-			answered = try answered + 1 otherwise 0
-			writers.push(detached)
-		end 'answered'
+		if detached > noOpenWord then answered = try answered + 1 otherwise 0
+		writers.push(detached)
 	end 'many'
-	for i in 0 upto 100 'each'
+	for i in 0 upto writers.count() 'each'
 		let each = "rows-detach-{Process.id()}-{i}.tmp"
-		if waitForFile(each, budget: budget).byteLength() > 0 then finished = try finished + 1 otherwise 0
+		if writtenAtEnd(writers.get(i), path: each, begun: begun).byteLength() > 0 then finished = try finished + 1 otherwise 0
 		removedWithPartial(each)
 	end 'each'
-	for word in writers 'ends'
-		endWaited(word)
-	end 'ends'
 	print("a hundred detached children each answered an open process: {answered}, and each did its work: {finished}\n")
 	return 0
 end 'main'

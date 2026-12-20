@@ -1,8 +1,8 @@
 // Process.endDescendantsForExit, the end a program makes as it is about to exit, ends every live descendant and answers it, as
 // Process.endDescendants does; that a start after it never begins is the runtime's own case. The child is this program in its idle
 // mode, detached: an end at the program's exit names none of the tree of an attached run, which ends with the program, and a detach is
-// what a program leaves running. The child writes its id to the file it is given once it runs and sleeps far past the test, so the end
-// meets it running.
+// what a program leaves running. The child says that it runs and is held from then on, so the end meets it running.
+// with: rendezvous
 // deadline-ms: 60000
 // native-only: manages
 //> the child runs: true
@@ -11,33 +11,32 @@
 
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
-let idleMs = 30000 as Milliseconds
-
 let idleArgument = "idle"
 
-// How long this program waits for the child to write its id, and how long it pauses between two looks at the file.
+// How long this program waits for the child to say that it runs.
 let saidWithinMs = 10000
-
-let saidLookMs = 10 as Count
 
 function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 2 then return idle(args.get(2))
-	let temporary = try Directory.temporary() otherwise panic("the directory of temporary files is unnamed")
-	let said = try FilePath.from("{temporary.path}/maxon-exit-end-child-{Process.id()}") otherwise panic("the child's file is no path")
 	let own = try Process.executablePath() otherwise panic("this program's path is unknown")
 	var config = Configuration.create(Executable.path(own), deadline: childRunDeadlineMs)
+	var rendezvous = Rendezvous.open(saidWithinMs)
 	config.arguments.push(idleArgument)
-	config.arguments.push(said.path.clone())
+	config.arguments.push(rendezvous.port())
 	let handle = try config.runDetached() otherwise (failure) 'unspawned'
 		print("the child did not start: {failure}\n")
+		rendezvous.close()
 		return 1
 	end 'unspawned'
 	let pid = handle.identity().pid
-	print("the child runs: {saidId(said) == pid and not hasEnded(handle)}\n")
+	let member = rendezvous.met("the detached child")
+	print("the child runs: {member.pid == pid and not hasEnded(handle)}\n")
 	let ended = try Process.endDescendantsForExit() otherwise (failure) 'unended'
 		print("the end did not finish: {endFailure(failure)}\n")
 		handle.close()
+		member.letGo()
+		rendezvous.close()
 		return 1
 	end 'unended'
 	var answered = false
@@ -47,21 +46,10 @@ function main() returns ExitCode
 	print("the end answered the child: {answered}\n")
 	print("the child no longer runs: {hasEnded(handle)}\n")
 	handle.close()
-	try File.delete(said) otherwise panic("the child's file could not be deleted")
+	member.letGo()
+	rendezvous.close()
 	return 0
 end 'main'
-
-// saidId is the id that the child wrote to its file, read until the file holds a whole line, at most saidWithinMs.
-function saidId(said FilePath) returns Pid
-	let begun = Clock.nowMs()
-	var text = ""
-	while not text.contains("\n") and Clock.elapsedMs(begun) < saidWithinMs 'looks'
-		sleep(saidLookMs as Milliseconds)
-		text = try File.readText(said) otherwise ""
-	end 'looks'
-	let number = try int.fromString(text.trim()) otherwise panic("the child wrote no id: {text}")
-	return try number as Pid otherwise panic("the child wrote an id that is none")
-end 'saidId'
 
 // hasEnded says whether the process of the handle has ended.
 function hasEnded(handle ProcessHandle) returns bool
@@ -76,10 +64,8 @@ function endFailure(failure DescendantsEndError) returns String
 	end 'failure'
 end 'endFailure'
 
-// idle writes its id to the file it is given and runs until it is ended.
-function idle(said String) returns ExitCode
-	let file = try FilePath.from(said) otherwise return 2
-	try File.writeText(file, content: "{Process.id()}\n") otherwise return 3
-	sleep(idleMs)
+// idle says that it runs and goes on until it is ended.
+function idle(port String) returns ExitCode
+	heldByTest(port, line: "runs")
 	return 0
 end 'idle'

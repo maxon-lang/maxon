@@ -3,9 +3,10 @@
 // WSL runner starts every Linux program through (runtime/linux_reaper.maxon), or, where a runner arms this program's tracking of
 // its descendants (MAXON_TRACK_DESCENDANTS), by this program, the subreaper of its own tree then. Relay reaps the launched
 // process in the round that an orphan's end began without reading what is left in its pipes, so an orphan of its own could cost
-// a program its last output. The child, detached, detaches a sleeper, writes the sleeper's id to a file and ends; once the
-// sleeper's parent is no longer the child, this program reads the name of that parent from /proc and ends the sleeper. Both are
-// this program run again.
+// a program its last output. The child, detached, detaches a sleeper and ends; the sleeper says that it runs and is held. Once the
+// child has ended, which the kernel tells of after it has given the child's children to their new parent, this program reads the name
+// of that parent from /proc and ends the sleeper. Both are this program run again.
+// with: rendezvous
 // deadline-ms: 60000
 // unsupported-targets: x64-windows, arm64-macos
 // native-only: manages
@@ -13,12 +14,8 @@
 
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
-// The wait that a step that is to come is given, and the pause between looks.
+// The wait that a step that is to come is given.
 let withinMs = 5000
-
-let lookMs = 5
-
-let sleeperMs = 60000 as Milliseconds
 
 let parentField = "PPid:"
 
@@ -45,14 +42,10 @@ function pathOf(text String) returns FilePath
 	return try FilePath.from(text) otherwise panic("{text} is no path")
 end 'pathOf'
 
-// middle is the child: it detaches the sleeper, writes the sleeper's identity to the file at path, whole, and ends.
-function middle(path String) returns ExitCode
-	let sleeper = try detachMode("sleeper", argument: "") otherwise return 2
-	let part = pathOf("{path}.part")
-	let identity = "{sleeper.identity()}"
+// middle is the child: it detaches the sleeper and ends.
+function middle(port String) returns ExitCode
+	let sleeper = try detachMode("sleeper", argument: port) otherwise return 2
 	sleeper.close()
-	try File.writeText(part, content: identity) otherwise return 3
-	try File.rename(part, to: pathOf(path)) otherwise return 4
 	return 0
 end 'middle'
 
@@ -68,55 +61,50 @@ function parentOf(id Pid) returns Pid
 	panic("the status of process {id} names no parent")
 end 'parentOf'
 
-// sleeperOf is the identity that the child wrote to the file at path, once it is there.
-function sleeperOf(path String) returns ProcessIdentity
-	let begun = Clock.nowMs()
-	while not File.exists(pathOf(path)) and Clock.elapsedMs(begun) < withinMs 'polls'
-		sleep(lookMs)
-	end 'polls'
-	let text = try File.readText(pathOf(path)) otherwise panic("the child wrote no identity of the sleeper to {path} within {withinMs} ms")
-	try File.delete(pathOf(path)) otherwise panic("{path} cannot be deleted")
-	return try ProcessIdentity.fromString(text.trim()) otherwise panic("the child wrote no identity: {text}")
-end 'sleeperOf'
+// awaitEnded returns once the process of a handle, which it closes, has ended.
+function awaitEnded(consumes handle ProcessHandle, name String)
+	let found = try handle.waitExit(WaitDeadline.within(withinMs as WaitDeadlineMs)) otherwise panic("the end of {name} cannot be waited for")
+	handle.close()
+	match found 'found'
+		ended then return
+		stillRunning then panic("{name} still runs after {withinMs} ms")
+	end 'found'
+end 'awaitEnded'
 
-// adopterOf is the parent of the sleeper once it is no longer the child that started it.
-function adopterOf(sleeper Pid, child Pid) returns Pid
-	let begun = Clock.nowMs()
-	while parentOf(sleeper) == child and Clock.elapsedMs(begun) < withinMs 'polls'
-		sleep(lookMs)
-	end 'polls'
+// adopterOf is the parent of the sleeper once the child that started it has ended.
+function adopterOf(sleeper Pid, consumes child ProcessHandle) returns Pid
+	let first = child.identity().pid
+	awaitEnded(child, name: "the child")
 	let parent = parentOf(sleeper)
-	if parent == child then panic("the sleeper's parent is still the child after {withinMs} ms")
+	if parent == first then panic("the sleeper's parent is still the child, which has ended")
 	return parent
 end 'adopterOf'
 
 // endSleeper ends the sleeper by its kill, which its adopter reaps.
-function endSleeper(sleeper ProcessIdentity)
-	let handle = try sleeper.open() otherwise panic("the sleeper cannot be opened")
+function endSleeper(sleeper HeldMember)
+	let handle = sleeper.process()
 	try handle.kill() otherwise panic("the sleeper refused its kill")
-	let found = try handle.waitExit(WaitDeadline.within(withinMs as WaitDeadlineMs)) otherwise panic("the sleeper's end cannot be waited for")
-	handle.close()
-	match found 'found'
-		ended then return
-		stillRunning then panic("the sleeper outlived its kill by {withinMs} ms")
-	end 'found'
+	awaitEnded(handle, name: "the killed sleeper")
 end 'endSleeper'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 3 'mode'
 		if args.get(2) == "middle" then return middle(args.get(3))
-		sleep(sleeperMs)
+		heldByTest(args.get(3), line: "sleeper")
 		return 0
 	end 'mode'
-	let path = "/tmp/maxon-orphan-of-{Process.id()}"
-	let child = try detachMode("middle", argument: path) otherwise return 1
-	let sleeper = sleeperOf(path)
-	let adopter = adopterOf(sleeper.pid, child: child.identity().pid)
-	child.close()
+	var rendezvous = Rendezvous.open(withinMs)
+	let child = try detachMode("middle", argument: rendezvous.port()) otherwise (e) 'unstarted'
+		panic("the child did not start: {e.displayReason()}")
+	end 'unstarted'
+	let sleeper = rendezvous.met("the sleeper")
+	let adopter = adopterOf(sleeper.pid, child: child)
 	let comm = try File.readText(pathOf("/proc/{adopter}/comm")) otherwise panic("the name of process {adopter} cannot be read")
 	let name = comm.trim()
 	endSleeper(sleeper)
+	sleeper.letGo()
+	rendezvous.close()
 	let adopted = name == reaperName or name == launcherName or adopter == Process.id()
 	let shown = "" if adopted else " ({name})"
 	print("the orphan's parent is the runtime's reaper or launcher, or this program: {adopted}{shown}\n")

@@ -1,25 +1,22 @@
 // The end of a run's tree (StreamingSubprocess.endTree) ends a process of the child's group that executed after the child had ended
 // and been waited for. The child, a shell, starts a job in its group, which holds none of the run's pipes, and says the job's
-// identity; the job waits until the shell's id is gone (kill -0 finds a zombie, so only once the wait has reaped the shell) and then
-// executes a sleeper. On macOS the tree is the group of the run's anchor, which the shell was started into and which the anchor
-// holds once the wait has reaped the shell: the sleeper is of it as a member of that group. A deadline cannot be the end here: a
+// identity; the job waits until this program lets it go, once the wait has reaped the shell, and then executes this program as a
+// member, which is held. On macOS the tree is the group of the run's anchor, which the shell was started into and which the anchor
+// holds once the wait has reaped the shell: the member is of it as a member of that group. A deadline cannot be the end here: a
 // wait returns at the child's exit, and no stream a process holds keeps a run past it.
+// with: rendezvous
 // deadline-ms: 60000
 // native-only: streams
 // unsupported-targets: x64-windows
 //> the shell said the job: true
-//> the job became the sleeper: true
+//> the job executed the member: true
 //> the end of the tree: ended
 //> the job has ended: true
 
 let identifyMode = "identify"
 
-let sleeperName = "sleep"
-
-// How long the program looks for the job to be the sleeper, and how long it pauses between two looks.
-let sleepingBoundMs = 10000
-
-let sleepingLookMs = 10 as Milliseconds
+// The wait that each step of the job is given.
+let stepWithinMs = 10000
 
 // The wait that a job left running is given once this program has killed it.
 let endsWithinMs = 5000 as WaitDeadlineMs
@@ -27,7 +24,7 @@ let endsWithinMs = 5000 as WaitDeadlineMs
 // The shell starts the job and runs this program again, which says the identity of the job while the shell, the job's parent, is
 // alive and holds it.
 function script() returns String
-	return "p=$$; (while kill -0 $p 2>/dev/null; do :; done; exec sleep 61) >/dev/null 2>&1 & \"$0\" {identifyMode} $!"
+	return "(\"$0\" await \"$1\" waits; exec \"$0\" await \"$1\" executed) >/dev/null 2>&1 & \"$0\" {identifyMode} $!"
 end 'script'
 
 // identify says the identity of the process of the id it is given.
@@ -49,18 +46,6 @@ function jobSaid(mutates streaming StreamingSubprocess) returns ProcessIdentity 
 	end 'said'
 	return try ProcessIdentity.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the shell did not say the job")
 end 'jobSaid'
-
-// becameSleeper looks, as long as sleepingBoundMs, for the process of an id to be the sleeper.
-function becameSleeper(job Pid) returns bool
-	let begun = Clock.nowMs()
-	while true 'looks'
-		let entry = try Process.entry(job) otherwise return false
-		if entry.name() == sleeperName then return true
-		if Clock.elapsedMs(begun) >= sleepingBoundMs then break 'looks'
-		sleep(sleepingLookMs)
-	end 'looks'
-	return false
-end 'becameSleeper'
 
 function treeText(found TreeEnd) returns String
 	return match found 'found'
@@ -87,21 +72,27 @@ function endedOrLeft(identity ProcessIdentity) returns bool
 end 'endedOrLeft'
 
 function main() returns ExitCode
+	if servedAsMember() then return 0
 	let args = CommandLine.args()
 	if args.count() > 2 and args.get(1) == identifyMode then return identify(args.get(2))
 	let own = try Process.executablePath() otherwise return 1
-	var arguments = StringArray.create(0)
-	arguments.push("-c")
-	arguments.push(script())
-	arguments.push(own.path.clone())
 	let shell = try FilePath.from("/bin/sh") otherwise return 1
-	var streaming = try StreamingSubprocess.spawn(Executable.path(shell), arguments: arguments) otherwise return 1
-	let job = try jobSaid(streaming) otherwise return 2
+	var rendezvous = Rendezvous.open(stepWithinMs)
+	let arguments = ["-c".clone(), script(), own.path.clone(), rendezvous.port()]
+	var streaming = try StreamingSubprocess.spawn(Executable.path(shell), arguments: arguments) otherwise panic("the shell did not start")
+	let job = try jobSaid(streaming) otherwise (e) 'unsaid'
+		panic("the shell did not say the job: {e.displayReason()}")
+	end 'unsaid'
 	print("the shell said the job: true\n")
-	_ = try streaming.wait() otherwise return 3
-	print("the job became the sleeper: {becameSleeper(job.pid)}\n")
+	let waiting = rendezvous.met("the job before it executes")
+	_ = try streaming.wait() otherwise panic("the shell was not waited for")
+	waiting.letEnd(stepWithinMs as WaitDeadlineMs)
+	let executed = rendezvous.met("the member that the job executes")
+	print("the job executed the member: {executed.pid == job.pid}\n")
 	print("the end of the tree: {treeText(streaming.endTree())}\n")
 	streaming.release()
 	print("the job has ended: {endedOrLeft(job)}\n")
+	executed.letGo()
+	rendezvous.close()
 	return 0
 end 'main'
