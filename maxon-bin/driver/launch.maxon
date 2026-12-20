@@ -31,10 +31,11 @@ let assignedValueSeparator = "="
 	let fedTailCapMs = 10000 as DurationMs
 #endif
 
-// streamTailLines and streamTailBytes bound how much of each of a failed program's output streams its report shows.
-let streamTailLines = 20 as Count
+// streamPartLines and streamPartBytes bound the beginning and the end that a failed program's report shows of each of its output
+// streams (shownStream).
+let streamPartLines = 20 as Count
 
-let streamTailBytes = 2000 as Count
+let streamPartBytes = 2000 as Count
 
 // HashPins are the hash seed and tier of a run, which every program of it is given and each failure names, maxon's: the seed
 // that MAXON_HASH_SEED pins or one drawn for the run, and the tier that MAXON_HASH_TIER names or the best the host runs.
@@ -653,28 +654,27 @@ function timedOutReport(deadlineMs Count, environment StringArray, survivors Str
 	return "timed out: the program ran past its deadline of {deadlineMs} ms and its process tree was ended{survivors}; the machine has {Scheduler.machineCpuCount()} processors and the runner counts {runWorkers()} available to it, {workers}{streamsNote(stdout, stderr: stderr)}"
 end 'timedOutReport'
 
-// streamsNote is what a failure's report adds of a program's two output streams: the end of each.
+// streamsNote is what a failure's report adds of a program's two output streams, each as shownStream shows it.
 function streamsNote(stdout String, stderr String) returns String
-	let stdoutEnd = streamTail(stdout)
-	return "; stderr: {streamTail(stderr)}{"" if stdoutEnd.byteLength() == 0 else "; stdout, its end:\n{stdoutEnd}"}"
+	let printed = shownStream(stdout)
+	return "; stderr: {shownStream(stderr)}{"" if printed.byteLength() == 0 else "; stdout:\n{printed}"}"
 end 'streamsNote'
 
 // dumpFirstLine starts the dump of the runtime's state that a deadline asks a program for (the runtime's dumpHeader, dump.maxon).
 let dumpFirstLine = "maxon: SIGQUIT: runtime state\n"
 
-// streamTail is the end of a failed program's output stream for its report: its last streamTailLines lines and at most
-// streamTailBytes bytes, cut at a character's first byte, with "..." before it where more came first, or "" for none. No report
-// shows a stream's head, since a panic is at the end of standard error. A stream that holds the dump of the runtime's state shows
-// the dump whole, from its first line, after the end of what the program wrote before it: the dump is what the deadline asked
-// for, and its head says what the rest describes.
-function streamTail(text String) returns String
+// shownStream is a failed program's output stream for its report, cut by withoutMiddle. A stream that holds the dump of the
+// runtime's state shows the dump whole, from its first line, after what the program wrote before it, cut so: the dump is what the
+// deadline asked for, and its head says what the rest describes.
+function shownStream(text String) returns String
 	let dump = dumpStart(text)
-	if not dump.isSome() then return tailBefore(text, stop: text.byteLength())
-	let start = dump.unwrap()
-	let before = tailBefore(text, stop: start)
-	let whole = trimSpace(text.sliceBytes(start, endPos: text.byteLength()))
+	let dumped = dump.isSome()
+	let stop = dump.unwrap() if dumped else text.byteLength()
+	let before = withoutMiddle(trimSpace(text.sliceBytes(0, endPos: stop)), partLines: streamPartLines, partBytes: streamPartBytes, mark: "\n...\n")
+	if not dumped then return before
+	let whole = trimSpace(text.sliceBytes(stop, endPos: text.byteLength()))
 	return whole.clone() if before.byteLength() == 0 else "{before}\n{whole}"
-end 'streamTail'
+end 'shownStream'
 
 // dumpStart is where a stream's dump of the runtime's state starts: its first line, at the start of a line.
 function dumpStart(text String) returns Option with Count
@@ -684,20 +684,28 @@ function dumpStart(text String) returns Option with Count
 	return Option.some(try found.unwrap() + 1 otherwise panic("test: a dump past the end of its output"))
 end 'dumpStart'
 
-// tailBefore is streamTail's cut of the text before stop.
-function tailBefore(text String, stop Count) returns String
-	var at = stop
+// withoutMiddle is the one cut of what a program wrote for a verdict: text whole where its beginning and its end, each of at most
+// partLines lines and partBytes bytes, cover it, and otherwise the two with mark between them. Neither may go: a panic says its
+// message before it lists stacks, and a program that stalls says where at its end. A cut falls at a character's first byte.
+function withoutMiddle(text String, partLines Count, partBytes Count, mark String) returns String
+	let length = text.byteLength()
+	var head = 0 as Count
 	var lines = 0 as Count
-	while at > 0 'back'
-		let c = text.byteAt(at - 1)
-		if c == newlineByte and at < stop 'line'
-			lines = try lines + 1 otherwise panic("test: a tail of more lines than streamTailLines")
-			if lines == streamTailLines then break 'back'
+	while head < length 'head'
+		if lines == partLines or (head >= partBytes and not isContinuationByte(text.byteAt(head))) then break 'head'
+		if text.byteAt(head) == newlineByte then lines = try lines + 1 otherwise panic("test: more lines than streamPartLines")
+		head = head + 1
+	end 'head'
+	var tail = length
+	lines = 0
+	while tail > head 'tail'
+		if text.byteAt(tail - 1) == newlineByte and tail < length 'line'
+			lines = try lines + 1 otherwise panic("test: more lines than streamPartLines")
+			if lines == partLines then break 'tail'
 		end 'line'
-		if (try stop - at otherwise panic("test: a tail past the end of its output")) >= streamTailBytes and not isContinuationByte(text.byteAt(at)) then break 'back'
-		at = at - 1
-	end 'back'
-	let tail = trimSpace(text.sliceBytes(at, endPos: stop))
-	if tail.byteLength() == 0 then return ""
-	return "{"..." if at > 0 else ""}{tail}"
-end 'tailBefore'
+		if (try length - tail otherwise panic("test: an end past the end of its output")) >= partBytes and not isContinuationByte(text.byteAt(tail)) then break 'tail'
+		tail = tail - 1
+	end 'tail'
+	if tail == head then return text.clone()
+	return "{trimSpace(text.sliceBytes(0, endPos: head))}{mark}{trimSpace(text.sliceBytes(tail, endPos: length))}"
+end 'withoutMiddle'

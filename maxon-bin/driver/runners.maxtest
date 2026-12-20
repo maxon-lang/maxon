@@ -150,7 +150,7 @@ test 'a program that outlives its deadline is reported with what it wrote until 
 	let made = TestDirectory.make(runnerUse, of: "stall")
 	let marker = markerIn(made.root)
 	let report = timedOutOf(heldRun("stall", source: stallSource(marker), made: made, marker: marker, environment: StringArray.create(0), input: StandardInput.text(""), what: "the stalling program", target: hostTarget(), runner: TargetRunner.native), what: "the stalling program")
-	for wanted in ["timed out: ", "stderr: on the error stream", "\nmaxon: SIGQUIT: runtime state\n", "\ngreen thread 0x", "maxon: SIGQUIT: end of runtime state", "stdout, its end:\nbefore the stall"] 'wanted'
+	for wanted in ["timed out: ", "stderr: on the error stream", "\nmaxon: SIGQUIT: runtime state\n", "\ngreen thread 0x", "maxon: SIGQUIT: end of runtime state", "stdout:\nbefore the stall"] 'wanted'
 		if not findText(report, needle: wanted).isSome() then panic("runners: the report of a stalled program holds no `{wanted}`: {report}")
 	end 'wanted'
 	if findText(report, needle: "after the stall").isSome() then panic("runners: the report of a stalled program holds what it never wrote: {report}")
@@ -167,7 +167,7 @@ end 'acceptSource'
 // runtime's state that the deadline asked it for, whole: its first and last lines, the line of the parked entry and the stacks of the
 // green threads before its end.
 function requireDump(report String, route String)
-	for wanted in ["timed out: ", "stdout, its end:\nlistening", "maxon: SIGQUIT: runtime state\n", "\nentry 0x", ", read green thread 0x", "\ngreen thread 0x", "maxon: SIGQUIT: end of runtime state"] 'wanted'
+	for wanted in ["timed out: ", "stdout:\nlistening", "maxon: SIGQUIT: runtime state\n", "\nentry 0x", ", read green thread 0x", "\ngreen thread 0x", "maxon: SIGQUIT: end of runtime state"] 'wanted'
 		if not findText(report, needle: wanted).isSome() then panic("runners: the report of a program parked at its deadline, run {route}, holds no `{wanted}`: {report}")
 	end 'wanted'
 end 'requireDump'
@@ -432,7 +432,7 @@ test 'a Linux program that outlives its deadline is reported through WSL as its 
 	let linux = host.unwrap()
 	let what = "the Linux program that outlives its deadline"
 	let report = timedOutOf(runOnce("wsl-outliving", source: outlivingSource, deadlineMs: outlivedDeadlineMs, what: what, target: linux.target, runner: linux.runner), what: what)
-	for wanted in ["timed out: the program ran past its deadline of {outlivedDeadlineMs} ms", "maxon: SIGQUIT: runtime state\n", "stdout, its end:\nbefore the stall"] 'wanted'
+	for wanted in ["timed out: the program ran past its deadline of {outlivedDeadlineMs} ms", "maxon: SIGQUIT: runtime state\n", "stdout:\nbefore the stall"] 'wanted'
 		if not findText(report, needle: wanted).isSome() then panic("runners: the report of {what} holds no `{wanted}`: {report}")
 	end 'wanted'
 	if findText(report, needle: descendantsFramePrefix).isSome() then panic("runners: the report of {what} holds a frame of its launcher: {report}")
@@ -546,3 +546,35 @@ test 'a test that is run by hand runs alone, in the corpus and among the spec te
 	if not runsAlone(Job.spec(SpecJob.make(0, key: "a.md: a-test-run-by-hand", test: byHand, listed: false, byHand: false, replayed: Option.none))) then panic("runners: a spec test that is run by hand runs beside other tests")
 	if runsAlone(Job.spec(SpecJob.make(0, key: "a.md: a-test", test: SpecTest.make("a-test"), listed: false, byHand: false, replayed: Option.none))) then panic("runners: a spec test that says nothing runs alone")
 end 'a test that is run by hand runs alone, in the corpus and among the spec tests'
+
+// deepReport is what a program that panics with stacks of a number of frames writes: its message first, then a line of each frame.
+function deepReport(message String, frames Count) returns String
+	var text = "{message}\n"
+	for frame in 0 upto frames 'frames'
+		text = "{text}  at frame {frame}\n"
+	end 'frames'
+	return text
+end 'deepReport'
+
+test 'the report of a failed program keeps the beginning of a stream, where a panic says its message, and its end'
+	let message = "panic at main.maxon:3: the message"
+	let long = streamsNote(deepReport(message, frames: 500), stderr: deepReport(message, frames: 500))
+	for wanted in ["; stderr: {message}\n  at frame 0\n", "; stdout:\n{message}\n", "  at frame 499"] 'wanted'
+		if not findText(long, needle: wanted).isSome() then panic("runners: the report of a long stream holds no `{wanted}`: {long}")
+	end 'wanted'
+	if findText(long, needle: "  at frame 250\n").isSome() then panic("runners: the report of a long stream is not cut: {long}")
+	let short = deepReport(message, frames: 30)
+	if streamsNote("", stderr: short) != "; stderr: {trimSpace(short)}" then panic("runners: the report of a short stream is cut: {streamsNote("", stderr: short)}")
+	let dumped = streamsNote("", stderr: "{deepReport(message, frames: 500)}{dumpFirstLine}{deepReport("state", frames: 500)}")
+	for wanted in ["; stderr: {message}\n", "\n{dumpFirstLine}state\n  at frame 0\n", "\n  at frame 250\n"] 'dumped'
+		if not findText(dumped, needle: wanted).isSome() then panic("runners: the report of a stream that ends with a dump holds no `{wanted}`: {dumped}")
+	end 'dumped'
+end 'the report of a failed program keeps the beginning of a stream, where a panic says its message, and its end'
+
+test 'a line that a difference shows keeps its beginning and its end'
+	let line = "first {deepReport("", frames: 50)}last"
+	let shown = oneLine(line, limit: shownLineLimit)
+	if not shown.startsWith("first ") or not shown.endsWith("last") then panic("runners: a long line is shown as {shown}")
+	if shown.byteLength() > shownLineLimit + 3 then panic("runners: a long line is shown in {shown.byteLength()} bytes")
+	if oneLine("a\nb", limit: shownLineLimit) != "a\\nb" then panic("runners: a short line is shown as {oneLine("a\nb", limit: shownLineLimit)}")
+end 'a line that a difference shows keeps its beginning and its end'
