@@ -894,7 +894,7 @@ function heldLetGo(base Count, index Count) returns bool
 		_ = __Raw.callImport2("mach_port_deallocate", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: own)
 	#endif
 	#if os(Linux)
-		if not heldDetached(base, entry: entry) 'stillSeized'
+		if not heldDetached(base, entry: entry, began: monotonicNanos()) 'stillSeized'
 			heldKill(base, thread: own)
 			return false
 		end 'stillSeized'
@@ -979,33 +979,45 @@ end 'heldUnpin'
 	function heldKill(base Count, thread Count)
 		if __Raw.loadWord(base, offset: heldKilledOffset) == 0 'first'
 			__Raw.storeWord(base, offset: heldKilledOffset, value: 1)
-			let pid = __Raw.loadWord(base, offset: heldProcessOffset)
-			let named = concat("sampler: thread ", right: itoa(thread, unsigned: true))
-			let process = concat(named, right: concat(" of process ", right: itoa(pid, unsigned: true)))
-			let budget = concat(" could not be detached within ", right: itoa(heldStopBudgetMillis, unsigned: true))
-			let line = concat(process, right: concat(budget, right: " ms, so the process was killed rather than left stopped\n"))
-			writeText(standardError(), text: line)
-			_ = osProcessSignal(pid, signal: heldKillSignal)
+			heldSays(base, thread: thread, outcome: "so the process was killed rather than left stopped")
+			_ = osProcessSignal(__Raw.loadWord(base, offset: heldProcessOffset), signal: heldKillSignal)
 		end 'first'
 		heldCollectAll(base)
 	end 'heldKill'
+
+	// heldSays writes on standard error that a thread the table holds could not be detached within heldStopBudgetMillis, and what
+	// came of it.
+	function heldSays(base Count, thread Count, outcome String)
+		let pid = __Raw.loadWord(base, offset: heldProcessOffset)
+		let named = concat("sampler: thread ", right: itoa(thread, unsigned: true))
+		let process = concat(named, right: concat(" of process ", right: itoa(pid, unsigned: true)))
+		let budget = concat(" could not be detached within ", right: itoa(heldStopBudgetMillis, unsigned: true))
+		writeText(standardError(), text: concat(process, right: concat(budget, right: concat(" ms, ", right: concat(outcome, right: "\n")))))
+	end 'heldSays'
 
 	// heldDetached detaches a thread the table holds, handing back the signal its stop held, or collects it where it has left
 	// (heldCollected). A detach is refused while the thread runs, so a refused one is interrupted and asked again until it
 	// stops, within heldStopBudgetMillis; it says whether the thread was let go. The time a thread spends in an uninterruptible
 	// wait is not counted, however long: the kernel detaches no thread in one but at the end of the thread that traces it, which
-	// a machine of the scheduler does not reach, and the thread stops once the wait is over.
-	function heldDetached(base Count, entry Count) returns bool
+	// a machine of the scheduler does not reach, and the thread stops once the wait is over. A let-go that began, by
+	// monotonicNanos, longer ago than the budget and still meets the wait says once what it waits for.
+	function heldDetached(base Count, entry Count, began Count) returns bool
 		if heldDetachedOrCollected(base, entry: entry) then return true
 		let thread = __Raw.loadWord(entry, offset: heldOwnOffset)
 		_ = traceRequest(heldPtraceInterrupt, a1: thread, a2: 0, a3: 0)
 		var deadline = heldStopDeadline()
 		let pause = tracePauseNew()
 		var gone = false
+		var said = false
 		while not gone and monotonicNanos() < deadline 'untilStopped'
 			tracePause(pause)
 			gone = heldDetachedOrCollected(base, entry: entry)
-			if not gone and threadUninterruptible(thread) then deadline = heldStopDeadline()
+			if gone or not threadUninterruptible(thread) then continue 'untilStopped'
+			deadline = heldStopDeadline()
+			if not said and __Raw.wrappingSub(monotonicNanos(), right: began) > heldStopBudgetMillis * nanosPerMilli 'long'
+				heldSays(base, thread: thread, outcome: "since it is in an uninterruptible wait, whose end the sampler waits for")
+				said = true
+			end 'long'
 		end 'untilStopped'
 		freeUncounted(pause)
 		return gone

@@ -671,6 +671,26 @@
 			return false
 		end 'letGo'
 
+		// letGoOrPend lets a thread the held table has go, as letGo does, or leaves it pending where it would go only after a wait
+		// that no budget bounds: a thread that a kill took out of its stop may wait uninterruptibly on its way out, and a leader that
+		// has left is collected only after the other threads of its process. Only the last release and the close wait for those.
+		function letGoOrPend(mutates self, raw debuggee.RegisterWord) returns bool
+			#if os(Linux)
+				let started = Clock.nowNanos()
+				while not self.goesAtOnce(raw) 'untilItGoes'
+					let state = self.threadState(raw)
+					let spent = Clock.elapsedNanos(started) > TraceStopBudgetNanos
+					if (raw == self.pid and state.hasLeft()) or (spent and state.isIn(debuggee.TraceProcessState.uninterruptible)) 'waitsOn'
+						self.pending.push(raw)
+						return true
+					end 'waitsOn'
+					if spent then break 'untilItGoes'
+					self.pauseAfterSpinning(started)
+				end 'untilItGoes'
+			#endif
+			return self.letGo(raw)
+		end 'letGoOrPend'
+
 		// letStoppedGo lets every pending thread go that can go without a wait. Every operation that changes the sampler begins
 		// with it, since a pending thread stops when its wait ends, and would stand stopped until someone asked for it.
 		function letStoppedGo(mutates self)
@@ -842,7 +862,7 @@
 			let raw = thread.rawHandle()
 			let registers = self.heldRegisters(raw)
 			if not registers.isSome() 'noRegisters'
-				_ = self.letGo(raw)
+				_ = self.letGoOrPend(raw)
 				return self.unreadHold(raw)
 			end 'noRegisters'
 			return SampleHold.held(HeldThread.of(thread, registers: registers.unwrap()))
@@ -976,10 +996,12 @@
 			end 'readBasicInformation'
 		#endif
 
-		/// Let `held` run again. Throws `notHeld` where it was resumed already.
+		/// Let `held` run again. Throws `notHeld` where it was resumed already. On Linux a thread that a kill took out of its stop
+		/// may wait uninterruptibly on its way out: the resume waits for it for up to 10 seconds, and its `release` or the `close`
+		/// for the rest.
 		public function resume(mutates self, held HeldThread) throws SamplerError
 			try self.requireHold(held)
-			_ = self.letGo(held.thread.rawHandle())
+			_ = self.letGoOrPend(held.thread.rawHandle())
 			self.letStoppedGo()
 		end 'resume'
 
@@ -1073,7 +1095,7 @@
 			// uninterruptibly on its way out is left pending, since the wait may be long.
 			function leavingHold(mutates self, raw debuggee.RegisterWord) returns SampleHold
 				if self.threadState(raw).isIn(debuggee.TraceProcessState.uninterruptible) then return self.pendingHold(raw, hold: SampleHold.threadGone)
-				_ = self.letGo(raw)
+				_ = self.letGoOrPend(raw)
 				return SampleHold.threadGone
 			end 'leavingHold'
 
@@ -1109,7 +1131,7 @@
 					waiting or
 					unstopped then self.pending.push(self.pid)
 					left or
-					held then return TraceProbe.traceable if self.letGo(self.pid) else TraceProbe.killed
+					held then return TraceProbe.traceable if self.letGoOrPend(self.pid) else TraceProbe.killed
 				end 'arrival'
 				return TraceProbe.traceable
 			end 'canBeTraced'

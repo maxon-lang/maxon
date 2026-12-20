@@ -1,0 +1,103 @@
+// The let-go of a seized thread in an uninterruptible wait lasts as long as the wait (heldDetached), and says on standard error
+// what it waits for once it has lasted longer than heldStopBudgetMillis. The program asks for a let-go that began when the host
+// did, so the budget is spent without a wait for it. The thread is a child's in the wait of its clone, and the process the child
+// cloned ends that wait only once it has read the line, from the pipe that is this program's standard error meanwhile, so a let-go
+// that says nothing never returns. A let-go that began just now says nothing.
+// unsupported-targets: x64-windows, arm64-macos
+// model-gap: files
+//> a let-go past its budget: let go, the line it said is as expected: true
+//> a let-go within its budget: let go
+//> said besides: 0 bytes
+
+let ptraceSeize = 0x4206 as Count
+
+// waitingCloneFlags is CLONE_VFORK | SIGCHLD: the cloning thread waits until the child, whose memory is its own, has exited.
+let waitingCloneFlags = 0x4011 as Count
+
+let readRoom = 512 as Count
+
+let bootInstant = 0 as Count
+
+function main() returns ExitCode
+	let pin = schedPinToken()
+	let kept = made(__Raw.syscall3(linuxSysFcntl, arg1: stderrFd, arg2: linuxFcntlDupCloseOnExec, arg3: 0), what: "a second standard error")
+	var said = 0 as Count
+	var read = 0 as Count
+	pipe(__Raw.addressOf(said))
+	pipe(__Raw.addressOf(read))
+	let buffer = alloc(readRoom)
+	let base = profileHeldOpen(osProcessId(), a1: 0)
+	_ = made(__Raw.syscall3(linuxSysDup3, arg1: writeEnd(said), arg2: stderrFd, arg3: 0), what: "a standard error of its own")
+	closeFd(writeEnd(said))
+	let long = startedWaiter(said, read: read, buffer: buffer, untilSaid: true)
+	let longGone = letGoSince(base, thread: long, began: bootInstant)
+	let line = textRead(readEnd(read), buffer: buffer)
+	let expected = "sampler: thread {long} of process {osProcessId()} could not be detached within 10000 ms, since it is in an uninterruptible wait, whose end the sampler waits for\n"
+	let short = startedWaiter(said, read: read, buffer: buffer, untilSaid: false)
+	let shortGone = letGoSince(base, thread: short, began: monotonicNanos())
+	_ = made(__Raw.syscall3(linuxSysDup3, arg1: kept, arg2: stderrFd, arg3: 0), what: "the standard error it was given")
+	// The writers of the pipe are gone, so the read answers what is left in it, or its end.
+	let more = made(sysRead(readEnd(said), buffer: buffer, length: readRoom), what: "a read of what else was said")
+	print("a let-go past its budget: {"let go" if longGone else "not let go"}, the line it said is as expected: {line == expected}\n")
+	print("a let-go within its budget: {"let go" if shortGone else "not let go"}\n")
+	print("said besides: {more} bytes\n")
+	profileHeldRelease(base)
+	free(buffer)
+	schedUnpinToken(pin)
+	return 0
+end 'main'
+
+// startedWaiter is a child of this program, seized, in the wait of its clone: the process it cloned runs. That process exits at
+// once, or, where asked, once it has read what standard error said, which it passes on.
+function startedWaiter(said Count, read Count, buffer Count, untilSaid bool) returns Count
+	var begun = 0 as Count
+	pipe(__Raw.addressOf(begun))
+	let child = made(__Raw.syscall5(linuxSysClone, arg1: linuxSigchld, arg2: 0, arg3: 0, arg4: 0, arg5: 0), what: "a child")
+	if child == 0 'child'
+		let started = __Raw.syscall5(linuxSysClone, arg1: waitingCloneFlags, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+		if started == 0 'started'
+			_ = sysWrite(writeEnd(begun), data: buffer, length: 1)
+			if untilSaid 'reads'
+				let length = sysRead(readEnd(said), buffer: buffer, length: readRoom)
+				if not failed(length) then _ = sysWrite(writeEnd(read), data: buffer, length: length)
+			end 'reads'
+		end 'started'
+		__Raw.exitProcess(0)
+	end 'child'
+	if made(sysRead(readEnd(begun), buffer: buffer, length: 1), what: "the word of the cloned process") != 1 then panic("the cloned process did not run")
+	closeFd(readEnd(begun))
+	closeFd(writeEnd(begun))
+	return child
+end 'startedWaiter'
+
+// letGoSince seizes the thread, has the table hold it and lets it go by a let-go that began at an instant, then collects its process.
+function letGoSince(base Count, thread Count, began Count) returns bool
+	// A child that has exited is seized no more, and is let go of as it is collected.
+	_ = traceRequest(ptraceSeize, a1: thread, a2: 0, a3: 0)
+	if profileHeldAdd(base, a1: thread, a2: heldKindThread) == 0 then panic("the held table takes every thread on Linux")
+	let gone = heldDetached(base, entry: heldEntryAt(base, index: 0), began: began)
+	heldRemoveAt(base, index: 0)
+	_ = reaped(thread, options: 0)
+	return gone
+end 'letGoSince'
+
+function textRead(fd Count, buffer Count) returns String
+	return stringOfBytes(buffer, length: made(sysRead(fd, buffer: buffer, length: readRoom), what: "the line the cloned process read"))
+end 'textRead'
+
+function pipe(ends Count)
+	_ = made(__Raw.syscall2(linuxSysPipe2, arg1: ends, arg2: linuxOpenCloseOnExec), what: "a pipe")
+end 'pipe'
+
+function readEnd(pair Count) returns Count
+	return pair and lowHalfMask
+end 'readEnd'
+
+function writeEnd(pair Count) returns Count
+	return pair shr 32
+end 'writeEnd'
+
+function made(result Count, what String) returns Count
+	if failed(result) then panic("the system refused {what}: {errnoOf(result)}")
+	return result
+end 'made'

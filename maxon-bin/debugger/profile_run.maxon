@@ -64,9 +64,9 @@ type RunDeadline
 	end 'passed'
 end 'RunDeadline'
 
-// ProfileOutcome is what a run measured, or why it measured nothing.
+// ProfileOutcome is the exit code of a run whose report is written, or why it measured nothing.
 union ProfileOutcome
-	measured(report ProfileReport)
+	reported(code ExitCode)
 	refused(reason String)
 end 'ProfileOutcome'
 
@@ -75,7 +75,7 @@ end 'ProfileOutcome'
 // for a program that ended by itself, 1 for one the profile ended at its timeout and for a refusal.
 export function runProfile(request ProfileRequest, consumes reader mxdbg.MxdbgReader, consumes code ByteArray, scratches scratch.Registry.handle) returns ExitCode
 	return match consumes profiled(request, reader: reader, text: code, scratches: scratches) 'outcome'
-		measured(report) gives writtenReport(report, format: request.format)
+		reported(code) gives code
 		refused(reason) gives refusedProfile(reason)
 	end 'outcome'
 end 'runProfile'
@@ -117,8 +117,8 @@ function launchedProfile(request ProfileRequest, consumes reader mxdbg.MxdbgRead
 	return outcome
 end 'launchedProfile'
 
-// attachedProfile samples the launched program until it ends or the request's timeout, counted from its launch, passes, and
-// leaves it ended either way.
+// attachedProfile samples the launched program until it ends or the request's timeout, counted from its launch, passes, writes the
+// report, and leaves the program ended either way.
 function attachedProfile(request ProfileRequest, mutates program ProfiledProgram, consumes reader mxdbg.MxdbgReader, consumes text ByteArray) returns ProfileOutcome
 	let deadline = RunDeadline.from(Clock.nowMs(), timeoutMs: request.timeoutMs)
 	let executable = request.program.executable.clone()
@@ -173,16 +173,18 @@ function attachedProfile(request ProfileRequest, mutates program ProfiledProgram
 		end 'billed'
 	#endif
 	let completed = exit.isSome()
-	// The close waits for a thread that stands in an uninterruptible wait, which may last until the program is killed. The finish
-	// comes after the close: the program's end is not reported while a thread of it is the sampler's to collect.
 	#if os(Linux)
 		if not completed then _ = program.child.signalled(Signal.kill)
 	#endif
-	sampler.close()
-	if not completed then program.child.finish()
 	let kind = ProfileRunKind.cpu(request.rateHz as Count, ticks: ticks, durationNanos: minus(lastTick, by: firstTick), billedNanos: billed)
 	let run = ProfileRun.make(executable, exitCode: exit, completed: completed, kind: kind, minPercent: request.minPercent)
-	return ProfileOutcome.measured(charges.accumulator.finish(run))
+	// The report comes before the close, which waits for a thread that stands in an uninterruptible wait, and a stalled disk makes
+	// one outlast even the kill. The finish comes after the close: the program's end is not reported while a thread of it is the
+	// sampler's to collect.
+	let code = writtenReport(charges.accumulator.finish(run), format: request.format)
+	sampler.close()
+	if not completed then program.child.finish()
+	return ProfileOutcome.reported(code)
 end 'attachedProfile'
 
 // unattached ends a program the sampler could not attach to; one that ended first is refused as the program's doing.
@@ -310,7 +312,7 @@ type ProcessSampler implements ThreadSampler
 			panic("profile: a thread the sampler listed cannot be held: {e.name}")
 		end 'holding'
 		return match consumes hold 'outcome'
-			threadGone gives self.endedHold(process, thread: sampled)
+			threadGone gives self.endedHold(process)
 			#if not bootstrap(true)
 				uninterruptible gives ThreadHold.waiting(self.clockOf(process, thread: sampled))
 			#endif
@@ -319,11 +321,10 @@ type ProcessSampler implements ThreadSampler
 		end 'outcome'
 	end 'hold'
 
-	function endedHold(mutates self, consumes process SampledProcess, thread SampledThread) returns ThreadHold
-		var releasing = process
-		releasing.release(thread)
-		self.processCell.fill(releasing)
-		self.forget(thread.id as Count)
+	// endedHold leaves the release of the thread to the listing that no longer finds it: an exiting thread may wait uninterruptibly,
+	// and its release would wait with it, past the run's deadline.
+	function endedHold(mutates self, consumes process SampledProcess) returns ThreadHold
+		self.processCell.fill(process)
 		return ThreadHold.gone
 	end 'endedHold'
 
@@ -347,7 +348,7 @@ type ProcessSampler implements ThreadSampler
 		if running 'left'
 			if not exitBegunOf(reading, held: held) then panic("profile: the clock of a held thread read as a running one's")
 			resumed(reading, held: held)
-			return self.endedHold(reading, thread: held.thread)
+			return self.endedHold(reading)
 		end 'left'
 		self.processCell.fill(reading)
 		holding.fill(held)
@@ -446,15 +447,6 @@ type ProcessSampler implements ThreadSampler
 		end 'threads'
 		panic("profile: thread {id} is not among the threads the sampler listed")
 	end 'threadOf'
-
-	function forget(mutates self, id Count)
-		for at in 0 upto threads.count() 'threads'
-			if (table.itemAt(threads, at: at).id as Count) == id 'found'
-				_ = try threads.remove(at) otherwise panic("profile: a thread past the threads listed")
-				return
-			end 'found'
-		end 'threads'
-	end 'forget'
 
 	// billed is the CPU the system billed the process, which Windows alone reads through a handle: the cycles of every thread the
 	// process ran.
