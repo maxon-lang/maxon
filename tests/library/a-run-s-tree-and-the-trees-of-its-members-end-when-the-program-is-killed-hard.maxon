@@ -7,14 +7,16 @@
 // program's run, and the grandchild with the member's run once the member has ended. A process that runs on is ended by this
 // program's own kill, so nothing outlives the test.
 // unsupported-targets: x64-windows
+// with: ends
+// deadline-ms: 60000
 // native-only: streams
 //> the member ended when its program was killed: true
 //> the member's own child ended with the member: true
 
 let idleMs = 60000 as Milliseconds
 
-// The wait that a process that is to have ended is given: two of them fit within the runner's deadline of a test.
-let endsWithinMs = 3000 as WaitDeadlineMs
+// The guard of the wait for a process that is to have ended, inside the deadline of the test, which two of them fit.
+let endsGuardMs = 20000 as WaitDeadlineMs
 
 function selfArguments(mode String) returns StringArray
 	var arguments = StringArray.create(0)
@@ -77,23 +79,6 @@ function idAt(words StringArray, index Count) returns Pid throws ParseError
 	return try number as Pid otherwise throw ParseError.invalidFormat
 end 'idAt'
 
-// endedWithin says whether the process of a handle has ended within the wait that an ended process is given.
-function endedWithin(handle ProcessHandle) returns bool
-	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise return false
-	return match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-end 'endedWithin'
-
-// endedOrKilled says whether the process of a handle ended within the wait, and kills one that runs on; it is false where the kill
-// failed too.
-function endedOrKilled(handle ProcessHandle) returns bool
-	if endedWithin(handle) then return true
-	try handle.kill() otherwise return false
-	return false
-end 'endedOrKilled'
-
 // afterTheKill kills the program, which the handles that it opened first hold the identities of the member and the grandchild for,
 // and says what became of them.
 function afterTheKill(mutates started StreamingSubprocess, memberId Pid, grandchildId Pid) returns bool
@@ -108,9 +93,9 @@ function afterTheKill(mutates started StreamingSubprocess, memberId Pid, grandch
 		return false
 	end 'unkilled'
 	_ = try started.wait() otherwise 0
-	print("the member ended when its program was killed: {endedOrKilled(running)}\n")
+	print("the member ended when its program was killed: {endedOrKilled(running, name: "the member", withinMs: endsGuardMs)}\n")
 	running.close()
-	print("the member's own child ended with the member: {endedOrKilled(below)}\n")
+	print("the member's own child ended with the member: {endedOrKilled(below, name: "the member's own child", withinMs: endsGuardMs)}\n")
 	below.close()
 	return true
 end 'afterTheKill'

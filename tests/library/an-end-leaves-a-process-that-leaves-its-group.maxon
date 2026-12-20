@@ -3,6 +3,7 @@
 // background, in that group, and goes on as a sleeper. The job moves into a group of its own (perl's setpgrp, which is
 // setpgid(0, 0)), only then says its id, and executes a sleeper. The end ends the shell and never stops, ends or answers the job,
 // which runs on until this program ends it by its own handle.
+// with: ends
 // deadline-ms: 60000
 // native-only: hostProcesses on macos
 // unsupported-targets: x64-windows, x64-linux, arm64-linux
@@ -12,9 +13,6 @@
 //> the job has ended by its own kill: true
 
 let script = "/usr/bin/perl -e 'setpgrp(0, 0); print \"$$\\n\"; close STDOUT; exec \"/bin/sleep\", \"61\"' </dev/null 2>/dev/null & exec /bin/sleep 60"
-
-// The wait that the job is given to end once it is killed.
-let endBoundMs = 10000 as WaitDeadlineMs
 
 // jobOf is the id that the job said, the first line of the shell's output.
 function jobOf(mutates shell StreamingSubprocess) returns Pid throws MxSubprocessError
@@ -27,16 +25,6 @@ function jobOf(mutates shell StreamingSubprocess) returns Pid throws MxSubproces
 	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the job did not say an id")
 	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the job said an id that is none")
 end 'jobOf'
-
-// endedByItsKill says whether the process of a handle ends within endBoundMs once it is killed.
-function endedByItsKill(handle ProcessHandle) returns bool
-	try handle.kill() otherwise return false
-	let found = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise return false
-	return match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-end 'endedByItsKill'
 
 function main() returns ExitCode
 	// The first end arms the tracking of the descendants, as every program that ends them does.
@@ -64,7 +52,7 @@ function main() returns ExitCode
 	print("the end answered the job: {answeredJob}\n")
 	let running = not (try handle.hasEnded() otherwise true)
 	print("the job runs after the end: {running}\n")
-	print("the job has ended by its own kill: {endedByItsKill(handle)}\n")
+	print("the job has ended by its own kill: {endedByItsKill(handle, name: "the job")}\n")
 	handle.close()
 	_ = try shell.wait() otherwise 0
 	shell.release()

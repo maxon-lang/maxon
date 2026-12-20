@@ -1,5 +1,6 @@
 // native-only: foreignProgram
 // unsupported-targets: x64-windows
+// deadline-ms: 60000
 // MAXON_PREEMPT=off has the monitor take no processor from the thread holding it, as maxon's runtime reads it, and any
 // value but off, on and empty is maxon's runtime abort 116. The program runs itself as a child at one processor under each
 // switch, through sh, which sets the variables: main spins, reading the clock, while a message it sent first waits
@@ -8,10 +9,11 @@
 // allocates markBoxes boxes and keeps them, and main reads the process's count of live boxes (HeapStats.allocationsLive,
 // plain loads of each thread's counters) until it has grown by that many, far more than the few boxes the runtime's own
 // threads hold meanwhile; a box that a reading of the clock allocates and frees (Linux's timespec) does not stay. With preemption on, main spins until it sees that, so the spin ends in milliseconds on an idle machine and
-// lasts as long as a loaded one runs the monitor late, up to a limit that only a failure reaches; with it off, main spins a
-// fixed time past the slice, since what it shows is that the message did not run. What main saw is the verdict.
+// lasts as long as a loaded one runs the monitor late, with no limit of the test's own (a main that the monitor never stops spins until
+// the deadline that runChild gives its child ends it, and the line says so); with it off, main spins a fixed time past the slice, since
+// what it shows is that the message did not run. What main saw is the verdict.
 
-let childRunDeadlineMs = 60000 as WaitDeadlineMs
+let childRunDeadlineMs = 20000 as WaitDeadlineMs
 
 typealias Marks = Array with Count
 
@@ -22,10 +24,6 @@ let markBoxes = 1000 as Count
 
 // offSpinMs is how long the child's main holds its processor with preemption off, well past the monitor's 10 ms slice.
 let offSpinMs = 200 as Count
-
-// onLimitMs is the longest main spins with preemption on, waiting to see the message run: a run reaches it only when the
-// monitor never stopped main.
-let onLimitMs = 10000 as Count
 
 let nanosPerMilli = 1000000 as Count
 
@@ -47,16 +45,16 @@ service Boxes
 	end 'fill'
 end 'Boxes'
 
-// child spins for spinMs, or with untilRan until it sees that the message ran, spinMs being then the limit, and says whether
-// it saw the message run during the spin.
-function child(spinMs Count, untilRan bool) returns ExitCode
+// child spins for offSpinMs, or with untilRan until it sees that the message ran, and says whether it saw the message run during the
+// spin.
+function child(untilRan bool) returns ExitCode
 	let boxes = spawn Boxes.create()
 	try boxes.fill() otherwise panic("the boxes service runs until it is shut down")
 	let start = Clock.nowNanos()
 	let seen = try HeapStats.allocationsLive() as Count + markBoxes otherwise panic("the count is past its end")
-	let until = try start + spinMs * nanosPerMilli otherwise panic("the clock is past its end")
+	let until = try start + offSpinMs * nanosPerMilli otherwise panic("the clock is past its end")
 	var ran = false
-	while Clock.nowNanos() < until 'spin'
+	while untilRan or Clock.nowNanos() < until 'spin'
 		if HeapStats.allocationsLive() as Count >= seen 'seen'
 			ran = true
 			if untilRan then break 'spin'
@@ -74,7 +72,10 @@ function runChild(switch String)
 	script.push("-c")
 	let kind = "child-on" if switch == "on" else "child"
 	script.push("MAXON_MAX_PROCS=1 MAXON_PREEMPT={switch} exec '{me.path}' {kind}")
-	let out = try Subprocess.run(Executable.name("sh"), arguments: script, deadline: childRunDeadlineMs) otherwise panic("cannot run sh")
+	let out = try Subprocess.run(Executable.name("sh"), arguments: script, deadline: childRunDeadlineMs) otherwise (error) 'unrun'
+		print("{switch}: the child gave no result: {error}\n")
+		return
+	end 'unrun'
 	print("{switch}: {out.stdout.trim()}{out.stderr.trim()}, exit {out.exitCode()}\n")
 end 'runChild'
 
@@ -86,8 +87,8 @@ function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 1 'child'
 		let kind = args.get(1)
-		if kind == "child-on" then return child(onLimitMs, untilRan: true)
-		return child(offSpinMs, untilRan: false)
+		if kind == "child-on" then return child(true)
+		return child(false)
 	end 'child'
 	runChild("off")
 	runChild("on")

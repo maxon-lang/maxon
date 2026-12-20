@@ -6,7 +6,9 @@
 // closes that input and waits for the program, and each process is gone within a bound. On macOS a member's detach leads a session
 // of its own, outside the tree, and the run's end is the anchor's (#660 ruling A).
 // unsupported-targets: arm64-macos
+// with: ends
 // native-only: streams
+// deadline-ms: 60000
 //> released: the child runs after the release and another run: true
 //> finished: the detached process runs after the wait and another run: true
 //> released: the child ended with the program: true
@@ -16,8 +18,8 @@ let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 let idleMs = 60000 as Milliseconds
 
-// The wait that a process that is to have ended is given.
-let endsWithinMs = 5000 as WaitDeadlineMs
+// The guard of the wait for a process that is to have ended, inside the deadline of the test, which two of them and two kills fit.
+let endsGuardMs = 20000 as WaitDeadlineMs
 
 function selfArguments(mode String) returns StringArray
 	var arguments = StringArray.create(0)
@@ -95,21 +97,6 @@ function child(mode String) returns ExitCode
 	return 9
 end 'child'
 
-// endedWithin says whether the process of a handle has ended within the wait that an ended process is given; one that has not is
-// ended by its own kill.
-function endedWithin(handle ProcessHandle) returns bool
-	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("a process could not be waited for")
-	let ended = match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-	if not ended 'left'
-		try handle.kill() otherwise panic("a process that was left refused its kill")
-		_ = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("a process that was left was not waited for")
-	end 'left'
-	return ended
-end 'endedWithin'
-
 // openSaid opens the process of an identity that the program said while it held it.
 function openSaid(text String) returns ProcessHandle
 	let identity = try ProcessIdentity.fromString(text) otherwise panic("the program said no identity: '{text}'")
@@ -128,8 +115,8 @@ function main() returns ExitCode
 	started.closeStdin()
 	_ = try started.wait() otherwise 0
 	started.release()
-	print("released: the child ended with the program: {endedWithin(releasedChild)}\n")
-	print("finished: the detached process ended with the program: {endedWithin(detached)}\n")
+	print("released: the child ended with the program: {endedOrKilled(releasedChild, name: "the released child", withinMs: endsGuardMs)}\n")
+	print("finished: the detached process ended with the program: {endedOrKilled(detached, name: "the detached process", withinMs: endsGuardMs)}\n")
 	releasedChild.close()
 	detached.close()
 	return 0

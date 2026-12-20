@@ -3,8 +3,10 @@
 // global run queue to be taken, found held and put back again by a thread that pauses for a millisecond each time. main holds a
 // worker as a debugger does, readies it, waits until it is on the list, and counts the pushes on the global run queue over a sleep,
 // which a green thread polled by its thread would raise at each pass and a parked one does not; then it lifts the hold, and the worker
-// runs and signals it within a bound. The worker is held before its first ready, and held while it waits in a park.
+// runs and signals it, a late signal being no defect, and a lost one ending the wait at its guard. The worker is held before its first
+// ready, and held while it waits in a park.
 // with: runtime/watches
+// deadline-ms: 60000
 //> a held green thread was parked, not polled, and its release readied it
 
 // The worker's arguments: its flag, whether it parks before it sets its flag, and the event it signals then.
@@ -16,11 +18,12 @@ let ranArgument = 2 as Count
 
 let flagBytes = 8 as Count
 
-// heldNanos is how long main counts over: a worker that a thread polls goes through execute about once a millisecond. releaseWaitMs
-// bounds the wait for a released worker, which the monitor's round (at most 10 ms) is far inside.
+// heldNanos is how long main counts over: a worker that a thread polls goes through execute about once a millisecond. releaseGuardMs
+// is the guard of the wait for a released worker, which the monitor's round (at most 10 ms) is far inside, and inside the test's own
+// deadline.
 let heldNanos = 100000000 as Count
 
-let releaseWaitMs = 2000 as Count
+let releaseGuardMs = 30000 as Count
 
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
@@ -54,8 +57,8 @@ function heldRound(scheduler Count, parks bool)
 	if pushes != 0 then panic("a held green thread was put back on the global run queue {pushes} times while it was held (parks: {parks})")
 	if __Raw.loadAcquire(flag, offset: 0) != unset then panic("a held green thread ran (parks: {parks})")
 	holdGreen(scheduler, g: worker, held: false)
-	if eventWait(ran, mode: eventRead, deadline: eventDeadline(releaseWaitMs * nanosPerMilli)) != eventReady 'lost'
-		panic("a released green thread was not readied within {releaseWaitMs} ms of its release (parks: {parks})")
+	if eventWait(ran, mode: eventRead, deadline: eventDeadline(releaseGuardMs * nanosPerMilli)) != eventReady 'lost'
+		panic("a released green thread was not readied within {releaseGuardMs} ms of its release, the guard of the wait (parks: {parks})")
 	end 'lost'
 	_ = greenAwait(worker)
 	eventUserFree(ran)

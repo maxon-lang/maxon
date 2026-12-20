@@ -10,6 +10,7 @@
 //   another process by, and executes the caller under it. `tgkill` is let through: the runtime preempts its own threads by it.
 // - macOS: `sandbox-exec` runs the caller in a sandbox that denies a signal to any process but itself.
 // deadline-ms: 30000
+// with: ends
 // native-only: foreignProgram on linux, macos
 // native-only: streams on windows
 //> the grandchild answers before the end is asked: true
@@ -17,10 +18,8 @@
 //> the root still runs, and the grandchild answers: true
 //> both end by themselves once their input closes: true
 
-// The deadline of the refused run and that of each process's own end, whose sum is inside the runner's.
+// The deadline of the refused run, inside the runner's.
 let refusedRunDeadlineMs = 15000 as WaitDeadlineMs
-
-let endsWithinMs = 5000 as WaitDeadlineMs
 
 let asked = "still there?"
 
@@ -156,15 +155,6 @@ function answers(tree StreamingSubprocess, mutates out StreamReader with ChildOu
 	return nextLine(out) == asked
 end 'answers'
 
-// endsSoon is whether the process of a handle ends within the wait that an ending process is given.
-function endsSoon(handle ProcessHandle) returns bool
-	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise return false
-	return match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-end 'endsSoon'
-
 // exitedWithZero is whether a child that has ended did so by itself, its program done.
 function exitedWithZero(tree StreamingSubprocess) returns bool
 	_ = try tree.wait() otherwise return false
@@ -187,7 +177,7 @@ function theRefusal(mutates tree StreamingSubprocess, root ProcessHandle, own Fi
 	let rootRuns = not (try root.hasEnded() otherwise true)
 	print("the root still runs, and the grandchild answers: {rootRuns and answers(tree, out: out)}\n")
 	tree.closeStdin()
-	let bothEnd = endsSoon(grandchild) and endsSoon(root)
+	let bothEnd = awaitedEnd(grandchild, name: "the grandchild") and awaitedEnd(root, name: "the root")
 	grandchild.close()
 	print("both end by themselves once their input closes: {bothEnd and exitedWithZero(tree)}\n")
 	return 0

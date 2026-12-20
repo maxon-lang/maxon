@@ -6,6 +6,7 @@
 // that watches nothing dies by it, the system's default (STATUS_CONTROL_C_EXIT); a watch of the interrupt that is cancelled leaves
 // the next one to the default again. A watch's rows that need no event work as on any system: a next with a deadline gives 0, a take
 // gives nothing, and a watch of a signal Windows has no event for is the runtime's to refuse.
+// with: library/breaks
 // native-only: streams
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos
 //> a next with a deadline and nothing pending gives 0, and a take nothing: true
@@ -23,8 +24,6 @@ let parentEnvironment = 1
 
 let noRecord = 0 as Count
 
-let noDeadline = 0 as Count
-
 let interrupt = 2 as FullRangeInt
 
 let terminate = 15 as FullRangeInt
@@ -39,8 +38,9 @@ let hideWindow = 1
 let newProcessGroup = 2
 
 // The exit code of a process that a console's control event ended (STATUS_CONTROL_C_EXIT), what the grandchild that lives exits
-// with, what a grandchild exits with where a step failed, how long a grandchild and a middle child may take, and the most of a
-// line a child reads.
+// with, what a grandchild exits with where a step failed, and the most of a line a child reads. No child is waited for under a limit of
+// this test's own: a late break or end is no defect, and a break that does not end a grandchild that it is to leaves it reading its
+// input, which the middle child holds open, so that the test's own deadline ends the run.
 let controlCExit = 3221225786 as FullRangeInt
 
 let lived = 7 as FullRangeInt
@@ -49,26 +49,13 @@ let failedStep = 3 as ExitCode
 
 let livedCode = 7 as ExitCode
 
-let aliveLimitMillis = 5000 as Count
-
-let middleLimitMillis = 20000 as Count
-
-// What a middle child exits with where one of its steps failed, each apart from 0, livedCode and failedStep.
-let spawnFailed = 11 as ExitCode
-
+// What a middle child exits with where one of its steps failed, each apart from 0, livedCode and failedStep, and from the codes that the
+// breaks support file names.
 let noReadyLine = 12 as ExitCode
-
-let noProcessId = 13 as ExitCode
-
-let openFailed = 14 as ExitCode
-
-let breakRefused = 15 as ExitCode
 
 let grandchildFailed = 16 as ExitCode
 
-let waitFailed = 17 as ExitCode
-
-let readMost = 64 as Count
+let otherExit = 18 as ExitCode
 
 let outputMost = 64 as FullRangeInt
 
@@ -130,10 +117,7 @@ function grandchild(mode String) returns ExitCode
 	print("ready\n")
 	if w <= 0 'unwatched'
 		// The break ends the process, the system's default, long before the input ends.
-		var reading = true
-		while reading 'reads'
-			if __Builtins.readStdin(readMost).length() == 0 then reading = false
-		end 'reads'
+		inputEnded()
 		return failedStep
 	end 'unwatched'
 	let got = __Builtins.interruptNext(w, noDeadline)
@@ -154,33 +138,35 @@ function middle(mode String) returns ExitCode
 	let sent = __Builtins.processConsoleBreak(word)
 	__Builtins.processClose(word)
 	if sent != 0 then return breakRefused
-	let code = __Builtins.subprocessWaitExit(handle, aliveLimitMillis)
+	let code = __Builtins.subprocessWaitExit(handle, noDeadline)
 	__Builtins.subprocessReleaseHandle(handle)
 	if code == lived then return livedCode
 	if code == controlCExit then return 0
 	if code == failedStep as FullRangeInt then return grandchildFailed
-	return waitFailed
+	if code < 0 then return waitFailed
+	return otherExit
 end 'middle'
 
-// broken runs a middle child of a mode with a hidden window, and gives its exit code. The middle waits for its grandchild for up
-// to aliveLimitMillis itself, so its own wait here is longer: a slow grandchild is then the middle's code, not this wait's.
-// The middle leads a group of its own as well. A break reaches every process of the console whose group number is the one it
-// names, and a process that leads no group inherits its parent's number, which may name a leader that has exited and whose id
-// the system gives the grandchild: the break would then end the middle too. The middle's own id is never a grandchild's.
-function broken(mode String) returns FullRangeInt
-	let handle = spawnWith(wordsOf("middle", second: mode), flags: hideWindow or newProcessGroup)
-	if handle == -1 then return -1
-	__Builtins.subprocessCloseStdin(handle)
-	let code = __Builtins.subprocessWaitExit(handle, middleLimitMillis)
-	__Builtins.subprocessReleaseHandle(handle)
-	return code
-end 'broken'
+// outcomeOf says what a middle child's exit code means.
+function outcomeOf(code FullRangeInt) returns String
+	let shared = stepOutcome(code)
+	if shared.isSome() then return shared.unwrap()
+	if code == livedCode as FullRangeInt then return "saw its grandchild take the break and live"
+	if code == 0 then return "saw its grandchild ended by the break"
+	if code == noReadyLine as FullRangeInt then return "got no ready line from its grandchild"
+	if code == grandchildFailed as FullRangeInt then return "saw its grandchild fail a step of its own"
+	if code == otherExit as FullRangeInt then return "saw its grandchild exit with a code that is none of the expected"
+	return "exited with a code that is none of its own"
+end 'outcomeOf'
 
-// report prints whether a mode's middle exited with the code it should, and the code it did exit with where it did not.
+// report prints whether a mode's middle exited with the code it should, and what happened where it did not.
+// The middle leads a group of its own as well. A break reaches every process of the console whose group number is the one it names,
+// and a process that leads no group inherits its parent's number, which may name a leader that has exited and whose id the system
+// gives the grandchild: the break would then end the middle too. The middle's own id is never a grandchild's.
 function report(claim String, mode String, wanted FullRangeInt)
-	let code = broken(mode)
+	let code = exitCodeOf(spawnWith(wordsOf("middle", second: mode), flags: hideWindow or newProcessGroup), label: "the middle child of {mode}")
 	print("{claim}: {code == wanted}\n")
-	if code != wanted then print("  the middle child of {mode} exited with {code}\n")
+	if code != wanted then print("  the middle child of {mode} {outcomeOf(code)} (exit code {code})\n")
 end 'report'
 
 function main() returns ExitCode

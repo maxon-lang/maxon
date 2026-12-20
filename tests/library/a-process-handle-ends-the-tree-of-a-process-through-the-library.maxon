@@ -12,6 +12,7 @@
 // tree, a deadline or `endTree()`, ends it there with the run); elsewhere `runDetached()`'s own. Last, a child that is still running
 // starts a grandchild by `runDetached()`, and `killTree()` of the child leaves the grandchild running on every host, until the test
 // ends it by its own handle.
+// with: ends
 // native-only: foreignProgram on linux, macos
 // native-only: streams on windows
 //> the end of the tree of a child: ended
@@ -68,9 +69,7 @@ let outputDiscard = 0
 
 let parentEnvironment = 1
 
-// The wait that a process that is to have ended is given, and the least that a process that sleeps for ever is awaited.
-let endsWithinMs = 5000 as WaitDeadlineMs
-
+// The least that a process that sleeps for ever is awaited.
 let idleMs = 60000 as Milliseconds
 
 function selfArguments(mode String) returns StringArray
@@ -224,15 +223,6 @@ function terminationText(child StreamingSubprocess) returns String
 	end 'polled'
 end 'terminationText'
 
-// endsSoon says whether the process of a handle ends within the wait that an ended process is given.
-function endsSoon(handle ProcessHandle) returns bool
-	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise return false
-	return match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-end 'endsSoon'
-
 // theKillTree ends the tree of a child through a handle opened by its id.
 function theKillTree() returns bool
 	var streaming = try spawnTree() otherwise return false
@@ -245,9 +235,9 @@ function theKillTree() returns bool
 	end 'unopened'
 	let answer = killTreeOutcome(handle)
 	print("the end of the tree of a child: {answer}\n")
-	let rootEnded = endsSoon(handle)
+	let rootEnded = awaitedEnd(handle, name: "the root of the tree")
 	handle.close()
-	let grandchildEnded = endsSoon(grandchild)
+	let grandchildEnded = awaitedEnd(grandchild, name: "the grandchild")
 	grandchild.close()
 	let how = terminationText(streaming)
 	streaming.release()
@@ -261,7 +251,7 @@ function theEndTree() returns bool
 	let id = try grandchildOf(streaming) otherwise return false
 	let grandchild = try Process.open(id) otherwise return false
 	print("the end of a child's tree by the child's own endTree: {treeText(streaming.endTree())}\n")
-	let grandchildEnded = endsSoon(grandchild)
+	let grandchildEnded = awaitedEnd(grandchild, name: "the grandchild")
 	grandchild.close()
 	streaming.release()
 	print("the grandchild of that child has ended: {grandchildEnded}\n")
@@ -278,7 +268,7 @@ function theEndedRoot() returns bool
 		orphan.close()
 		return false
 	end 'unopened'
-	let rootEnded = endsSoon(handle)
+	let rootEnded = awaitedEnd(handle, name: "the root of the tree")
 	let answer = killTreeOutcome(handle)
 	handle.close()
 	print("the end of the tree of a root that has ended: the host's answer: {rootEnded and answer == endedRootAnswer}\n")
@@ -288,12 +278,6 @@ function theEndedRoot() returns bool
 	print("its orphan: the host's answer: {endedByIt == orphanEnded}\n")
 	return true
 end 'theEndedRoot'
-
-// endedByItsKill says whether the process of a handle ends within the wait that an ended process is given once it is killed.
-function endedByItsKill(handle ProcessHandle) returns bool
-	try handle.kill() otherwise return false
-	return endsSoon(handle)
-end 'endedByItsKill'
 
 // theDetachedSurvives ends the tree of a running child whose grandchild it started by runDetached(), and asks whether the grandchild
 // still runs, then ends the grandchild by its own handle.
@@ -309,7 +293,7 @@ function theDetachedSurvives() returns bool
 	print("the end of the tree of a child whose grandchild is detached: {killTreeOutcome(handle)}\n")
 	handle.close()
 	let running = not (try detached.hasEnded() otherwise true)
-	let ended = endedByItsKill(detached)
+	let ended = endedByItsKill(detached, name: "the detached grandchild")
 	detached.close()
 	_ = terminationText(streaming)
 	streaming.release()
@@ -322,7 +306,7 @@ function endsOrLeaves(handle ProcessHandle) returns bool
 	let ended = try handle.hasEnded() otherwise return false
 	if ended then return true
 	try handle.kill() otherwise return false
-	_ = endsSoon(handle)
+	_ = awaitedEnd(handle, name: "the process that was left")
 	return false
 end 'endsOrLeaves'
 

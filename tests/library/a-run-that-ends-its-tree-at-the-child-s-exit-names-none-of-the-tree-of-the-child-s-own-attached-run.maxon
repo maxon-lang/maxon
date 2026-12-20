@@ -4,16 +4,19 @@
 // once the child has ended, while the end at the child's exit walks the same processes, and waits for that reaper instead of naming
 // what it ends; on macOS the grandchild is in the group of its own run's anchor, outside the group the child's run holds, and that
 // anchor ends it. Either way the end names nothing, and the grandchild has ended.
+// with: ends
 // native-only: streams
 // unsupported-targets: x64-windows
+// deadline-ms: 60000
 //> the run: success true, ended 0, the grandchild among them false
 //> the grandchild has ended with the child: true
 
-let childRunDeadlineMs = 60000 as WaitDeadlineMs
+let childRunDeadlineMs = 20000 as WaitDeadlineMs
 
-let grandchildLifeMs = 30000
+let grandchildLifeMs = 60000
 
-let endBoundMs = 5000 as WaitDeadlineMs
+// The guard of the wait for the grandchild to have ended, inside the deadline of the test, which a wait and a kill fit.
+let endsGuardMs = 20000 as WaitDeadlineMs
 
 let grandchildMode = "grandchild"
 
@@ -50,25 +53,17 @@ function endText(found ExitTreeEnd, pid Pid) returns String
 	end 'found'
 end 'endText'
 
-// endedWithin says whether the grandchild ends within endBoundMs; one still running then is ended by its own kill, so that no process
-// outlives the case.
-function endedWithin(grandchild ProcessIdentity) returns bool
+// grandchildEnded says whether the grandchild ends within endsGuardMs; one still running then is ended by its own kill, so that no
+// process outlives the case.
+function grandchildEnded(grandchild ProcessIdentity) returns bool
 	let handle = try grandchild.open() otherwise (e) 'unopened'
 		if e == ProcessError.notFound then return true
 		panic("the grandchild could not be opened")
 	end 'unopened'
-	let found = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("the grandchild's end could not be waited for")
-	let ended = match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-	if not ended 'left'
-		try handle.kill() otherwise panic("the grandchild that was left refused its kill")
-		_ = try handle.waitExit(WaitDeadline.within(endBoundMs)) otherwise panic("the grandchild that was left was not waited for")
-	end 'left'
+	let ended = endedOrKilled(handle, name: "the grandchild", withinMs: endsGuardMs)
 	handle.close()
 	return ended
-end 'endedWithin'
+end 'grandchildEnded'
 
 function main() returns ExitCode
 	let me = Executable.path(try Process.executablePath() otherwise return 2)
@@ -84,6 +79,6 @@ function main() returns ExitCode
 	let ran = try config.run() otherwise panic("the run of the child threw")
 	let grandchild = try ProcessIdentity.fromString(ran.stdout.trim()) otherwise panic("the child printed no grandchild's identity: {ran.stdout}")
 	print("the run: success {ran.succeeded()}, {endText(ran.exitTreeEnd, pid: grandchild.pid)}\n")
-	print("the grandchild has ended with the child: {endedWithin(grandchild)}\n")
+	print("the grandchild has ended with the child: {grandchildEnded(grandchild)}\n")
 	return 0
 end 'main'

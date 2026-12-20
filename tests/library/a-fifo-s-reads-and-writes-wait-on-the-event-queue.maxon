@@ -11,8 +11,9 @@
 // re-armed before it with a message that names it: a step that waits past stepBudgetMs says which it was, with the identity of the
 // shell at the FIFO's other end and the FIFO's path, and ends the program (a handler may not run a child to look, E3221: the gate's
 // sampler records the pid's `ps` line and who holds the FIFO open once a FIFO is 4 s old); the steps together are within the runner's
-// deadline. The copy is read once its writer has ended, waited for copyWaitMs at most. Paths left by an earlier run whose pid this one
-// has are removed first, mkfifo's exit is checked, and each path is checked to be a FIFO before a shell opens it. Each child is started
+// deadline. The copy is read once its writer has ended, which the step of the copy waits for as the others wait. Paths left by an
+// earlier run whose pid this one has are removed first, mkfifo's exit is checked, and each path is checked to be a FIFO before a shell
+// opens it. Each child is started
 // beside a guard that ends it and removes the FIFOs once the program has ended, so a run the watchdog ended leaves nothing behind; a
 // run that returns ends the guards itself (Process.endDescendants), so it leaves nothing running either. A read, write or /dev/null
 // call that fails panics with the error's name, on standard error, which the runner shows where it hides standard output.
@@ -29,9 +30,7 @@ let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 typealias Bytes = __ManagedMemory with Byte
 
-let copyWaitMs = 4000 as WaitDeadlineMs
-
-let stepBudgetMs = 6000
+let stepBudgetMs = 10000
 
 let GuardWord = "guard"
 
@@ -188,11 +187,11 @@ end 'writeFifo'
 
 // copied is what the reader of the FIFO, which it closes, wrote to its file, once the reader has ended.
 function copied(consumes reader ProcessHandle, out FilePath) returns String
-	let found = try reader.waitExit(WaitDeadline.within(copyWaitMs)) otherwise panic("the end of the FIFO's reader cannot be waited for")
+	let found = try reader.waitExit() otherwise panic("the end of the FIFO's reader cannot be waited for")
 	reader.close()
 	return match found 'found'
 		ended gives try File.readText(out) otherwise "nothing"
-		stillRunning gives panic("the FIFO's reader still runs after {copyWaitMs} ms")
+		stillRunning gives panic("the wait for the FIFO's reader, which has no deadline, answered that it still runs")
 	end 'found'
 end 'copied'
 

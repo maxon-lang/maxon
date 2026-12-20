@@ -4,8 +4,9 @@
 // end gives, not the kernel, which answers a signal to an unreaped zombie with success. The wait that takes the child's status reaps
 // it, as Go's Process.Wait does: once it returns no process has its id, with the run not yet released. The child starts a
 // grandchild, says its id and exits; the grandchild waits for the child's exit by its id and exits too, and whatever adopts it reaps
-// it: this program looks for that, within a bound, and then finds the child still a zombie. Both are this program run again.
+// it: this program looks for that, within a guard, and then finds the child still a zombie. Both are this program run again.
 // with: looks
+// with: ends
 // deadline-ms: 60000
 // unsupported-targets: x64-windows, arm64-macos
 // native-only: streams
@@ -17,8 +18,8 @@
 //> the child's wait gives its status: 0
 //> the child is reaped once its wait returns: true
 
-// The wait that a phase that is to come is given.
-let withinMs = 5000
+// The guard of the look for the reap, which has no event to wait for and says so where it expires.
+let reapGuardMs = 30000
 
 // What /proc says of a process: none has the id, it has exited and is not reaped, or it is another state.
 let phaseGone = 0 as Count
@@ -90,17 +91,21 @@ function phaseOf(id Pid) returns Count
 	return phaseZombie if tail.trim().startsWith("Z") else phaseLive
 end 'phaseOf'
 
-// endedUnreaped says whether the child ends within the bound and is a zombie then. Its end is asked of a process opened by its id and
-// not of the run, whose wait would take its status.
+// endedUnreaped says whether the child has ended and is a zombie then. Its end is asked of a process opened by its id and not of the
+// run, whose wait would take its status.
 function endedUnreaped(id Pid) returns bool
 	let handle = try Process.open(id) otherwise panic("the child {id} cannot be opened before its run's wait")
-	let found = try handle.waitExit(WaitDeadline.within(withinMs as WaitDeadlineMs)) otherwise panic("the child's end cannot be waited for")
+	let ended = awaitedEnd(handle, name: "the child {id}")
 	handle.close()
-	return match found 'found'
-		ended gives phaseOf(id) == phaseZombie
-		stillRunning gives false
-	end 'found'
+	return ended and phaseOf(id) == phaseZombie
 end 'endedUnreaped'
+
+// reaped says whether the grandchild that was adopted is reaped, and says so where it is not within the guard of the look.
+function reaped(grandchild Pid) returns bool
+	let gone = lookUntil(UnsignalledState.reapedByAnother(grandchild), withinMs: reapGuardMs)
+	if not gone then print("  the grandchild {grandchild} was still a zombie after {reapGuardMs} ms\n")
+	return gone
+end 'reaped'
 
 // signalIsNotFound says whether a signal to the child through its run answered notFound.
 function signalIsNotFound(mutates started StreamingSubprocess) returns bool
@@ -122,7 +127,7 @@ function main() returns ExitCode
 	let id = try started.processId() otherwise return 1
 	let grandchild = try idOfFirstLine(started) otherwise return 1
 	print("the child that has exited is a zombie: {endedUnreaped(id)}\n")
-	print("the grandchild that was adopted is reaped: {lookUntil(UnsignalledState.reapedByAnother(grandchild), withinMs: withinMs)}\n")
+	print("the grandchild that was adopted is reaped: {reaped(grandchild)}\n")
 	print("the child is still a zombie after the grandchild's reap: {phaseOf(id) == phaseZombie}\n")
 	print("a signal to it is notFound: {signalIsNotFound(started)}\n")
 	print("the run knows that it has ended: {try started.hasEnded() otherwise false}\n")

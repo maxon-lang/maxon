@@ -1,6 +1,7 @@
 // tier: stdlib/system/sampler
 // with: library/traced_starts
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
 // native-only: streams
 // A hold looks at its thread before it seizes it, and the thread may enter an uninterruptible wait between the two. The program
 // makes that certain: it seizes the thread itself, as the hold does, with options that stop the process the thread starts, so the
@@ -37,19 +38,29 @@ function child() returns ExitCode
 	print("ready\n")
 	var input = Console.stdin()
 	while true 'lines'
+		var started = false
 		match try input.readLine() otherwise return 9 'read'
-			line then startOne()
+			line then started = startedOne()
 			ended then return 0
 		end 'read'
+		if not started then return 3
 		print("ran\n")
 	end 'lines'
 	return 0
 end 'child'
 
-function startOne()
-	let own = try Process.executablePath() otherwise return
-	_ = try Subprocess.run(Executable.path(own), arguments: ["one", "two"], deadline: startDeadlineMs) otherwise return
-end 'startOne'
+// startedOne runs the process that the child starts for a line, and says on a line of its own what failed where the run did.
+function startedOne() returns bool
+	let own = try Process.executablePath() otherwise (error) 'unknown'
+		print("the child's own path is unknown: {error}\n")
+		return false
+	end 'unknown'
+	_ = try Subprocess.run(Executable.path(own), arguments: ["one", "two"], deadline: startDeadlineMs) otherwise (error) 'unrun'
+		print("the run of the started process failed within {startDeadlineMs} ms: {error}\n")
+		return false
+	end 'unrun'
+	return true
+end 'startedOne'
 
 // listedAs is the thread of the child with an id, the one thread kept open.
 function listedAs(mutates sampled SampledProcess, id SampledThreadId) returns SampledThread

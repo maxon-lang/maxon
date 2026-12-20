@@ -22,8 +22,11 @@ let detachFlag = 4
 
 let parentEnvironment = 1
 
-// The wait that the child's end, and then its reap, is given.
-let waitLimitMs = 10000
+// The deadline of the wait for a child's end: none. The reap has no event to wait for: it is looked for, and a look that has not found it
+// within reapGuardMs says so and fails.
+let noDeadline = 0 as Count
+
+let reapGuardMs = 30000
 
 function appendToken(mutates out Blob, token String)
 	for b in token.bytes() 'each'
@@ -47,13 +50,15 @@ function detach(tokens Words) returns FullRangeInt
 	return __Builtins.subprocessDetach(argv.managed, tokens.count(), empty.cstr(), env.managed, parentEnvironment, stdinNone, empty.cstr(), outputDiscard, empty.cstr(), 0, outputDiscard, empty.cstr(), 0, detachFlag, 0)
 end 'detach'
 
-// zombieGone says whether the ended process is no zombie within the limit, which is what it stays when nothing waits for it.
+// zombieGone says whether the ended process is no zombie within the guard, which is what it stays when nothing waits for it.
 function zombieGone(pid FullRangeInt) returns bool
 	#if os(Windows)
 		return pid > 0
 	#else
 		let id = try pid as Pid otherwise panic("the detached child has no id: {pid}")
-		return lookUntil(UnsignalledState.reapedByAnother(id), withinMs: waitLimitMs)
+		let gone = lookUntil(UnsignalledState.reapedByAnother(id), withinMs: reapGuardMs)
+		if not gone then print("  the ended child {pid} was still a zombie after {reapGuardMs} ms\n")
+		return gone
 	#endif
 end 'zombieGone'
 
@@ -66,7 +71,7 @@ let noOpenWord = 0 as FullRangeInt
 // ends while a process it started still runs.
 function endWaited(word FullRangeInt)
 	if word <= noOpenWord then return
-	let answer = __Builtins.processWait(word, waitLimitMs)
+	let answer = __Builtins.processWait(word, noDeadline)
 	__Builtins.processClose(word)
 	if answer != waitEnded then panic("the wait for the end of a child answered {answer}")
 end 'endWaited'

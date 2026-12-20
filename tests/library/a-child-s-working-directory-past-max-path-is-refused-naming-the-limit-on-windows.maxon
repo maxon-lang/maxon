@@ -1,8 +1,12 @@
 // Windows refuses a child's working directory of 260 characters or more with ERROR_DIRECTORY, in its plain and in its extended
 // form alike, even where long paths are enabled. The refusal says so, and the fix, where it would otherwise be a bare os error;
 // every other host starts the child there. The directory exists and is past 260 characters, and the program is this one run again.
+// deadline-ms: 60000
 
-let childRunDeadlineMs = 60000 as WaitDeadlineMs
+let childRunDeadlineMs = 20000 as WaitDeadlineMs
+
+// How long the removal of the tree asks again for an entry that is busy, inside the deadline of the test.
+let removeBusyMs = 10000
 
 let childExitCode = 7
 
@@ -39,6 +43,15 @@ function refusalNamesTheLimit(error MxSubprocessError) returns bool
 	end 'error'
 end 'refusalNamesTheLimit'
 
+// removedWhole removes the tree of a root and says on a line of its own each path that stayed.
+function removedWhole(root FilePath) returns bool
+	let left = Directory.removeTree(root, waitForBusy: WaitDeadline.within(removeBusyMs))
+	for path in left 'left'
+		print("stayed after the removal: {path.path}\n")
+	end 'left'
+	return left.count() == 0
+end 'removedWhole'
+
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 then return childExitCode
 	let own = try Process.executablePath() otherwise return 2
@@ -55,11 +68,11 @@ function main() returns ExitCode
 		let named = refusalNamesTheLimit(e)
 		if hostRunsTheChild or not named then print("unexpected: {e.displayReason()}\n")
 		print("as expected: {named and not hostRunsTheChild}\n")
-		_ = Directory.removeTree(root, waitForBusy: WaitDeadline.within(10000))
+		_ = removedWhole(root)
 		return 0
 	end 'unrun'
 	print("as expected: {hostRunsTheChild and out.exitCode() == childExitCode}\n")
-	if Directory.removeTree(root, waitForBusy: WaitDeadline.within(10000)).count() != 0 then return 8
+	if not removedWhole(root) then return 8
 	return 0
 end 'main'
 

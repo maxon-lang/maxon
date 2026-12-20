@@ -1,12 +1,15 @@
 // The second-Ctrl-C idiom of `InterruptWatch`: a child of this program watches `interrupt`, says it is ready, takes the first
 // interrupt from its watch and lives, cancels the watch (the last of `interrupt`, which gives the signal back the action the
-// child found) and says it is stopping, then sleeps far longer than the test. The test arranges what the child finds itself,
+// child found) and says it is stopping, then reads its input, which this program holds open, so that only a signal ends it. No limit
+// of the test's own bounds a child's end: a signal that does not end a child it is to leaves it reading, which the test's own deadline
+// ends, after the lines of the claims before it, and a wrong answer says what happened. The test arranges what the child finds itself,
 // whatever this program inherited (a shell that starts a background job gives it SIGINT ignored): a child started while this
 // program watches `interrupt` finds the default action, since an exec gives a handled signal its default, and the second
 // interrupt ends it at once (128 + 2); a child started through `/bin/sh` with `trap "" INT` finds the signal ignored, which its
 // cancel gives back, so the second interrupt is dropped, and SIGTERM sent after it ends it (128 + 15: a signal still pending
 // when a lower one comes is taken after it, so a second interrupt that the child had not ignored would have ended it first).
 // A child started while its parent watches `interrupt` and watching nothing itself dies by it.
+// with: library/breaks
 // native-only: streams
 // unsupported-targets: x64-windows
 //> a child started with interrupt at its default lives through the first, watched: true
@@ -15,15 +18,11 @@
 //> once it cancelled its watch, the ignore is back, and the second leaves it to the terminate after it: true
 //> a child that was started while its parent watches interrupt dies by it: true
 
-// What a shell gives for a process that SIGINT or SIGTERM ended, how long a child sleeps where nothing ends it, the most a
-// child may take to end, and what it exits with where it was not ended as it should have been.
+// What a shell gives for a process that SIGINT or SIGTERM ended, and what a child exits with where it was not ended as it should have
+// been.
 let interruptedExit = 130 as ExitInt
 
 let terminatedExit = 143 as ExitInt
-
-let sleepMs = 5000 as Milliseconds
-
-let endLimitMs = 1500 as WaitDeadlineMs
 
 let unexpectedExit = 3 as ExitCode
 
@@ -37,14 +36,14 @@ function second() returns ExitCode
 	_ = w.next()
 	w.cancel()
 	print("stopping\n")
-	sleep(sleepMs)
+	inputEnded()
 	return unexpectedExit
 end 'second'
 
 // plain is the child that watches nothing.
 function plain() returns ExitCode
 	print("ready\n")
-	sleep(sleepMs)
+	inputEnded()
 	return unexpectedExit
 end 'plain'
 
@@ -67,23 +66,36 @@ function startedIgnoring() returns StreamingSubprocess
 	return try StreamingSubprocess.spawn(Executable.path(sh), arguments: arguments) otherwise panic("the shell starts")
 end 'startedIgnoring'
 
-// lineIs reads the child's next line, and says whether it is the one expected.
+// lineIs reads the child's next line, and says whether it is the one expected, and what came where it is not.
 function lineIs(mutates reader ChildOutputReader, expected String) returns bool
-	let read = try reader.readLine() otherwise return false
-	return match consumes read 'read'
-		line(text) gives text == expected
-		ended gives false
+	let read = try reader.readLine() otherwise (error) 'unread'
+		print("  the read of the child's line {expected} failed: {error.displayReason()}\n")
+		return false
+	end 'unread'
+	let said = match consumes read 'read'
+		line(text) gives text
+		ended gives "the child's output ended"
 	end 'read'
+	if said != expected then print("  the child's line was {said}, not {expected}\n")
+	return said == expected
 end 'lineIs'
 
 function sent(child StreamingSubprocess, signal Signal) returns bool
-	try child.signal(signal) otherwise return false
+	try child.signal(signal) otherwise (error) 'refused'
+		print("  the signal to the child was refused: {error}\n")
+		return false
+	end 'refused'
 	return true
 end 'sent'
 
-// endedWith waits for the child's end, and says whether it gave the code expected.
+// endedWith waits for the child's end with no deadline of its own, and says whether it gave the code expected, and what it gave where
+// it did not.
 function endedWith(mutates child StreamingSubprocess, code ExitInt) returns bool
-	let ended = try child.wait(WaitDeadline.within(endLimitMs)) otherwise return false
+	let ended = try child.wait() otherwise (error) 'unwaited'
+		print("  the wait for the child's end failed: {error.displayReason()}\n")
+		return false
+	end 'unwaited'
+	if ended != code then print("  the child ended with {ended}, not {code}\n")
 	return ended == code
 end 'endedWith'
 

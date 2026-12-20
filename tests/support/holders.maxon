@@ -3,9 +3,12 @@
 // each in a role, with the port of its own place as the argument after the role.
 // with: rendezvous
 // with: runs
+// with: ends
 
 // A configuration names a deadline, which no detached process has.
 let UnusedDeadlineMs = 60000
+
+let HolderName = "the holder"
 
 // HolderPlaces is where the two processes of one run come, each to a place of its own, since they come in no order.
 export type HolderPlaces
@@ -51,7 +54,7 @@ export type SetHolder
 
 	// endedByRun is whether the end of the run ended the holder: it is let go only after the look for its end.
 	export function endedByRun(destructs self, withinMs WaitDeadlineMs) returns bool
-		let gone = endedOrKilled(self.process, withinMs: withinMs)
+		let gone = endedOrKilled(self.process, name: HolderName, withinMs: withinMs)
 		self.member.letGo()
 		self.process.close()
 		return gone
@@ -60,27 +63,11 @@ export type SetHolder
 	// endsOnceLetGo is whether the holder, which no end of the run reached, ends once it is let go.
 	export function endsOnceLetGo(destructs self, withinMs WaitDeadlineMs) returns bool
 		self.member.letGo()
-		let gone = endedOrKilled(self.process, withinMs: withinMs)
+		let gone = endedOrKilled(self.process, name: HolderName, withinMs: withinMs)
 		self.process.close()
 		return gone
 	end 'endsOnceLetGo'
 end 'SetHolder'
-
-// endedOrKilled is whether the process has ended within withinMs, and ends one that has not.
-export function endedOrKilled(process ProcessHandle, withinMs WaitDeadlineMs) returns bool
-	if hasEndedWithin(process, withinMs: withinMs) then return true
-	try process.kill() otherwise panic("the holder refused its kill")
-	_ = hasEndedWithin(process, withinMs: withinMs)
-	return false
-end 'endedOrKilled'
-
-function hasEndedWithin(process ProcessHandle, withinMs WaitDeadlineMs) returns bool
-	let found = try process.waitExit(WaitDeadline.within(withinMs)) otherwise panic("the holder was not waited for")
-	return match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-end 'hasEndedWithin'
 
 // holderSet returns once the holder holds the pipes and the child, which has then written all it writes, has been let go; a noisy
 // holder has begun to write by then.

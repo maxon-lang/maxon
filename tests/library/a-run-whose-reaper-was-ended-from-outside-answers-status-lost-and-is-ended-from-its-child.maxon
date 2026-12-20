@@ -3,10 +3,11 @@
 // available. The run is still the program's to end, from the child down: a deadline of a wait and `endTree()` end the child and the
 // grandchild that the child started, which are all that the end can reach once the reaper is gone. The child of the run starts a
 // grandchild, says its own id, its parent's (the reaper) and the grandchild's, and reads its input to the end; both are this program
-// run again. This program ends the reaper by its own kill, within a bound that an ended process is given, and then lets the child
+// run again. This program ends the reaper by its own kill, waits for its end, and then lets the child
 // end by its input, ends the run at a deadline and ends it by `endTree()`. Where a run has no reaper of its own (the child's parent is
 // this program) nothing is ended from outside, and the first line says so.
 // unsupported-targets: x64-windows, arm64-macos
+// with: ends
 // native-only: streams
 //> the child's parent is the run's reaper and not this program: true
 //> the child's end after the reaper was ended: statusLost
@@ -14,9 +15,6 @@
 //> the end of the tree: ended, the child and the grandchild ended: true
 
 let idleMs = 60000 as Milliseconds
-
-// The wait that a process that is to have ended is given.
-let endsWithinMs = 5000 as WaitDeadlineMs
 
 let deadlineMilliseconds = 300 as WaitDeadlineMs
 
@@ -90,15 +88,6 @@ function pidAt(words StringArray, index Count) returns Pid throws ParseError
 	return try number as Pid otherwise throw ParseError.invalidFormat
 end 'pidAt'
 
-// endedWithin says whether the process of a handle has ended within the wait that an ended process is given.
-function endedWithin(handle ProcessHandle) returns bool
-	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise return false
-	return match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-end 'endedWithin'
-
 // openProcess opens the process of an id that a child said, which runs when its id is known.
 function openProcess(id Pid) returns ProcessHandle
 	return try Process.open(id) otherwise panic("the process {id} had ended or could not be opened as soon as its id was known")
@@ -108,7 +97,7 @@ function hasEnded(handle ProcessHandle) returns bool
 	return try handle.hasEnded() otherwise panic("the process could not be asked whether it has ended")
 end 'hasEnded'
 
-// endsReaper ends the process of an id by its own kill and says whether it has ended within the bound: an id that no process has
+// endsReaper ends the process of an id by its own kill and says whether it has ended: an id that no process has
 // has ended, and one that is this program's is never ended.
 function endsReaper(id Pid) returns bool
 	if id == Process.id() then return false
@@ -119,7 +108,7 @@ function endsReaper(id Pid) returns bool
 		handle.close()
 		return false
 	end 'unkilled'
-	let ended = endedWithin(handle)
+	let ended = awaitedEnd(handle, name: "the reaper")
 	handle.close()
 	return ended
 end 'endsReaper'
@@ -128,7 +117,7 @@ end 'endsReaper'
 function endsProcess(handle ProcessHandle)
 	if hasEnded(handle) then return
 	try handle.kill() otherwise return
-	_ = endedWithin(handle)
+	_ = awaitedEnd(handle, name: "the process that was left")
 end 'endsProcess'
 
 // kindOf is the kind that a wait gave, with the deadline: 2 for timedOut, 3 for treeNotEnded, 4 for statusLost, and 0 for a wait that

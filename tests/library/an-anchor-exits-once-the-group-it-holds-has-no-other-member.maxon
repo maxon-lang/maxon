@@ -2,9 +2,10 @@
 // ends; the job waits until this program lets it go, once the run's wait has reaped the shell, and executes this program as a member,
 // which is held. On macOS the run's anchor, this program's own image and its child, leads the group that the shell was started into, and
 // holds it once the wait has reaped the shell. This program kills the member, and the anchor's next look at its group finds no process
-// but itself, and it exits, and the event queue reaps it, within a bound.
+// but itself, and it exits, and the event queue reaps it.
 // with: rendezvous
 // with: looks
+// with: ends
 // deadline-ms: 60000
 // native-only: foreignProgram
 // unsupported-targets: x64-windows, x64-linux, arm64-linux
@@ -19,8 +20,10 @@ let script = "(\"$0\" await \"$1\" waits; exec \"$0\" await \"$1\" executed) >/d
 
 typealias Pids = Array with Pid
 
-// The wait that each step of another process is given.
+// The guard of each step of another process that has an event, and of the look for a reap, which has none.
 let stepWithinMs = 10000
+
+let reapGuardMs = 30000
 
 // jobOfShell runs the shell, with the port of the test's rendezvous, and gives the id of the job it said.
 function jobOfShell(port String) returns Pid throws MxSubprocessError
@@ -43,15 +46,6 @@ function childrenListed() returns Pids
 	return children
 end 'childrenListed'
 
-// endsWithin waits for the process of a handle to end and says whether it did within the bound.
-function endsWithin(handle ProcessHandle) returns bool
-	let found = try handle.waitExit(WaitDeadline.within(stepWithinMs as WaitDeadlineMs)) otherwise panic("an end cannot be waited for")
-	return match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-end 'endsWithin'
-
 // killed kills the process of an id and waits for its end.
 function killed(id Pid) returns bool
 	let handle = try Process.open(id) otherwise return false
@@ -59,14 +53,22 @@ function killed(id Pid) returns bool
 		handle.close()
 		return false
 	end 'unkilled'
-	let ended = endsWithin(handle)
+	let ended = awaitedEnd(handle, name: "the process of an id")
 	handle.close()
 	return ended
 end 'killed'
 
-// exitedAndReaped says whether the anchor exits and then leaves the table of processes, each within the bound.
+// reaped says whether the process of an id has left the table of processes within the guard of the look, which has no event to wait
+// for, and says so where it has not.
+function reaped(id Pid) returns bool
+	let gone = lookUntil(UnsignalledState.reapedByAnother(id), withinMs: reapGuardMs)
+	if not gone then print("  the process {id} was still a zombie after {reapGuardMs} ms\n")
+	return gone
+end 'reaped'
+
+// exitedAndReaped says whether the anchor exits and then leaves the table of processes, the look for that within its guard.
 function exitedAndReaped(anchor ProcessHandle) returns bool
-	return endsWithin(anchor) and lookUntil(UnsignalledState.reapedByAnother(anchor.identity().pid), withinMs: stepWithinMs)
+	return awaitedEnd(anchor, name: "the anchor") and reaped(anchor.identity().pid)
 end 'exitedAndReaped'
 
 function main() returns ExitCode

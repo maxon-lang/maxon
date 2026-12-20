@@ -10,6 +10,7 @@
 // identity is said (ProcessHandle.hasEnded, true for a process that has ended and is not yet reaped), and a sleeper that an end missed
 // is killed through that handle, so that no run leaves one.
 // with: rendezvous
+// with: ends
 // deadline-ms: 60000
 // native-only: hostProcesses
 //> the middle process has ended: true
@@ -211,7 +212,7 @@ function names(found DescendantProcessArray, pid Pid) returns bool
 	return false
 end 'names'
 
-// How long the gate's child waits for the detached middle process to end and the sleeper to say its identity.
+// The guard of the gate's child's wait for the sleeper to say its identity; the wait for the detached middle process to end has none.
 let gateWithinMs = 10000
 
 #if os(Windows)
@@ -247,14 +248,11 @@ function gateChild() returns ExitCode
 	let own = try Process.executablePath() otherwise return 3
 	var rendezvous = Rendezvous.open(gateWithinMs)
 	let middle = try gateMiddle(own, port: rendezvous.port()).runDetached() otherwise panic("the gate's middle process did not start")
-	let found = try middle.waitExit(WaitDeadline.within(gateWithinMs as WaitDeadlineMs)) otherwise panic("the gate's middle process cannot be waited for")
+	let found = try middle.waitExit() otherwise panic("the gate's middle process cannot be waited for")
 	middle.close()
 	let said = rendezvous.told("the gate's sleeper")
 	rendezvous.close()
-	let ended = match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
+	let ended = endedOf(found, name: "the gate's middle process")
 	if not ended then return 3
 	let sleeper = try ProcessIdentity.fromString(said) otherwise return 3
 	print("{sleeper}\n")

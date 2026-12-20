@@ -5,6 +5,7 @@
 // sink, holds the sink's lock, and starts a green thread that calls printError; once that thread waits on the lock or has written,
 // the child writes a line of its own to the handle and lets the lock go. The file then says which came first.
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos
+// deadline-ms: 30000
 //> with standard error's sink held, printError waits for it: true
 //> with standard output's sink held, printError does not wait for it: true
 
@@ -27,9 +28,9 @@ let holderLine = "[holder]\n"
 
 let writerLine = "[printError]\n"
 
-// How long the harness waits for a child, whose holder waits for good where the writer neither waits on the lock nor writes: both
-// children may, and the harness still says which within the runner's 10 seconds.
-let childEndWaitMs = 3000 as Count
+// The guard of the harness's wait for a child, whose holder waits for good where the writer neither waits on the lock nor writes: both
+// children may, and the harness still says which, the two guards together inside the test's own deadline.
+let childEndGuardMs = 10000 as Count
 
 // The record the holder shares with the writer: the record of the sink whose lock is held, and whether the writer has written.
 let heldSinkOffset = 0 as Count
@@ -196,9 +197,12 @@ function childWrote(mode String, first String, second String) returns bool
 	closeHandle(__Raw.loadWord(process, offset: processInformationThreadOffset))
 	free(process)
 	enterBlocking()
-	let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: child, arg2: childEndWaitMs))
+	let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: child, arg2: childEndGuardMs))
 	exitBlocking()
-	if waited != waitSignalled then _ = __Raw.callImport2("TerminateProcess", arg1: child, arg2: killedExitCode)
+	if waited != waitSignalled 'unended'
+		print("the {mode} child did not end within {childEndGuardMs} ms: the wait answered {waited}\n")
+		_ = __Raw.callImport2("TerminateProcess", arg1: child, arg2: killedExitCode)
+	end 'unended'
 	closeHandle(child)
 	let wrote = fileText(path)
 	_ = __Raw.callImport1("DeleteFileW", arg1: widePath)

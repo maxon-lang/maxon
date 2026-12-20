@@ -16,8 +16,13 @@ let terminator = 0 as Byte
 
 let parentEnvironment = 1
 
-// The wait that each child is given to come, to end and to be reaped.
-let waitLimitMs = 10000
+// The guard of the wait for each child to come, which says what it waited for where it expires, the deadline of the wait for a child's end
+// (none), and the guard of the look for its reap, which has no event to wait for and says so where it expires.
+let comeGuardMs = 10000
+
+let noDeadline = 0 as Count
+
+let reapGuardMs = 30000
 
 let childCount = 2
 
@@ -66,13 +71,15 @@ function spawnAttached(executable String, file String, port String) returns Full
 	return __Builtins.subprocessSpawn(argv.managed, childArgumentCount, empty.cstr(), env.managed, parentEnvironment, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
 end 'spawnAttached'
 
-// zombieGone says whether the ended child is no zombie within the limit, which is what it stays when nothing waits for it.
+// zombieGone says whether the ended child is no zombie within the guard, which is what it stays when nothing waits for it.
 function zombieGone(pid FullRangeInt) returns bool
 	#if os(Windows)
 		return pid > 0
 	#else
 		let id = try pid as Pid otherwise panic("the released child has no id: {pid}")
-		return lookUntil(UnsignalledState.reapedByAnother(id), withinMs: waitLimitMs)
+		let gone = lookUntil(UnsignalledState.reapedByAnother(id), withinMs: reapGuardMs)
+		if not gone then print("  the ended child {pid} was still a zombie after {reapGuardMs} ms\n")
+		return gone
 	#endif
 end 'zombieGone'
 
@@ -110,7 +117,7 @@ end 'processOf'
 // ends while a process it started still runs.
 function endWaited(word FullRangeInt)
 	if word == noOpenWord then return
-	let answer = __Builtins.processWait(word, waitLimitMs)
+	let answer = __Builtins.processWait(word, noDeadline)
 	__Builtins.processClose(word)
 	if answer != waitEnded then panic("the wait for the end of a child answered {answer}")
 end 'endWaited'
@@ -128,7 +135,7 @@ function main() returns ExitCode
 	let stem = "rows-release-{Process.id()}"
 	let streamed = "{stem}-streaming.tmp"
 	let attached = "{stem}-attached.tmp"
-	var rendezvous = Rendezvous.open(waitLimitMs)
+	var rendezvous = Rendezvous.open(comeGuardMs)
 	let streamingHandle = spawnStreaming(executable.path, file: streamed, port: rendezvous.port())
 	let streamingPid = __Builtins.subprocessGetPid(streamingHandle)
 	let streamingProcess = processOf(streamingPid)

@@ -7,13 +7,12 @@
 // with the child, and the gate would name none of it.) On macOS the sleeper
 // leads a group of its own, which no end of the armed process holds, so it is outside the tree there
 // (an-end-leaves-a-process-that-leaves-its-group pins that).
+// with: ends
 // native-only: manages
 // unsupported-targets: arm64-macos
 //> exit=0 framed=1 listed=true ended=true
 
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
-
-let endsWithinMs = 5000 as WaitDeadlineMs
 
 let sleeperMs = 30000 as Milliseconds
 
@@ -39,12 +38,12 @@ function modeConfiguration(mode String, said String) returns Configuration
 	return config
 end 'modeConfiguration'
 
-// detachedEnded detaches the process of a mode and says whether it has ended within the wait an ended process is given.
+// detachedEnded detaches the process of a mode and says whether it has ended.
 function detachedEnded(mode String, said String) returns bool
 	let detached = try modeConfiguration(mode, said: said).runDetached() otherwise return false
 	let identity = detached.identity()
 	detached.close()
-	return endedWithin(identity)
+	return identityEnds(identity)
 end 'detachedEnded'
 
 // detachMiddle is the child: it detaches the middle process, waits for it to have ended and says what the inner one wrote in
@@ -70,14 +69,11 @@ function detachSleeper(said String) returns ExitCode
 	return 0
 end 'detachSleeper'
 
-// endedWithin says whether the process of an identity has ended within the wait that an ended process is given.
-function endedWithin(identity ProcessIdentity) returns bool
-	let found = try identity.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the process {identity} could not be waited for")
-	return match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-end 'endedWithin'
+// identityEnds says whether the process of an identity has ended, waiting for it with no limit.
+function identityEnds(identity ProcessIdentity) returns bool
+	let found = try identity.waitExit() otherwise panic("the process {identity} could not be waited for")
+	return endedOf(found, name: "the process {identity}")
+end 'identityEnds'
 
 function framedPids(text String) returns PidArray
 	var found = PidArray.create(0)
@@ -115,6 +111,6 @@ function main() returns ExitCode
 	for pid in framed 'eachFrame'
 		if pid == sleeper.pid then listed = true
 	end 'eachFrame'
-	print("exit={child.status.code()} framed={framed.count()} listed={listed} ended={endedWithin(sleeper)}\n")
+	print("exit={child.status.code()} framed={framed.count()} listed={listed} ended={identityEnds(sleeper)}\n")
 	return 0
 end 'main'

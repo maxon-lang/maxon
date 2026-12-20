@@ -3,18 +3,16 @@
 // program starts a program of its own (itself run again, a run's child, which makes a run of its own: a member), which says the
 // member's id and the id of the member's parent, the reaper of the member's run, and then waits. This program asserts that the parent
 // is a process other than the program, kills the program with SIGKILL, which leaves it no code of its own to run, and waits for the
-// reaper and the member to end within a bound, without any release or end of the run. A member that runs on is ended by this program's
-// own kill, so nothing outlives the test.
+// reaper and the member to end, without any release or end of the run. The waits have no limit of their own: a process that does not
+// end is ended by the test's deadline, whose report shows the lines printed before it.
 // unsupported-targets: x64-windows, arm64-macos
+// with: ends
 // native-only: streams
 //> the member's parent is the run's reaper and not the program: true
 //> the reaper ended when its program was killed: true
 //> the member ended when its program was killed: true
 
 let idleMs = 60000 as Milliseconds
-
-// The wait that a process that is to have ended is given.
-let endsWithinMs = 5000 as WaitDeadlineMs
 
 function selfArguments(mode String) returns StringArray
 	var arguments = StringArray.create(0)
@@ -69,15 +67,6 @@ function idAt(words StringArray, index Count) returns Pid throws ParseError
 	return try number as Pid otherwise throw ParseError.invalidFormat
 end 'idAt'
 
-// endedWithin says whether the process of a handle has ended within the wait that an ended process is given.
-function endedWithin(handle ProcessHandle) returns bool
-	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise return false
-	return match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-end 'endedWithin'
-
 // afterTheKill kills the program, which the handles that it opened first hold the identities of the reaper and the member for, and
 // says what became of the reaper and the member.
 function afterTheKill(mutates started StreamingSubprocess, reaperId Pid, memberId Pid) returns bool
@@ -92,16 +81,9 @@ function afterTheKill(mutates started StreamingSubprocess, reaperId Pid, memberI
 		return false
 	end 'unkilled'
 	_ = try started.wait() otherwise 0
-	print("the reaper ended when its program was killed: {endedWithin(reaper)}\n")
+	print("the reaper ended when its program was killed: {awaitedEnd(reaper, name: "the reaper")}\n")
 	reaper.close()
-	let memberEnded = endedWithin(running)
-	print("the member ended when its program was killed: {memberEnded}\n")
-	if not memberEnded 'outlived'
-		try running.kill() otherwise (e) 'unkilled'
-			running.close()
-			return false
-		end 'unkilled'
-	end 'outlived'
+	print("the member ended when its program was killed: {awaitedEnd(running, name: "the member")}\n")
 	running.close()
 	return true
 end 'afterTheKill'

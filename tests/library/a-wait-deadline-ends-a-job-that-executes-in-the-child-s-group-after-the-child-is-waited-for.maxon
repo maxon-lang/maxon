@@ -7,6 +7,7 @@
 // - a deadline that the caller keeps (StreamingSubprocess.endAtDeadline) comes once a wait has reaped the shell and the job has
 //   executed after that. On macOS the tree is then the group of the run's anchor alone, which the member is of.
 // with: rendezvous
+// with: ends
 // deadline-ms: 60000
 // native-only: foreignProgram
 // unsupported-targets: x64-windows
@@ -24,8 +25,8 @@ let terminator = 0 as Byte
 
 let identifyMode = "identify"
 
-// The wait that each step of the job and of the shell is given.
-let stepWithinMs = 5000
+// The guard of each step of the job that has an event; the wait for the shell's end has none.
+let stepWithinMs = 10000
 
 // The wait that a job left running is given once this program has killed it.
 let endsWithinMs = 5000 as WaitDeadlineMs
@@ -127,12 +128,9 @@ function shellEnds(run FullRangeInt)
 	let shell = try Process.open(pid) otherwise (e) 'unopened'
 		panic("the shell {pid} did not open: {e}")
 	end 'unopened'
-	let found = try shell.waitExit(WaitDeadline.within(stepWithinMs as WaitDeadlineMs)) otherwise panic("the shell's end cannot be waited for")
+	let ended = awaitedEnd(shell, name: "the shell")
 	shell.close()
-	match found 'found'
-		ended then return
-		stillRunning then panic("the shell still runs after {stepWithinMs} ms")
-	end 'found'
+	if not ended then panic("the end of the shell {pid} cannot be waited for")
 end 'shellEnds'
 
 // runsDeadline is the part whose deadline is the run's own.

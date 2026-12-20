@@ -3,9 +3,12 @@
 // the other watching, and a second `quit` is its next too. Once the last watch is cancelled the dump is SIGQUIT's action again, so the
 // third `quit` ends the program with the dump on standard error and the code 2. First, a child of this program started through
 // `/bin/sh` with `trap '' QUIT` finds SIGQUIT ignored, which the runtime takes all the same, as Go's initsig does (sigInstallGoHandler
-// keeps an inherited SIG_IGN only for SIGHUP and SIGINT): it sends itself `quit`, which ends it with the dump and 2 within its wait.
+// keeps an inherited SIG_IGN only for SIGHUP and SIGINT): it sends itself `quit`, which ends it with the dump and 2. A program waits for
+// that end in a sleep that outlasts the test's deadline, so that only the dump ends it, however late; one that the dump does not
+// end is ended by the test's own deadline.
 // native-only: foreignProgram
 // unsupported-targets: x64-windows
+// deadline-ms: 60000
 // expect-exit: 2
 // expect-stderr: maxon: SIGQUIT: runtime state
 // expect-stderr: maxon: SIGQUIT: end of runtime state
@@ -14,13 +17,12 @@
 //> the watch left after a cancel takes the next: true
 //> the last cancel gives quit back to the dump
 
-let childRunDeadlineMs = 60000 as WaitDeadlineMs
+let childRunDeadlineMs = 20000 as WaitDeadlineMs
 
-// The script that starts the child with SIGQUIT ignored: the shell ignores it and replaces itself with the program, its path `$0`,
-// and how long the child waits after its `quit` for the dump that ends it.
+let idleMs = 60000 as Milliseconds
+
+// The script that starts the child with SIGQUIT ignored: the shell ignores it and replaces itself with the program, its path `$0`.
 let ignoringScript = "trap '' QUIT; exec \"$0\" child"
-
-let childWaitMs = 5000 as Milliseconds
 
 let dumpHeader = "maxon: SIGQUIT: runtime state"
 
@@ -51,10 +53,16 @@ function watching() returns InterruptWatch
 	return try InterruptWatch.watch([Signal.quit]) otherwise panic("quit is watched on Linux and macOS")
 end 'watching'
 
+// parkedUntilTheDump sleeps for longer than the test's deadline and holds no watch, so that the dump finds the program as the last
+// cancel left it and only the dump ends the program that calls it, however late.
+function parkedUntilTheDump()
+	sleep(idleMs)
+end 'parkedUntilTheDump'
+
 // child is the program started with quit ignored, which sends itself quit and is ended by the dump.
 function child() returns ExitCode
 	if not signalSelf(Signal.quit) then return 1
-	sleep(childWaitMs)
+	parkedUntilTheDump()
 	return 0
 end 'child'
 
@@ -66,7 +74,9 @@ function ignoredChildDumps() returns bool
 	arguments.push("-c")
 	arguments.push(ignoringScript)
 	arguments.push(own.path)
-	let result = try MxSubprocess.run(Executable.path(sh), arguments: arguments, deadline: childRunDeadlineMs) otherwise panic("the shell starts")
+	let result = try MxSubprocess.run(Executable.path(sh), arguments: arguments, deadline: childRunDeadlineMs) otherwise (error) 'unrun'
+		panic("the run of the shell failed within {childRunDeadlineMs} ms: {error}")
+	end 'unrun'
 	return result.exitCode() == dumpExitCode and result.stderr.contains(dumpHeader)
 end 'ignoredChildDumps'
 
@@ -83,6 +93,6 @@ function main() returns ExitCode
 	second.cancel()
 	print("the last cancel gives quit back to the dump\n")
 	if not signalSelf(Signal.quit) then panic("the program could not send itself quit")
-	sleep(10000)
+	parkedUntilTheDump()
 	panic("the program outlived its dump")
 end 'main'

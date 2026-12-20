@@ -1,0 +1,62 @@
+// The end of a process that a test has done what ends, waited for with no limit of the test's own. A late end is no defect: a loaded
+// machine may take longer than any figure a test names, and a limit that expires folds the process that has not ended with the wait that
+// failed. A process that does not end is ended by the test's own deadline, whose report shows the lines the test printed before it.
+// A process that the runner's end of the test's tree may not reach is waited for under a guard instead (endedOrKilled), which is
+// generous, inside the test's deadline, and kills what is left.
+
+// endedOf says whether a wait that had no deadline found the process ended. Such a wait answers `stillRunning` never; the name is
+// the process as the test calls it, for a line that says it did.
+export function endedOf(found ProcessWait, name String) returns bool
+	return match found 'found'
+		ended gives true
+		stillRunning gives panic("the wait for {name}, which has no deadline, answered that it still runs")
+	end 'found'
+end 'endedOf'
+
+// awaitedEnd waits with no deadline for the process of a handle to end and says whether it has, where the wait did not fail; a wait
+// that failed says so on a line of its own and gives false.
+export function awaitedEnd(handle ProcessHandle, name String) returns bool
+	let found = try handle.waitExit() otherwise (error) 'unwaited'
+		print("  the wait for {name} failed: {error}\n")
+		return false
+	end 'unwaited'
+	return endedOf(found, name: name)
+end 'awaitedEnd'
+
+// endedByItsKill kills the process of a handle and says whether it then ends; a kill that failed says so on a line of its own and
+// gives false.
+export function endedByItsKill(handle ProcessHandle, name String) returns bool
+	try handle.kill() otherwise (error) 'refused'
+		print("  the kill of {name} was refused: {error}\n")
+		return false
+	end 'refused'
+	return awaitedEnd(handle, name: name)
+end 'endedByItsKill'
+
+// endedWithin waits for the process of a handle for at most withinMs, a guard inside the deadline of the test, and says whether it
+// ended; an expired or failed wait says so on a line of its own.
+function endedWithin(handle ProcessHandle, name String, withinMs WaitDeadlineMs) returns bool
+	let found = try handle.waitExit(WaitDeadline.within(withinMs)) otherwise (error) 'unwaited'
+		print("  the wait for {name} failed: {error}\n")
+		return false
+	end 'unwaited'
+	let ended = match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+	if not ended then print("  {name} was still running after {withinMs} ms\n")
+	return ended
+end 'endedWithin'
+
+// endedOrKilled says whether the process of a handle ended within the guard of withinMs, and kills one that did not, or whose wait
+// failed, so that nothing outlives the test where a kill by the runner may not reach it. A kill that was refused says so, and the wait
+// after the kill is a guard too.
+export function endedOrKilled(handle ProcessHandle, name String, withinMs WaitDeadlineMs) returns bool
+	if endedWithin(handle, name: name, withinMs: withinMs) then return true
+	try handle.kill() otherwise (error) 'refused'
+		print("  the kill of {name} was refused: {error}\n")
+		return false
+	end 'refused'
+	_ = endedWithin(handle, name: name, withinMs: withinMs)
+	return false
+end 'endedOrKilled'

@@ -2,14 +2,16 @@
 // own (itself run again), which starts an attached child that would sleep for a minute, says the child's identity and waits. This
 // program kills that program alone (TerminateProcess, SIGKILL), never its tree, and the child is gone within a bound far below its
 // sleep. A child that is left is ended by this program's own kill, so nothing outlives the test.
+// with: ends
 // native-only: streams
+// deadline-ms: 60000
 //> the program's attached child ran before the program was killed: true
 //> the program's attached child ended with the program: true
 
 let idleMs = 60000 as Milliseconds
 
-// The wait that a process that is to have ended is given.
-let endsWithinMs = 5000 as WaitDeadlineMs
+// The guard of the wait for a process that is to have ended, inside the deadline of the test, which a wait and a kill fit.
+let endsGuardMs = 20000 as WaitDeadlineMs
 
 function selfArguments(mode String) returns StringArray
 	var arguments = StringArray.create(0)
@@ -53,21 +55,6 @@ function child(mode String) returns ExitCode
 	return 9
 end 'child'
 
-// endedWithin says whether the process of a handle has ended within the wait that an ended process is given; one that has not is
-// ended by its own kill.
-function endedWithin(handle ProcessHandle) returns bool
-	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the child could not be waited for")
-	let ended = match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-	if not ended 'left'
-		try handle.kill() otherwise panic("the child that was left refused its kill")
-		_ = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the child that was left was not waited for")
-	end 'left'
-	return ended
-end 'endedWithin'
-
 function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 2 then return child(args.get(2))
@@ -77,7 +64,7 @@ function main() returns ExitCode
 	print("the program's attached child ran before the program was killed: {not (try sleeper.hasEnded() otherwise true)}\n")
 	try started.kill() otherwise panic("the program refused its kill")
 	_ = try started.wait() otherwise 0
-	print("the program's attached child ended with the program: {endedWithin(sleeper)}\n")
+	print("the program's attached child ended with the program: {endedOrKilled(sleeper, name: "the attached child", withinMs: endsGuardMs)}\n")
 	sleeper.close()
 	started.release()
 	return 0

@@ -5,6 +5,7 @@
 // The program runs itself as a middle child with a hidden window, so that it has a console to share, never the console that the
 // run's own program has, and the middle starts the two children, each a process group of its own that says it is ready and then reads its input until it ends.
 // The middle exits with 0 where both claims hold and with the code of the step that failed.
+// with: library/breaks
 // native-only: streams
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos
 //> a child started with the hide-window option is not reached by an interrupt from its parent's console: true
@@ -24,11 +25,7 @@ let newProcessGroup = 2
 // STATUS_CONTROL_C_EXIT, what a process with no handler exits with where a console's break ends it.
 let controlCExit = 3221225786 as ExitInt
 
-let childWaitMs = 5000 as WaitDeadlineMs
-
-let middleWaitMs = 20000 as Count
-
-// The exit codes of the middle child, each apart from 0 and the other.
+// The exit codes of the middle child, each apart from 0 and the other and from the codes that the breaks support file names.
 let unstarted = 11 as ExitCode
 
 let hiddenTookBreak = 12 as ExitCode
@@ -36,10 +33,6 @@ let hiddenTookBreak = 12 as ExitCode
 let sharedRefusedBreak = 13 as ExitCode
 
 let sharedSurvived = 14 as ExitCode
-
-let waitFailed = 15 as ExitCode
-
-let readMost = 64 as Count
 
 function appendToken(mutates out Blob, token String)
 	for b in token.bytes() 'each'
@@ -72,10 +65,7 @@ end 'idleChild'
 // leaf says it is ready, which is when a break reaches it, and reads its input until it ends, which no break does before it.
 function leaf() returns ExitCode
 	print("ready\n")
-	var reading = true
-	while reading 'reads'
-		if __Builtins.readStdin(readMost).length() == 0 then reading = false
-	end 'reads'
+	inputEnded()
 	return 0
 end 'leaf'
 
@@ -99,14 +89,14 @@ function middle() returns ExitCode
 	if not isReady(hidden) then return unstarted
 	_ = takesBreak(hidden)
 	hidden.closeStdin()
-	let hiddenCode = try hidden.wait(WaitDeadline.within(childWaitMs)) otherwise return waitFailed
+	let hiddenCode = try hidden.wait() otherwise return waitFailed
 	hidden.release()
 	if hiddenCode != 0 then return hiddenTookBreak
 	var shared = try idleChild(sharedOptions()) otherwise return unstarted
 	if not isReady(shared) then return unstarted
 	let sharedTook = takesBreak(shared)
 	if not sharedTook then shared.closeStdin()
-	let code = try shared.wait(WaitDeadline.within(childWaitMs)) otherwise return waitFailed
+	let code = try shared.wait() otherwise return waitFailed
 	shared.release()
 	if not sharedTook then return sharedRefusedBreak
 	if code != controlCExit then return sharedSurvived
@@ -134,15 +124,16 @@ function takesBreak(child StreamingSubprocess) returns bool
 	return sent == 0
 end 'takesBreak'
 
-// broken runs the middle child and gives its exit code.
-function broken() returns FullRangeInt
-	let handle = spawnMiddle()
-	if handle == -1 then return -1
-	__Builtins.subprocessCloseStdin(handle)
-	let code = __Builtins.subprocessWaitExit(handle, middleWaitMs)
-	__Builtins.subprocessReleaseHandle(handle)
-	return code
-end 'broken'
+// outcomeOf says what a middle child's exit code means where it is not 0.
+function outcomeOf(code FullRangeInt) returns String
+	let shared = stepOutcome(code)
+	if shared.isSome() then return shared.unwrap()
+	if code == unstarted as FullRangeInt then return "could not start or ready a child"
+	if code == hiddenTookBreak as FullRangeInt then return "saw the child with the hidden window end by the break"
+	if code == sharedRefusedBreak as FullRangeInt then return "was refused the break for the child that shares its console"
+	if code == sharedSurvived as FullRangeInt then return "saw the child that shares its console end otherwise than by the break"
+	return "exited with a code that is none of its own"
+end 'outcomeOf'
 
 function main() returns ExitCode
 	let words = CommandLine.args()
@@ -150,9 +141,9 @@ function main() returns ExitCode
 		if words.get(1) == "middle" then return middle()
 		return leaf()
 	end 'child'
-	let code = broken()
+	let code = exitCodeOf(spawnMiddle(), label: "the middle child")
 	print("a child started with the hide-window option is not reached by an interrupt from its parent's console: {code == 0 or code == sharedRefusedBreak as FullRangeInt or code == sharedSurvived as FullRangeInt}\n")
 	print("a child started without it takes the interrupt and ends by it: {code == 0}\n")
-	if code != 0 then print("  the middle child exited with {code}\n")
+	if code != 0 then print("  the middle child {outcomeOf(code)} (exit code {code})\n")
 	return 0
 end 'main'

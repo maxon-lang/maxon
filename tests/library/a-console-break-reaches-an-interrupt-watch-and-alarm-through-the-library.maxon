@@ -13,6 +13,11 @@
 // - `second`: a watch that has taken a break and is cancelled gives the default back, so the next break ends the program.
 // - `alarm`: an `InterruptAlarm` answers `whenSignalled()` with `interrupt`, asked before the first break and after the second, and the
 //   next break ends the program once the alarm has ended, its `finish` having cancelled the watch.
+//
+// Nothing here waits a limit of its own for a break or for a child: a late one is no defect, and the test's own deadline ends a run that
+// a break was to end and did not (the grandchild then reads its input, which nothing ends, so it never gives a code of its own). A wrong
+// answer says what happened: the middle child's exit code is the step that failed or one of the codes below, which the parent names.
+// with: library/breaks
 // native-only: streams
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos
 //> a watch and a notify of the interrupt take console breaks, and a rearm posts as it should: true
@@ -29,29 +34,26 @@ let terminator = 0 as Byte
 
 let parentEnvironment = 1
 
-// The deadline of a next that nothing answers, how long a next may wait for a break that was sent, and how long a grandchild that
-// nothing ends sleeps.
+// The deadline of a next that nothing answers.
 let shortDeadlineMs = 20 as WaitDeadlineMs
-
-let waitLimitMs = 3000 as WaitDeadlineMs
-
-let sleepMs = 5000 as Milliseconds
 
 // The flags of a spawn: a hidden window, which gives a console of its own, and a process group of its own.
 let hideWindow = 1
 
 let newProcessGroup = 2
 
-// The exit code of a process that a console's control event ended (STATUS_CONTROL_C_EXIT), what a child exits with where a step of
-// its own failed, where a grandchild ought to have been ended by a break and was not, how long a child may take, and the most of a line
-// a child reads.
+// The exit code of a process that a console's control event ended (STATUS_CONTROL_C_EXIT), what a grandchild exits with where it was
+// not ended by a break as it ought to have been (a step that failed gives the step's number, below it) and the codes of the middle
+// child where a step of its own failed, each apart from the others and from the codes that the breaks support file names.
 let controlCExit = 3221225786 as FullRangeInt
-
-let failedStep = 100 as ExitCode
 
 let unexpectedExit = 101 as ExitCode
 
-let aliveLimitMillis = 5000 as Count
+let endedByBreak = 115 as ExitCode
+
+let endedOfItself = 116 as ExitCode
+
+let notStarted = -1 as FullRangeInt
 
 let outputMost = 64 as FullRangeInt
 
@@ -137,8 +139,8 @@ function watched() returns ExitCode
 	var n = notifying(c.handle)
 	var failed = 0 as ExitCode
 	print("ready\n")
-	failed = judged(failed, step: 1, ok: readingOf(w.next(WaitDeadline.within(waitLimitMs))) == "interrupt")
-	failed = judged(failed, step: 2, ok: readingOf(p.next(WaitDeadline.within(waitLimitMs))) == "interrupt")
+	failed = judged(failed, step: 1, ok: readingOf(w.next()) == "interrupt")
+	failed = judged(failed, step: 2, ok: readingOf(p.next()) == "interrupt")
 	failed = judged(failed, step: 3, ok: told(c.handle) == 1)
 	failed = judged(failed, step: 4, ok: spelled(w.take()) == "")
 	failed = judged(failed, step: 5, ok: readingOf(w.next(WaitDeadline.within(shortDeadlineMs))) == "ended")
@@ -148,7 +150,7 @@ function watched() returns ExitCode
 	n.rearm(c.post(Catcher.Message.seen))
 	failed = judged(failed, step: 8, ok: told(c.handle) == 2)
 	print("ready\n")
-	failed = judged(failed, step: 9, ok: readingOf(p.next(WaitDeadline.within(waitLimitMs))) == "interrupt")
+	failed = judged(failed, step: 9, ok: readingOf(p.next()) == "interrupt")
 	failed = judged(failed, step: 10, ok: told(c.handle) == 3)
 	failed = judged(failed, step: 11, ok: spelled(w.take()) == "interrupt;")
 	n.cancel()
@@ -164,11 +166,11 @@ end 'watched'
 function cancelled() returns ExitCode
 	var w = watching([Signal.interrupt])
 	print("ready\n")
-	let got = readingOf(w.next(WaitDeadline.within(waitLimitMs)))
+	let got = readingOf(w.next())
 	w.cancel()
 	if got != "interrupt" then return 1
 	print("stopping\n")
-	sleep(sleepMs)
+	inputEnded()
 	return unexpectedExit
 end 'cancelled'
 
@@ -182,9 +184,9 @@ function alarmed() returns ExitCode
 	print("ready\n")
 	let first = try await asked otherwise Signal.kill
 	failed = judged(failed, step: 1, ok: first == Signal.interrupt)
-	failed = judged(failed, step: 2, ok: readingOf(p.next(WaitDeadline.within(waitLimitMs))) == "interrupt")
+	failed = judged(failed, step: 2, ok: readingOf(p.next()) == "interrupt")
 	print("ready\n")
-	failed = judged(failed, step: 3, ok: readingOf(p.next(WaitDeadline.within(waitLimitMs))) == "interrupt")
+	failed = judged(failed, step: 3, ok: readingOf(p.next()) == "interrupt")
 	let again = try alarm.handle.whenSignalled() otherwise panic("a send to a service that runs")
 	let second = try await again otherwise Signal.kill
 	failed = judged(failed, step: 4, ok: second == Signal.interrupt)
@@ -195,7 +197,7 @@ function alarmed() returns ExitCode
 	alarm.wait()
 	if failed != 0 then return failed
 	print("stopping\n")
-	sleep(sleepMs)
+	inputEnded()
 	return unexpectedExit
 end 'alarmed'
 
@@ -235,37 +237,49 @@ function grandchild(mode String) returns ExitCode
 end 'grandchild'
 
 // middle is the child with a console of its own: it starts a grandchild of a mode that leads a group of its own, sends its group a break
-// for each line it prints, and exits with its exit code: 0 or the number of the step that failed, where it ends of itself (`watch`), and
-// 0 where a break ended it (the other two), or failedStep where a step of its own failed or the grandchild did not end as it should.
+// for each line it prints until the grandchild's output ends, and exits with its exit code: 0 or the number of the step that failed,
+// where it ends of itself (`watch`), and 0 where a break ended it (the other two), or one of the codes above where a step of its own
+// failed or the grandchild did not end as it should.
 function middle(mode String) returns ExitCode
 	let handle = spawnWith(wordsOf("grandchild", second: mode), flags: newProcessGroup)
-	if handle == -1 then return failedStep
-	let id = try __Builtins.subprocessGetPid(handle) as Count otherwise return failedStep
+	if handle == notStarted then return spawnFailed
+	let id = try __Builtins.subprocessGetPid(handle) as Count otherwise return noProcessId
 	let word = __Builtins.processOpen(id, 0, 0)
-	if word < 0 then return failedStep
+	if word < 0 then return openFailed
 	var sentAll = true
 	while __Builtins.subprocessReadAvailable(handle, streamOutput, outputMost).length() > 0 'lines'
 		if __Builtins.processConsoleBreak(word) != 0 then sentAll = false
 	end 'lines'
 	__Builtins.processClose(word)
-	let code = __Builtins.subprocessWaitExit(handle, aliveLimitMillis)
+	let code = __Builtins.subprocessWaitExit(handle, noDeadline)
 	__Builtins.subprocessReleaseHandle(handle)
-	if not sentAll then return failedStep
-	let endedByBreak = code == controlCExit
-	if mode == "watch" then return failedStep if endedByBreak else (try code as ExitCode otherwise failedStep)
-	return 0 if endedByBreak else failedStep
+	if not sentAll then return breakRefused
+	if code < 0 then return waitFailed
+	let brokenOff = code == controlCExit
+	if mode == "watch" then return endedByBreak if brokenOff else (try code as ExitCode otherwise waitFailed)
+	if brokenOff then return 0
+	if code == 0 then return endedOfItself
+	return try code as ExitCode otherwise waitFailed
 end 'middle'
 
-// broken runs a middle child of a mode with a hidden window, and gives its exit code. The middle leads a group of its own as well,
-// as the row test's does, for its reason: an inherited group number may be the grandchild's id, which a break would end the middle by.
-function broken(mode String) returns FullRangeInt
-	let handle = spawnWith(wordsOf("middle", second: mode), flags: hideWindow or newProcessGroup)
-	if handle == -1 then return -1
-	__Builtins.subprocessCloseStdin(handle)
-	let code = __Builtins.subprocessWaitExit(handle, aliveLimitMillis)
-	__Builtins.subprocessReleaseHandle(handle)
-	return code
-end 'broken'
+// outcomeOf says what a middle child's exit code means where it is not 0.
+function outcomeOf(code FullRangeInt) returns String
+	let shared = stepOutcome(code)
+	if shared.isSome() then return shared.unwrap()
+	if code == endedByBreak as FullRangeInt then return "had a break end its grandchild, which watches"
+	if code == endedOfItself as FullRangeInt then return "saw its grandchild end of itself with 0, no break ending it"
+	if code == unexpectedExit as FullRangeInt then return "saw its grandchild outlive its break: its input ended first"
+	return "saw its grandchild fail step {code}"
+end 'outcomeOf'
+
+// report prints whether a mode's middle exited with 0, and what happened where it did not.
+// The middle leads a group of its own as well, as the row test's does, for its reason: an inherited group number may be the
+// grandchild's id, which a break would end the middle by.
+function report(claim String, mode String)
+	let code = exitCodeOf(spawnWith(wordsOf("middle", second: mode), flags: hideWindow or newProcessGroup), label: "the middle child of {mode}")
+	print("{claim}: {code == 0}\n")
+	if code != 0 then print("  the middle child of {mode} {outcomeOf(code)} (exit code {code})\n")
+end 'report'
 
 function main() returns ExitCode
 	let words = CommandLine.args()
@@ -275,8 +289,8 @@ function main() returns ExitCode
 		if role == "middle" then return middle(mode)
 		return grandchild(mode)
 	end 'child'
-	print("a watch and a notify of the interrupt take console breaks, and a rearm posts as it should: {broken("watch") == 0}\n")
-	print("a watch that was cancelled leaves the next break to the default: {broken("second") == 0}\n")
-	print("an alarm answers each break, and leaves the next one to the default once it has ended: {broken("alarm") == 0}\n")
+	report("a watch and a notify of the interrupt take console breaks, and a rearm posts as it should", mode: "watch")
+	report("a watch that was cancelled leaves the next break to the default", mode: "second")
+	report("an alarm answers each break, and leaves the next one to the default once it has ended", mode: "alarm")
 	return 0
 end 'main'

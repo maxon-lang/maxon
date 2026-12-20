@@ -7,6 +7,7 @@
 // ended and waits through the handle it holds, with the code its own `wait` gives. The close of a handle during a wait cannot be written
 // here (the wait holds the handle, which a close consumes), so the runtime's own test covers that answer.
 // native-only: streams
+// runs: alone
 //> a wait with a deadline gives up while the child runs: true
 //> three waits on one process end with it: true
 //> a wait for an ended process returns at once, on both handles: true
@@ -115,7 +116,9 @@ function waitsAtOnce(handle ProcessHandle) returns bool
 	let started = Clock.nowMs()
 	let found = try handle.waitExit() otherwise return false
 	let spent = try Clock.nowMs() - started otherwise atOnceMillis
-	return hasEnded(found) and spent < atOnceMillis
+	let atOnce = hasEnded(found) and spent < atOnceMillis
+	if not atOnce then print("  the wait for an ended process took {spent} ms, where at once is under {atOnceMillis} ms\n")
+	return atOnce
 end 'waitsAtOnce'
 
 // codeIsRight says whether the exit code of the ended child is 0 where the host gives one and absent elsewhere.
@@ -132,7 +135,9 @@ function givesUpWhileRunning(handle ProcessHandle) returns bool
 	let started = Clock.nowMs()
 	let found = try handle.waitExit(WaitDeadline.within(shortDeadline)) otherwise return false
 	let spent = try Clock.nowMs() - started otherwise 0
-	return isStillRunning(found) and spent >= childLeastMillis and spent < childMostMillis
+	let gaveUp = isStillRunning(found) and spent >= childLeastMillis and spent < childMostMillis
+	if not gaveUp then print("  the wait with a deadline of {shortDeadline} ms ended after {spent} ms, where it gives up between {childLeastMillis} and {childMostMillis} ms\n")
+	return gaveUp
 end 'givesUpWhileRunning'
 
 // theChild runs the waits on one child through handles opened by its id, and ends it by closing its input.

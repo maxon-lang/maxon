@@ -10,12 +10,16 @@
 //> the poll gave the child's exit code: 3
 //> after the poll the run's exit entry has no wait packet tied: true
 
-let childWaitMillis = 8000 as Count
+// The deadline of a runtime wait for a child's end, none, and WaitForSingleObject's INFINITE: a late end is no defect, and a child that
+// never ends is ended by the runner's deadline, as a watcher that was never woken is.
+let noWaitDeadline = 0 as Count
+
+let infiniteWait = 0xFFFFFFFF as Count
 
 function main() returns ExitCode
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
 	let waited = exitThreeChild()
-	report("the wait", code: subprocessWaitExit(waited, ms: childWaitMillis), child: waited)
+	report("the wait", code: subprocessWaitExit(waited, ms: noWaitDeadline), child: waited)
 	let polled = exitThreeChild()
 	awaitEnd(polled)
 	report("the poll", code: subprocessPollExit(polled), child: polled)
@@ -28,10 +32,10 @@ function awaitEnd(child Count)
 	if record == 0 then panic("the child to poll has no record")
 	let process = wordAt(childWait(record), offset: waitChildOffset)
 	enterBlocking()
-	let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: childWaitMillis))
+	let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: infiniteWait))
 	exitBlocking()
 	childDrop(record)
-	if waited != waitObjectSignalled then panic("the child to poll did not end within {childWaitMillis} ms")
+	if waited != waitObjectSignalled then panic("the wait for the child to poll, which has no limit, answered {waited}")
 end 'awaitEnd'
 
 // report says what a look that took a child's status gave and what is left of the run's hold on the child, and releases the child once

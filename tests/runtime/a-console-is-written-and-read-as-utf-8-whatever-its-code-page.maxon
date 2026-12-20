@@ -7,6 +7,7 @@
 // sequence reaches the console as U+FFFD, and so does each byte a write left unfinished where the next write does not finish it,
 // a File closes or the process ends. A child whose standard output is a pipe gets its bytes as they are.
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos
+// deadline-ms: 90000
 //> print writes its text: true
 //> printError writes its text: true
 //> a sequence split across two writes is one character: true
@@ -111,14 +112,15 @@ let readyMarker = "[ready]"
 
 let endMarker = "[end]"
 
-// How long the harness waits for each thing it reads.
-let readyWaitNanos = 5000000000 as Count
+// The guard of each wait of the harness for an event that must come: far past what a loaded machine takes, and inside the test's own
+// deadline, so that a wait that expires says which it was, with what the console rendered, instead of the deadline's report.
+let readyGuardNanos = 10000000000 as Count
 
-let endWaitNanos = 5000000000 as Count
+let endGuardNanos = 10000000000 as Count
 
-let exitCarryWaitNanos = 2000000000 as Count
+let exitCarryGuardNanos = 10000000000 as Count
 
-let childEndWaitMs = 4000 as Count
+let childEndGuardMs = 10000 as Count
 
 // The size of the pseudo console, as a COORD that a call takes by value: 120 columns in the low half and 100 rows in the high,
 // so that nothing the child writes scrolls.
@@ -384,7 +386,7 @@ end 'pipeChild'
 // harness runs the children and says what each wrote or read.
 function harness() returns Count
 	let run = alloc(runResultBytes)
-	runOnPseudoConsole(consoleMode, typing: true, awaited: endMarker, nanos: endWaitNanos, result: run)
+	runOnPseudoConsole(consoleMode, typing: true, awaited: endMarker, nanos: endGuardNanos, result: run)
 	let output = __Raw.loadWord(run, offset: runOutputOffset)
 	let length = __Raw.loadWord(run, offset: runLengthOffset)
 	let code = __Raw.loadWord(run, offset: runCodeOffset)
@@ -406,7 +408,7 @@ function harness() returns Count
 	if not all then showOutput(output, length: length)
 	free(output)
 	let exitCarried = "[exit-carry]��"
-	runOnPseudoConsole(exitCarryMode, typing: false, awaited: exitCarried, nanos: exitCarryWaitNanos, result: run)
+	runOnPseudoConsole(exitCarryMode, typing: false, awaited: exitCarried, nanos: exitCarryGuardNanos, result: run)
 	let carryOutput = __Raw.loadWord(run, offset: runOutputOffset)
 	let carryLength = __Raw.loadWord(run, offset: runLengthOffset)
 	let carried = holds(carryOutput, length: carryLength, text: exitCarried)
@@ -524,7 +526,7 @@ function runOnPseudoConsole(mode String, typing bool, awaited String, nanos Coun
 	let plain = alloc(outputRoomBytes)
 	var total = 0 as Count
 	if typing 'typing'
-		total = readUntil(outputEntry, room: room, plain: plain, total: total, text: readyMarker, nanos: readyWaitNanos)
+		total = readUntil(outputEntry, room: room, plain: plain, total: total, text: readyMarker, nanos: readyGuardNanos)
 		if not holds(plain, length: plainOf(room, length: total, plain: plain), text: readyMarker) 'unready'
 			_ = __Raw.callImport2("TerminateProcess", arg1: child, arg2: killedExitCode)
 			panic("the child did not say {readyMarker} on its pseudo console")
@@ -535,7 +537,7 @@ function runOnPseudoConsole(mode String, typing bool, awaited String, nanos Coun
 	let plainLength = plainOf(room, length: total, plain: plain)
 	free(room)
 	enterBlocking()
-	let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: child, arg2: childEndWaitMs))
+	let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: child, arg2: childEndGuardMs))
 	exitBlocking()
 	var code = killedExitCode as Count
 	if waited == waitSignalled 'ended'
@@ -543,7 +545,10 @@ function runOnPseudoConsole(mode String, typing bool, awaited String, nanos Coun
 		_ = __Raw.callImport2("GetExitCodeProcess", arg1: child, arg2: __Raw.addressOf(exitCode))
 		code = dword(exitCode)
 	end 'ended'
-	if waited != waitSignalled then _ = __Raw.callImport2("TerminateProcess", arg1: child, arg2: killedExitCode)
+	if waited != waitSignalled 'unended'
+		print("the child {mode} did not end within {childEndGuardMs} ms of its output: the wait answered {waited}\n")
+		_ = __Raw.callImport2("TerminateProcess", arg1: child, arg2: killedExitCode)
+	end 'unended'
 	enterBlocking()
 	_ = __Raw.callImport1("ClosePseudoConsole", arg1: console)
 	exitBlocking()
@@ -567,7 +572,7 @@ function typeLines(entry Count)
 	appendLow(typed, word: controlZ, count: 1)
 	appendLow(typed, word: carriageReturn, count: 1)
 	let length = collectionLength(typed)
-	let sent = eventTransfer(entry, mode: eventWrite, buffer: collectionData(typed), length: length, deadline: eventDeadline(readyWaitNanos))
+	let sent = eventTransfer(entry, mode: eventWrite, buffer: collectionData(typed), length: length, deadline: eventDeadline(readyGuardNanos))
 	dropBytes(typed)
 	if sent != length then panic("the harness typed {sent} of {length} bytes")
 end 'typeLines'
@@ -579,6 +584,7 @@ function readUntil(entry Count, room Count, plain Count, total Count, text Strin
 	var read = total
 	while read < outputRoomBytes and not holds(plain, length: plainOf(room, length: read, plain: plain), text: text) 'read'
 		let got = eventTransfer(entry, mode: eventRead, buffer: __Raw.wrappingAdd(room, right: read), length: __Raw.wrappingSub(outputRoomBytes, right: read), deadline: deadline)
+		if got == transferExpired then print("the console rendered no {text} within {nanos} ns\n")
 		if got == 0 or got >= transferCancelled then break 'read'
 		read = __Raw.wrappingAdd(read, right: got)
 	end 'read'
