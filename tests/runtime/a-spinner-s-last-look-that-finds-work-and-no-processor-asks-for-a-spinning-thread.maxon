@@ -1,0 +1,49 @@
+// A green thread readied while a thread spun, which the spinner's last look finds with no processor idle to run it on, is run by the
+// thread that idles a processor next: the spinner asks for a spinning thread, as Go's checkRunqsNoP does by pidlegetSpinning. Main, at
+// two processors, never leaves its thread and puts each party at its point:
+// - a spinner finds nothing, idles the other processor and is held before it stops spinning (testHoldLostWake);
+// - main readies a green thread on its own processor, whose wake finds a thread spinning and starts none;
+// - another thread takes the idle processor and is held, not spinning, past its last look (testHoldDrop);
+// - the spinner stops spinning, looks, finds the green thread and no idle processor, and stops;
+// - the held thread goes on to idle its processor, and reads the ask.
+//> a green thread that the last spinner could not take ran
+
+// The threads that run once the spinner has stopped: main's and the held one.
+let heldRunning = 2 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	if procCount(scheduler) == 2 'held'
+		// The spinner waits for no green thread back from a call, so that mark is set with the hold.
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt or testHoldDrop or testHoldLostWake or testNoProcSeen)
+		wakeProc(scheduler)
+		holdUntil(scheduler, hold: testHoldLostWake, bits: testSpinnerIdled, value: testSpinnerIdled)
+		let ran = alloc(wordBytes)
+		__Raw.storeWord(ran, offset: 0, value: 0)
+		let readied = greenSpawn(__Raw.codeAddress("markRan"))
+		greenSetArgument(readied, index: 0, value: ran)
+		greenReady(readied)
+		startThreadFor(scheduler, proc: noProc, spinning: false)
+		holdUntil(scheduler, hold: testHoldDrop, bits: testDropHeld, value: testDropHeld)
+		testHoldsChange(scheduler, clear: 0, add: testRequeueDone)
+		watchOnThread(__Raw.codeAddress("spinnerStopped"), argument: scheduler)
+		testHoldsChange(scheduler, clear: 0, add: testDropGo)
+		while __Raw.loadAcquire(ran, offset: 0) == 0 'waiting'
+			__Raw.spinPause()
+		end 'waiting'
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+		_ = greenAwait(readied)
+		free(ran)
+	end 'held'
+	print("a green thread that the last spinner could not take ran\n")
+	return 0
+end 'main'
+
+function spinnerStopped(scheduler Count) returns Count
+	return set if threadsRunning(scheduler) == heldRunning else unset
+end 'spinnerStopped'
+
+function markRan(g Count) returns Count
+	__Raw.storeRelease(greenArgument(g, index: 0), offset: 0, value: 1)
+	return 0
+end 'markRan'

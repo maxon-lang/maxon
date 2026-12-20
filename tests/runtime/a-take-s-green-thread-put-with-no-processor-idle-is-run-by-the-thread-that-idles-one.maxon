@@ -1,0 +1,60 @@
+// A green thread that a take of events put on a queue while no processor was idle is run by the thread that idles one next. The drop
+// hold (testHoldDrop) holds the thread of the other of two processors, not spinning, after its last look at the run queues; main
+// injects the green thread then, and lets the held thread go on, in two rounds:
+// - with no processor the list goes on the global run queue and its put asks for no spinning thread, so only the look at that queue in
+//   the hold of the lock that idles the processor finds it, as in Go's findRunnable;
+// - with main's own processor it goes on that one's ring, and the put ends in a wake, as Go's injectglist does, which asks for a
+//   spinning thread: the hold that idles the processor reads the ask.
+// Main spins until the green thread has run, so only the held thread can run it. Each round starts with every other thread stopped and
+// no ask left, so that nothing but the round's own put is there to be found.
+//> a green thread put on the global run queue ran
+//> a green thread put on the ring of its taker ran
+
+let mainAlone = 1 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let held = procCount(scheduler) == 2
+	if held then runBesideHeld(scheduler, onRing: false)
+	print("a green thread put on the global run queue ran\n")
+	if held then runBesideHeld(scheduler, onRing: true)
+	print("a green thread put on the ring of its taker ran\n")
+	return 0
+end 'main'
+
+function runBesideHeld(scheduler Count, onRing bool)
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	watchOnThread(__Raw.codeAddress("othersStopped"), argument: scheduler)
+	testHoldsChange(scheduler, clear: 0, add: testHoldDrop)
+	startThreadFor(scheduler, proc: noProc, spinning: false)
+	holdUntil(scheduler, hold: testHoldDrop, bits: testDropHeld, value: testDropHeld)
+	__Raw.storeWord(scheduler, offset: schedNeedSpinningOffset, value: unset)
+	let ran = alloc(wordBytes)
+	__Raw.storeWord(ran, offset: 0, value: 0)
+	let taken = greenSpawn(__Raw.codeAddress("markRan"))
+	greenSetArgument(taken, index: 0, value: ran)
+	if not markReady(taken) then panic("the green thread was not new")
+	setEntryLink(taken, next: noGreen)
+	if onRing 'ring'
+		injectGreenList(scheduler, proc: __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset), list: taken)
+	end 'ring' else 'global'
+		lock(scheduler, offset: schedLockOffset)
+		injectGreenList(scheduler, proc: noProc, list: taken)
+	end 'global'
+	testHoldsChange(scheduler, clear: 0, add: testDropGo)
+	while __Raw.loadAcquire(ran, offset: 0) == 0 'waiting'
+		__Raw.spinPause()
+	end 'waiting'
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	_ = greenAwait(taken)
+	free(ran)
+end 'runBesideHeld'
+
+function othersStopped(scheduler Count) returns Count
+	return set if threadsRunning(scheduler) == mainAlone else unset
+end 'othersStopped'
+
+function markRan(g Count) returns Count
+	__Raw.storeRelease(greenArgument(g, index: 0), offset: 0, value: 1)
+	return 0
+end 'markRan'

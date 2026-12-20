@@ -1,0 +1,72 @@
+// A green thread that a blocking call's end puts on the global run queue after main has returned, once the thread with the one
+// processor has looked at that queue for the last time, is run: the hold of the lock that idles the processor looks again, as Go's
+// findRunnable does. The green thread holds the fatal door, so no drain's end is decided, whose own look would find it. Each party is
+// put at its point:
+// - the panic is held in a blocking call once it has the exit claim (testHoldDoorClaimed);
+// - main returns, and its thread, with the processor, is held past its last look (testHoldDrop);
+// - the director, in a blocking call of its own, lets the panic go, and lets main's thread go once the panic's thread has stopped, its
+//   green thread queued and its wake decided. It never leaves its call, whose end would take the processor and look at the queue.
+// A lost wake leaves the panic on the queue past the runner's deadline. Only at one processor is no other thread there to run it.
+// with: runtime/members
+// expect-exit: 2
+// expect-stderr: panic at
+// expect-stderr: : the panic wins
+//> main returns while a panic is in a blocking call
+
+// The threads that run once the panic's has stopped: main's, held, and the director's.
+let heldRunning = 2 as Count
+
+function main() returns ExitCode
+	write(standardOutputStream, text: "main returns while a panic is in a blocking call\n")
+	let scheduler = schedulerOfThread()
+	_ = startHeld(__Raw.codeAddress("failing"), argument: 0, holds: testHoldDoorClaimed, step: "the panic")
+	if procCount(scheduler) != 1 'others'
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+		return 0
+	end 'others'
+	testHoldsChange(scheduler, clear: 0, add: testWatch or testHoldNoPreempt)
+	let inCall = alloc(wordBytes)
+	__Raw.storeWord(inCall, offset: 0, value: unset)
+	let director = greenSpawn(__Raw.codeAddress("director"))
+	greenSetArgument(director, index: 0, value: inCall)
+	greenReady(director)
+	watchUntil(__Raw.codeAddress("wordSet"), argument: inCall)
+	testHoldsChange(scheduler, clear: 0, add: testHoldDrop)
+	return 0
+end 'main'
+
+// failing panics, on a green thread of its own.
+function failing(g Count) returns Count
+	panic("the panic wins")
+end 'failing'
+
+function director(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	let inCall = greenArgument(g, index: 0)
+	enterBlocking()
+	__Raw.storeRelease(inCall, offset: 0, value: set)
+	testStateChanged(scheduler)
+	watchOnThread(__Raw.codeAddress("dropHeld"), argument: scheduler)
+	testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+	watchOnThread(__Raw.codeAddress("panicQueued"), argument: scheduler)
+	testHoldsChange(scheduler, clear: 0, add: testDropGo)
+	watchOnThread(__Raw.codeAddress("never"), argument: 0)
+	panic("the director left its call")
+end 'director'
+
+function wordSet(word Count) returns Count
+	return __Raw.loadAcquire(word, offset: 0)
+end 'wordSet'
+
+function dropHeld(scheduler Count) returns Count
+	return set if bitsSet(scheduler, offset: schedTestHoldsOffset, bits: testDropHeld) else unset
+end 'dropHeld'
+
+// panicQueued is whether the panic waits on the global run queue and the thread that put it there has stopped.
+function panicQueued(scheduler Count) returns Count
+	return set if globalQueued(scheduler) and threadsRunning(scheduler) == heldRunning else unset
+end 'panicQueued'
+
+function never(unused Count) returns Count
+	return unused
+end 'never'

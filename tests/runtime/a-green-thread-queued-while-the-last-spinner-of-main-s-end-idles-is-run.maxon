@@ -1,0 +1,40 @@
+// A green thread that goes to the global run queue after main has returned, while the last spinning thread is between the idling of its
+// processor and the end of its spinning, is run: its wake finds a thread spinning and starts none, so the spinner looks at the queue
+// once more when it stops spinning, as it does while main runs. The green thread holds the fatal door, so no drain's end is decided,
+// whose own look would find it. The panic is held in a blocking call (testHoldDoorClaimed) until main, which keeps the one processor,
+// is about to return, and the lost-wake hold (testHoldLostWake) then puts its requeue inside the span. Main's wake, which finds no
+// processor idle, is what has its thread spin after its return. Main makes it once every other thread has stopped: one still spinning
+// would have the wake ask for nothing, and none starts again while main sleeps on its thread with the processor. A lost wake leaves
+// the panic on the queue past the runner's deadline.
+// with: runtime/members
+// expect-exit: 2
+// expect-stderr: panic at
+// expect-stderr: : the panic wins
+//> main returns while a panic is in a blocking call
+
+// The threads that run once every other has stopped: main's and the panic's, in its call.
+let partiesRunning = 2 as Count
+
+function main() returns ExitCode
+	write(standardOutputStream, text: "main returns while a panic is in a blocking call\n")
+	let scheduler = schedulerOfThread()
+	_ = startHeld(__Raw.codeAddress("failing"), argument: 0, holds: testHoldDoorClaimed, step: "the panic")
+	if procCount(scheduler) != 1 'others'
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+		return 0
+	end 'others'
+	testHoldsChange(scheduler, clear: 0, add: testWatch or testHoldNoPreempt)
+	watchOnThread(__Raw.codeAddress("othersStopped"), argument: scheduler)
+	testHoldsChange(scheduler, clear: testEndHeld, add: testHoldLostWake)
+	wakeProc(scheduler)
+	return 0
+end 'main'
+
+// failing panics, on a green thread of its own.
+function failing(g Count) returns Count
+	panic("the panic wins")
+end 'failing'
+
+function othersStopped(scheduler Count) returns Count
+	return set if threadsRunning(scheduler) == partiesRunning else unset
+end 'othersStopped'

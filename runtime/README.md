@@ -321,6 +321,9 @@ goroutine's is. Where it differs from Go, and why:
   the runtime installs only the actions of the signals it watches: the preemption signal (`initPreemption`), SIGQUIT's dump
   (`initDump`) and the interrupts' (`interrupts.maxon`), and SIGPIPE's ignore (`ignoreBrokenPipes`). A fault ends through the
   fatal door (`fatalEnd`), with the stack of every green thread listed, as a panic does.
+- **A hand-off answers an ask for a spinning thread.** `handOffProc` reads the ask (Go's `sched.needspinning`) in the hold of the
+  lock that would idle the processor, as the search for work does, and starts a spinning thread on it. Go's handoffp reads only the
+  global run queue there, so a green thread may wait on a running processor's ring beside the one just idled.
 - **Park and ready carry a permit.** A ready that comes before its green thread has parked makes the next park return at
   once, where Go's gopark relies on the waker finding the waiter under a lock its unlockf releases: the runtime's waits
   (await, sleep, an event entry) and a test's own then need no lock of their own.

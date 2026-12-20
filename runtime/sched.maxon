@@ -392,23 +392,7 @@ function findRunnable(context Count) returns Count
 			if stolen != noGreen then return stolen
 		end 'steal'
 		sweepForQuiet(scheduler)
-		lostWakeHold(scheduler, mark: 0, waitFor: testNoProcSeen)
-		dropHold(context, scheduler: scheduler)
-		lockToIdle(scheduler, proc: proc)
-		if globalQueued(scheduler) 'late'
-			let late = globalGet(scheduler, proc: proc, most: 0)
-			unlock(scheduler, offset: schedLockOffset)
-			return late
-		end 'late'
-		// Go's findRunnable before its releasep (the "delicate dance" with pidlegetSpinning): a wake that found no processor idle while
-		// this thread, not spinning, held its processor past its last look at the queues asked for a spinning thread, and this hold of
-		// the lock, which idles the processor, is where the ask and the idling meet.
-		if __Raw.loadWord(context, offset: contextSpinningOffset) != set and __Raw.loadWord(scheduler, offset: schedNeedSpinningOffset) == set 'asked'
-			markSpinning(context, scheduler: scheduler)
-			unlock(scheduler, offset: schedLockOffset)
-			continue 'top'
-		end 'asked'
-		if idleProc(context, scheduler: scheduler) and takeProcForQueued(context, scheduler: scheduler) then continue 'top'
+		if idleProc(context, scheduler: scheduler) then continue 'top'
 		if eventsPending(scheduler) 'pending'
 			if __Raw.atomicExchange(scheduler, offset: schedLastTakeOffset, value: 0) != 0 'wait'
 				if waitInEventQueue(context, scheduler: scheduler) then continue 'top'
@@ -451,24 +435,38 @@ end 'startedAfterMain'
 
 // idleAfterMain is the search for work once main has returned in an executable that counts its allocations and no started
 // green thread is queued, where the process ends as an executable that does not count would, with what runs cut off: nothing
-// starts, and no timer or event is waited for. It says whether the thread was handed a processor again, and false on the main
-// thread once every processor is idle (drainEnded).
+// starts, and no timer or event is waited for. It says whether the thread holds a processor and is to look again, and false on the
+// main thread once every processor is idle (drainEnded).
 function idleAfterMain(context Count, scheduler Count) returns bool
-	lockToIdle(scheduler, proc: __Raw.loadWord(context, offset: contextProcOffset))
-	_ = idleProc(context, scheduler: scheduler)
+	if idleProc(context, scheduler: scheduler) then return true
 	return stopThread(context)
 end 'idleAfterMain'
 
-// idleProc is the thread going idle, under the lock, which it lets go: its processor joins the idle ones and it stops
-// spinning. It says whether it was spinning, after which Go's findRunnable looks at every run queue once more, the global
-// one first (takeProcForQueued).
+// idleProc is the one door by which a thread idles its own processor, whose queue it has found empty, with the two looks that Go's
+// findRunnable makes round its releasep, so that no search for work idles one past a green thread queued since its last look. It says
+// whether the thread holds a processor and is to look again. The first look is in the hold of the lock that idles the processor: a put
+// on the global run queue before that hold is seen by it, and the wake of one after it finds the processor idle or a thread spinning.
+// The second, for a thread that was spinning, comes once it no longer is (takeProcForQueued). Where Go's takes the green thread in
+// that hold, here the caller does as it looks again, since once main has returned not every entry is run (startedAfterMain).
 function idleProc(context Count, scheduler Count) returns bool
+	lostWakeHold(scheduler, mark: 0, waitFor: testNoProcSeen)
+	dropHold(context, scheduler: scheduler)
+	lockToIdle(scheduler, proc: __Raw.loadWord(context, offset: contextProcOffset))
+	let spinning = __Raw.loadWord(context, offset: contextSpinningOffset) == set
+	// Go's "delicate dance" with pidlegetSpinning: a wake that found no processor idle while this thread, not spinning, held its
+	// processor past its last look at the queues asked for a spinning thread, and this hold is where the ask and the idling meet.
+	let asked = not spinning and __Raw.loadWord(scheduler, offset: schedNeedSpinningOffset) == set
+	if asked or globalQueued(scheduler) 'again'
+		if asked then markSpinning(context, scheduler: scheduler)
+		unlock(scheduler, offset: schedLockOffset)
+		return true
+	end 'again'
 	idleProcPut(scheduler, proc: releaseProc(context))
 	unlockForDrain(scheduler)
-	if __Raw.loadWord(context, offset: contextSpinningOffset) != set then return false
+	if not spinning then return false
 	lostWakeHold(scheduler, mark: testSpinnerIdled, waitFor: testRequeueDone)
 	stopSpinning(context, scheduler: scheduler)
-	return true
+	return takeProcForQueued(context, scheduler: scheduler)
 end 'idleProc'
 
 // The lost-wake hold: bits of schedTestHoldsOffset that a test of the runtime sets (testHoldLostWake) to hold a green thread's
@@ -477,7 +475,7 @@ end 'idleProc'
 let testHoldLostWake = 16 as Count
 
 // testNoProcSeen is set by the thread back from a blocking call that found no idle processor (exitBlocking); the spinning thread
-// waits for it before its last look at the global run queue (findRunnable).
+// waits for it before its last look at the global run queue (idleProc).
 let testNoProcSeen = 32 as Count
 
 // testSpinnerIdled is set by the spinning thread once it has idled its processor, still spinning (idleProc); the thread back from
@@ -698,13 +696,18 @@ function mayStartSpinning(context Count, scheduler Count) returns bool
 end 'mayStartSpinning'
 
 // markSpinning and stopSpinning are the two doors of a thread's own spinning: its flag and the scheduler's count of spinning
-// threads change together. A thread that another starts spinning (startSpinning) is counted by its starter instead. markSpinning
+// threads change together. A thread that another starts spinning (startSpinning, handOffProc) is counted by its starter instead. markSpinning
 // is Go's becomeSpinning, which answers an ask for a spinning thread (schedNeedSpinningOffset).
 function markSpinning(context Count, scheduler Count)
 	__Raw.storeWord(context, offset: contextSpinningOffset, value: set)
+	countSpinning(scheduler)
+end 'markSpinning'
+
+// countSpinning counts one more spinning thread, which answers an ask for one.
+function countSpinning(scheduler Count)
 	_ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: 1)
 	__Raw.storeWord(scheduler, offset: schedNeedSpinningOffset, value: unset)
-end 'markSpinning'
+end 'countSpinning'
 
 function stopSpinning(context Count, scheduler Count)
 	__Raw.storeWord(context, offset: contextSpinningOffset, value: unset)
@@ -715,15 +718,16 @@ end 'stopSpinning'
 // readied while it spun, whose readier saw a spinning thread and woke none, would otherwise wait. When some queue holds
 // work the thread takes an idle processor and spins again. The global queue is read in the hold that takes the processor,
 // which must come after stopSpinning's atomic step: a readier whose put follows the read then sees this thread's spinning
-// ended, and wakes a thread itself unless another spins, which checks in its turn.
+// ended, and wakes a thread itself unless another spins, which checks in its turn. Once main has returned no thread steals, so a
+// ring's work is its own processor's and only the global queue is looked at.
 function takeProcForQueued(context Count, scheduler Count) returns bool
 	lock(scheduler, offset: schedLockOffset)
 	var proc = noProc
-	if globalQueued(scheduler) then proc = idleProcGet(scheduler)
+	if globalQueued(scheduler) then proc = idleProcGetSpinning(scheduler)
 	unlock(scheduler, offset: schedLockOffset)
-	if proc == noProc and ringsQueued(scheduler) 'rings'
+	if proc == noProc and __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == unset and ringsQueued(scheduler) 'rings'
 		lock(scheduler, offset: schedLockOffset)
-		proc = idleProcGet(scheduler)
+		proc = idleProcGetSpinning(scheduler)
 		unlock(scheduler, offset: schedLockOffset)
 	end 'rings'
 	if proc == noProc then return false
@@ -855,7 +859,9 @@ end 'eventsReadied'
 // for each, and the rest go on proc's ring, so that a list readied at once runs at once rather than on one processor until a
 // thief or a preemption takes it. Where it differs from Go: with no processor the caller holds the scheduler's lock, which this
 // lets go, where Go's takes sched.lock itself, since the hold that queues a taken list must be the one that lets go of the take's
-// hand or decides the drain's end (endDrain), or that decision could miss the list.
+// hand or decides the drain's end (endDrain), or that decision could miss the list. Go's last wakep, for a processor that went idle
+// after the count of the idle ones was read, is made only where the ring was given some: the hold that idles a processor looks at the
+// global run queue (idleProc, handOffProc).
 function injectGreenList(scheduler Count, proc Count, list Count)
 	if proc == noProc 'unowned'
 		let queued = globalPutList(scheduler, list: list)
@@ -879,12 +885,14 @@ function injectGreenList(scheduler Count, proc Count, list Count)
 		unlock(scheduler, offset: schedLockOffset)
 		startIdle(scheduler, most: shared)
 	end 'global'
+	if rest == noGreen then return
 	// Each link is read before its green thread is queued: once on the ring a thief may run it, and its link is reused.
 	while rest != noGreen 'local'
 		let next = entryLink(rest)
 		runqPut(proc, g: rest, next: false)
 		rest = next
 	end 'local'
+	wakeProc(scheduler)
 end 'injectGreenList'
 
 // startIdle is injectglist's startIdle: a thread started on an idle processor, not spinning, for each of most green threads
@@ -1068,14 +1076,9 @@ function takeThreadFor(scheduler Count, proc Count, spinning bool) returns bool
 	lock(scheduler, offset: schedLockOffset)
 	var p = proc
 	if p == noProc 'any'
-		p = idleProcGet(scheduler)
+		p = idleProcGetSpinning(scheduler) if spinning else idleProcGet(scheduler)
 		if p == noProc 'none'
-			// Go's pidlegetSpinning: a wake with no processor to start a spinning thread on asks for one in the same hold of the lock, so
-			// that a thread that is not spinning and idles its processor after it spins instead (findRunnable).
-			if spinning 'ask'
-				__Raw.storeWord(scheduler, offset: schedNeedSpinningOffset, value: set)
-				_ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: stepDown)
-			end 'ask'
+			if spinning then _ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: stepDown)
 			unlock(scheduler, offset: schedLockOffset)
 			return false
 		end 'none'
@@ -1116,7 +1119,9 @@ end 'startSpinning'
 // to go idle while a timer or an event entry is pending and no thread waits in the event queue gets a thread to wait there.
 // One that goes idle with a timer of its own wakes the event queue for it (wakeEventQueue), as handoffp calls wakeNetPoller
 // with its wakeTime: an idle processor's timers are the event queue's to wait for, and its waiter may have read them before they
-// last changed.
+// last changed. Where it differs from Go on purpose: the hold that would idle the processor reads the ask for a spinning thread as
+// idleProc's does, and starts one on it. Go's handoffp reads the queue alone there, so an ask made since its look at the count of the
+// spinning threads leaves a green thread waiting on a running processor's ring beside this one, idle.
 function handOffProc(scheduler Count, proc Count)
 	if not runqEmpty(proc) or globalQueued(scheduler) 'work'
 		startThreadFor(scheduler, proc: proc, spinning: false)
@@ -1126,9 +1131,11 @@ function handOffProc(scheduler Count, proc Count)
 		if startSpinning(scheduler, proc: proc) then return
 	end 'nobody'
 	lockToIdle(scheduler, proc: proc)
-	if globalQueued(scheduler) 'late'
+	let asked = __Raw.loadWord(scheduler, offset: schedNeedSpinningOffset) == set
+	if asked or globalQueued(scheduler) 'late'
+		if asked then countSpinning(scheduler)
 		unlock(scheduler, offset: schedLockOffset)
-		startThreadFor(scheduler, proc: proc, spinning: false)
+		startThreadFor(scheduler, proc: proc, spinning: asked)
 		return
 	end 'late'
 	if onlyBusyProc(scheduler) and eventsPending(scheduler) and __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) != 0 'eventQueue'
@@ -1220,6 +1227,15 @@ function idleProcGet(scheduler Count) returns Count
 	end 'monitor'
 	return proc
 end 'idleProcGet'
+
+// idleProcGetSpinning is Go's pidlegetSpinning, under the lock: idleProcGet for a thread that spins or is to, which knows of work.
+// With no processor idle it asks for a spinning thread in the same hold, so that a thread that is not spinning and idles its
+// processor after it spins instead (idleProc).
+function idleProcGetSpinning(scheduler Count) returns Count
+	let proc = idleProcGet(scheduler)
+	if proc == noProc then __Raw.storeWord(scheduler, offset: schedNeedSpinningOffset, value: set)
+	return proc
+end 'idleProcGetSpinning'
 
 // idleProcPop is the idle processor, or noProc, a processor that no thread has taken yet being idle too, and made when it is first
 // taken, after every idle one that was made: a program that keeps one processor busy holds the record of one.

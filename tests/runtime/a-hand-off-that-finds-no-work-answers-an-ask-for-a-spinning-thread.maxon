@@ -1,0 +1,49 @@
+// A processor that is handed off with nothing on its queue and nothing on the global one goes to a spinning thread where one was asked
+// for, and not to the idle ones: the ask says that a ring holds a green thread which no processor was idle to run. The hand-off reads it
+// in the hold of the lock that would idle the processor. Main, at two processors, never leaves its thread and stands for the parties:
+// - a spinner idles the other processor and is held, still counted as spinning (testHoldLostWake), so the hand-off starts no thread of
+//   itself for want of one;
+// - main takes that processor as the monitor takes one from a blocking call, and readies a green thread on its own;
+// - main asks as another spinner's last look does (takeProcForQueued), which finds the green thread and no processor idle;
+// - main hands the processor off, and spins until the green thread has run.
+//> a green thread that a spinning thread was asked for ran
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	if procCount(scheduler) == 2 'held'
+		// The spinner waits for no green thread back from a call, so that mark is set with the hold.
+		testHoldsChange(scheduler, clear: everyHold, add: testHoldNoPreempt or testHoldLostWake or testNoProcSeen)
+		wakeProc(scheduler)
+		holdUntil(scheduler, hold: testHoldLostWake, bits: testSpinnerIdled, value: testSpinnerIdled)
+		let taken = idleProcTaken(scheduler)
+		if taken == noProc then panic("the spinner idled no processor")
+		let ran = alloc(wordBytes)
+		__Raw.storeWord(ran, offset: 0, value: 0)
+		let readied = greenSpawn(__Raw.codeAddress("markRan"))
+		greenSetArgument(readied, index: 0, value: ran)
+		greenReady(readied)
+		if idleProcTaken(scheduler) != noProc then panic("a processor is idle at the ask")
+		handOffProc(scheduler, proc: taken)
+		while __Raw.loadAcquire(ran, offset: 0) == 0 'waiting'
+			__Raw.spinPause()
+		end 'waiting'
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+		_ = greenAwait(readied)
+		free(ran)
+	end 'held'
+	print("a green thread that a spinning thread was asked for ran\n")
+	return 0
+end 'main'
+
+// idleProcTaken takes an idle processor, or asks for a spinning thread where none is.
+function idleProcTaken(scheduler Count) returns Count
+	lock(scheduler, offset: schedLockOffset)
+	let proc = idleProcGetSpinning(scheduler)
+	unlock(scheduler, offset: schedLockOffset)
+	return proc
+end 'idleProcTaken'
+
+function markRan(g Count) returns Count
+	__Raw.storeRelease(greenArgument(g, index: 0), offset: 0, value: 1)
+	return 0
+end 'markRan'
