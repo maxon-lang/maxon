@@ -14,8 +14,6 @@
 
 let hourNanos = 3600000000000 as Count
 
-let pollMicros = 100 as Count
-
 // The record the mover shares with main: whether it has started, and the sleeper it moves.
 let moverStartedOffset = 0 as Count
 
@@ -27,7 +25,7 @@ function main() returns ExitCode
 	let context = __Raw.threadContext()
 	let scheduler = schedulerOf(context)
 	if procCount(scheduler) >= 2 'held'
-		testHoldsChange(scheduler, clear: everyHold, add: testHoldAdjust or testHoldNoPreempt)
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldAdjust or testHoldNoPreempt)
 		let sleeper = greenSpawn(__Raw.codeAddress("doNothing"))
 		let dead = greenSpawn(__Raw.codeAddress("doNothing"))
 		let record = alloc(moverRecordBytes)
@@ -40,9 +38,8 @@ function main() returns ExitCode
 		setEntryLink(mover, next: noGreen)
 		lock(scheduler, offset: schedLockOffset)
 		injectGreenList(scheduler, proc: noProc, list: mover)
-		while __Raw.loadAcquire(record, offset: moverStartedOffset) == unset 'starting'
-			sleepMicros(context, micros: pollMicros)
-		end 'starting'
+		// Main stays on its thread, whose context it goes on with.
+		watchOnThread(__Raw.codeAddress("moverStarted"), argument: record)
 		let now = nanotime(context)
 		if not greenTimerArm(context, g: sleeper, due: __Raw.wrappingAdd(now, right: hourNanos), checkCancel: false) then panic("the sleep was not armed")
 		if not greenTimerArm(context, g: dead, due: __Raw.wrappingAdd(now, right: hourNanos + hourNanos), checkCancel: false) then panic("the dead entry was not armed")
@@ -66,6 +63,10 @@ function doNothing(g Count) returns Count
 	return 0
 end 'doNothing'
 
+function moverStarted(record Count) returns Count
+	return __Raw.loadAcquire(record, offset: moverStartedOffset)
+end 'moverStarted'
+
 // mover moves the sleep of main's sleeper to now inside the held scan's span, with no wake until the scan has cleared the modified
 // when. It waits on its thread, never yielding, so that no search for work of its thread reads the heap meanwhile.
 function mover(g Count) returns Count
@@ -74,10 +75,9 @@ function mover(g Count) returns Count
 	let record = greenArgument(g, index: 0)
 	let sleeper = __Raw.loadWord(record, offset: moverSleeperOffset)
 	__Raw.storeRelease(record, offset: moverStartedOffset, value: set)
+	testStateChanged(scheduler)
 	holdUntil(scheduler, hold: testHoldAdjust, bits: testAdjustHeld, value: testAdjustHeld)
-	while not othersIdle(scheduler) 'settling'
-		sleepMicros(context, micros: pollMicros)
-	end 'settling'
+	watchOnThread(__Raw.codeAddress("othersIdle"), argument: scheduler)
 	let now = nanotime(context)
 	lockEntry(sleeper)
 	let lowered = modifyEntry(sleeper, due: now)
@@ -91,8 +91,8 @@ end 'mover'
 
 // othersIdle is whether every thread but the scan's and the mover's has idled, and none spins: with more than two processors the
 // last to idle waits in the event queue for the sleep, which the monitor's start of a thread for a due timer then leaves alone.
-function othersIdle(scheduler Count) returns bool
-	if __Raw.loadAcquire(scheduler, offset: schedSpinningOffset) != 0 then return false
-	if procCount(scheduler) == 2 then return threadsRunning(scheduler) == 2
-	return __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0 and threadsRunning(scheduler) == 3
+function othersIdle(scheduler Count) returns Count
+	if __Raw.loadAcquire(scheduler, offset: schedSpinningOffset) != 0 then return unset
+	if procCount(scheduler) == 2 then return set if threadsRunning(scheduler) == 2 else unset
+	return set if __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0 and threadsRunning(scheduler) == 3 else unset
 end 'othersIdle'

@@ -520,7 +520,7 @@ function execute(context Count, entry Count, inherit bool)
 	end 'held'
 	let intent = __Raw.loadWord(context, offset: contextIntentOffset)
 	if intent == intentPark 'park'
-		parked(context, g: g)
+		if parked(context, g: g) and stateAwaited(scheduler) then testStateChanged(scheduler)
 	end 'park' else if intent == intentYield 'yield'
 		schedTrace(traceGoSched, subject: g)
 		requeue(context, g: g)
@@ -612,14 +612,15 @@ function greenOf(context Count, entry Count) returns Count
 end 'greenOf'
 
 // parked is Go's park_m, the scheduler's half of a park: the green thread waits, unless a ready came while it switched, and
-// then it runs next.
-function parked(context Count, g Count)
+// then it runs next. It says whether the green thread waits.
+function parked(context Count, g Count) returns bool
 	if __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenRunning, desired: greenWaiting) == greenRunning 'waits'
-		return
+		return true
 	end 'waits'
 	__Raw.storeWord(g, offset: greenStatusOffset, value: greenRunnable)
 	schedTrace(traceGoUnblock, subject: g)
 	runqPut(__Raw.loadWord(context, offset: contextProcOffset), g: g, next: true)
+	return false
 end 'parked'
 
 // requeue is Go's goschedImpl, for a yield, a preemption, and a green thread whose thread lost its processor in a blocking

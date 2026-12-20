@@ -594,7 +594,7 @@ end 'holdsChangeLocked'
 
 // holdSleep is Go's lock_sema.go notesleep for a thread held by a test, which has found its hold's predicate false under
 // schedHoldLockOffset: it pushes itself on the hold's sleepers, lets the lock go and sleeps until a change of the holds, or of
-// the state word a held waiter waits on (eventDeliveredHeld), wakes it, after which its caller looks again. The predicate is
+// what its caller looks at (testStateChanged), wakes it, after which its caller looks again. The predicate is
 // read under the lock, which every wake takes after its change, so no wake falls between the read and the sleep, and a sleeper
 // leaves the list only by the wake that pops it, so its block's wait link is never reused while it is listed.
 function holdSleep(scheduler Count)
@@ -620,16 +620,57 @@ function holdWakeLocked(scheduler Count)
 	end 'wake'
 end 'holdWakeLocked'
 
-// eventDeliveredHeld wakes the threads held on a test's hold after an event is delivered to a state word, where a test holds a
-// waiter that published itself there until it is (heldUntilDelivered): one load of the word otherwise.
+// eventDeliveredHeld is testStateChanged after an event is delivered to a state word, by a thread that may have no scheduler.
 function eventDeliveredHeld()
-	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
-	if scheduler == noScheduler then return
-	if __Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) != 0 'held'
-		lock(scheduler, offset: schedHoldLockOffset)
-		holdWakeLocked(scheduler)
-	end 'held'
+	let scheduler = schedulerOfThread()
+	if scheduler != noScheduler then testStateChanged(scheduler)
 end 'eventDeliveredHeld'
+
+// testWatch is the bit of schedTestHoldsOffset that a test of the runtime sets to be told of the changes it waits for (watchUntil).
+// It is set before the party it watches starts: one that read the word before then tells nobody of its change. The scheduler's own
+// threads run before any test: each lets a lock go or makes a locked step between its change and the read, so that the read sees the
+// bit or the watch's look the change, and the one that stores the event queue's until has read the timer that the test armed after.
+let testWatch = 70368744177664 as Count
+
+// testStateChanged has every thread that waits for a state of the runtime look again (watchUntil, heldUntilDelivered), where a test
+// has one wait: Go's synctest, whose changegstatus wakes the waiter (maybeWakeLocked), but for a condition of the waiter's own and not
+// for a bubble of goroutines. The runtime calls it after a change that a test waits for, and a test after its store of a word that it
+// waits for; one load of the word otherwise. It comes after the change, with the scheduler's lock let go, and never from lock2, whose
+// waiter is listed through the wait link that a wait for the hold's lock would take.
+function testStateChanged(scheduler Count)
+	if stateAwaited(scheduler) then testHoldsChange(scheduler, clear: 0, add: 0)
+end 'testStateChanged'
+
+// stateAwaited is testStateChanged's load of the word, which a park makes in line and calls nothing for where no test waits.
+function stateAwaited(scheduler Count) returns bool
+	return bitsSet(scheduler, offset: schedTestHoldsOffset, bits: testWatch or testHoldPublishedWaiter)
+end 'stateAwaited'
+
+// watchUntil has a test's green thread sleep, in a blocking call, until a condition holds: the code at an address, called with
+// argument, which gives unset until then. The condition runs under schedHoldLockOffset, so a change made after its look wakes the
+// sleep (holdSleep); it takes no lock and calls nothing that tells of a change. A wait with testWatch clear would never end, and is a
+// panic.
+function watchUntil(condition Count, argument Count)
+	enterBlocking()
+	watchOnThread(condition, argument: argument)
+	exitBlocking()
+end 'watchUntil'
+
+// watchOnThread is watchUntil with no blocking call of its own: for a green thread in one already, which is to hold no processor between
+// two waits, or one that is to stay on its thread and keep its processor.
+function watchOnThread(condition Count, argument Count)
+	let scheduler = schedulerOfThread()
+	while true 'watch'
+		lock(scheduler, offset: schedHoldLockOffset)
+		let reached = __Raw.callCode1(condition, arg1: argument) != unset
+		if reached or not bitsSet(scheduler, offset: schedTestHoldsOffset, bits: testWatch) 'ended'
+			unlock(scheduler, offset: schedHoldLockOffset)
+			if not reached then panic("a test waits for a state of the runtime with testWatch clear")
+			return
+		end 'ended'
+		holdSleep(scheduler)
+	end 'watch'
+end 'watchOnThread'
 
 // testHoldEventWait is the bit of schedTestHoldsOffset that a test of the runtime sets to hold the thread that has claimed the event
 // queue before its take (endHold), so that what the test signals meanwhile is readied by that one take.
@@ -753,6 +794,7 @@ function waitInEventQueue(context Count, scheduler Count) returns bool
 		delay = __Raw.wrappingSub(next, right: now) if next > now else takeEventsNoWait
 	end 'timer'
 	__Raw.storeRelease(scheduler, offset: schedTakeUntilOffset, value: next)
+	testStateChanged(scheduler)
 	if pastScan then testHoldsChange(scheduler, clear: 0, add: testWaitPastScan)
 	let list = takeEvents(context, delay: delay)
 	countParkWake(scheduler)
@@ -878,6 +920,7 @@ function stopThread(context Count) returns bool
 		return true
 	end 'answered'
 	unlock(scheduler, offset: schedLockOffset)
+	testStateChanged(scheduler)
 	parkHold(scheduler)
 	releaseKept(__Raw.loadWord(context, offset: contextHeapOffset))
 	waitStopped(context)

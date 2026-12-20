@@ -14,9 +14,7 @@ service Greeter
 	end 'create'
 
 	export function ask(sender Count) returns Count
-		while __Raw.loadWord(sender, offset: greenStatusOffset) != greenWaiting 'parked'
-			Scheduler.yield()
-		end 'parked'
+		watchUntil(__Raw.codeAddress("hasParked"), argument: sender)
 		let cell = __Raw.loadWord(sender, offset: greenParkSubjectOffset)
 		let record = __Raw.loadWord(cell, offset: greenReplyServiceOffset)
 		let body = __Raw.loadWord(cell, offset: greenReplyBodyOffset)
@@ -29,12 +27,18 @@ service Greeter
 	end 'ask'
 end 'Greeter'
 
+// hasParked is whether a green thread waits in a park.
+function hasParked(g Count) returns Count
+	return set if __Raw.loadAcquire(g, offset: greenStatusOffset) == greenWaiting else unset
+end 'hasParked'
+
 // nameOf is the name that a row of the table of wait names holds.
 function nameOf(row Count) returns String
 	return stringOfBytes(waitNameFirstByte(row), length: waitNameLength(row))
 end 'nameOf'
 
 function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
 	let greeter = spawn Greeter.create()
 	let answered = await try greeter.ask(greenCurrent()) otherwise panic("the mailbox has room")
 	print("the reply was answered: {answered}\n")

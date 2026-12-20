@@ -330,7 +330,8 @@ goroutine's is. Where it differs from Go, and why:
   service's pending box) spins as a lock does, then sleeps among the word's waiters until its publisher wakes them; the end of the
   process waits for the drain of every thread and for the starts in flight on notes (Go's stopTheWorldWithSema stopnote); and a
   thread a test's hold holds (`holdAt`) sleeps among the hold's sleepers, which every change of the holds word wakes, until its
-  release or the test's end of the hold, whichever comes first (`holdsChangeLocked`). The sema is made
+  release or the test's end of the hold, whichever comes first (`holdsChangeLocked`), as does a test's green thread that waits for a
+  state of the runtime (`watchUntil`), which the runtime tells of as it comes (`testStateChanged`). The sema is made
   with the block, as Go's semacreate is lazily: every thread of the scheduler has one before it can wait.
 - **A pin is Go's LockOSThread** (`Scheduler.pinToMachine()`): a green thread pinned to its thread runs on it alone, and the
   thread runs no other. When it parks, yields or loses the processor in a blocking call, its thread hands its processor on
