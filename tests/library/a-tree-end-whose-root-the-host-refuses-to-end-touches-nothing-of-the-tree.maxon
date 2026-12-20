@@ -1,0 +1,215 @@
+// `ProcessHandle.killTree()` throws `notPermitted` where the host refuses this user the end of the root, and has then touched
+// nothing: the root and a grandchild below it run on, neither ended nor left stopped, and end by themselves once their input
+// closes. The tree is this program's own child, which ends so whatever the host answers, and the end is asked by another run of this
+// program that the host refuses, started through a program of the host that makes the refusal (refusalOf), none of which needs a
+// privilege:
+// - Windows: PowerShell gives the root's process object an access list that lets everyone ask about it and wait for it, which is
+//   what an open by the library needs, and nobody end it. The debug privilege passes over an access list, and .NET enables it
+//   where the user holds it, so PowerShell gives it up before it starts the caller, which inherits its token.
+// - Linux: perl installs a seccomp filter that answers EPERM to `kill` and `pidfd_send_signal`, the calls the runtime signals
+//   another process by, and executes the caller under it. `tgkill` is let through: the runtime preempts its own threads by it.
+// - macOS: `sandbox-exec` runs the caller in a sandbox that denies a signal to any process but itself.
+// deadline-ms: 30000
+// native-only: foreignProgram on linux, macos
+// native-only: streams on windows
+//> the grandchild answers before the end is asked: true
+//> the end of the tree: notPermitted
+//> the root still runs, and the grandchild answers: true
+//> both end by themselves once their input closes: true
+
+// The deadline of the refused run and that of each process's own end, whose sum is inside the runner's.
+let refusedRunDeadlineMs = 15000 as WaitDeadlineMs
+
+let endsWithinMs = 5000 as WaitDeadlineMs
+
+let asked = "still there?"
+
+// answer is the grandchild: it says its id, then each line of its input, until the input ends.
+function answer() returns ExitCode
+	print("{Process.id()}\n")
+	var input = Console.stdin()
+	while true 'lines'
+		let said = try input.readLine() otherwise return 2
+		match said 'said'
+			line(text) then print("{text}\n")
+			ended then return 0
+		end 'said'
+	end 'lines'
+end 'answer'
+
+// refused is the caller that the host refuses: it asks for the end of the tree of the process of an identity and says the answer.
+function refused(identity String) returns ExitCode
+	let named = try ProcessIdentity.fromString(identity) otherwise return 2
+	let root = try named.open() otherwise (e) 'unopened'
+		print("unopened: {e.name}")
+		return 0
+	end 'unopened'
+	print(killTreeOutcome(root))
+	root.close()
+	return 0
+end 'refused'
+
+function killTreeOutcome(handle ProcessHandle) returns String
+	let found = try handle.killTree() otherwise (e) 'refused'
+		return e.name
+	end 'refused'
+	return match found 'found'
+		ended gives "ended"
+		survived(code) gives "survived {code}"
+		unconfirmed(reason) gives "unconfirmed: {reason}"
+	end 'found'
+end 'killTreeOutcome'
+
+#if os(Windows)
+	// tree is the root: it starts the grandchild on its own streams and waits for it.
+	function tree() returns ExitCode
+		let own = try Process.executablePath() otherwise return 2
+		var grandchild = try StreamingSubprocess.spawnTraceable(Executable.path(own), arguments: ["answer"], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.inherit, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3
+		let code = try grandchild.wait() otherwise return 4
+		grandchild.release()
+		return 0 if code == 0 else 5
+	end 'tree'
+
+	function spawnTree(own FilePath) returns StreamingSubprocess throws MxSubprocessError
+		return try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: ["tree"])
+	end 'spawnTree'
+
+	// PowerShell's script, before the root's id: the access list is written through an event object that is handed the process's
+	// handle, since .NET has an access list of kernel objects for events and none for processes.
+	let accessListScript = "$ErrorActionPreference = 'Stop'; $rules = New-Object Security.AccessControl.EventWaitHandleSecurity; $rules.SetSecurityDescriptorSddlForm('D:(A;;0x101000;;;WD)', 'Access'); $object = New-Object Threading.ManualResetEvent $false; $root = [Diagnostics.Process]::GetProcessById("
+
+	// The rest of it, before the caller's command. A user who does not hold the debug privilege is refused the leaving of it.
+	let callerScript = "); $object.SafeWaitHandle = New-Object Microsoft.Win32.SafeHandles.SafeWaitHandle $root.Handle, $false; $object.SetAccessControl($rules); try \{ [Diagnostics.Process]::LeaveDebugMode() \} catch [ComponentModel.Win32Exception] \{ \}; & "
+
+	// refusalOf is the run of the caller with the end of a root refused.
+	function refusalOf(root ProcessIdentity, own FilePath) returns Configuration
+		let program = own.path.replace("'", with: "''")
+		var config = Configuration.create(Executable.name("powershell.exe"), deadline: refusedRunDeadlineMs)
+		config.arguments = ["-NoProfile", "-NonInteractive", "-Command", "{accessListScript}{root.pid}{callerScript}'{program}' refused '{root}'"]
+		return config
+	end 'refusalOf'
+#else
+	// The root is a shell, whose background and foreground jobs stay in its process group, which is the tree on macOS. The exit after
+	// the grandchild keeps the shell from executing the grandchild in its own place.
+	let treeScript = "\"$1\" answer; exit $?"
+
+	function spawnTree(own FilePath) returns StreamingSubprocess throws MxSubprocessError
+		return try StreamingSubprocess.spawn(Executable.name("sh"), arguments: ["-c", treeScript.clone(), "sh", own.path.clone()])
+	end 'spawnTree'
+#endif
+
+#if os(macOS)
+	let signalsNoOther = "(version 1)(allow default)(deny signal)(allow signal (target self))"
+
+	// refusalOf is the run of the caller with the end of a root refused.
+	function refusalOf(root ProcessIdentity, own FilePath) returns Configuration
+		var config = Configuration.create(Executable.name("sandbox-exec"), deadline: refusedRunDeadlineMs)
+		config.arguments = ["-p", signalsNoOther.clone(), own.path.clone(), "refused", root.toString()]
+		return config
+	end 'refusalOf'
+#endif
+
+#if os(Linux)
+	// The numbers of prctl and kill, which the architectures differ in; pidfd_send_signal is 424 on both.
+	#if arch(arm64)
+		let prctlNumber = "167"
+
+		let killNumber = "129"
+	#else
+		let prctlNumber = "157"
+
+		let killNumber = "62"
+	#endif
+
+	// Perl's script: the filter loads the call's number, answers EPERM to the two calls and allows the rest. PR_SET_NO_NEW_PRIVS (38)
+	// lets a user with no privilege install it by PR_SET_SECCOMP (22), and the execute keeps it.
+	let filterScript = "my ($prctl, $kill) = (shift, shift); my $filter = pack('(SCCL)*', 0x20, 0, 0, 0, 0x15, 2, 0, $kill, 0x15, 1, 0, 424, 6, 0, 0, 0x7fff0000, 6, 0, 0, 0x00050001); my $program = pack('S x![P] P', length($filter) / 8, $filter); syscall($prctl, 38, 1, 0, 0, 0) == 0 or die \"no new privileges: $!\"; syscall($prctl, 22, 2, $program) == 0 or die \"filter: $!\"; exec @ARGV or die \"exec: $!\""
+
+	// refusalOf is the run of the caller with the end of a root refused.
+	function refusalOf(root ProcessIdentity, own FilePath) returns Configuration
+		var config = Configuration.create(Executable.name("perl"), deadline: refusedRunDeadlineMs)
+		config.arguments = ["-e", filterScript.clone(), prctlNumber.clone(), killNumber.clone(), own.path.clone(), "refused", root.toString()]
+		return config
+	end 'refusalOf'
+#endif
+
+// refusedAnswer is what the caller that the host refuses said, or how its run failed.
+function refusedAnswer(root ProcessIdentity, own FilePath) returns String
+	let out = try refusalOf(root, own: own).run() otherwise (e) 'unrun'
+		return "not run: {e.displayReason()}"
+	end 'unrun'
+	if not out.succeeded() then return "the run failed: {out.stderr}"
+	return out.stdout.clone()
+end 'refusedAnswer'
+
+function nextLine(mutates out StreamReader with ChildOutput) returns String
+	let said = try out.readLine() otherwise return "unread"
+	return match said 'said'
+		line(text) gives text.clone()
+		ended gives "ended"
+	end 'said'
+end 'nextLine'
+
+// answers is whether the grandchild gives a line back, which a process that has ended or is stopped does not.
+function answers(tree StreamingSubprocess, mutates out StreamReader with ChildOutput) returns bool
+	try tree.writeStdinLine(asked) otherwise return false
+	return nextLine(out) == asked
+end 'answers'
+
+// endsSoon is whether the process of a handle ends within the wait that an ending process is given.
+function endsSoon(handle ProcessHandle) returns bool
+	let found = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise return false
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'endsSoon'
+
+// exitedWithZero is whether a child that has ended did so by itself, its program done.
+function exitedWithZero(tree StreamingSubprocess) returns bool
+	_ = try tree.wait() otherwise return false
+	return match tree.pollTermination() 'polled'
+		ended(status) gives match status 'status'
+			exited(code) gives code == 0
+			signalled gives false
+		end 'status'
+		running or
+		reapedElsewhere gives false
+	end 'polled'
+end 'exitedWithZero'
+
+function theRefusal(mutates tree StreamingSubprocess, root ProcessHandle, own FilePath) returns ExitCode
+	var out = try tree.takeStdout() otherwise return 3
+	let id = try Pid.fromString(nextLine(out)) otherwise return 4
+	let grandchild = try Process.open(id) otherwise return 5
+	print("the grandchild answers before the end is asked: {answers(tree, out: out)}\n")
+	print("the end of the tree: {refusedAnswer(root.identity(), own: own)}\n")
+	let rootRuns = not (try root.hasEnded() otherwise true)
+	print("the root still runs, and the grandchild answers: {rootRuns and answers(tree, out: out)}\n")
+	tree.closeStdin()
+	let bothEnd = endsSoon(grandchild) and endsSoon(root)
+	grandchild.close()
+	print("both end by themselves once their input closes: {bothEnd and exitedWithZero(tree)}\n")
+	return 0
+end 'theRefusal'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'child'
+		let mode = args.get(1)
+		if mode == "answer" then return answer()
+		if mode == "refused" and args.count() > 2 then return refused(args.get(2))
+		#if os(Windows)
+			if mode == "tree" then return tree()
+		#endif
+		return 9
+	end 'child'
+	let own = try Process.executablePath() otherwise return 1
+	var tree = try spawnTree(own) otherwise return 2
+	let root = try tree.openProcess() otherwise return 2
+	let code = theRefusal(tree, root: root, own: own)
+	root.close()
+	_ = tree.endTree()
+	tree.release()
+	return code
+end 'main'

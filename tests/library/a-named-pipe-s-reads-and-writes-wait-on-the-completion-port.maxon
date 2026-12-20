@@ -1,32 +1,35 @@
 // On Windows a path \\.\pipe\... names a named pipe, which an open file opens overlapped and gives an event entry, so a read that
 // comes before the server has written parks the green thread on the completion port until it has, and gives 0 once the server
-// has closed it, and a write to a pipe that a server reads writes all of it. Each server is PowerShell's NamedPipeServerStream,
-// run by a coroutine of this program's while the program opens the pipe; until the server has made its pipe an open finds none
-// (notFound), so the open is tried again every 100 ms, which lets the coroutine run, until the server has made it.
-// deadline-ms: 60000
-// runs: manual
+// has closed it, and a write to a pipe that a server reads writes all of it. The server is one PowerShell's two
+// NamedPipeServerStreams, made before it says `ready` on its output, so the opens need no retry. It writes only after the line
+// `go` on its input, which this program sends once the read has parked: the read is a coroutine's, which gives its turn up only where
+// it waits, so one yield comes back once it has, and the scheduler's count of green threads suspended on the event queue
+// (Scheduler.counters().netpollBlocks) says that it waits there. The server says what it read on its output, so no file is copied and none is waited for. Each
+// step is watched by a timer re-armed before it with a message that names it: a step that waits past its budget, within the
+// runner's deadline, ends the program saying which it was. The deadline is longer than the default because PowerShell started
+// cold takes most of it on a busy machine.
+// deadline-ms: 30000
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos
-// native-only: outsideMachine
+// native-only: foreignProgram
 //> read: 4 then 0: ping
 //> wrote: 4, the server got pong
 
-let childRunDeadlineMs = 60000 as WaitDeadlineMs
+let stepBudgetMs = 20000
 
 typealias Bytes = __ManagedMemory with Byte
 
-let serverWaitMs = 20000
+// Watchdog is told by the step timer when a step has waited past its budget, and ends the program, naming it on standard
+// error.
+service Watchdog
+	static function create() returns Self
+		return Self{}
+	end 'create'
 
-let copyWaitMs = 10000
-
-// serve runs a PowerShell script to its end and says how it ended.
-function serve(script String) returns String
-	var arguments = StringArray.create(0)
-	arguments.push("-NoProfile")
-	arguments.push("-Command")
-	arguments.push(script.clone())
-	let out = try Subprocess.run(Executable.name("powershell.exe"), arguments: arguments, deadline: childRunDeadlineMs) otherwise return "not run"
-	return "ran {out.exitCode()}"
-end 'serve'
+	export function stuck(mutates self, step String)
+		print("stuck for {stepBudgetMs} ms at {step}\n")
+		panic("stuck for {stepBudgetMs} ms at {step}")
+	end 'stuck'
+end 'Watchdog'
 
 function failureName(e __ManagedFileError) returns String
 	return match e 'kind'
@@ -46,29 +49,35 @@ function failureName(e __ManagedFileError) returns String
 	end 'kind'
 end 'failureName'
 
-// opened is the pipe opened to read or to write, once its server has made it.
-function opened(path String, reads bool) returns __ManagedFile throws __ManagedFileError
-	let begun = Clock.nowMs()
-	while true 'wait'
-		if reads 'read'
-			let reader = try __ManagedFile.openRead(path.addressableBytes()) otherwise (e) 'unread'
-				if e != __ManagedFileError.notFound or Clock.elapsedMs(begun) >= serverWaitMs then throw e
-				sleep(100)
-				continue 'wait'
-			end 'unread'
-			return reader
-		end 'read'
-		let writer = try __ManagedFile.openWrite(path.addressableBytes()) otherwise (e) 'unwritten'
-			if e != __ManagedFileError.notFound or Clock.elapsedMs(begun) >= serverWaitMs then throw e
-			sleep(100)
-			continue 'wait'
-		end 'unwritten'
-		return writer
-	end 'wait'
-end 'opened'
+// serverScript makes both pipes, says ready, writes ping to the first once it has a client and a line of input, and then says what
+// the second's client wrote.
+function serverScript(name String) returns String
+	let makes = "$o = New-Object System.IO.Pipes.NamedPipeServerStream('{name}_in', [System.IO.Pipes.PipeDirection]::Out); $i = New-Object System.IO.Pipes.NamedPipeServerStream('{name}_out', [System.IO.Pipes.PipeDirection]::In); [Console]::Out.WriteLine('ready')"
+	let sends = "$o.WaitForConnection(); [Console]::In.ReadLine() | Out-Null; $b = [Text.Encoding]::ASCII.GetBytes('ping'); $o.Write($b, 0, 4); $o.Flush(); $o.WaitForPipeDrain(); $o.Dispose()"
+	let takes = "$i.WaitForConnection(); $r = New-Object System.IO.StreamReader($i); [Console]::Out.WriteLine('got ' + $r.ReadToEnd()); $i.Dispose()"
+	return "{makes}; {sends}; {takes}"
+end 'serverScript'
 
-function readPipe(path String, mutates buffer Bytes) returns String throws __ManagedFileError
-	var file = try opened(path, reads: true)
+function startServer(name String) returns StreamingSubprocess throws MxSubprocessError
+	var arguments = StringArray.create(0)
+	arguments.push("-NoProfile")
+	arguments.push("-Command")
+	arguments.push(serverScript(name))
+	return try StreamingSubprocess.spawnTraceable(Executable.name("powershell.exe"), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardError: StreamingErrorOutput.ontoOutput)
+end 'startServer'
+
+// said is the next line of the server's output.
+function said(mutates out ChildOutputReader) returns String
+	let line = try out.readLine() otherwise return "a failed read"
+	return match line 'line'
+		line(text) gives text.clone()
+		ended gives "the end of its output"
+	end 'line'
+end 'said'
+
+function readPipe(path String) returns String throws __ManagedFileError
+	var buffer = try Bytes.create(16, elementSize: 1) otherwise panic("a buffer of 16 bytes")
+	var file = try __ManagedFile.openRead(path.addressableBytes())
 	let first = try file.readAppending(buffer, most: 8) otherwise (e) 'first'
 		try file.close() otherwise ignore
 		throw e
@@ -78,11 +87,11 @@ function readPipe(path String, mutates buffer Bytes) returns String throws __Man
 		throw e
 	end 'second'
 	try file.close()
-	return "{first} then {second}"
+	return "{first} then {second}: {String.from(ByteArray.init(buffer))}"
 end 'readPipe'
 
 function writePipe(path String) returns Count throws __ManagedFileError
-	var file = try opened(path, reads: false)
+	var file = try __ManagedFile.openWrite(path.addressableBytes())
 	let wrote = try file.write("pong".toByteArray().managed) otherwise (e) 'unwritten'
 		try file.close() otherwise ignore
 		throw e
@@ -91,41 +100,68 @@ function writePipe(path String) returns Count throws __ManagedFileError
 	return wrote
 end 'writePipe'
 
-// received is what the second server wrote to its file, once it has written all of it.
-function received(out FilePath) returns String
-	let begun = Clock.nowMs()
-	while true 'wait'
-		let text = try File.readText(out) otherwise ""
-		if text == "pong" then return text
-		if Clock.elapsedMs(begun) >= copyWaitMs then return "nothing"
-		sleep(50)
-	end 'wait'
-end 'received'
+// steps runs the program's steps against a started server, re-arming the step timer with a message that names each before it
+// starts.
+function steps(dog Watchdog.handle, mutates step Timer, mutates child StreamingSubprocess, name String) returns ExitCode
+	var out = try child.takeStdout() otherwise return 2
+	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("the server's ready line")))
+	let ready = said(out)
+	if ready != "ready" 'unready'
+		print("the server said {ready}, not ready\n")
+		return 3
+	end 'unready'
+	let parked = Scheduler.counters().netpollBlocks
+	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("the read parking before the server writes")))
+	let reader = async readPipe("\\\\.\\pipe\\{name}_in")
+	Scheduler.yield()
+	if reader.isComplete() 'early'
+		let early = try await reader otherwise (e) 'failed'
+			print("read: {failureName(e)} before the server wrote\n")
+			return 4
+		end 'failed'
+		print("read: {early} before the server wrote\n")
+		return 4
+	end 'early'
+	if Scheduler.counters().netpollBlocks == parked 'unparked'
+		reader.cancel()
+		print("the read gave its turn up without a park on the event queue\n")
+		return 10
+	end 'unparked'
+	try child.writeStdinLine("go") otherwise 'unsent'
+		reader.cancel()
+		return 5
+	end 'unsent'
+	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("the read's bytes and the end after the server's close")))
+	let reads = try await reader otherwise (e) 'unread'
+		print("read: {failureName(e)}\n")
+		return 6
+	end 'unread'
+	print("read: {reads}\n")
+	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("the write to the server")))
+	let wrote = try writePipe("\\\\.\\pipe\\{name}_out") otherwise (e) 'unwritten'
+		print("write: {failureName(e)}\n")
+		return 7
+	end 'unwritten'
+	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("the server's account of what it read")))
+	print("wrote: {wrote}, the server {said(out)}\n")
+	step.rearm(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("the server's exit")))
+	let code = try child.wait() otherwise return 8
+	if code != 0 then return 9
+	return 0
+end 'steps'
 
 function main() returns ExitCode
 	let name = "minimaxon_pipe_{Process.id()}"
-	let here = Directory.currentPath()
-	let copy = "{here.path}/{name}_copy.txt"
-	let sends = "$s = New-Object System.IO.Pipes.NamedPipeServerStream('{name}_in', [System.IO.Pipes.PipeDirection]::Out); $s.WaitForConnection(); Start-Sleep -Milliseconds 500; $b = [Text.Encoding]::ASCII.GetBytes('ping'); $s.Write($b, 0, 4); $s.Flush(); $s.WaitForPipeDrain(); $s.Dispose()"
-	var buffer = try Bytes.create(16, elementSize: 1) otherwise return 3
-	let sender = async serve(sends)
-	let reads = try readPipe("\\\\.\\pipe\\{name}_in", buffer: buffer) otherwise (e) 'unread'
-		let sent = await sender
-		print("read: {failureName(e)}, the server {sent}\n")
-		return 4
-	end 'unread'
-	_ = await sender
-	print("read: {reads}: {String.from(ByteArray.init(buffer))}\n")
-	let takes = "$s = New-Object System.IO.Pipes.NamedPipeServerStream('{name}_out', [System.IO.Pipes.PipeDirection]::In); $s.WaitForConnection(); $r = New-Object System.IO.StreamReader($s); $t = $r.ReadToEnd(); [IO.File]::WriteAllText('{copy}', $t); $s.Dispose()"
-	let taker = async serve(takes)
-	let wrote = try writePipe("\\\\.\\pipe\\{name}_out") otherwise (e) 'unwritten'
-		let took = await taker
-		print("write: {failureName(e)}, the server {took}\n")
-		return 6
-	end 'unwritten'
-	_ = await taker
-	let out = try FilePath.from(copy) otherwise return 7
-	print("wrote: {wrote}, the server got {received(out)}\n")
-	try File.delete(out) otherwise return 8
-	return 0
+	var child = try startServer(name) otherwise return 1
+	let dog = spawn Watchdog.create()
+	let dogEnded = dog.stopped()
+	var step = Timer.notifyAfter(stepBudgetMs, message: dog.post(Watchdog.Message.stuck("the server's start")))
+	let code = steps(dog, step: step, child: child, name: name)
+	step.cancel()
+	dog.handle.shutdown()
+	dog.wait()
+	await dogEnded
+	_ = child.endTree()
+	child.release()
+	return code
 end 'main'
