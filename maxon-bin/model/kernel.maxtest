@@ -1,0 +1,259 @@
+let scratch = 0x7f0000000000 as Count
+
+let fileTypeBits = 0xf000 as Count
+
+let noFile = 0xffffffffffffffff as Count
+
+let currentDirectory = 0xffffffffffffff9c as Count
+
+// KernelRig is a kernel and a memory of four zero pages at scratch, which a test makes calls on and reads back.
+type KernelRig
+	var kernel as Kernel
+	var memory as Memory
+
+	static function start(input ByteArray, seed ir.Word) returns KernelRig
+		var memory = Memory.new()
+		memory.map(scratch, length: 4 * linuxPageBytes, protection: linuxProtReadWrite)
+		return KernelRig{kernel: Kernel.new(input.clone(), seed: seed), memory: memory}
+	end 'start'
+
+	function outcome(mutates self, number Count, args Words) returns SyscallOutcome
+		return kernel.syscall(memory, number: number, args: args)
+	end 'outcome'
+
+	function call(mutates self, number Count, args Words) returns Count
+		return match self.outcome(number, args: args) 'outcome'
+			returned(value) gives value
+			exited(code) gives panic("the call exited with {code}")
+			signalled(signal) gives panic("the call sent the signal {signal}")
+			gap(gap) gives panic("the call is a gap: {gap.what}")
+		end 'outcome'
+	end 'call'
+
+	function errnoOf(mutates self, number Count, args Words) returns Count
+		return ir.wrapSub(0, b: self.call(number, args: args))
+	end 'errnoOf'
+
+	function gapOf(mutates self, number Count, args Words) returns Gap
+		return match self.outcome(number, args: args) 'outcome'
+			gap(gap) gives gap.clone()
+			returned(value) gives panic("the call is no gap: it returned {value}")
+			exited(code) gives panic("the call is no gap: it exited with {code}")
+			signalled(signal) gives panic("the call is no gap: it sent the signal {signal}")
+		end 'outcome'
+	end 'gapOf'
+
+	function put(mutates self, address Count, text ByteArray)
+		try memory.writeBytes(address, bytes: text) otherwise panic("a write to the scratch page faulted")
+	end 'put'
+
+	function putWords(mutates self, address Count, words Words)
+		try memory.storeWords(address, words: words) otherwise panic("a store to the scratch page faulted")
+	end 'putWords'
+
+	function word(mutates self, address Count) returns Count
+		return try memory.loadWord(address, width: ir.RawWidth.width64) otherwise panic("a load of the scratch page faulted")
+	end 'word'
+end 'KernelRig'
+
+test 'a write to standard output or error is kept, and a write to another fd is refused'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	m.put(scratch, text: b"hi\n")
+	let toOutput = m.call(linuxSysWrite, args: [1, scratch, 3] as Words)
+	let toError = m.call(linuxSysWrite, args: [2, scratch, 2] as Words)
+	Expect.equal(toOutput + toError, expected: 5)
+	Expect.equal(m.errnoOf(linuxSysWrite, args: [3, scratch, 2] as Words), expected: linuxEbadf)
+	Expect.equal(m.errnoOf(linuxSysWrite, args: [1, 0x1000, 2] as Words), expected: linuxEfault)
+	Expect.equal(String.from(m.kernel.stdout), expected: "hi\n")
+	Expect.equal(String.from(m.kernel.stderr), expected: "hi")
+end 'a write to standard output or error is kept, and a write to another fd is refused'
+
+test 'a read of standard input gives the bytes it was given and then nothing'
+	var m = KernelRig.start(b"abc", seed: 0)
+	let reads = [[2, scratch], [8, scratch + 8], [8, scratch + 16]] as Array with Words
+	let expected = [2, 1, 0] as Words
+	for (at, read) in reads.enumerated() 'reads'
+		Expect.equal(m.call(linuxSysRead, args: [0, try read.get(1) otherwise panic("a read without an address"), try read.get(0) otherwise panic("a read without a count")] as Words), expected: try expected.get(at) otherwise panic("a read without an expected count"))
+	end 'reads'
+	Expect.equal(m.errnoOf(linuxSysRead, args: [1, scratch, 8] as Words), expected: linuxEbadf)
+	Expect.equal(m.word(scratch + 8) and 0xff, expected: 99)
+end 'a read of standard input gives the bytes it was given and then nothing'
+
+test 'a call the kernel has no answer for is a gap that names the call'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	let none = Words.create(0)
+	let futex = m.gapOf(linuxSysFutex, args: none)
+	Expect.equal(futex.what, expected: "futex")
+	Expect.isTrue(futex.kind == GapKind.unmodelled, message: "a futex is no kind of gap that a directive names")
+	let socket = m.gapOf(linuxSysSocket, args: none)
+	Expect.equal(socket.what, expected: "socket")
+	Expect.isTrue(socket.kind == GapKind.files, message: "a socket is a file")
+	Expect.isTrue(m.gapOf(linuxSysClone, args: none).kind == GapKind.processes, message: "a clone is a process")
+	Expect.isTrue(m.gapOf(linuxSysRtSigreturn, args: none).kind == GapKind.signals, message: "a return from a handler is a signal")
+	Expect.equal(m.gapOf(24, args: none).what, expected: "sched_yield")
+	Expect.equal(m.gapOf(9999, args: none).what, expected: "system call 9999")
+end 'a call the kernel has no answer for is a gap that names the call'
+
+test 'a reserve with no access is mapped read-write in place and its guard faults'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	let reserve = m.call(linuxSysMmap, args: [0, 0x10000000, linuxProtNone, linuxMapAnonPrivate or linuxMapNoReserve, noFile, 0] as Words)
+	let fixed = linuxMapAnonPrivate or linuxMapFixed
+	Expect.equal(m.call(linuxSysMmap, args: [reserve + linuxPageBytes, 2 * linuxPageBytes, linuxProtReadWrite, fixed, noFile, 0] as Words), expected: reserve + linuxPageBytes)
+	store64(m.memory, address: reserve + linuxPageBytes, value: 5)
+	expectWriteFault(m.memory, address: reserve, width: ir.RawWidth.width64, what: "a store to the guard page")
+end 'a reserve with no access is mapped read-write in place and its guard faults'
+
+test 'an anonymous mapping of no address is zero, a file mapping is a gap, and a length of none is refused'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	let address = m.call(linuxSysMmap, args: [0, 100, linuxProtReadWrite, linuxMapAnonPrivate, noFile, 0] as Words)
+	Expect.equal(address, expected: mmapCeiling - linuxPageBytes)
+	Expect.equal(m.word(address + 8), expected: 0)
+	let file = m.gapOf(linuxSysMmap, args: [0, 100, linuxProtReadWrite, linuxMapPrivate, 3, 0] as Words)
+	Expect.isTrue(file.kind == GapKind.files, message: "a mapping of a file is a file")
+	Expect.equal(file.what, expected: "mmap of a file")
+	Expect.equal(m.errnoOf(linuxSysMmap, args: [0, 0, linuxProtReadWrite, linuxMapAnonPrivate, noFile, 0] as Words), expected: linuxEinval)
+end 'an anonymous mapping of no address is zero, a file mapping is a gap, and a length of none is refused'
+
+test 'madvise DONTNEED zeroes the pages, other known advice changes nothing and unknown advice is a gap'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	store64(m.memory, address: scratch + 8, value: 7)
+	Expect.equal(m.call(linuxSysMadvise, args: [scratch, linuxPageBytes, linuxMadvFree] as Words), expected: 0)
+	Expect.equal(m.word(scratch + 8), expected: 7)
+	Expect.equal(m.call(linuxSysMadvise, args: [scratch, linuxPageBytes, linuxMadvDontNeed] as Words), expected: 0)
+	Expect.equal(m.word(scratch + 8), expected: 0)
+	Expect.equal(m.gapOf(linuxSysMadvise, args: [scratch, linuxPageBytes, 99] as Words).what, expected: "madvise with the advice 99")
+	Expect.equal(m.errnoOf(linuxSysMadvise, args: [scratch + 8 * linuxPageBytes, linuxPageBytes, linuxMadvDontNeed] as Words), expected: linuxEnomem)
+end 'madvise DONTNEED zeroes the pages, other known advice changes nothing and unknown advice is a gap'
+
+test 'a page that munmap took faults'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	Expect.equal(m.call(linuxSysMunmap, args: [scratch + linuxPageBytes, linuxPageBytes] as Words), expected: 0)
+	expectReadFault(m.memory, address: scratch + linuxPageBytes, what: "a load of an unmapped page")
+end 'a page that munmap took faults'
+
+test 'mprotect of a range with a hole is refused and of a mapped range is taken'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	let taken = m.call(linuxSysMprotect, args: [scratch, linuxPageBytes, linuxProtRead] as Words)
+	Expect.equal(taken, expected: 0)
+	Expect.equal(m.errnoOf(linuxSysMprotect, args: [scratch, 8 * linuxPageBytes, linuxProtRead] as Words), expected: linuxEnomem)
+	expectWriteFault(m.memory, address: scratch, width: ir.RawWidth.width8, what: "a store to a read-only page")
+end 'mprotect of a range with a hole is refused and of a mapped range is taken'
+
+test 'fstat of a standard stream is a FIFO and of another fd is refused'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	Expect.equal(m.call(linuxSysFstat, args: [1, scratch] as Words), expected: 0)
+	let mode = try m.memory.loadWord(scratch + linuxStatModeOffset, width: ir.RawWidth.width32) otherwise panic("a load of the scratch page faulted")
+	Expect.equal(mode and fileTypeBits, expected: linuxModeFifo)
+	Expect.equal(m.errnoOf(linuxSysFstat, args: [5, scratch] as Words), expected: linuxEbadf)
+	Expect.equal(m.call(linuxSysFcntl, args: [1, linuxFcntlGetDescriptorFlags, 0] as Words), expected: 0)
+	Expect.equal(m.errnoOf(linuxSysFcntl, args: [4, linuxFcntlGetDescriptorFlags, 0] as Words), expected: linuxEbadf)
+end 'fstat of a standard stream is a FIFO and of another fd is refused'
+
+test 'a limit, the processors and the process ids are the model fixed ones'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	Expect.equal(m.call(linuxSysPrlimit64, args: [0, linuxRlimitNofile, 0, scratch] as Words), expected: 0)
+	Expect.equal(m.word(scratch), expected: fileLimitSoft)
+	Expect.equal(m.word(scratch + 8), expected: fileLimitHard)
+	Expect.equal(m.call(linuxSysSchedGetaffinity, args: [0, 128, scratch] as Words), expected: affinityBytes)
+	Expect.equal(m.word(scratch), expected: 1)
+	Expect.equal(m.call(linuxSysGetpid, args: Words.create(0)), expected: modelProcessId)
+	Expect.equal(m.call(linuxSysGettid, args: Words.create(0)), expected: modelProcessId)
+end 'a limit, the processors and the process ids are the model fixed ones'
+
+test 'a limit of the address space refuses a map that would grow it past the limit'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	let anonymous = linuxMapPrivate or linuxMapAnonymous
+	let page = [0, linuxPageBytes, linuxProtReadWrite, anonymous, noFile, 0] as Words
+	let newLimit = scratch + 64
+	Expect.equal(m.call(linuxSysPrlimit64, args: [0, linuxRlimitAs, 0, scratch] as Words), expected: 0)
+	Expect.equal(m.word(scratch), expected: linuxRlimitInfinity)
+	Expect.isTrue(m.call(linuxSysMmap, args: page) > 0, message: "a map under no limit is given")
+	m.putWords(newLimit, words: [0, 0] as Words)
+	Expect.equal(m.call(linuxSysPrlimit64, args: [0, linuxRlimitAs, newLimit, 0] as Words), expected: 0)
+	Expect.equal(m.errnoOf(linuxSysMmap, args: page), expected: linuxEnomem)
+	Expect.equal(m.call(linuxSysPrlimit64, args: [0, linuxRlimitAs, 0, scratch] as Words), expected: 0)
+	Expect.equal(m.word(scratch), expected: 0)
+end 'a limit of the address space refuses a map that would grow it past the limit'
+
+test 'getrandom gives the bytes that the seed names'
+	var first = KernelRig.start(ByteArray.create(0), seed: 7)
+	var again = KernelRig.start(ByteArray.create(0), seed: 7)
+	var other = KernelRig.start(ByteArray.create(0), seed: 8)
+	let draw = [scratch, 16, 0] as Words
+	Expect.equal(first.call(linuxSysGetrandom, args: draw), expected: 16)
+	_ = again.call(linuxSysGetrandom, args: draw)
+	_ = other.call(linuxSysGetrandom, args: draw)
+	Expect.equal(again.word(scratch), expected: first.word(scratch))
+	Expect.isTrue(other.word(scratch) != first.word(scratch), message: "another seed draws other bytes")
+	Expect.equal(first.errnoOf(linuxSysGetrandom, args: [scratch, 16, 0x80] as Words), expected: linuxEinval)
+end 'getrandom gives the bytes that the seed names'
+
+test 'the clock moves by a step and by a sleep'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	Expect.equal(m.call(linuxSysClockGettime, args: [linuxClockMonotonic, scratch] as Words), expected: 0)
+	let before = m.word(scratch) * nanosPerSecond + m.word(scratch + 8)
+	m.kernel.clock.tick()
+	m.putWords(scratch + 32, words: [2, 500] as Words)
+	Expect.equal(m.call(linuxSysNanosleep, args: [scratch + 32, 0] as Words), expected: 0)
+	Expect.equal(m.call(linuxSysClockGettime, args: [linuxClockMonotonic, scratch] as Words), expected: 0)
+	let after = m.word(scratch) * nanosPerSecond + m.word(scratch + 8)
+	Expect.equal(after - before, expected: 2000000500 + stepNanos)
+	Expect.equal(m.call(linuxSysClockGettime, args: [linuxClockRealtime, scratch] as Words), expected: 0)
+	Expect.equal(m.word(scratch), expected: realtimeEpochNanos / nanosPerSecond + 2)
+end 'the clock moves by a step and by a sleep'
+
+test 'a signal sent to the thread ends the run, and exit_group ends it by the low byte of its code'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	match m.outcome(linuxSysTgkill, args: [modelProcessId, modelProcessId, 6] as Words) 'sent'
+		signalled(signal) then Expect.equal(signal, expected: 6)
+		returned(value) then panic("a signal to the thread returned {value}")
+		exited(code) then panic("a signal to the thread ended with {code}")
+		gap(gap) then panic("a signal to the thread is a gap: {gap.what}")
+	end 'sent'
+	Expect.equal(m.errnoOf(linuxSysTgkill, args: [modelProcessId + 1, modelProcessId, 6] as Words), expected: linuxEsrch)
+	match m.outcome(linuxSysExitGroup, args: [0x103] as Words) 'ended'
+		exited(code) then Expect.equal(code, expected: 3)
+		returned(value) then panic("exit_group returned {value}")
+		signalled(signal) then panic("exit_group sent the signal {signal}")
+		gap(gap) then panic("exit_group is a gap: {gap.what}")
+	end 'ended'
+end 'a signal sent to the thread ends the run, and exit_group ends it by the low byte of its code'
+
+test 'the thread pointer and the alternate stack are recorded'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	Expect.equal(m.call(linuxSysArchPrctl, args: [linuxArchSetFs, 0x7000] as Words), expected: 0)
+	Expect.equal(m.kernel.threadPointer, expected: 0x7000)
+	Expect.equal(m.call(linuxSysSigaltstack, args: [0, scratch] as Words), expected: 0)
+	Expect.equal(m.word(scratch + linuxStackFlagsOffset), expected: linuxStackDisabled)
+	m.putWords(scratch + 64, words: [0x9000, 0, 0x8000] as Words)
+	Expect.equal(m.call(linuxSysSigaltstack, args: [scratch + 64, 0] as Words), expected: 0)
+	Expect.equal(m.call(linuxSysSigaltstack, args: [0, scratch] as Words), expected: 0)
+	Expect.equal(m.word(scratch + linuxStackSizeOffset), expected: 0x8000)
+end 'the thread pointer and the alternate stack are recorded'
+
+test 'the action of a signal and the mask of the thread are recorded'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	let size = linuxSignalMaskBytes
+	m.putWords(scratch + 128, words: [0x1234, 4, 0x5678, 0] as Words)
+	Expect.equal(m.call(linuxSysRtSigaction, args: [11, scratch + 128, 0, size] as Words), expected: 0)
+	Expect.equal(m.kernel.action(11).handler, expected: 0x1234)
+	Expect.equal(m.kernel.action(11).restorer, expected: 0x5678)
+	Expect.equal(m.call(linuxSysRtSigaction, args: [11, 0, scratch + 192, size] as Words), expected: 0)
+	Expect.equal(m.word(scratch + 192), expected: 0x1234)
+	Expect.equal(m.errnoOf(linuxSysRtSigaction, args: [9, scratch + 128, 0, size] as Words), expected: linuxEinval)
+	Expect.equal(m.errnoOf(linuxSysRtSigaction, args: [11, 0, 0, 4] as Words), expected: linuxEinval)
+	m.putWords(scratch + 256, words: [6] as Words)
+	Expect.equal(m.call(linuxSysRtSigprocmask, args: [linuxSigBlock, scratch + 256, 0, size] as Words), expected: 0)
+	Expect.equal(m.call(linuxSysRtSigprocmask, args: [linuxSigBlock, 0, scratch + 264, size] as Words), expected: 0)
+	Expect.equal(m.word(scratch + 264), expected: 6)
+end 'the action of a signal and the mask of the thread are recorded'
+
+test 'openat of a cgroup path is no such file and any other path is a gap'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	m.put(scratch, text: b"/sys/fs/cgroup/cpu.max\x00")
+	Expect.equal(m.errnoOf(linuxSysOpenat, args: [currentDirectory, scratch, 0, 0] as Words), expected: linuxEnoent)
+	m.put(scratch + 64, text: b"/etc/hosts\x00")
+	let other = m.gapOf(linuxSysOpenat, args: [currentDirectory, scratch + 64, 0, 0] as Words)
+	Expect.equal(other.what, expected: "openat of /etc/hosts")
+	Expect.isTrue(other.kind == GapKind.files, message: "an openat is a file")
+end 'openat of a cgroup path is no such file and any other path is a gap'

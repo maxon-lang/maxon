@@ -33,12 +33,6 @@ let elfIdentPadBytes = 8 as Count
 
 let elfTypeExecutable = 2 as Count
 
-let elfSegmentExecute = 1 as Count
-
-let elfSegmentWrite = 2 as Count
-
-let elfSegmentRead = 4 as Count
-
 // elfNoSections is the section header table's place, size and count, and the index of its names, of an image that has
 // none: the loader reads the program headers alone.
 let elfNoSections = 0 as Count
@@ -74,9 +68,9 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout) returns Image
 	target.pushU16(w, v: elfNoSections)
 	target.pushU16(w, v: elfNoSections)
 	target.pushU16(w, v: elfNoSections)
-	pushProgramHeader(w, flags: elfSegmentRead or elfSegmentExecute, fileOffset: 0, size: codeEnd)
-	pushProgramHeader(w, flags: elfSegmentRead, fileOffset: constOffset, size: constLength)
-	pushProgramHeader(w, flags: elfSegmentRead or elfSegmentWrite, fileOffset: dataOffset, size: dataLength)
+	pushProgramHeader(w, flags: target.elfSegmentRead or target.elfSegmentExecute, fileOffset: 0, size: codeEnd)
+	pushProgramHeader(w, flags: target.elfSegmentRead, fileOffset: constOffset, size: constLength)
+	pushProgramHeader(w, flags: target.elfSegmentRead or target.elfSegmentWrite, fileOffset: dataOffset, size: dataLength)
 	var file = ByteArray.create(target.sum(dataOffset, b: dataLength))
 	target.copyInto(file, at: 0, src: w)
 	return Image.make(file, format: ast.ImageFormat.elf, base: elfLoadAddress, textRva: codeOffset, constRva: constOffset, dataRva: dataOffset, iatRva: 0, importSlots: 0, codeOffset: codeOffset, constOffset: constOffset, dataOffset: dataOffset)
@@ -102,3 +96,14 @@ function pushProgramHeader(mutates w ByteArray, flags Count, fileOffset Count, s
 	target.pushU64(w, v: size)
 	target.pushU64(w, v: elfPageBytes)
 end 'pushProgramHeader'
+
+// elfSegments are the PT_LOAD segments of the ELF image the link made, as a loader maps them.
+function elfSegments(file ByteArray) returns LoadSegments
+	var segments = LoadSegments.create(0)
+	for load in try target.elfLoads(file) otherwise panic("backend: the image the link made has a program header past its end") 'loads'
+		var bytes = ByteArray.create(0)
+		appendRange(bytes, src: file, begin: load.fileOffset, finish: target.sum(load.fileOffset, b: load.fileBytes))
+		segments.push(LoadSegment.make(load.address, bytes: bytes, size: load.memoryBytes, access: SegmentAccess.of(load.flags)))
+	end 'loads'
+	return segments
+end 'elfSegments'

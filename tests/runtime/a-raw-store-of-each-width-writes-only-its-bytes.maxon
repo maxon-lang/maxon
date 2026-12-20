@@ -1,0 +1,68 @@
+// A raw store of 8, 16, 32 or 64 bits writes the low bits of its value at its address and no byte beside them, at an offset of the
+// word it lands in that is aligned to it and at ones that are not. Two words hold a known pattern; after each store every byte of
+// them is read back at each width of load (bytes, 16-bit words, 32-bit words, and the two 64-bit words), so a store that wrote the
+// wrong width, the wrong byte or the wrong half of its value shows in the line of its width and offset.
+//> store 8 at 0: b 18 77 66 55 44 33 22 11 0 ff ee dd cc bb aa 99 | h 7718 5566 3344 1122 ff00 ddee bbcc 99aa | w 55667718 11223344 ddeeff00 99aabbcc | q 1122334455667718 99aabbccddeeff00
+//> store 8 at 1: b 88 18 66 55 44 33 22 11 0 ff ee dd cc bb aa 99 | h 1888 5566 3344 1122 ff00 ddee bbcc 99aa | w 55661888 11223344 ddeeff00 99aabbcc | q 1122334455661888 99aabbccddeeff00
+//> store 8 at 6: b 88 77 66 55 44 33 18 11 0 ff ee dd cc bb aa 99 | h 7788 5566 3344 1118 ff00 ddee bbcc 99aa | w 55667788 11183344 ddeeff00 99aabbcc | q 1118334455667788 99aabbccddeeff00
+//> store 16 at 0: b 18 7 66 55 44 33 22 11 0 ff ee dd cc bb aa 99 | h 718 5566 3344 1122 ff00 ddee bbcc 99aa | w 55660718 11223344 ddeeff00 99aabbcc | q 1122334455660718 99aabbccddeeff00
+//> store 16 at 1: b 88 18 7 55 44 33 22 11 0 ff ee dd cc bb aa 99 | h 1888 5507 3344 1122 ff00 ddee bbcc 99aa | w 55071888 11223344 ddeeff00 99aabbcc | q 1122334455071888 99aabbccddeeff00
+//> store 16 at 6: b 88 77 66 55 44 33 18 7 0 ff ee dd cc bb aa 99 | h 7788 5566 3344 718 ff00 ddee bbcc 99aa | w 55667788 7183344 ddeeff00 99aabbcc | q 718334455667788 99aabbccddeeff00
+//> store 32 at 0: b 18 7 f6 e5 44 33 22 11 0 ff ee dd cc bb aa 99 | h 718 e5f6 3344 1122 ff00 ddee bbcc 99aa | w e5f60718 11223344 ddeeff00 99aabbcc | q 11223344e5f60718 99aabbccddeeff00
+//> store 32 at 1: b 88 18 7 f6 e5 33 22 11 0 ff ee dd cc bb aa 99 | h 1888 f607 33e5 1122 ff00 ddee bbcc 99aa | w f6071888 112233e5 ddeeff00 99aabbcc | q 112233e5f6071888 99aabbccddeeff00
+//> store 32 at 6: b 88 77 66 55 44 33 18 7 f6 e5 ee dd cc bb aa 99 | h 7788 5566 3344 718 e5f6 ddee bbcc 99aa | w 55667788 7183344 ddeee5f6 99aabbcc | q 718334455667788 99aabbccddeee5f6
+//> store 64 at 0: b 18 7 f6 e5 d4 c3 b2 a1 0 ff ee dd cc bb aa 99 | h 718 e5f6 c3d4 a1b2 ff00 ddee bbcc 99aa | w e5f60718 a1b2c3d4 ddeeff00 99aabbcc | q a1b2c3d4e5f60718 99aabbccddeeff00
+//> store 64 at 1: b 88 18 7 f6 e5 d4 c3 b2 a1 ff ee dd cc bb aa 99 | h 1888 f607 d4e5 b2c3 ffa1 ddee bbcc 99aa | w f6071888 b2c3d4e5 ddeeffa1 99aabbcc | q b2c3d4e5f6071888 99aabbccddeeffa1
+//> store 64 at 6: b 88 77 66 55 44 33 18 7 f6 e5 d4 c3 b2 a1 aa 99 | h 7788 5566 3344 718 e5f6 c3d4 a1b2 99aa | w 55667788 7183344 c3d4e5f6 99aaa1b2 | q 718334455667788 99aaa1b2c3d4e5f6
+
+let testLowWord = 0x1122334455667788 as Count
+
+let testHighWord = 0x99AABBCCDDEEFF00 as Count
+
+// testValue is stored at each width and offset: its high bits are set, so a store wider than its width shows.
+let testValue = 0xA1B2C3D4E5F60718 as Count
+
+let testBytes = 16 as Count
+
+let testWidths = [8, 16, 32, 64]
+
+let testOffsets = [0, 1, 6]
+
+function main() returns ExitCode
+	let words = alloc(testBytes)
+	for width in testWidths 'widths'
+		for offset in testOffsets 'offsets'
+			__Raw.storeWord(words, offset: 0, value: testLowWord)
+			__Raw.storeWord(words, offset: 8, value: testHighWord)
+			testStore(words, offset: offset as Count, width: width as Count)
+			print("store {width} at {offset}: {testRead(words)}\n")
+		end 'offsets'
+	end 'widths'
+	free(words)
+	return 0
+end 'main'
+
+// testStore stores testValue at the offset with the store of the width.
+function testStore(words Count, offset Count, width Count)
+	if width == 8 then __Raw.storeByte(words, offset: offset, value: (testValue and 0xFF) as Byte)
+	if width == 16 then __Raw.storeWord16(words, offset: offset, value: testValue)
+	if width == 32 then __Raw.storeWord32(words, offset: offset, value: testValue)
+	if width == 64 then __Raw.storeWord(words, offset: offset, value: testValue)
+end 'testStore'
+
+// testRead is the sixteen bytes read as bytes, as 16-bit words, as 32-bit words and as two 64-bit words, each in hexadecimal.
+function testRead(words Count) returns String
+	var line = "b"
+	for i in 0 upto testBytes 'bytes'
+		line = "{line} {(__Raw.loadByte(words, offset: i) as Count):x}"
+	end 'bytes'
+	line = "{line} | h"
+	for i in 0 upto testBytes / 2 'halves'
+		line = "{line} {__Raw.loadWord16(words, offset: i * 2):x}"
+	end 'halves'
+	line = "{line} | w"
+	for i in 0 upto testBytes / 4 'dwords'
+		line = "{line} {__Raw.loadWord32(words, offset: i * 4):x}"
+	end 'dwords'
+	return "{line} | q {__Raw.loadWord(words, offset: 0):x} {__Raw.loadWord(words, offset: 8):x}"
+end 'testRead'

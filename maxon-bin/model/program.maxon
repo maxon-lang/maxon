@@ -1,0 +1,258 @@
+// What the executor finds the program's code by: each function whose IR was lowered, by its link name and its place among
+// the lowered lists, each live part of the image, by its addresses, as what it came from (backend.SectionSource), and the
+// names the backend gives what the IR names by a handle, made once from the project as the selector's prepare makes them.
+
+typealias FunctionPath = Array with Count
+
+typealias FunctionPaths = Array with FunctionPath
+
+typealias Flags = Array with bool
+
+typealias Symbols = table.IntMap with String
+
+typealias LabelSteps = table.IntMap with Count
+
+// CodeKind is what a live part of the image came from, as the executor runs it: the IR of a function of the index, the
+// steps of a routine of the index, intrinsic code by the symbol at its start, a function the link kept whose IR no lowered
+// list holds (one the build cache restored), or data.
+union CodeKind
+	irCode(at Count, unit Count)
+	routineCode(routine Count)
+	intrinsicCode(symbol String)
+	unloweredCode(symbol String)
+	dataBytes
+end 'CodeKind'
+
+// CodePart is a live part of the image, from its first address up to the one past its last.
+type CodePart
+	var start as Count
+	var finish as Count
+	var kind as CodeKind
+
+	static function make(start Count, finish Count, consumes kind CodeKind) returns CodePart
+		return CodePart{start: start, finish: finish, kind: kind}
+	end 'make'
+end 'CodePart'
+
+typealias CodeParts = Array with CodePart
+
+// Routine is the steps of a routine at their addresses, its symbol, the step each of its labels binds, and where its steps
+// start, for the step a return address names.
+type Routine
+	var symbol as String
+	var steps as backend.RoutineSteps
+	var labels as LabelSteps
+	var stepStarts as Words
+
+	static function of(consumes symbol String, consumes steps backend.RoutineSteps) returns Routine
+		var labels = LabelSteps.new()
+		var stepStarts = Words.create(0)
+		for (at, step) in steps.enumerated() 'steps'
+			stepStarts.push(step.at)
+			match boundLabel(step.op) 'bind'
+				some(label) then labels.insert(label as Count, value: at as Count)
+				none then continue 'steps'
+			end 'bind'
+		end 'steps'
+		return Routine{symbol: symbol, steps: steps, labels: labels, stepStarts: stepStarts}
+	end 'of'
+
+	// stepAt is the step that starts at an address, none where none does.
+	function stepAt(address Count) returns Option with Count
+		let (after, _) = stepStarts.binarySearch(table.successor(address))
+		if after == 0 then return Option.none
+		let at = table.predecessor(after as Count)
+		if table.itemAt(stepStarts, at: at) != address then return Option.none
+		return Option.some(at)
+	end 'stepAt'
+
+	function labelStep(label backend.LabelID) returns Count
+		var slot as Count
+		if not labels.find(label as Count, slot: slot) then panic("model: {symbol} goes to a label none of its steps binds")
+		return labels.valueAt(slot)
+	end 'labelStep'
+
+	function stepOf(at Count) returns borrowed backend.RoutineStep
+		return try steps.get(at) otherwise panic("model: a step past {symbol}'s")
+	end 'stepOf'
+end 'Routine'
+
+typealias Routines = Array with Routine
+
+// boundLabel is the label an op binds, none for an op that binds none.
+function boundLabel(op backend.RoutineOp) returns Option with backend.LabelID
+	return match op 'op'
+		bind(label) gives Option.some(label)
+		prologue or
+		leaveFrame or
+		enterStub or
+		leaveStub or
+		load or
+		store or
+		move or
+		moveImm or
+		zero or
+		addImm or
+		shrImm or
+		add or
+		sub or
+		mul or
+		branchCompare or
+		branchCompareImm or
+		branchTest or
+		jump or
+		callSymbol or
+		jumpSymbol or
+		callRegister or
+		address or
+		loadSymbol or
+		storeSymbol or
+		ret or
+		trap or
+		lockAdd or
+		copyBytes or
+		openArgs or
+		passArg or
+		closeArgs or
+		loadArgWord or
+		argFrom or
+		argOfRole or
+		roleOfArg or
+		addImmArg or
+		loadPlace or
+		resultFromFloat gives Option.none
+	end 'op'
+end 'boundLabel'
+
+// ProgramIndex is the program's code as the executor reaches it: the lowered functions, each by the path of its place (its
+// module, its place among the module's functions, and the bodies down to it), its link name, whether it is the body of a
+// closure, which takes its closure last, and whether it throws; the live parts of the image in the order of their
+// addresses; and the link names of the functions the IR calls by a handle, and which types it drops as a String's two words.
+type ProgramIndex
+	var paths as FunctionPaths
+	var symbols as ast.StringList
+	var closures as Flags
+	var throwing as Flags
+	var definitions as backend.DefAtLists
+	var byName as table.StringMap with Count
+	var starts as Words
+	var parts as CodeParts
+	var routines as Routines
+	var callees as Symbols
+	var stringDrops as table.IntMap with bool
+	var sanitized as bool
+
+	static function of(p ast.Project, lowered opt.LoweredLists, linked backend.Linked) returns ProgramIndex
+		var index = ProgramIndex{paths: FunctionPaths.create(0), symbols: ast.StringList.create(0), closures: Flags.create(0), throwing: Flags.create(0), definitions: backend.DefAtLists.create(0), byName: table.StringMap.new(), starts: Words.create(0), parts: CodeParts.create(0), routines: Routines.create(0), callees: Symbols.new(), stringDrops: table.IntMap.new(), sanitized: p.switches.sanitizes}
+		let ms = ast.ModuleState.ofProject()
+		for m in 0 upto lowered.count() 'modules'
+			let functions = lowered.get(m)
+			for i in 0 upto functions.count() 'functions'
+				let f = functions.get(i)
+				let symbol = ast.funcLinkName(p, fid: f.decl)
+				index.addTree(p, ms: ms, f: f, path: [m as Count, i as Count] as FunctionPath, symbol: symbol, closure: false)
+			end 'functions'
+		end 'modules'
+		for section in linked.sections() 'sections'
+			let kind = index.kindOf(section.source)
+			index.starts.push(section.start)
+			index.parts.push(CodePart.make(section.start, finish: section.finish, kind: kind))
+		end 'sections'
+		return index
+	end 'of'
+
+	// addTree adds a function and the bodies inside it, each named as the backend names it (backend.bodySymbol), and the
+	// names of what it names by a handle. Where two modules lower one instance, the link keeps one copy, and the first is the
+	// one the index runs.
+	function addTree(mutates self, p ast.Project, ms ast.ModuleState, f ir.IrFunction, path FunctionPath, symbol String, closure bool)
+		if not byName.has(symbol) then byName.insert(symbol.clone(), value: paths.count())
+		paths.push(path.clone())
+		symbols.push(symbol.clone())
+		closures.push(closure)
+		throwing.push(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl).errTy != ast.noType)
+		definitions.push(backend.definitionsOf(f))
+		self.nameHandles(p, ms: ms, f: f)
+		for i in 0 upto f.bodies.count() 'bodies'
+			var inner = path.clone()
+			inner.push(i)
+			self.addTree(p, ms: ms, f: f.bodyAt(i), path: inner, symbol: backend.bodySymbol(symbol, index: i), closure: not backend.isBehaviourBody(f.bodyAt(i)))
+		end 'bodies'
+	end 'addTree'
+
+	// nameHandles names the functions f calls, and notes whether each type it drops is held as a String's two words.
+	function nameHandles(mutates self, p ast.Project, ms ast.ModuleState, f ir.IrFunction)
+		for callee in f.callees 'callees'
+			if not callees.has(callee as Count) then callees.insert(callee as Count, value: ast.funcLinkName(p, fid: callee))
+		end 'callees'
+		for x in f.instrs 'instrs'
+			if x.op != ir.Opcode.opDrop and x.op != ir.Opcode.opDropSlot and x.op != ir.Opcode.opDropAt then continue 'instrs'
+			let ty = backend.droppedTy(f, x: x)
+			if not stringDrops.has(ty as Count) then stringDrops.insert(ty as Count, value: ast.heldAsString(ms.types, reads: p.types, t: ty))
+		end 'instrs'
+	end 'nameHandles'
+
+	function kindOf(mutates self, source backend.SectionSource) returns CodeKind
+		return match source 'source'
+			irFunction(linkName, unit) gives self.irKindOf(linkName, unit: unit)
+			routine(symbol, steps) gives self.routineKindOf(symbol, steps: steps)
+			intrinsic(symbol) gives CodeKind.intrinsicCode(symbol.clone())
+			data gives CodeKind.dataBytes
+		end 'source'
+	end 'kindOf'
+
+	function irKindOf(linkName String, unit Count) returns CodeKind
+		var slot as Count
+		if byName.find(linkName, slot: slot) then return CodeKind.irCode(byName.valueAt(slot), unit: unit)
+		return CodeKind.unloweredCode(linkName.clone())
+	end 'irKindOf'
+
+	function routineKindOf(mutates self, symbol String, steps backend.RoutineSteps) returns CodeKind
+		let at = routines.count()
+		routines.push(Routine.of(symbol.clone(), steps: steps.clone()))
+		return CodeKind.routineCode(at)
+	end 'routineKindOf'
+
+	function partAt(address Count) returns Option with Count
+		if starts.isEmpty() or address < table.itemAt(starts, at: 0) then return Option.none
+		let (after, _) = starts.binarySearch(table.successor(address))
+		let at = table.predecessor(after as Count)
+		if address >= self.part(at).finish then return Option.none
+		return Option.some(at)
+	end 'partAt'
+
+	function part(at Count) returns borrowed CodePart
+		return try parts.get(at) otherwise panic("model: a part of the image past its parts")
+	end 'part'
+
+	function routineAt(at Count) returns borrowed Routine
+		return try routines.get(at) otherwise panic("model: a routine past the image's")
+	end 'routineAt'
+
+	function symbolOf(at Count) returns borrowed String
+		return try symbols.get(at) otherwise panic("model: a function past the index")
+	end 'symbolOf'
+
+	function pathOf(at Count) returns borrowed FunctionPath
+		return try paths.get(at) otherwise panic("model: a function past the index")
+	end 'pathOf'
+
+	function isClosure(at Count) returns bool
+		return table.itemAt(closures, at: at)
+	end 'isClosure'
+
+	function throws(at Count) returns bool
+		return table.itemAt(throwing, at: at)
+	end 'throws'
+
+	function definitionsAt(at Count) returns borrowed backend.DefAtList
+		return try definitions.get(at) otherwise panic("model: a function past the index")
+	end 'definitionsAt'
+
+	function calleeSymbol(fid ast.FuncID) returns borrowed String
+		return callees.expect(fid as Count, what: "model: a callee the index did not name")
+	end 'calleeSymbol'
+
+	function dropsString(ty ast.TypeID) returns bool
+		return stringDrops.expect(ty as Count, what: "model: a dropped type the index did not name")
+	end 'dropsString'
+end 'ProgramIndex'

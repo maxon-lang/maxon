@@ -10,3 +10,115 @@ export let elfMachineArm64 = 0xB7 as Count
 
 // elfProgramLoad is the type of a program header that maps bytes of the file: PT_LOAD.
 export let elfProgramLoad = 1 as Count
+
+// The fields of the file's header that a reader finds the program headers by: their place in the file, the size of one and their
+// count, and the machine and the entry.
+export let elfMachineAt = 18 as Count
+
+export let elfEntryAt = 24 as Count
+
+let elfProgramHeadersAt = 32 as Count
+
+let elfProgramHeaderSizeAt = 54 as Count
+
+let elfProgramHeaderCountAt = 56 as Count
+
+// The fields of a program header: what the program may do with the segment, where its bytes are in the file, the address they
+// are loaded at, how many the file holds and how many the segment takes in memory, the rest of which are zero.
+let elfSegmentFlagsAt = 4 as Count
+
+let elfSegmentFileOffsetAt = 8 as Count
+
+let elfSegmentAddressAt = 16 as Count
+
+let elfSegmentFileBytesAt = 32 as Count
+
+let elfSegmentMemoryBytesAt = 40 as Count
+
+// The bits of a program header's flags: PF_X, PF_W and PF_R.
+export let elfSegmentExecute = 1 as Count
+
+export let elfSegmentWrite = 2 as Count
+
+export let elfSegmentRead = 4 as Count
+
+// ElfLoad is a PT_LOAD program header of an ELF file: where its bytes are in the file and how many, the address they are loaded
+// at, how many bytes the segment takes there, and its flags.
+export type ElfLoad
+	export var fileOffset as Count
+	export var fileBytes as Count
+	export var address as Count
+	export var memoryBytes as Count
+	export var flags as Count
+
+	static function make(fileOffset Count, fileBytes Count, address Count, memoryBytes Count, flags Count) returns ElfLoad
+		return ElfLoad{fileOffset: fileOffset, fileBytes: fileBytes, address: address, memoryBytes: memoryBytes, flags: flags}
+	end 'make'
+end 'ElfLoad'
+
+export typealias ElfLoads = Array with ElfLoad
+
+// ElfCut is an ELF file whose headers run past its end.
+export enum ElfCut implements Error
+	headerPastEnd
+end 'ElfCut'
+
+// elfLoads are the PT_LOAD program headers of the ELF file, in their order, as a loader reads them.
+export function elfLoads(file ByteArray) returns ElfLoads throws ElfCut
+	var header = try elfField64(file, at: elfProgramHeadersAt, field: 0)
+	let size = (try file.readWord16(elfProgramHeaderSizeAt) otherwise throw ElfCut.headerPastEnd) as Count
+	let count = (try file.readWord16(elfProgramHeaderCountAt) otherwise throw ElfCut.headerPastEnd) as Count
+	var loads = ElfLoads.create(0)
+	for _ in 0 upto count 'headers'
+		let kind = try elfField32(file, at: header, field: 0)
+		if kind == elfProgramLoad then loads.push(try elfLoadAt(file, header: header))
+		header = try header + size otherwise throw ElfCut.headerPastEnd
+	end 'headers'
+	return loads
+end 'elfLoads'
+
+// ElfStart is what Linux hands a process about its image in the auxiliary vector: the address its program headers are loaded at
+// (AT_PHDR), the size of one (AT_PHENT), their count (AT_PHNUM) and the entry (AT_ENTRY).
+export type ElfStart
+	export var programHeaders as Count
+	export var headerBytes as Count
+	export var headerCount as Count
+	export var entry as Count
+
+	static function make(programHeaders Count, headerBytes Count, headerCount Count, entry Count) returns ElfStart
+		return ElfStart{programHeaders: programHeaders, headerBytes: headerBytes, headerCount: headerCount, entry: entry}
+	end 'make'
+end 'ElfStart'
+
+// elfStart is the ElfStart of an ELF file as Linux's load_elf_binary finds it: the program headers are where the PT_LOAD that
+// holds their bytes of the file maps them, and at 0 where none does, as Linux leaves it.
+export function elfStart(file ByteArray) returns ElfStart throws ElfCut
+	let headers = try elfField64(file, at: elfProgramHeadersAt, field: 0)
+	var address = 0 as Count
+	for load in try elfLoads(file) 'loads'
+		if headers >= load.fileOffset and headers - load.fileOffset < load.fileBytes then address = try load.address + (headers - load.fileOffset) otherwise throw ElfCut.headerPastEnd
+	end 'loads'
+	let size = (try file.readWord16(elfProgramHeaderSizeAt) otherwise throw ElfCut.headerPastEnd) as Count
+	let count = (try file.readWord16(elfProgramHeaderCountAt) otherwise throw ElfCut.headerPastEnd) as Count
+	return ElfStart.make(address, headerBytes: size, headerCount: count, entry: try elfField64(file, at: elfEntryAt, field: 0))
+end 'elfStart'
+
+function elfLoadAt(file ByteArray, header Count) returns ElfLoad throws ElfCut
+	let flags = try elfField32(file, at: header, field: elfSegmentFlagsAt)
+	let fileOffset = try elfField64(file, at: header, field: elfSegmentFileOffsetAt)
+	let address = try elfField64(file, at: header, field: elfSegmentAddressAt)
+	let fileBytes = try elfField64(file, at: header, field: elfSegmentFileBytesAt)
+	let memoryBytes = try elfField64(file, at: header, field: elfSegmentMemoryBytesAt)
+	return ElfLoad.make(fileOffset, fileBytes: fileBytes, address: address, memoryBytes: memoryBytes, flags: flags)
+end 'elfLoadAt'
+
+// elfField32 and elfField64 are the little-endian field of 32 and 64 bits at field past at in the file.
+function elfField32(file ByteArray, at Count, field Count) returns Count throws ElfCut
+	let place = try at + field otherwise throw ElfCut.headerPastEnd
+	return (try file.readWord32(place) otherwise throw ElfCut.headerPastEnd) as Count
+end 'elfField32'
+
+function elfField64(file ByteArray, at Count, field Count) returns Count throws ElfCut
+	let place = try at + field otherwise throw ElfCut.headerPastEnd
+	return (try file.readWord64(place) otherwise throw ElfCut.headerPastEnd) as Count
+end 'elfField64'

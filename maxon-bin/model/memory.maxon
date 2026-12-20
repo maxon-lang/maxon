@@ -1,0 +1,421 @@
+// The machine model's memory: a sparse raw address space of 4096-byte pages. A page exists only inside a mapped range, made
+// zero at its first touch, so a reservation of terabytes costs nothing until it is used. Every value is a 64-bit word.
+
+typealias Counts = Array with Count
+
+typealias Words = Array with Count
+
+let pageShift = 12 as Count
+
+let pageMask = 4095 as Count
+
+// userSpaceEnd is one past the highest address of a process of x86-64 Linux (47 bits).
+let userSpaceEnd = 0x800000000000 as Count
+
+// mmapCeiling is where the search for room for a mapping of no address starts, the top of the space below the stack, and
+// mmapFloor the lowest address it may give (vm.mmap_min_addr).
+let mmapCeiling = 0x7ffff7fff000 as Count
+
+let mmapFloor = 0x10000 as Count
+
+let bitsPerByte = 8 as Count
+
+let bytesPerWord = 8 as Count
+
+let byteMask = 255 as Word64
+
+// Access is what a load or a store asks of a page.
+export enum Access
+	read
+	write
+end 'Access'
+
+// Fault is a read or a write that a page refused, by the first address of the access that lies in it.
+union Fault implements Error
+	read(address Count)
+	write(address Count)
+
+	static function of(access Access, address Count) returns Fault
+		return match access 'access'
+			read gives Fault.read(address)
+			write gives Fault.write(address)
+		end 'access'
+	end 'of'
+
+	function access() returns Access
+		return match self 'fault'
+			read(address) gives Access.read
+			write(address) gives Access.write
+		end 'fault'
+	end 'access'
+
+	function address() returns Count
+		return match self 'fault'
+			read(address) gives address
+			write(address) gives address
+		end 'fault'
+	end 'address'
+
+	function text() returns String
+		return match self 'fault'
+			read(address) gives "read of the address {address}"
+			write(address) gives "write of the address {address}"
+		end 'fault'
+	end 'text'
+end 'Fault'
+
+// VectorWidth is how many bits a vector load or store moves.
+enum VectorWidth
+	vector128
+	vector256
+
+	function lanes() returns Count
+		return match self 'width'
+			vector128 gives 2
+			vector256 gives 4
+		end 'width'
+	end 'lanes'
+end 'VectorWidth'
+
+function pageAligned(address Count) returns bool
+	return (address and pageMask) == 0
+end 'pageAligned'
+
+// pagesRoundedUp is a length of bytes as a whole number of pages in bytes, none past the space.
+function pagesRoundedUp(length Count) returns Option with Count
+	if length > userSpaceEnd then return Option.none
+	return Option.some((length + pageMask) and not pageMask)
+end 'pagesRoundedUp'
+
+function pageOf(address Count) returns Count
+	return address shr pageShift
+end 'pageOf'
+
+function pageStart(page Count) returns Count
+	return try page shl pageShift otherwise panic("model: a page past the address space")
+end 'pageStart'
+
+// Memory is the address space: the mapped ranges (sorted, disjoint, each with its protection) and the pages that have been
+// touched, each a page of the arena. A range's end is one past it.
+type Memory
+	var starts as Counts
+	var ends as Counts
+	var protections as Counts
+	var slots as table.IntMap with Count
+	var arena as ByteArray
+	var spare as Counts
+	var cacheHolds as bool
+	var cachedPage as Count
+	var cachedBase as Count
+	var cachedProtection as Count
+
+	static function new() returns Memory
+		return Memory{starts: Counts.create(0), ends: Counts.create(0), protections: Counts.create(0), slots: table.IntMap.new(), arena: ByteArray.create(0), spare: Counts.create(0), cacheHolds: false, cachedPage: 0, cachedBase: 0, cachedProtection: 0}
+	end 'new'
+
+	function rangeOf(address Count) returns Option with Count
+		var low = 0 as Count
+		var high = starts.count()
+		while low < high 'search'
+			let middle = low + (high - low) / 2
+			if address < table.itemAt(starts, at: middle) 'below'
+				high = middle
+			end 'below' else if address >= table.itemAt(ends, at: middle) 'above'
+				low = middle + 1
+			end 'above' else 'inside'
+				return Option.some(middle)
+			end 'inside'
+		end 'search'
+		return Option.none
+	end 'rangeOf'
+
+	function allows(protection Count, access Access) returns bool
+		return match access 'access'
+			read gives (protection and linuxProtRead) != 0
+			write gives (protection and linuxProtWrite) != 0
+		end 'access'
+	end 'allows'
+
+	// base is where the page of an address starts in the arena, once the access is allowed: a page of a mapped range is made
+	// zero at its first touch.
+	function base(mutates self, address Count, access Access) returns Count throws Fault
+		let page = pageOf(address)
+		if cacheHolds and cachedPage == page and self.allows(cachedProtection, access: access) then return cachedBase
+		let range = self.rangeOf(address)
+		if not range.isSome() then throw Fault.of(access, address: address)
+		let protection = table.itemAt(protections, at: range.unwrap())
+		if not self.allows(protection, access: access) then throw Fault.of(access, address: address)
+		var slot as Count
+		var held as Count
+		if slots.find(page, slot: slot) 'known'
+			held = slots.valueAt(slot)
+		end 'known' else 'fresh'
+			held = self.newPage()
+			slots.insert(page, value: held)
+		end 'fresh'
+		cacheHolds = true
+		cachedPage = page
+		cachedBase = pageStart(held)
+		cachedProtection = protection
+		return cachedBase
+	end 'base'
+
+	function newPage(mutates self) returns Count
+		if not spare.isEmpty() then return spare.pop()
+		let at = arena.count()
+		arena.growFilled(at + linuxPageBytes, value: 0 as Byte)
+		return pageOf(at)
+	end 'newPage'
+
+	function release(mutates self, slot Count)
+		let at = pageStart(slot)
+		for word in 0 upto linuxPageBytes / bytesPerWord 'zero'
+			try arena.writeWord64(ir.wrapAdd(at, b: ir.wrapMul(word as Count, b: bytesPerWord)), value: 0 as Word64) otherwise panic("model: a page past the arena")
+		end 'zero'
+		spare.push(slot)
+	end 'release'
+
+	// touch checks every page of the first count bytes from an address for the access, so that a fault leaves memory as it was.
+	function touch(mutates self, address Count, count Count, access Access) throws Fault
+		if count == 0 then return
+		let last = ir.wrapAdd(address, b: count - 1)
+		if last < address then throw Fault.of(access, address: address)
+		var at = address
+		while at <= last 'pages'
+			_ = try self.base(at, access: access)
+			at = pageStart(table.successor(pageOf(at)))
+		end 'pages'
+	end 'touch'
+
+	function byteIndex(mutates self, address Count, access Access) returns Count throws Fault
+		let page = try self.base(address, access: access)
+		return try page + (address and pageMask) otherwise panic("model: a byte past the arena")
+	end 'byteIndex'
+
+	// loadWord is the zero-extended word of a width at an address, little-endian.
+	function loadWord(mutates self, address Count, width ir.RawWidth) returns Count throws Fault
+		let count = ir.rawWidthBytes(width)
+		try self.touch(address, count: count, access: Access.read)
+		var value = 0 as Word64
+		var left = count
+		while left > 0 'bytes'
+			left = left - 1
+			let index = try self.byteIndex(ir.wrapAdd(address, b: left), access: Access.read)
+			let byte = try arena.get(index) otherwise panic("model: a byte past the arena")
+			value = (value shl bitsPerByte) or (byte as Word64)
+		end 'bytes'
+		return value as Count
+	end 'loadWord'
+
+	// storeWord writes the low bytes of a word that a width moves, little-endian, and no others.
+	function storeWord(mutates self, address Count, value Count, width ir.RawWidth) throws Fault
+		let count = ir.rawWidthBytes(width)
+		try self.touch(address, count: count, access: Access.write)
+		var rest = value as Word64
+		for k in 0 upto count 'bytes'
+			let index = try self.byteIndex(ir.wrapAdd(address, b: k as Count), access: Access.write)
+			try arena.set(index, value: (rest and byteMask) as Byte) otherwise panic("model: a byte past the arena")
+			rest = rest shr bitsPerByte
+		end 'bytes'
+	end 'storeWord'
+
+	function loadWords(mutates self, address Count, count Count) returns Words throws Fault
+		try self.touch(address, count: ir.wrapMul(count, b: bytesPerWord), access: Access.read)
+		var words = Words.create(0)
+		for word in 0 upto count 'words'
+			words.push(try self.loadWord(ir.wrapAdd(address, b: ir.wrapMul(word as Count, b: bytesPerWord)), width: ir.RawWidth.width64))
+		end 'words'
+		return words
+	end 'loadWords'
+
+	function storeWords(mutates self, address Count, words Words) throws Fault
+		try self.touch(address, count: ir.wrapMul(words.count(), b: bytesPerWord), access: Access.write)
+		for (at, word) in words.enumerated() 'words'
+			try self.storeWord(ir.wrapAdd(address, b: ir.wrapMul(at as Count, b: bytesPerWord)), value: word, width: ir.RawWidth.width64)
+		end 'words'
+	end 'storeWords'
+
+	function readBytes(mutates self, address Count, count Count) returns ByteArray throws Fault
+		try self.touch(address, count: count, access: Access.read)
+		var bytes = ByteArray.create(0)
+		for k in 0 upto count 'bytes'
+			let index = try self.byteIndex(ir.wrapAdd(address, b: k as Count), access: Access.read)
+			bytes.push(try arena.get(index) otherwise panic("model: a byte past the arena"))
+		end 'bytes'
+		return bytes
+	end 'readBytes'
+
+	function writeBytes(mutates self, address Count, bytes ByteArray) throws Fault
+		try self.touch(address, count: bytes.count(), access: Access.write)
+		for (k, byte) in bytes.enumerated() 'bytes'
+			let index = try self.byteIndex(ir.wrapAdd(address, b: k as Count), access: Access.write)
+			try arena.set(index, value: byte) otherwise panic("model: a byte past the arena")
+		end 'bytes'
+	end 'writeBytes'
+
+	function isMapped(address Count, length Count) returns bool
+		var at = address
+		let limit = ir.wrapAdd(address, b: length)
+		while at < limit 'ranges'
+			let range = self.rangeOf(at)
+			if not range.isSome() then return false
+			at = table.itemAt(ends, at: range.unwrap())
+		end 'ranges'
+		return true
+	end 'isMapped'
+
+	function mappedBytes() returns Count
+		return self.mappedBytesIn(0, length: userSpaceEnd)
+	end 'mappedBytes'
+
+	// mappedBytesAfter is how many bytes the mapped ranges would hold in all after a map of a length: at an address that a fixed
+	// map replaces what is there, and else at a place the space has free.
+	function mappedBytesAfter(address Count, length Count, fixed bool) returns Count
+		let replaced = self.mappedBytesIn(address, length: length) if fixed else 0
+		return try self.mappedBytes() - replaced + length otherwise panic("model: an address space past a word")
+	end 'mappedBytesAfter'
+
+	// mappedBytesIn is how many bytes of the mapped ranges lie from an address for a length.
+	function mappedBytesIn(address Count, length Count) returns Count
+		let limit = ir.wrapAdd(address, b: length)
+		var held = 0 as Count
+		for i in 0 upto starts.count() 'ranges'
+			let from = table.itemAt(starts, at: i)
+			let to = table.itemAt(ends, at: i)
+			if from < limit and to > address then held = try held + ((to if to < limit else limit) - (from if from > address else address)) otherwise panic("model: an address space past a word")
+		end 'ranges'
+		return held
+	end 'mappedBytesIn'
+
+	function isFree(address Count, length Count) returns bool
+		let limit = ir.wrapAdd(address, b: length)
+		for i in 0 upto starts.count() 'ranges'
+			if table.itemAt(starts, at: i) < limit and table.itemAt(ends, at: i) > address then return false
+		end 'ranges'
+		return true
+	end 'isFree'
+
+	// findFree is the highest address below the ceiling of the mappings with room for a length of bytes, none where the space
+	// has none.
+	function findFree(length Count) returns Option with Count
+		var top = mmapCeiling
+		var index = starts.count()
+		while index > 0 'ranges'
+			index = index - 1
+			if table.itemAt(starts, at: index) >= top then continue 'ranges'
+			let candidate = try top - length otherwise return Option.none
+			if table.itemAt(ends, at: index) <= candidate then break 'ranges'
+			top = table.itemAt(starts, at: index)
+		end 'ranges'
+		let found = try top - length otherwise return Option.none
+		if found < mmapFloor then return Option.none
+		return Option.some(found)
+	end 'findFree'
+
+	// map makes a range of an aligned address and a length that is a whole number of pages mapped, zero, over whatever it covers.
+	function map(mutates self, address Count, length Count, protection Count)
+		self.place(address, length: length, protection: Option.some(protection))
+		self.drop(address, length: length)
+	end 'map'
+
+	function unmap(mutates self, address Count, length Count)
+		self.place(address, length: length, protection: Option.none)
+		self.drop(address, length: length)
+	end 'unmap'
+
+	// protect gives a range that is mapped a protection, which its pages keep what they hold under.
+	function protect(mutates self, address Count, length Count, protection Count)
+		if not self.isMapped(address, length: length) then panic("model: a protection of a range that is not mapped")
+		self.place(address, length: length, protection: Option.some(protection))
+	end 'protect'
+
+	// discard makes the pages of a range that is mapped zero again, as MADV_DONTNEED does: each is made at its next touch.
+	function discard(mutates self, address Count, length Count)
+		if not self.isMapped(address, length: length) then panic("model: a discard of a range that is not mapped")
+		self.drop(address, length: length)
+	end 'discard'
+
+	// place sets the mapped ranges: the part of every range inside an aligned span is cut away, and the span is mapped with a
+	// protection where there is one, merged into a neighbour of the same protection that it touches.
+	function place(mutates self, address Count, length Count, protection Option with Count)
+		if not pageAligned(address) or not pageAligned(length) or length == 0 or length > userSpaceEnd or address > userSpaceEnd - length then panic("model: a range that no mapping can be")
+		let limit = try address + length otherwise panic("model: a range past the address space")
+		var runs = Runs.create()
+		var placed = not protection.isSome()
+		for i in 0 upto starts.count() 'ranges'
+			let lower = table.itemAt(starts, at: i)
+			let upper = table.itemAt(ends, at: i)
+			let held = table.itemAt(protections, at: i)
+			if upper <= address or lower >= limit 'apart'
+				if lower >= limit and not placed 'before'
+					runs.push(address, upper: limit, protection: protection.clone().unwrap())
+					placed = true
+				end 'before'
+				runs.push(lower, upper: upper, protection: held)
+				continue 'ranges'
+			end 'apart'
+			if lower < address then runs.push(lower, upper: address, protection: held)
+			if not placed 'here'
+				runs.push(address, upper: limit, protection: protection.clone().unwrap())
+				placed = true
+			end 'here'
+			if upper > limit then runs.push(limit, upper: upper, protection: held)
+		end 'ranges'
+		if not placed then runs.push(address, upper: limit, protection: protection.clone().unwrap())
+		starts = runs.starts
+		ends = runs.ends
+		protections = runs.protections
+		cacheHolds = false
+	end 'place'
+
+	// drop frees the touched pages of an aligned span, going by the span's pages or by the touched pages, whichever are fewer.
+	function drop(mutates self, address Count, length Count)
+		cacheHolds = false
+		let first = pageOf(address)
+		let past = pageOf(try address + length otherwise panic("model: a range past the address space"))
+		if (try past - first otherwise panic("model: a range that ends before it starts")) <= slots.count() 'span'
+			for page in first upto past 'pages'
+				self.free(page)
+			end 'pages'
+			return
+		end 'span'
+		var held = Counts.create(0)
+		for i in 0 upto slots.capacity() 'slots'
+			if not table.mapSlotOccupied(slots.stateAt(i)) then continue 'slots'
+			let page = slots.keyAt(i)
+			if page >= first and page < past then held.push(page)
+		end 'slots'
+		for page in held 'held'
+			self.free(page)
+		end 'held'
+	end 'drop'
+
+	function free(mutates self, page Count)
+		match slots.remove(page) 'freed'
+			some(slot) then self.release(slot)
+			none then return
+		end 'freed'
+	end 'free'
+end 'Memory'
+
+// Runs are mapped ranges being rebuilt in order: a range that touches the last with the same protection joins it.
+type Runs
+	var starts as Counts
+	var ends as Counts
+	var protections as Counts
+
+	static function create() returns Runs
+		return Runs{starts: Counts.create(0), ends: Counts.create(0), protections: Counts.create(0)}
+	end 'create'
+
+	function push(mutates self, lower Count, upper Count, protection Count)
+		let last = starts.count()
+		if last > 0 and table.itemAt(ends, at: last - 1) == lower and table.itemAt(protections, at: last - 1) == protection 'join'
+			table.setItemAt(ends, at: last - 1, value: upper)
+			return
+		end 'join'
+		starts.push(lower)
+		ends.push(upper)
+		protections.push(protection)
+	end 'push'
+end 'Runs'

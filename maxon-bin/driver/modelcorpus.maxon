@@ -1,0 +1,128 @@
+// The corpus's run of a test of the runtime on the machine model: a job of its own beside the program's native one, which
+// compiles the program for x64 Linux, links it in memory and runs it on the model, and holds the run to what the program's
+// directives expect, as its native run is held, or to ending in exactly the gap its model-gap directive names.
+
+// refuseModelGap refuses the model-gap directive of a program that is no test of the runtime, whose run the model alone judges.
+function refuseModelGap(mutates expect Expectation, file String)
+	if expect.modelGap.isSome() then expect.refusals.push("{file}: {modelGapPrefix} is a directive of the tests of the runtime, which the machine model runs")
+end 'refuseModelGap'
+
+// holdsModelRun is whether a test of the runtime is run on the machine model by a job of its own: one that expects to run, on a
+// target list that has x64 Linux, in a run that runs programs and not only their behaviours.
+function holdsModelRun(expect Expectation, options CorpusOptions) returns bool
+	if not expect.runtimeTier or options.compilesOnly or options.behavioursOnly then return false
+	if expect.errors.count() > 0 or expect.refusals.count() > 0 or expect.buildCase then return false
+	return not listsTarget(expect.unsupportedTargets, target: commandline.modelTargetName)
+end 'holdsModelRun'
+
+function modelJobOf(file String, name String, expect Expectation) returns CorpusJob
+	var modelled = expect.clone()
+	modelled.modelled = true
+	return CorpusJob.make(file.clone(), name: "{name}{modelJobSuffix}", expect: modelled, leftOut: false, byHand: false, copying: Copies.single())
+end 'modelJobOf'
+
+// stageModelRun compiles the test of the runtime of job for x64 Linux and runs it on the machine model, as the corpus starts
+// its native run: with the path exe as its first argument, and the environment the run's programs have (programOverrides). The
+// model's compile is its own, since the native build does not keep what the model runs: it links to a file, from modules the
+// build cache may restore without their lowered code, where the model's image keeps the code each module was made of and describes
+// the link. A program whose link there runs the scheduler is unsupported by the model, and a directive on it is refused: it says
+// of a run that never happens.
+function stageModelRun(shared SharedRuntime, job CorpusJob, exe String, options CorpusOptions) returns Staged
+	var errs = diag.ErrorList.create(0)
+	let compiled = compileForModel(job.file, given: shared.blankOptions(), errs: errs)
+	if errs.count() > 0 or not compiled.isSome() then return Staged.done(modelFailure(joinErrors(errs)))
+	let program = compiled.unwrap()
+	if program.image.linked.scheduled then return Staged.done(scheduledModelResult(job.expect))
+	let outcome = program.run([exe.clone()] as ast.StringList, env: modelEnvironmentOf(options), input: job.expect.stdin.toByteArray(), seed: 0, steps: model.stepBound)
+	return Staged.done(modelRunResult(outcome, expect: job.expect, file: job.file))
+end 'stageModelRun'
+
+// scheduledModelResult is the result of a program whose link runs the scheduler, which the model has none of: unsupported, and
+// a failure where the program says model-gap, which is of a run that never happens.
+function scheduledModelResult(expect Expectation) returns TestResult
+	if expect.modelGap.isSome() then return modelFailure("the program says {modelGapPrefix}, and its link runs the scheduler, which the machine model does not run: delete the directive")
+	return TestResult.unsupported(modelSchedulerReason)
+end 'scheduledModelResult'
+
+// modelEnvironmentOf is the environment the model's program starts with: what the run gives each of its programs over the
+// environment of its own process (programOverrides), the hash pins among it, and not the host's own, which is no input of a
+// program. The run arms no exit gate for it, which only a process of the host has. The entries are in the order of their names.
+function modelEnvironmentOf(options CorpusOptions) returns ast.StringList
+	let overrides = programOverrides(options.pins, token: "", assignments: StringArray.create(0), runner: options.runner, arms: false)
+	var entries = ast.StringList.create(0)
+	for (name, value) in overrides 'each'
+		entries.push("{name}={value}")
+	end 'each'
+	entries.sort()
+	return entries
+end 'modelEnvironmentOf'
+
+// modelFailure is the failure of the run of a program on the machine model, which the line of the failed job names the command
+// that runs it again for.
+function modelFailure(consumes detail String) returns TestResult
+	return TestResult.failedIn(FailedRun.modelled, detail: detail)
+end 'modelFailure'
+
+// modelRunResult is whether the run of a test of the runtime on the machine model is what its directives say: its exit code and
+// what it wrote to its standard output and its standard error as the native run gives, or, for a program that says model-gap,
+// the end of the run that is that gap and no other, which a program that runs to its exit does not give (the directive is stale).
+function modelRunResult(outcome model.ModelOutcome, expect Expectation, file String) returns TestResult
+	match consumes expect.modelGap.clone() 'gap'
+		some(wanted) then return modelGapResult(outcome, wanted: wanted, expect: expect)
+		none then break
+	end 'gap'
+	match consumes outcome.ending.exitCode() 'exit'
+		some(code) then return modelExitResult(outcome, code: code, expect: expect, file: file)
+		none then return modelFailure("the run on the machine model ended as {outcome.text()}: {modelEndAdvice(outcome.ending)}")
+	end 'exit'
+end 'modelRunResult'
+
+// modelExitResult is whether the run on the machine model, which exited with code, wrote and exited as the program's directives say.
+function modelExitResult(outcome model.ModelOutcome, code Count, expect Expectation, file String) returns TestResult
+	let status = TerminationStatus.exited(try code as ExitInt otherwise panic("test: the model's exit code {code} is no exit code"))
+	let verdict = checkProgramOutput(ProgramOutput.make(status, stdout: String.from(outcome.out), stderr: String.from(outcome.err)), exe: file, expect: expect)
+	if verdict.outcome != TestOutcome.testFailed then return verdict
+	return modelFailure("on the machine model: {verdict.detail}")
+end 'modelExitResult'
+
+// modelGapResult is whether the run on the machine model ended in the kind of gap that the program's directive names, having
+// written what the program's standard output says up to it: all of it where the gap is the program's own end (signals, in a
+// program that does not exit 0, which a signal ends), and a prefix of it where the model stopped short (a program that exits 0
+// goes on after its signal is delivered to a handler, which the model does not run); where the program's expect-stderr names
+// the fault it ends in, the end is that signal's.
+function modelGapResult(outcome model.ModelOutcome, wanted model.GapKind, expect Expectation) returns TestResult
+	let met = outcome.ending.gapKind()
+	if not (met.isSome() and met.clone().unwrap() == wanted) 'other'
+		let stale = " (the directive is stale: delete it)" if outcome.ending.exitCode().isSome() else ""
+		return modelFailure("the program says {modelGapPrefix} {wanted.name}, and the run on the machine model ended as {outcome.text()}{stale}")
+	end 'other'
+	let written = withoutCarriageReturns(String.from(outcome.out), loneToo: false)
+	let ends = wanted.endsTheProgram() and expect.exit != 0
+	if ends and written != expect.stdout 'ends'
+		return modelFailure("the program says {modelGapPrefix} {wanted.name}, which ends it, and the run on the machine model wrote other than the program does\n--- expected\n{expect.stdout}--- actual\n{written}")
+	end 'ends'
+	if not ends and not expect.stdout.startsWith(written) 'prefix'
+		return modelFailure("the run on the machine model wrote what the program does not before the gap of {wanted.name}\n--- expected, from its start\n{expect.stdout}--- actual\n{written}")
+	end 'prefix'
+	let implied = impliedSignalOf(expect)
+	if ends and implied.clone().isSome() and not outcome.ending.killedBy().holds(implied.clone().unwrap()) 'signal'
+		return modelFailure("the program's expect-stderr says it ends by the signal {implied.unwrap()}, and the run on the machine model ended as {outcome.text()}")
+	end 'signal'
+	return TestResult.of(TestOutcome.testPassed)
+end 'modelGapResult'
+
+// impliedSignalOf is the signal of Linux that the fault line of the program's expect-stderr says ended it, none where it names none.
+function impliedSignalOf(expect Expectation) returns Option with Count
+	for wanted in expect.build.stderrHolds 'lines'
+		let signal = target.faultLineSignal(wanted)
+		if signal.isSome() then return signal
+	end 'lines'
+	return Option.none
+end 'impliedSignalOf'
+
+// modelEndAdvice is what to do about a run on the machine model that did not exit, where the program's directives expect it to.
+function modelEndAdvice(ending model.ModelEnd) returns String
+	let met = ending.gapKind()
+	if met.isSome() and met.clone().unwrap().isDirective() then return "a program that the model cannot run says why with `{modelGapPrefix} {met.unwrap().name}`"
+	return "no directive excuses it"
+end 'modelEndAdvice'

@@ -1,0 +1,430 @@
+// What x64's AES and SHA instructions compute on the lanes of their vectors: the algorithms that the rows of VecAes,
+// VecAesInvMix, VecSha and VecSha1Rounds4 in the IR table name, which evaluate_gen.maxon calls. An AES round works on each 128-bit
+// half of a vector alone; a SHA instruction on one 128-bit vector, whose 32-bit lanes the Intel manual names from the highest.
+
+export typealias LaneLists = Array with Lanes
+
+// aesDimension is the rows of the AES state and its columns: the sixteen bytes of a block are four columns of four, the byte
+// 4c + r in row r of column c.
+let aesDimension = 4 as Count
+
+// aesReduction is the low byte of AES's polynomial, x^8 + x^4 + x^3 + x + 1, which a byte that its doubling carries out of
+// the byte is reduced by.
+let aesReduction = 0x1B as Count
+
+let byteHighShift = 7 as Count
+
+// aesInverseExponent makes x the inverse of itself in the field of the bytes, and 0 of 0: x^254.
+let aesInverseExponent = 254 as Count
+
+// aesAffineConstant is added to the affine map of an inverse byte that SubBytes makes, and aesInverseAffineConstant to the one of
+// InvSubBytes.
+let aesAffineConstant = 0x63 as Count
+
+let aesInverseAffineConstant = 0x05 as Count
+
+// The rotations of a byte that the affine map of SubBytes adds, and of the one of InvSubBytes.
+let aesAffineTurns = [1, 2, 3, 4] as Lanes
+
+let aesInverseAffineTurns = [1, 3, 6] as Lanes
+
+// The coefficients of a column's product in MixColumns, and in InvMixColumns, the first the row's own byte's: the byte of row i of
+// the result is the sum, in the field, of the coefficient j - i of each byte j.
+let aesMixCoefficients = [2, 3, 1, 1] as Lanes
+
+let aesInverseMixCoefficients = [14, 11, 13, 9] as Lanes
+
+function gfDouble(x Count) returns Count
+	let doubled = shiftedLeft(x, count: 1) and byteMask
+	if (x shr byteHighShift) == 0 then return doubled
+	return doubled xor aesReduction
+end 'gfDouble'
+
+// gfMultiply is a times b in the field of AES's bytes.
+function gfMultiply(a Count, b Count) returns Count
+	var factor = a
+	var rest = b
+	var product = 0 as Count
+	while rest != 0 'bits'
+		if (rest and 1) != 0 then product = product xor factor
+		factor = gfDouble(factor)
+		rest = rest shr 1
+	end 'bits'
+	return product
+end 'gfMultiply'
+
+function gfInverse(x Count) returns Count
+	var result = 1 as Count
+	var base = x
+	var exponent = aesInverseExponent
+	while exponent != 0 'bits'
+		if (exponent and 1) != 0 then result = gfMultiply(result, b: base)
+		base = gfMultiply(base, b: base)
+		exponent = exponent shr 1
+	end 'bits'
+	return result
+end 'gfInverse'
+
+// turnedByte is the byte x turned left by turns bits, 1 to 7.
+function turnedByte(x Count, turns Count) returns Count
+	return (shiftedLeft(x, count: turns) or (x shr (try byteBits - turns otherwise panic("ir: a turn of a byte past its width")))) and byteMask
+end 'turnedByte'
+
+function aesSubByte(x Count) returns Count
+	var out = gfInverse(x)
+	let inverse = out
+	for turns in aesAffineTurns 'turns'
+		out = out xor turnedByte(inverse, turns: turns)
+	end 'turns'
+	return out xor aesAffineConstant
+end 'aesSubByte'
+
+function aesInverseSubByte(x Count) returns Count
+	var affine = aesInverseAffineConstant
+	for turns in aesInverseAffineTurns 'turns'
+		affine = affine xor turnedByte(x, turns: turns)
+	end 'turns'
+	return gfInverse(affine)
+end 'aesInverseSubByte'
+
+// aesBlockAt is the sixteen bytes of the 128-bit half of v that starts at the byte first.
+function aesBlockAt(v Lanes, first Count) returns Lanes
+	var block = Lanes.create(0)
+	for i in 0 upto halfBytes 'bytes'
+		block.push(byteAt(v, at: try first + i otherwise panic("ir: a block past the vector")))
+	end 'bytes'
+	return block
+end 'aesBlockAt'
+
+// putAesBlock puts the sixteen bytes of block in the half of out that starts at the byte first, whose bits there are 0.
+function putAesBlock(mutates out Lanes, first Count, block Lanes)
+	for i in 0 upto halfBytes 'bytes'
+		withPart(out, at: try first + i otherwise panic("ir: a block past the vector"), perLane: laneBytes, width: byteBits, value: laneAt(block, at: i))
+	end 'bytes'
+end 'putAesBlock'
+
+// aesShiftRows is ShiftRows of a block, or InvShiftRows: row r moves r columns left, or right.
+function aesShiftRows(block Lanes, inverse bool) returns Lanes
+	var out = zeroLanes(halfBytes)
+	for column in 0 upto aesDimension 'columns'
+		for row in 0 upto aesDimension 'rows'
+			let from = (column + aesDimension - row) mod aesDimension if inverse else (column + row) mod aesDimension
+			table.setItemAt(out, at: column * aesDimension + row, value: laneAt(block, at: from * aesDimension + row))
+		end 'rows'
+	end 'columns'
+	return out
+end 'aesShiftRows'
+
+// aesSubBytes is SubBytes of a block, or InvSubBytes.
+function aesSubBytes(block Lanes, inverse bool) returns Lanes
+	if inverse then return block.map(function(x Count) gives aesInverseSubByte(x))
+	return block.map(function(x Count) gives aesSubByte(x))
+end 'aesSubBytes'
+
+// aesMixColumns is MixColumns of a block, or InvMixColumns.
+function aesMixColumns(block Lanes, inverse bool) returns Lanes
+	let coefficients = aesInverseMixCoefficients if inverse else aesMixCoefficients
+	var out = zeroLanes(halfBytes)
+	for column in 0 upto aesDimension 'columns'
+		for row in 0 upto aesDimension 'rows'
+			var sum = 0 as Count
+			for j in 0 upto aesDimension 'bytes'
+				let coefficient = laneAt(coefficients, at: (j + aesDimension - row) mod aesDimension)
+				sum = sum xor gfMultiply(laneAt(block, at: column * aesDimension + j), b: coefficient)
+			end 'bytes'
+			table.setItemAt(out, at: column * aesDimension + row, value: sum)
+		end 'rows'
+	end 'columns'
+	return out
+end 'aesMixColumns'
+
+// aesRoundOfBlock is the block that the round op makes of block, before the round key is added.
+function aesRoundOfBlock(op VecAesOp, block Lanes) returns Lanes
+	return match op 'op'
+		vecAesEnc gives aesMixColumns(aesSubBytes(aesShiftRows(block, inverse: false), inverse: false), inverse: false)
+		vecAesEncLast gives aesSubBytes(aesShiftRows(block, inverse: false), inverse: false)
+		vecAesDec gives aesMixColumns(aesSubBytes(aesShiftRows(block, inverse: true), inverse: true), inverse: true)
+		vecAesDecLast gives aesSubBytes(aesShiftRows(block, inverse: true), inverse: true)
+	end 'op'
+end 'aesRoundOfBlock'
+
+// aesRound is aesenc, aesenclast, aesdec or aesdeclast of the state a with the round key b: each 128-bit half of a is put
+// through the round, and then added to its half of b by exclusive or.
+function aesRound(op VecAesOp, a Lanes, b Lanes) returns Lanes
+	var out = zeroLanes(a.count())
+	for half in 0 upto a.count() / halfLanes 'halves'
+		let first = try half * halfBytes otherwise panic("ir: a vector past memory")
+		var block = aesRoundOfBlock(op, block: aesBlockAt(a, first: first))
+		let key = aesBlockAt(b, first: first)
+		for i in 0 upto halfBytes 'bytes'
+			table.setItemAt(block, at: i, value: laneAt(block, at: i) xor laneAt(key, at: i))
+		end 'bytes'
+		putAesBlock(out, first: first, block: block)
+	end 'halves'
+	return out
+end 'aesRound'
+
+// aesInverseMix is aesimc: InvMixColumns of each 128-bit half of a.
+function aesInverseMix(a Lanes) returns Lanes
+	var out = zeroLanes(a.count())
+	for half in 0 upto a.count() / halfLanes 'halves'
+		let first = try half * halfBytes otherwise panic("ir: a vector past memory")
+		putAesBlock(out, first: first, block: aesMixColumns(aesBlockAt(a, first: first), inverse: true))
+	end 'halves'
+	return out
+end 'aesInverseMix'
+
+// The 32-bit lanes of a 128-bit vector from the highest, which the manual's names A to D, and W0 to W3, take.
+let shaHighest = 3 as Count
+
+let shaSecond = 2 as Count
+
+let shaThird = 1 as Count
+
+let shaLowest = 0 as Count
+
+// dwordsOfWords is the 128-bit vector of four 32-bit lanes, the first the highest.
+function dwordsOfWords(highest Count, second Count, third Count, lowest Count) returns Lanes
+	var out = zeroLanes(halfLanes)
+	withPart(out, at: shaHighest, perLane: laneDwords, width: halfBits, value: highest)
+	withPart(out, at: shaSecond, perLane: laneDwords, width: halfBits, value: second)
+	withPart(out, at: shaThird, perLane: laneDwords, width: halfBits, value: third)
+	withPart(out, at: shaLowest, perLane: laneDwords, width: halfBits, value: lowest)
+	return out
+end 'dwordsOfWords'
+
+// sum32 is a + b modulo 2^32.
+function sum32(a Count, b Count) returns Count
+	return (try a + b otherwise panic("ir: a sum of two 32-bit words past 64 bits")) and lowHalf
+end 'sum32'
+
+// turned32 is the 32-bit x turned left by turns bits, 1 to 31.
+function turned32(x Count, turns Count) returns Count
+	return (shiftedLeft(x, count: turns) and lowHalf) or (x shr (try halfBits - turns otherwise panic("ir: a turn of a word past its width")))
+end 'turned32'
+
+// turnedRight32 is the 32-bit x turned right by turns bits, 1 to 31.
+function turnedRight32(x Count, turns Count) returns Count
+	return turned32(x, turns: try halfBits - turns otherwise panic("ir: a turn of a word past its width"))
+end 'turnedRight32'
+
+// SHA-256's functions of FIPS 180-4, section 4.1.2: the rotations of Σ0 and Σ1, and of σ0 and σ1 with the shift that ends them.
+let sha256BigSigma0Turns = [2, 13, 22] as Lanes
+
+let sha256BigSigma1Turns = [6, 11, 25] as Lanes
+
+let sha256LowSigma0Turns = [7, 18] as Lanes
+
+let sha256LowSigma0Shift = 3 as Count
+
+let sha256LowSigma1Turns = [17, 19] as Lanes
+
+let sha256LowSigma1Shift = 10 as Count
+
+// rotatedAll is x turned right by each of turns, exclusive-or each other.
+function rotatedAll(x Count, turns Lanes) returns Count
+	var out = 0 as Count
+	for by in turns 'turns'
+		out = out xor turnedRight32(x, turns: by)
+	end 'turns'
+	return out
+end 'rotatedAll'
+
+function sha256BigSigma0(x Count) returns Count
+	return rotatedAll(x, turns: sha256BigSigma0Turns)
+end 'sha256BigSigma0'
+
+function sha256BigSigma1(x Count) returns Count
+	return rotatedAll(x, turns: sha256BigSigma1Turns)
+end 'sha256BigSigma1'
+
+function sha256LowSigma0(x Count) returns Count
+	return rotatedAll(x, turns: sha256LowSigma0Turns) xor (x shr sha256LowSigma0Shift)
+end 'sha256LowSigma0'
+
+function sha256LowSigma1(x Count) returns Count
+	return rotatedAll(x, turns: sha256LowSigma1Turns) xor (x shr sha256LowSigma1Shift)
+end 'sha256LowSigma1'
+
+// choose is the bits of f where e is set and of g where it is clear, majority the bit that two of a, b and c have.
+function choose(e Count, f Count, g Count) returns Count
+	return (e and f) xor ((e xor lowHalf) and g)
+end 'choose'
+
+function majority(a Count, b Count, c Count) returns Count
+	return (a and b) xor (a and c) xor (b and c)
+end 'majority'
+
+// sha256Rounds2 is sha256rnds2: two rounds of SHA-256 over the state a, b, e, f of abef (highest lane first) and c, d, g, h of
+// cdgh, with the two words with their constants in the two lowest lanes of words, which give the new a, b, e and f.
+function sha256Rounds2(cdgh Lanes, abef Lanes, words Lanes) returns Lanes
+	var a = dwordAt(abef, at: shaHighest)
+	var b = dwordAt(abef, at: shaSecond)
+	var e = dwordAt(abef, at: shaThird)
+	var f = dwordAt(abef, at: shaLowest)
+	var c = dwordAt(cdgh, at: shaHighest)
+	var d = dwordAt(cdgh, at: shaSecond)
+	var g = dwordAt(cdgh, at: shaThird)
+	var h = dwordAt(cdgh, at: shaLowest)
+	for round in 0 upto sha256RoundsPerInstruction 'rounds'
+		let t = sum32(sum32(choose(e, f: f, g: g), b: sha256BigSigma1(e)), b: sum32(dwordAt(words, at: round), b: h))
+		let nextA = sum32(sum32(t, b: majority(a, b: b, c: c)), b: sha256BigSigma0(a))
+		let nextE = sum32(t, b: d)
+		h = g
+		g = f
+		f = e
+		e = nextE
+		d = c
+		c = b
+		b = a
+		a = nextA
+	end 'rounds'
+	return dwordsOfWords(a, second: b, third: e, lowest: f)
+end 'sha256Rounds2'
+
+let sha256RoundsPerInstruction = 2 as Count
+
+// sha256Schedule1 is sha256msg1: each of the four words of a, from the lowest, plus σ0 of the word above it, the highest's
+// above it the lowest of b.
+function sha256Schedule1(a Lanes, b Lanes) returns Lanes
+	let w0 = dwordAt(a, at: shaLowest)
+	let w1 = dwordAt(a, at: shaThird)
+	let w2 = dwordAt(a, at: shaSecond)
+	let w3 = dwordAt(a, at: shaHighest)
+	let w4 = dwordAt(b, at: shaLowest)
+	return dwordsOfWords(sum32(w3, b: sha256LowSigma0(w4)), second: sum32(w2, b: sha256LowSigma0(w3)), third: sum32(w1, b: sha256LowSigma0(w2)), lowest: sum32(w0, b: sha256LowSigma0(w1)))
+end 'sha256Schedule1'
+
+// sha256Schedule2 is sha256msg2: the four words of a, from the lowest, plus σ1 of the two words before the one they make, the
+// two highest of b first and then the words made.
+function sha256Schedule2(a Lanes, b Lanes) returns Lanes
+	let w16 = sum32(dwordAt(a, at: shaLowest), b: sha256LowSigma1(dwordAt(b, at: shaSecond)))
+	let w17 = sum32(dwordAt(a, at: shaThird), b: sha256LowSigma1(dwordAt(b, at: shaHighest)))
+	let w18 = sum32(dwordAt(a, at: shaSecond), b: sha256LowSigma1(w16))
+	let w19 = sum32(dwordAt(a, at: shaHighest), b: sha256LowSigma1(w17))
+	return dwordsOfWords(w19, second: w18, third: w17, lowest: w16)
+end 'sha256Schedule2'
+
+// SHA-1's rotations: a by 5 in each round, b by 30, and a schedule word by 1.
+let sha1RoundTurns = 5 as Count
+
+let sha1StateTurns = 30 as Count
+
+let sha1ScheduleTurns = 1 as Count
+
+let sha1RoundsPerInstruction = 4 as Count
+
+// sha1LogicMask is the bits of sha1rnds4's immediate that say which round function and constant its four rounds use.
+let sha1LogicMask = 3 as Count
+
+let sha1ChooseLogic = 0 as Count
+
+let sha1ParityLogic = 1 as Count
+
+let sha1MajorityLogic = 2 as Count
+
+let sha1ParityAgainLogic = 3 as Count
+
+let sha1ChooseConstant = 0x5A827999 as Count
+
+let sha1ParityConstant = 0x6ED9EBA1 as Count
+
+let sha1MajorityConstant = 0x8F1BBCDC as Count
+
+let sha1ParityAgainConstant = 0xCA62C1D6 as Count
+
+function parity(b Count, c Count, d Count) returns Count
+	return b xor c xor d
+end 'parity'
+
+// sha1Function is the round function of the logic.
+function sha1Function(logic Count, b Count, c Count, d Count) returns Count
+	if logic == sha1ChooseLogic then return choose(b, f: c, g: d)
+	if logic == sha1MajorityLogic then return majority(b, b: c, c: d)
+	if logic == sha1ParityLogic or logic == sha1ParityAgainLogic then return parity(b, c: c, d: d)
+	panic("ir: a SHA-1 round function past the four that two bits name")
+end 'sha1Function'
+
+function sha1Constant(logic Count) returns Count
+	if logic == sha1ChooseLogic then return sha1ChooseConstant
+	if logic == sha1ParityLogic then return sha1ParityConstant
+	if logic == sha1MajorityLogic then return sha1MajorityConstant
+	if logic == sha1ParityAgainLogic then return sha1ParityAgainConstant
+	panic("ir: a SHA-1 constant past the four that two bits name")
+end 'sha1Constant'
+
+// sha1Rounds4 is sha1rnds4: four rounds of SHA-1 over the state a, b, c, d of a, highest lane first, with the four words of
+// words, the first of which already has e added, by the round function and constant that the low bits of logic name.
+function sha1Rounds4(a Lanes, b Lanes, logic Count) returns Lanes
+	var ra = dwordAt(a, at: shaHighest)
+	var rb = dwordAt(a, at: shaSecond)
+	var rc = dwordAt(a, at: shaThird)
+	var rd = dwordAt(a, at: shaLowest)
+	var re = 0 as Count
+	let kind = logic and sha1LogicMask
+	for round in 0 upto sha1RoundsPerInstruction 'rounds'
+		let word = dwordAt(b, at: shaHighest - round)
+		let sum = sum32(sum32(sha1Function(kind, b: rb, c: rc, d: rd), b: turned32(ra, turns: sha1RoundTurns)), b: sum32(word, b: sum32(re, b: sha1Constant(kind))))
+		re = rd
+		rd = rc
+		rc = turned32(rb, turns: sha1StateTurns)
+		rb = ra
+		ra = sum
+	end 'rounds'
+	return dwordsOfWords(ra, second: rb, third: rc, lowest: rd)
+end 'sha1Rounds4'
+
+// sha1NextE is sha1nexte: b with the highest word of a turned left by 30 added to its highest.
+function sha1NextE(a Lanes, b Lanes) returns Lanes
+	let added = sum32(dwordAt(b, at: shaHighest), b: turned32(dwordAt(a, at: shaHighest), turns: sha1StateTurns))
+	return dwordsOfWords(added, second: dwordAt(b, at: shaSecond), third: dwordAt(b, at: shaThird), lowest: dwordAt(b, at: shaLowest))
+end 'sha1NextE'
+
+// sha1Schedule1 is sha1msg1: the words of a, highest first, each exclusive-or the word two below it, which for the two lowest
+// are the two highest of b.
+function sha1Schedule1(a Lanes, b Lanes) returns Lanes
+	let w0 = dwordAt(a, at: shaHighest)
+	let w1 = dwordAt(a, at: shaSecond)
+	let w2 = dwordAt(a, at: shaThird)
+	let w3 = dwordAt(a, at: shaLowest)
+	let w4 = dwordAt(b, at: shaHighest)
+	let w5 = dwordAt(b, at: shaSecond)
+	return dwordsOfWords(w2 xor w0, second: w3 xor w1, third: w4 xor w2, lowest: w5 xor w3)
+end 'sha1Schedule1'
+
+// sha1Schedule2 is sha1msg2: the four schedule words that a's words, highest first, and the three lowest of b make, each
+// turned left by 1 after the exclusive or.
+function sha1Schedule2(a Lanes, b Lanes) returns Lanes
+	let w16 = turned32(dwordAt(a, at: shaHighest) xor dwordAt(b, at: shaSecond), turns: sha1ScheduleTurns)
+	let w17 = turned32(dwordAt(a, at: shaSecond) xor dwordAt(b, at: shaThird), turns: sha1ScheduleTurns)
+	let w18 = turned32(dwordAt(a, at: shaThird) xor dwordAt(b, at: shaLowest), turns: sha1ScheduleTurns)
+	let w19 = turned32(dwordAt(a, at: shaLowest) xor w16, turns: sha1ScheduleTurns)
+	return dwordsOfWords(w16, second: w17, third: w18, lowest: w19)
+end 'sha1Schedule2'
+
+// shaInstruction is the SHA instruction op of x64 on the vectors of args: the first of its two (three for sha256rnds2, whose
+// third is xmm0) vectors is the one it reads and writes. arm64's instructions are not computed.
+function shaInstruction(op VecShaOp, args LaneLists) returns Lanes
+	return match op 'op'
+		vecShaRnds2 gives sha256Rounds2(table.itemAt(args, at: 0), abef: table.itemAt(args, at: 1), words: table.itemAt(args, at: 2))
+		vecShaMsg1 gives sha256Schedule1(table.itemAt(args, at: 0), b: table.itemAt(args, at: 1))
+		vecShaMsg2 gives sha256Schedule2(table.itemAt(args, at: 0), b: table.itemAt(args, at: 1))
+		vecShaSha1NextE gives sha1NextE(table.itemAt(args, at: 0), b: table.itemAt(args, at: 1))
+		vecShaSha1Msg1 gives sha1Schedule1(table.itemAt(args, at: 0), b: table.itemAt(args, at: 1))
+		vecShaSha1Msg2 gives sha1Schedule2(table.itemAt(args, at: 0), b: table.itemAt(args, at: 1))
+		vecShaH or
+		vecShaH2 or
+		vecShaSu0 or
+		vecShaSu1 or
+		vecShaH512 or
+		vecShaH2512 or
+		vecShaSu0512 or
+		vecShaSu1512 or
+		vecShaSha1C or
+		vecShaSha1P or
+		vecShaSha1M or
+		vecShaSha1H or
+		vecShaSha1Su0 or
+		vecShaSha1Su1 gives panic("ir: an instruction of arm64's, which x64's code has none of")
+	end 'op'
+end 'shaInstruction'

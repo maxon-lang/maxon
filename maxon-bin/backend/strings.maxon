@@ -9,11 +9,11 @@ end 'secondWordDisp'
 
 // ifaceWordOffset is where the box of an interface value holds the word of a String it holds, and nothing that another
 // type's routines read.
-let ifaceWordOffset = ifaceValueOffset + stringWordOffset
+export let ifaceWordOffset = ifaceValueOffset + stringWordOffset
 
 // literalWord is the word of a literal: its length and its ASCII bit, and no bytes of its own, since they are the
 // executable's.
-function literalWord(text String) returns FullRangeInt
+export function literalWord(text String) returns FullRangeInt
 	var word = try (text.byteLength() shl stringLengthShift) as FullRangeInt otherwise panic("backend: a literal past memory")
 	if holdsSimpleBytes(text) then word = word or stringAsciiBit
 	return word
@@ -21,7 +21,7 @@ end 'literalWord'
 
 // inlineTextWord is the count bytes of a literal's text from from, as the words of a String that holds them hold them, the
 // first lowest: in its first word, or in its second above the flags.
-function inlineTextWord(text String, from Count, count Count) returns FullRangeInt
+export function inlineTextWord(text String, from Count, count Count) returns FullRangeInt
 	var bits = 0 as Count
 	var shift = 0 as Count
 	if from > 0 then shift = stringLengthShift
@@ -151,12 +151,10 @@ extension Selector
 		self.store(base, disp: secondWordDisp(disp), src: self.secondOf(r))
 	end 'storeString'
 
-	// storeSecondWord stores the word of a String value in the box that holder holds, whose entry stored its first word at
-	// offset: the entries that make a frozen value and a service take a word, and their boxes have room for two.
+	// storeSecondWord stores the word of a String value at offset in the box that holder holds: the entry that makes a frozen
+	// value takes a word, and its box has room for two.
 	function storeSecondWord(mutates self, f ir.IrFunction, value ir.Reg, holder ir.Reg, offset Count)
-		if isStringReg(f, r: value) 'string'
-			self.store(vregOf(holder), disp: secondWordDisp(imm32Of(offset)), src: self.secondOf(value))
-		end 'string'
+		if isStringReg(f, r: value) then self.store(vregOf(holder), disp: imm32Of(offset), src: self.secondOf(value))
 	end 'storeSecondWord'
 
 	// storeValue stores the value in the IR register r of f at base plus disp: a word, or a String's two.
@@ -175,17 +173,34 @@ extension Selector
 	end 'emptyString'
 
 	// dropPlace drops the value of type ty at base plus disp, a String's two words or a word, and leaves the place empty.
-	function dropPlace(mutates self, base MReg, disp Imm32, ty ast.TypeID)
-		let value = self.load(base, disp: disp)
-		self.storeImm(base, disp: disp, value: 0)
-		if stringPlaces.contains(ty as Count) 'string'
-			let word = self.load(base, disp: secondWordDisp(disp))
-			self.storeImm(base, disp: secondWordDisp(disp), value: 0)
-			self.dropString(ty, bytes: value, word: word)
+	function dropPlace(mutates self, f ir.IrFunction, base MReg, disp Imm32, ty ast.TypeID)
+		let holdsString = stringPlaces.contains(ty as Count)
+		var words = MRegList.create(0)
+		for i in 0 upto placeDropWords(holdsString) 'words'
+			let at = try (disp + (i * wordBytes) as Imm32) as Imm32 otherwise panic("backend: a place's word past 2 GiB")
+			words.push(self.load(base, disp: at))
+			self.storeImm(base, disp: at, value: 0)
+		end 'words'
+		if holdsString 'string'
+			self.dropString(f, ty: ty, bytes: try words.get(0) otherwise panic("backend: a String place has no first word"), word: try words.get(1) otherwise panic("backend: a String place has no second word"))
 			return
 		end 'string'
-		self.callRoutine(RoutineKind.dropRoutine, ty: ty, value: value)
+		self.callRoutine(f, kind: RoutineKind.dropRoutine, ty: ty, value: PassedValue.word(try words.get(0) otherwise panic("backend: a place has no word")))
 	end 'dropPlace'
+
+	// stringInto puts the literal text in the two registers of a String, bytes and word, as emitStr gives a literal.
+	function stringInto(mutates self, text String, bytes MReg, word MReg)
+		if holdsInline(text) 'inline'
+			let first = ir.bitsOfWord(inlineTextWord(text, from: 0 as Count, count: wordBytes) as ir.Word)
+			let inlineWord = ir.bitsOfWord(inlineStringWord(text) as ir.Word)
+			let offset = self.u.data.inlineOffset(text, first: first, second: inlineWord)
+			self.loadDataWords(bytes, high: word, offset: offset)
+			return
+		end 'inline'
+		let refers = self.textRef(text)
+		self.referAddressInto(bytes, refers: refers)
+		self.constantInto(word, value: literalWord(text))
+	end 'stringInto'
 end 'Selector'
 
 // valueWordsOf is how many words the value in the IR register r of f takes in memory.
@@ -205,22 +220,8 @@ end 'emitStringConst'
 // literal of few enough bytes, a String's or a Character's, is the two words that hold them (runtime/inline.maxon), loaded
 // from a constant of their own: an address and two loads where the moves of the words would take up to eight instructions.
 function emitStr(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	stringInto(sel, text: ir.strText(fn, x: ins), bytes: vregOf(ins.dst), word: sel.secondOf(ins.dst))
+	sel.stringInto(ir.strText(fn, x: ins), bytes: vregOf(ins.dst), word: sel.secondOf(ins.dst))
 end 'emitStr'
-
-// stringInto puts the literal text in the two registers of a String, bytes and word, as emitStr gives a literal.
-function stringInto(mutates sel Selector, text String, bytes MReg, word MReg)
-	if holdsInline(text) 'inline'
-		let first = ir.bitsOfWord(inlineTextWord(text, from: 0 as Count, count: wordBytes) as ir.Word)
-		let second = ir.bitsOfWord(inlineStringWord(text) as ir.Word)
-		let offset = sel.u.data.inlineOffset(text, first: first, second: second)
-		sel.loadDataWords(bytes, high: word, offset: offset)
-		return
-	end 'inline'
-	let refers = sel.textRef(text)
-	sel.referAddressInto(bytes, refers: refers)
-	sel.constantInto(word, value: literalWord(text))
-end 'stringInto'
 
 // emitStringView is a view of a String's bytes, rt.str.view's (text, from, length) with its bounds checked before: the
 // address of the byte at from, and a word of the length, the text's ASCII bit and the view bit, which owns no bytes. It
@@ -287,7 +288,7 @@ function emitStrBytes(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let disp = sel.frameBoxAt(fn, box: ir.strBytesBox(ins))
 	sel.store(sel.frameBase(), disp: disp, src: vregOf(text))
 	let rest = sel.newTemp()
-	sel.bitFieldInto(rest, src: word, lsb: stringLengthShift, width: stringCountShift - stringLengthShift)
+	sel.bitFieldInto(rest, src: word, lsb: stringLengthShift, width: ir.inlineRestBits)
 	sel.store(sel.frameBase(), disp: secondWordDisp(disp), src: rest)
 	let at = sel.newTemp()
 	sel.frameAddressInto(at, disp: disp)
@@ -425,7 +426,7 @@ let byteValueMask = 255 as FullRangeInt
 
 // inlineStringWord is the second word of a String literal of few enough bytes to hold them in its words: the bytes after
 // the eighth above the flags, the ASCII bit where it applies, their count and the bit that says so.
-function inlineStringWord(text String) returns FullRangeInt
+export function inlineStringWord(text String) returns FullRangeInt
 	var word = inlineTextWord(text, from: wordBytes, count: stringInlineBytes - wordBytes)
 	word = word or (ir.wordOfBits((1 shl stringInlineShift) or (try text.byteLength() shl stringCountShift otherwise panic("backend: a literal longer than its words hold"))) as FullRangeInt)
 	if holdsSimpleBytes(text) then word = word or stringAsciiBit
@@ -433,7 +434,7 @@ function inlineStringWord(text String) returns FullRangeInt
 end 'inlineStringWord'
 
 // holdsInline is whether a String of these bytes holds them in its two words.
-function holdsInline(text String) returns bool
+export function holdsInline(text String) returns bool
 	return text.byteLength() > 0 and text.byteLength() <= stringInlineBytes
 end 'holdsInline'
 
@@ -480,7 +481,7 @@ extension Selector
 	// the bytes it holds in its words, chosen with no branch.
 	function stringLengthInto(mutates self, dst MReg, word MReg)
 		let held = self.newTemp()
-		self.bitFieldInto(held, src: word, lsb: stringCountShift, width: stringInlineShift - stringCountShift)
+		self.bitFieldInto(held, src: word, lsb: stringCountShift, width: ir.inlineCountBits)
 		let length = self.newTemp()
 		self.shiftRightInto(length, src: word, count: stringLengthShift)
 		self.compareWith(word, value: 0)
@@ -518,7 +519,7 @@ extension Selector
 		let shift = self.newTemp()
 		self.shiftLeftInto(shift, src: index, count: byteShiftBits)
 		let rest = self.newTemp()
-		self.bitFieldInto(rest, src: self.secondOf(text), lsb: stringLengthShift, width: stringCountShift - stringLengthShift)
+		self.bitFieldInto(rest, src: self.secondOf(text), lsb: stringLengthShift, width: ir.inlineRestBits)
 		let low = self.newTemp()
 		self.shiftRightByInto(low, src: vregOf(text), by: shift)
 		let high = self.newTemp()

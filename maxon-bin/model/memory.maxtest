@@ -1,0 +1,193 @@
+let base = 0x7f0000000000 as Count
+
+let readWrite = linuxProtRead or linuxProtWrite
+
+function mappedMemory(pages Count) returns Memory
+	var memory = Memory.new()
+	memory.map(base, length: ir.wrapMul(pages, b: linuxPageBytes), protection: readWrite)
+	return memory
+end 'mappedMemory'
+
+function loadFault(mutates memory Memory, address Count) returns Option with Fault
+	try memory.loadWord(address, width: ir.RawWidth.width8) otherwise (fault) 'refused'
+		return Option.some(fault)
+	end 'refused'
+	return Option.none
+end 'loadFault'
+
+function storeFault(mutates memory Memory, address Count, width ir.RawWidth) returns Option with Fault
+	try memory.storeWord(address, value: 1, width: width) otherwise (fault) 'refused'
+		return Option.some(fault)
+	end 'refused'
+	return Option.none
+end 'storeFault'
+
+function load(mutates memory Memory, address Count, width ir.RawWidth) returns Count
+	return try memory.loadWord(address, width: width) otherwise panic("a load of a mapped page faulted")
+end 'load'
+
+function store(mutates memory Memory, address Count, value Count, width ir.RawWidth)
+	try memory.storeWord(address, value: value, width: width) otherwise panic("a store to a mapped page faulted")
+end 'store'
+
+function store64(mutates memory Memory, address Count, value Count)
+	store(memory, address: address, value: value, width: ir.RawWidth.width64)
+end 'store64'
+
+function load64(mutates memory Memory, address Count) returns Count
+	return load(memory, address: address, width: ir.RawWidth.width64)
+end 'load64'
+
+function expectReadFault(mutates memory Memory, address Count, what String)
+	expectFault(loadFault(memory, address: address), access: Access.read, address: address, what: what)
+end 'expectReadFault'
+
+function expectWriteFault(mutates memory Memory, address Count, width ir.RawWidth, what String)
+	expectFault(storeFault(memory, address: address, width: width), access: Access.write, address: address, what: what)
+end 'expectWriteFault'
+
+function expectFault(found Option with Fault, access Access, address Count, what String)
+	if not found.isSome() then panic("{what}: no fault")
+	let fault = found.clone().unwrap()
+	if fault.access() != access or fault.address() != address then panic("{what}: the fault is a {fault.text()}")
+end 'expectFault'
+
+test 'a page of a mapped range reads zero at its first touch at every width'
+	var memory = mappedMemory(2)
+	for width in ir.RawWidth.allCases 'widths'
+		Expect.equal(load(memory, address: base + 8, width: width), expected: 0)
+		Expect.equal(load(memory, address: base + linuxPageBytes + 8, width: width), expected: 0)
+	end 'widths'
+end 'a page of a mapped range reads zero at its first touch at every width'
+
+test 'a word stored at a width reads back at every width, little-endian and zero-extended'
+	var memory = mappedMemory(1)
+	store64(memory, address: base, value: 0x1122334455667788)
+	Expect.equal(load64(memory, address: base), expected: 0x1122334455667788)
+	Expect.equal(load(memory, address: base, width: ir.RawWidth.width32), expected: 0x55667788)
+	Expect.equal(load(memory, address: base, width: ir.RawWidth.width16), expected: 0x7788)
+	Expect.equal(load(memory, address: base, width: ir.RawWidth.width8), expected: 0x88)
+	Expect.equal(load(memory, address: base + 4, width: ir.RawWidth.width32), expected: 0x11223344)
+	Expect.equal(load(memory, address: base + 7, width: ir.RawWidth.width8), expected: 0x11)
+end 'a word stored at a width reads back at every width, little-endian and zero-extended'
+
+test 'a store of each width writes only the bytes of that width'
+	let pattern = 0x0807060504030201 as Count
+	let expected = [0x08070605040302FF, 0x080706050403FFFF, 0x08070605FFFFFFFF, 0xFFFFFFFFFFFFFFFF] as Words
+	for (at, width) in ir.RawWidth.allCases.enumerated() 'widths'
+		var memory = mappedMemory(1)
+		store64(memory, address: base, value: pattern)
+		store(memory, address: base, value: 0xFFFFFFFFFFFFFFFF, width: width)
+		Expect.equal(load64(memory, address: base), expected: try expected.get(at) otherwise panic("a width without an expected word"))
+	end 'widths'
+end 'a store of each width writes only the bytes of that width'
+
+test 'a load of an unmapped page is a fault that names the address'
+	var memory = mappedMemory(1)
+	expectReadFault(memory, address: base + linuxPageBytes, what: "the page after the range")
+	expectReadFault(memory, address: 0x1234, what: "an address below every mapping")
+	expectReadFault(memory, address: 0xFFFFFFFFFFFFFFF8, what: "an address at the top of the space")
+end 'a load of an unmapped page is a fault that names the address'
+
+test 'a store to a page with no permission is a fault, and a load of it too'
+	var memory = mappedMemory(3)
+	memory.protect(base + linuxPageBytes, length: linuxPageBytes, protection: linuxProtNone)
+	let guard = base + linuxPageBytes
+	expectWriteFault(memory, address: guard, width: ir.RawWidth.width64, what: "a store to the guard page")
+	expectReadFault(memory, address: guard + 7, what: "a load of the guard page")
+	store64(memory, address: base, value: 7)
+	store64(memory, address: base + 2 * linuxPageBytes, value: 9)
+end 'a store to a page with no permission is a fault, and a load of it too'
+
+test 'a page without write permission is read and refuses a store'
+	var memory = mappedMemory(1)
+	store64(memory, address: base, value: 5)
+	memory.protect(base, length: linuxPageBytes, protection: linuxProtRead)
+	Expect.equal(load64(memory, address: base), expected: 5)
+	expectWriteFault(memory, address: base, width: ir.RawWidth.width8, what: "a store to a read-only page")
+end 'a page without write permission is read and refuses a store'
+
+test 'an access across a page that refuses it faults at the first address in that page and changes nothing'
+	var memory = mappedMemory(2)
+	memory.protect(base + linuxPageBytes, length: linuxPageBytes, protection: linuxProtRead)
+	let straddle = base + linuxPageBytes - 4
+	store(memory, address: straddle, value: 0, width: ir.RawWidth.width32)
+	expectFault(storeFault(memory, address: straddle, width: ir.RawWidth.width64), access: Access.write, address: base + linuxPageBytes, what: "a store across into a read-only page")
+	Expect.equal(load(memory, address: straddle, width: ir.RawWidth.width32), expected: 0)
+end 'an access across a page that refuses it faults at the first address in that page and changes nothing'
+
+test 'a word across two pages that allow it reads back'
+	var memory = mappedMemory(2)
+	let straddle = base + linuxPageBytes - 3
+	store64(memory, address: straddle, value: 0x1122334455667788)
+	Expect.equal(load64(memory, address: straddle), expected: 0x1122334455667788)
+	Expect.equal(load(memory, address: base + linuxPageBytes, width: ir.RawWidth.width8), expected: 0x55)
+end 'a word across two pages that allow it reads back'
+
+test 'a reserve with no access is mapped read-write a part at a time, in place'
+	var memory = Memory.new()
+	let reserve = 0x100000000000 as Count
+	memory.map(reserve, length: 0x10000000000, protection: linuxProtNone)
+	expectReadFault(memory, address: reserve + 8, what: "a reserved page")
+	memory.map(reserve + linuxPageBytes, length: 2 * linuxPageBytes, protection: linuxProtReadWrite)
+	store64(memory, address: reserve + linuxPageBytes + 16, value: 77)
+	Expect.equal(load64(memory, address: reserve + linuxPageBytes + 16), expected: 77)
+	expectReadFault(memory, address: reserve, what: "the page before the mapped part")
+	expectReadFault(memory, address: reserve + 3 * linuxPageBytes, what: "the page after the mapped part")
+	Expect.isTrue(memory.isMapped(reserve, length: 0x10000000000), message: "the reserve stays mapped around its part")
+end 'a reserve with no access is mapped read-write a part at a time, in place'
+
+test 'madvise of the kind DONTNEED makes the pages zero at their next touch'
+	var memory = mappedMemory(2)
+	store64(memory, address: base + 8, value: 99)
+	store64(memory, address: base + linuxPageBytes + 8, value: 98)
+	memory.discard(base, length: linuxPageBytes)
+	Expect.equal(load64(memory, address: base + 8), expected: 0)
+	Expect.equal(load64(memory, address: base + linuxPageBytes + 8), expected: 98)
+end 'madvise of the kind DONTNEED makes the pages zero at their next touch'
+
+test 'an unmapped page faults and a page mapped again over it is zero'
+	var memory = mappedMemory(3)
+	store64(memory, address: base + linuxPageBytes, value: 41)
+	memory.unmap(base + linuxPageBytes, length: linuxPageBytes)
+	expectReadFault(memory, address: base + linuxPageBytes, what: "an unmapped page")
+	store64(memory, address: base, value: 1)
+	store64(memory, address: base + 2 * linuxPageBytes, value: 2)
+	memory.map(base + linuxPageBytes, length: linuxPageBytes, protection: readWrite)
+	Expect.equal(load64(memory, address: base + linuxPageBytes), expected: 0)
+end 'an unmapped page faults and a page mapped again over it is zero'
+
+test 'a range is mapped over a range of another protection and splits and joins its neighbours'
+	var memory = mappedMemory(4)
+	memory.protect(base + linuxPageBytes, length: 2 * linuxPageBytes, protection: linuxProtNone)
+	Expect.equal(memory.starts.count(), expected: 3)
+	memory.protect(base + linuxPageBytes, length: 2 * linuxPageBytes, protection: readWrite)
+	Expect.equal(memory.starts.count(), expected: 1)
+	Expect.isFalse(memory.isMapped(base, length: 5 * linuxPageBytes), message: "past the end of the range")
+	Expect.isTrue(memory.isMapped(base, length: 4 * linuxPageBytes), message: "the whole range")
+end 'a range is mapped over a range of another protection and splits and joins its neighbours'
+
+test 'room for a mapping of no address is found below the ceiling and above what is mapped'
+	var memory = Memory.new()
+	let first = memory.findFree(4 * linuxPageBytes).unwrap()
+	Expect.equal(first, expected: mmapCeiling - 4 * linuxPageBytes)
+	memory.map(first, length: 4 * linuxPageBytes, protection: readWrite)
+	let second = memory.findFree(linuxPageBytes).unwrap()
+	Expect.equal(second, expected: first - linuxPageBytes)
+	Expect.isFalse(memory.findFree(mmapCeiling).isSome(), message: "a length no space holds")
+end 'room for a mapping of no address is found below the ceiling and above what is mapped'
+
+test 'a vector of each width is stored and loaded by its words, and bytes are written and read'
+	var memory = mappedMemory(1)
+	let lanes = [1, 2, 3, 4] as Words
+	try memory.storeWords(base, words: lanes) otherwise panic("a store of a vector to a mapped page faulted")
+	let wide = try memory.loadWords(base, count: VectorWidth.vector256.lanes()) otherwise panic("a load of a vector of a mapped page faulted")
+	Expect.equal(wide.count(), expected: 4)
+	Expect.equal(try wide.get(3) otherwise panic("a lane is missing"), expected: 4)
+	let narrow = try memory.loadWords(base + 8, count: VectorWidth.vector128.lanes()) otherwise panic("a load of a vector of a mapped page faulted")
+	Expect.equal(try narrow.get(0) otherwise panic("a lane is missing"), expected: 2)
+	try memory.writeBytes(base + 100, bytes: b"abc") otherwise panic("a write of bytes to a mapped page faulted")
+	let read = try memory.readBytes(base + 101, count: 2) otherwise panic("a read of bytes of a mapped page faulted")
+	Expect.equal(read.count(), expected: 2)
+	Expect.equal(load(memory, address: base + 100, width: ir.RawWidth.width8), expected: 97)
+end 'a vector of each width is stored and loaded by its words, and bytes are written and read'

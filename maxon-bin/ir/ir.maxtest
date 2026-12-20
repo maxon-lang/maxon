@@ -433,3 +433,29 @@ test 'a string and an import name are written as Go quotes them'
 	let want = ast.StringList from ["function main params 0", "b0:", "  %0 = str \"a\\t\\r\\a\\x7f\\u00a0\\xffé\\\"\\\\\\n\"", "  %1 = import \"S\\x00\\x1ble\\u200b\"()", "  ret %1", ""]
 	expectIrOf("quoted", p: p, f: b.f, want: want)
 end 'a string and an import name are written as Go quotes them'
+
+test 'a division that the processor would fault on, and the one that wraps, are what the native code does'
+	var v1 as Word
+	if evalBin(BinOp.binDiv, a: 7, b: 0, unsigned: false, checked: false, value: v1) != Outcome.outcomeDividesByZero then panic("ir: a signed division by 0 is no fault")
+	var v2 as Word
+	if evalBin(BinOp.binMod, a: 7, b: 0, unsigned: true, checked: true, value: v2) != Outcome.outcomeDividesByZero then panic("ir: an unsigned remainder by 0 is no fault")
+	var v3 as Word
+	if evalBin(BinOp.binDiv, a: minWord, b: -1, unsigned: false, checked: false, value: v3) != Outcome.outcomeValue or v3 != minWord then panic("ir: an unchecked i64.min / -1 is not the negation that wraps")
+	var v4 as Word
+	if evalBin(BinOp.binDiv, a: minWord, b: -1, unsigned: false, checked: true, value: v4) != Outcome.outcomeFails then panic("ir: a checked i64.min / -1 does not fail")
+	var v5 as Word
+	if evalBin(BinOp.binMod, a: minWord, b: -1, unsigned: false, checked: false, value: v5) != Outcome.outcomeValue or v5 != 0 then panic("ir: i64.min mod -1 is not 0")
+end 'a division that the processor would fault on, and the one that wraps, are what the native code does'
+
+test 'the word of a String says its length and, where it holds its bytes in its words, each of them'
+	let owned = (40 as Count) shl stringLengthShift
+	if stringLengthOfWord(owned) != 40 then panic("ir: the length of a String that owns its bytes")
+	let first = 0x0807060504030201 as Count
+	let rest = 0x0d0c0b0a09 as Count
+	let word = ((1 as Count) shl stringInlineShift) or ((13 as Count) shl stringCountShift) or (rest shl stringLengthShift)
+	if not holdsInlineWord(word) or holdsInlineWord(owned) then panic("ir: the top bit of the word does not say the String holds its bytes")
+	if stringLengthOfWord(word) != 13 then panic("ir: the length of a String that holds its bytes")
+	for at in 0 upto 13 'bytes'
+		if inlineStringByte(first, word: word, at: at) != at + 1 then panic("ir: byte {at} of a String that holds its bytes")
+	end 'bytes'
+end 'the word of a String says its length and, where it holds its bytes in its words, each of them'

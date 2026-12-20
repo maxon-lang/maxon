@@ -1,0 +1,372 @@
+// LoweredCall is the call that native code makes for an instruction of the IR that it lowers to one: what it calls and its
+// arguments in the order the call passes them. The selector makes the call from it, and the machine model makes the same
+// call, so the two cannot differ in a callee or in the order of the words.
+export type LoweredCall
+	export var callee as CallCallee
+	export var args as CallArgs
+	// frees is whether the call is followed by the free of the box of its subject, which a method that consumes the value
+	// leaves to its caller.
+	export var frees as bool
+
+	static function make(consumes callee CallCallee, consumes args CallArgs) returns LoweredCall
+		return LoweredCall{callee: callee, args: args, frees: false}
+	end 'make'
+end 'LoweredCall'
+
+// CallCallee is the code a lowered call goes to.
+export union CallCallee
+	// symbol is the code the link names so.
+	symbol(name String)
+	// closureCode is the code that the closure the call passes holds (CallArg.subject), at closureCodeOffset.
+	closureCode
+	// tableEntry is the entry, at entry entries of tableEntrySize from its start, of the table of the interface value the call
+	// is made for (CallArg.subject), whose address the value's box holds at ifaceTableOffset.
+	tableEntry(entry Count)
+end 'CallCallee'
+
+// CallArg is a word, or the words of a value, that a lowered call passes.
+export union CallArg
+	// word is a word known when the code is made.
+	word(value FullRangeInt)
+	// address is the address the link gives the symbol.
+	address(symbol String)
+	// boxBytes is how many bytes the box an allocation makes holds.
+	boxBytes
+	// value is the value the instruction drops or copies: its words, two for a String.
+	value
+	// subject is the closure that a call of a closure calls, or the interface value whose table it calls.
+	subject
+	// operandsFrom is the call's own operands from first on, in order, each with its words.
+	operandsFrom(first Count)
+	// firstWord is the first word of the value, a String's bytes and not its word.
+	firstWord
+	// subjectValue is the value the box of the interface value holds, at ifaceValueOffset, a float where the call's first
+	// operand is.
+	subjectValue
+	// subjectWord is the word of a String that the box of the interface value holds, which only a String's method reads.
+	subjectWord
+	// failureSite and failureMessage are the two Strings of the failure the call reports, each as the two words of a literal.
+	failureSite
+	failureMessage
+end 'CallArg'
+
+export typealias CallArgs = Array with CallArg
+
+// noTypeDatum is the address of the name datum that rt.allocTyped is given for a box of no type the code names, the runtime's
+// noTypeDatum, whose report names the box by its kind.
+let noTypeDatum = 0 as FullRangeInt
+
+// BoxRecord is what the allocation of a box names in a build given --sanitize: the box's kind (a kind row of abi.tsv) and the
+// link name of the name of the type it holds, none for a box that holds no type of the program.
+export type BoxRecord
+	export var kind as Count
+	export var typeName as Option with String
+
+	export static function make(kind Count, consumes typeName Option with String) returns BoxRecord
+		return BoxRecord{kind: kind, typeName: typeName}
+	end 'make'
+end 'BoxRecord'
+
+// allocCall is the call that allocates a box: entry with the box's bytes, or, where the build names what each box holds (a
+// record), rt.allocTyped with its bytes, its kind and the address of its type's name, or noTypeDatum for none. A record of the
+// runtime's own is never named.
+export function allocCall(entry ir.Rt, consumes record Option with BoxRecord) returns LoweredCall
+	var args = CallArgs.create(0)
+	args.push(CallArg.boxBytes)
+	match consumes record 'record'
+		some(named) then return typedAllocCall(args, named: named)
+		none then return LoweredCall.make(CallCallee.symbol(ir.rtSymbol(entry)), args: args)
+	end 'record'
+end 'allocCall'
+
+function typedAllocCall(consumes args CallArgs, named BoxRecord) returns LoweredCall
+	var typed = args
+	typed.push(CallArg.word(try named.kind as FullRangeInt otherwise panic("backend: a kind past memory")))
+	typed.push(typeNameArg(named.typeName))
+	return LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtAllocTyped)), args: typed)
+end 'typedAllocCall'
+
+function typeNameArg(typeName Option with String) returns CallArg
+	return match typeName 'name'
+		some(symbol) gives CallArg.address(symbol.clone())
+		none gives CallArg.word(noTypeDatum)
+	end 'name'
+end 'typeNameArg'
+
+// typeRoutineCall is the call of the drop or copy routine symbol (RoutineSet.symbol) with the value. A drop of a String calls its
+// routine only where its word has a bit the routine acts on (RoutineKind.stringBits), and the routine of one that has none does
+// nothing, so that test is the routine's own, made in place.
+export function typeRoutineCall(consumes symbol String) returns LoweredCall
+	var args = CallArgs.create(0)
+	args.push(CallArg.value)
+	return LoweredCall.make(CallCallee.symbol(symbol), args: args)
+end 'typeRoutineCall'
+
+// callValueCall is the call of the code a closure holds, with the call's operands after the closure and then the closure,
+// which the body of a closure reads its captures from.
+export function callValueCall() returns LoweredCall
+	var args = CallArgs.create(0)
+	args.push(CallArg.operandsFrom(1))
+	args.push(CallArg.subject)
+	return LoweredCall.make(CallCallee.closureCode, args: args)
+end 'callValueCall'
+
+// isTypeCall is the call of the entry of an interface value's table that gives the name of the type its box holds.
+export function isTypeCall() returns LoweredCall
+	return LoweredCall.make(CallCallee.tableEntry(tableTypeEntry), args: CallArgs.create(0))
+end 'isTypeCall'
+
+// RuntimeShape is what native code makes of a call of a runtime entry (callruntime): a String's length or a bit of its word
+// from the word; a view of a String; a word the operand's box holds at an offset (an array's length, a frozen value);
+// the entries that pass a value a word at a time (a service's ending, a freeze, a reply or a result boxed as a String's
+// words); the panic of the call's failure; the entry itself; a word written over a byte array's bytes; or one of the
+// entries written in place, whose slow path is the panic of the failure or the entry.
+export union RuntimeShape
+	stringLength
+	stringView
+	stringBit(mask FullRangeInt)
+	boxWord(offset Count)
+	serviceEnding
+	freeze
+	boxReply
+	boxedString
+	failing(failure ir.Index)
+	entry
+	writeWord(width Count)
+	inPlace(kind InPlaceEntry, keeps bool, size Count)
+end 'RuntimeShape'
+
+// InPlaceEntry is an entry written in place: the size of an inPlace shape is a record's bytes (recordsElem, recordsOpen),
+// the width of an appended word (appendWord), and 0 for the others.
+export enum InPlaceEntry
+	arrayElem
+	stringsElem
+	stringsOpen
+	recordsElem
+	recordsOpen
+	bytesGet
+	bytesSet
+	arrayInsert
+	bytesInsert
+	appendWord
+	stringByteAt
+end 'InPlaceEntry'
+
+// RuntimeConstants are the operands of a call of a runtime entry from the third on that a constant defines, none for one
+// that none does, which its shape depends on: the size of a record, and the width and order of a word.
+export type RuntimeConstants
+	export var operands as Array with Option with ir.Word
+
+	export static function new() returns RuntimeConstants
+		return RuntimeConstants{operands: Array.create(0)}
+	end 'new'
+
+	// constantAt is the constant that defines the operand at index, from the third on, none where none does.
+	function constantAt(index Count) returns Option with ir.Word
+		if index < firstConstantOperand then panic("backend: a constant asked of an operand before the third")
+		return try operands.get(index - firstConstantOperand).clone() otherwise Option.none
+	end 'constantAt'
+end 'RuntimeConstants'
+
+// firstConstantOperand is the first operand of a call of a runtime entry whose constant a shape reads, and constantOperands
+// how many from it.
+let firstConstantOperand = 2 as Count
+
+let constantOperands = 2 as Count
+
+// runtimeShape is what native code makes of the call ins of a runtime entry in fn, whose operands from the third on
+// constants defines as they are.
+export function runtimeShape(fn ir.IrFunction, ins ir.Instr, constants RuntimeConstants) returns RuntimeShape
+	let symbol = ir.callRuntimeSymbol(ins)
+	let start = ir.callRuntimeArgsStart(ins)
+	if symbol == ir.Rt.rtStrLen then return RuntimeShape.stringLength
+	if symbol == ir.Rt.rtStrView then return RuntimeShape.stringView
+	if symbol == ir.Rt.rtStrOwned then return RuntimeShape.stringBit(stringOwnedBit)
+	if symbol == ir.Rt.rtStrAscii then return RuntimeShape.stringBit(stringAsciiBit)
+	if symbol == ir.Rt.rtArrayLen or symbol == ir.Rt.rtBytesLen then return RuntimeShape.boxWord(arrayLengthOffset)
+	if symbol == ir.Rt.rtFrozenGet then return RuntimeShape.boxWord(frozenValueOffset)
+	if symbol == ir.Rt.rtServiceEnding then return RuntimeShape.serviceEnding
+	if symbol == ir.Rt.rtFrozenFreeze then return RuntimeShape.freeze
+	if (symbol == ir.Rt.rtReplyGive or symbol == ir.Rt.rtReplyAnswer) and isStringReg(fn, r: fn.argAt(table.successor(start))) then return RuntimeShape.boxReply
+	if (symbol == ir.Rt.rtAsyncAwait or symbol == ir.Rt.rtAsyncTake) and isStringReg(fn, r: ins.dst) then return RuntimeShape.boxedString
+	let reads = symbol == ir.Rt.rtArrayElem or symbol == ir.Rt.rtStrsElem or symbol == ir.Rt.rtRecsElem or symbol == ir.Rt.rtBytesGet or symbol == ir.Rt.rtStrByteAt
+	let opens = symbol == ir.Rt.rtStrsOpen or symbol == ir.Rt.rtRecsOpen
+	// An element of an array of records held in place is written in place where its size is a constant, as lowering gives it.
+	let records = symbol == ir.Rt.rtRecsElem or symbol == ir.Rt.rtRecsOpen
+	let sized = records and constants.constantAt(recordSizeOperand).isSome()
+	let size = recordSize(constants) if sized else 0 as Count
+	// A word written over a byte array's bytes or appended to it is written in place where its width is a constant whole
+	// word, and an appended one where its order is the little-endian one, as writeWord and appendWord give them.
+	let words = symbol == ir.Rt.rtBytesWriteWord or symbol == ir.Rt.rtBytesAppendWord
+	let wordWidth = wordWidthOf(symbol, constants: constants) if words else 0 as Count
+	if not ir.writtenInPlace(symbol) or (reads and ins.dst == ir.noReg) or (records and not sized) or (words and wordWidth == 0) 'call'
+		let failure = ir.callFailure(fn, x: ins)
+		if failure != ir.noFailure then return RuntimeShape.failing(failure)
+		return RuntimeShape.entry
+	end 'call'
+	if symbol == ir.Rt.rtBytesWriteWord then return RuntimeShape.writeWord(wordWidth)
+	if not reads and not opens and ins.dst != ir.noReg then panic("backend: {ir.rtSymbol(symbol)} is written in place and gives no result, and this call keeps one")
+	let keeps = (reads or opens) and ins.dst != ir.noReg
+	let entry = inPlaceEntryOf(symbol)
+	if entry == InPlaceEntry.appendWord then return RuntimeShape.inPlace(entry, keeps: keeps, size: wordWidth)
+	return RuntimeShape.inPlace(entry, keeps: keeps, size: size)
+end 'runtimeShape'
+
+// recordSize is the size of a record that the constant third operand of an entry of an array of records gives.
+function recordSize(constants RuntimeConstants) returns Count
+	return match consumes constants.constantAt(recordSizeOperand) 'size'
+		some(bytes) gives try bytes as Count otherwise panic("backend: a negative constant is read as a size")
+		none gives panic("backend: a record's size that no constant gives")
+	end 'size'
+end 'recordSize'
+
+// wordWidthOf is the width of a word a byte array's writeWord or appendWord writes in place, 0 where it is written by the
+// entry: one that is no constant whole word, or an appended one whose order is not the little-endian one.
+function wordWidthOf(symbol ir.Rt, constants RuntimeConstants) returns Count
+	let widthAt = writeWordWidthOperand if symbol == ir.Rt.rtBytesWriteWord else appendWordWidthOperand
+	let width = match consumes constants.constantAt(widthAt) 'width'
+		some(bytes) gives bytes
+		none gives 0 as ir.Word
+	end 'width'
+	if width != 2 and width != 4 and width != 8 then return 0
+	if symbol == ir.Rt.rtBytesAppendWord and not holdsConstant(constants, at: appendWordOrderOperand, value: littleEndianOrder) then return 0
+	return try width as Count otherwise panic("backend: a word of a width below 0")
+end 'wordWidthOf'
+
+// holdsConstant is whether a constant defines the operand at index as value.
+function holdsConstant(constants RuntimeConstants, at Count, value ir.Word) returns bool
+	return match consumes constants.constantAt(at) 'constant'
+		some(held) gives held == value
+		none gives false
+	end 'constant'
+end 'holdsConstant'
+
+// The operands of the entries written in place that a constant gives: a record's size, the width of a word written or
+// appended, and the order of an appended one, whose little-endian one is 0.
+let recordSizeOperand = 2 as Count
+
+let writeWordWidthOperand = 3 as Count
+
+let appendWordWidthOperand = 2 as Count
+
+let appendWordOrderOperand = 3 as Count
+
+let littleEndianOrder = 0 as ir.Word
+
+// inPlaceEntryOf is the entry written in place of a symbol that ir.writtenInPlace names.
+function inPlaceEntryOf(symbol ir.Rt) returns InPlaceEntry
+	if symbol == ir.Rt.rtArrayElem then return InPlaceEntry.arrayElem
+	if symbol == ir.Rt.rtStrsElem then return InPlaceEntry.stringsElem
+	if symbol == ir.Rt.rtStrsOpen then return InPlaceEntry.stringsOpen
+	if symbol == ir.Rt.rtRecsElem then return InPlaceEntry.recordsElem
+	if symbol == ir.Rt.rtRecsOpen then return InPlaceEntry.recordsOpen
+	if symbol == ir.Rt.rtBytesGet then return InPlaceEntry.bytesGet
+	if symbol == ir.Rt.rtBytesSet then return InPlaceEntry.bytesSet
+	if symbol == ir.Rt.rtArrayInsert then return InPlaceEntry.arrayInsert
+	if symbol == ir.Rt.rtBytesInsert then return InPlaceEntry.bytesInsert
+	if symbol == ir.Rt.rtBytesAppendWord then return InPlaceEntry.appendWord
+	if symbol == ir.Rt.rtStrByteAt then return InPlaceEntry.stringByteAt
+	panic("backend: {ir.rtSymbol(symbol)} is not written in place")
+end 'inPlaceEntryOf'
+
+// witnessCall is the call of the method at slot of the table of an interface value: the entry of the table, which jumps to the
+// method, with the value the box holds first, the call's other operands, and the word of a String the box holds. A method that
+// consumes the value takes it out of the box, which the call's caller frees once it has returned.
+export function witnessCall(slot Count, consumed bool) returns LoweredCall
+	var args = CallArgs.create(0)
+	args.push(CallArg.subjectValue)
+	args.push(CallArg.operandsFrom(1))
+	args.push(CallArg.subjectWord)
+	var call = LoweredCall.make(CallCallee.tableEntry(try tableFirstMethod + slot otherwise panic("backend: a table past memory")), args: args)
+	call.frees = consumed
+	return call
+end 'witnessCall'
+
+// freezeCall is the call that freezes a value: rt.frozen.freeze with the first word of the value, whose box then holds a
+// String's second word at frozenSecondWordAt.
+export function freezeCall() returns LoweredCall
+	var args = CallArgs.create(0)
+	args.push(CallArg.firstWord)
+	return LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtFrozenFreeze)), args: args)
+end 'freezeCall'
+
+export function frozenSecondWordAt() returns Count
+	return try frozenValueOffset + stringWordOffset otherwise panic("backend: a frozen value past memory")
+end 'frozenSecondWordAt'
+
+// failureCall is the panic of a checked entry's failure: rt.panicAt with the failure's site and message, which never returns.
+export function failureCall() returns LoweredCall
+	var args = CallArgs.create(0)
+	args.push(CallArg.failureSite)
+	args.push(CallArg.failureMessage)
+	return LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtPanicAt)), args: args)
+end 'failureCall'
+
+// BoxField is what native code stores at a place of a box it has just allocated: a word known when the code is made, the
+// address the link gives a symbol, or the value of the IR register the box is made from (a String's two words).
+export union BoxField
+	word(value FullRangeInt)
+	address(symbol String)
+	value(place Count)
+end 'BoxField'
+
+export type BoxStore
+	export var offset as Count
+	export var field as BoxField
+
+	static function make(offset Count, consumes field BoxField) returns BoxStore
+		return BoxStore{offset: offset, field: field}
+	end 'make'
+end 'BoxStore'
+
+export typealias BoxStores = Array with BoxStore
+
+// closureBoxBytes is how many bytes the box of a closure holds with captures captures.
+export function closureBoxBytes(captures Count) returns Count
+	return try closureCapturesOffset + captures * closureCaptureBytes otherwise panic("backend: a closure past memory")
+end 'closureBoxBytes'
+
+// closureCaptureOffset is where the box of a closure holds its capture at index, which is the value of place index.
+function closureCaptureOffset(index Count) returns Count
+	return try closureCapturesOffset + index * closureCaptureBytes otherwise panic("backend: a capture past memory")
+end 'closureCaptureOffset'
+
+// closureStores are the stores that make the box of a closure: a count of 1, the address of its code, and the address of the
+// routine that drops what it owns, 0 for none (an empty drop), then each of its captures' values in the order of its body's.
+export function closureStores(code String, drop String, captures Count) returns BoxStores
+	var stores = BoxStores.create(0)
+	stores.push(BoxStore.make(closureCountOffset, field: BoxField.word(1)))
+	stores.push(BoxStore.make(closureCodeOffset, field: BoxField.address(code.clone())))
+	if drop == "" 'nothing'
+		stores.push(BoxStore.make(closureDropOffset, field: BoxField.word(0)))
+	end 'nothing' else 'routine'
+		stores.push(BoxStore.make(closureDropOffset, field: BoxField.address(drop.clone())))
+	end 'routine'
+	for i in 0 upto captures 'captures'
+		stores.push(BoxStore.make(closureCaptureOffset(i), field: BoxField.value(i)))
+	end 'captures'
+	return stores
+end 'closureStores'
+
+// bodyClosureStores are the stores of the closure of the body at index of f, a function whose link name is symbol, which owns
+// the captures it drops.
+export function bodyClosureStores(f ir.IrFunction, symbol String, index Count, captures Count) returns BoxStores
+	let body = bodySymbol(symbol, index: index)
+	if ownsCaptures(f.bodyAt(index)) then return closureStores(body, drop: captureDropSymbol(body), captures: captures)
+	return closureStores(body, drop: "", captures: captures)
+end 'bodyClosureStores'
+
+// ifaceStores are the stores that fill the box of an interface value: the address of its table, and the value it holds.
+export function ifaceStores(tableSymbol String) returns BoxStores
+	var stores = BoxStores.create(0)
+	stores.push(BoxStore.make(ifaceTableOffset, field: BoxField.address(tableSymbol.clone())))
+	stores.push(BoxStore.make(ifaceValueOffset, field: BoxField.value(0)))
+	return stores
+end 'ifaceStores'
+
+// placeDropWords is how many words a drop of a place reads and leaves 0 before it drops the value they make: a String's two,
+// or the one of any other.
+export function placeDropWords(holdsString bool) returns Count
+	if holdsString then return stringValueBytes / wordBytes
+	return 1
+end 'placeDropWords'

@@ -1,0 +1,228 @@
+// The model's one processor: an x86-64-v3 core with AES-NI, PCLMULQDQ and the SHA extensions, and no AVX-512, with the
+// operating system keeping the x87, SSE and AVX state. It answers the leaves of cpuid that the runtime's probe reads and the
+// ones a program of the corpus may; a leaf it has no row for is a gap, for the executor to name.
+
+let xcr0Index = 0 as Count
+
+// xcr0 holds the x87, SSE and AVX state: the bits 0 to 2.
+let xcr0 = 7 as Count
+
+let registerCount = 4 as Count
+
+// The bits of leaf 1's ecx.
+let ecxSse3 = 0 as Count
+
+let ecxPclmulqdq = 1 as Count
+
+let ecxSsse3 = 9 as Count
+
+let ecxFma = 12 as Count
+
+let ecxCmpxchg16b = 13 as Count
+
+let ecxSse41 = 19 as Count
+
+let ecxSse42 = 20 as Count
+
+let ecxMovbe = 22 as Count
+
+let ecxPopcnt = 23 as Count
+
+let ecxAes = 25 as Count
+
+let ecxXsave = 26 as Count
+
+let ecxOsxsave = 27 as Count
+
+let ecxAvx = 28 as Count
+
+let ecxF16c = 29 as Count
+
+let ecxRdrand = 30 as Count
+
+// The bits of leaf 1's edx, which AT_HWCAP is.
+let edxFpu = 0 as Count
+
+let edxVme = 1 as Count
+
+let edxDe = 2 as Count
+
+let edxPse = 3 as Count
+
+let edxTsc = 4 as Count
+
+let edxMsr = 5 as Count
+
+let edxPae = 6 as Count
+
+let edxMce = 7 as Count
+
+let edxCmpxchg8b = 8 as Count
+
+let edxApic = 9 as Count
+
+let edxSep = 11 as Count
+
+let edxMtrr = 12 as Count
+
+let edxPge = 13 as Count
+
+let edxMca = 14 as Count
+
+let edxCmov = 15 as Count
+
+let edxPat = 16 as Count
+
+let edxPse36 = 17 as Count
+
+let edxClflush = 19 as Count
+
+let edxMmx = 23 as Count
+
+let edxFxsr = 24 as Count
+
+let edxSse = 25 as Count
+
+let edxSse2 = 26 as Count
+
+// The bits of leaf 7's ebx.
+let ebxBmi1 = 3 as Count
+
+let ebxAvx2 = 5 as Count
+
+let ebxBmi2 = 8 as Count
+
+let ebxErms = 9 as Count
+
+let ebxInvpcid = 10 as Count
+
+let ebxRdseed = 18 as Count
+
+let ebxAdx = 19 as Count
+
+let ebxSha = 29 as Count
+
+// The bits of leaf 0x80000001's ecx and edx.
+let extendedEcxLahf = 0 as Count
+
+let extendedEcxLzcnt = 5 as Count
+
+let extendedEdxSyscall = 11 as Count
+
+let extendedEdxNx = 20 as Count
+
+let extendedEdxPage1gb = 26 as Count
+
+let extendedEdxRdtscp = 27 as Count
+
+let extendedEdxLongMode = 29 as Count
+
+// The leaves, and the words of the ones that are not feature bits: the highest leaf, the vendor "GenuineIntel" in ebx, edx and
+// ecx, the processor's signature (family 6, model 0x3C), and the processor's counts in leaf 1's ebx (a cache line of 64 bytes,
+// one logical processor).
+let leafVendor = 0 as Count
+
+let leafFeatures = 1 as Count
+
+let leafStructured = 7 as Count
+
+let leafExtendedVendor = 0x80000000 as Count
+
+let leafExtendedFeatures = 0x80000001 as Count
+
+let highestLeaf = 0x16 as Count
+
+let highestExtendedLeaf = 0x80000001 as Count
+
+let vendorEbx = 0x756e6547 as Count
+
+let vendorEdx = 0x49656e69 as Count
+
+let vendorEcx = 0x6c65746e as Count
+
+let signature = 0x000306c3 as Count
+
+let featuresEbx = 0x00010800 as Count
+
+function maskOf(places Array with Count) returns Count
+	var mask = 0 as Word64
+	for place in places 'places'
+		mask = mask or ((1 as Word64) shl place)
+	end 'places'
+	return mask as Count
+end 'maskOf'
+
+// CpuLeaf is the four registers that cpuid gives for a leaf and a subleaf.
+type CpuLeaf
+	var leaf as Count
+	var subleaf as Count
+	var eax as Count
+	var ebx as Count
+	var ecx as Count
+	var edx as Count
+
+	static function make(leaf Count, subleaf Count, eax Count, ebx Count, ecx Count, edx Count) returns CpuLeaf
+		return CpuLeaf{leaf: leaf, subleaf: subleaf, eax: eax, ebx: ebx, ecx: ecx, edx: edx}
+	end 'make'
+
+	function register(index Count) returns Count
+		if index == 0 then return eax
+		if index == 1 then return ebx
+		if index == 2 then return ecx
+		if index == 3 then return edx
+		panic("model: cpuid has no register numbered {index}")
+	end 'register'
+end 'CpuLeaf'
+
+typealias CpuLeaves = Array with CpuLeaf
+
+// featuresEcx and featuresEdx are leaf 1's: x86-64-v3's SSE, AVX, FMA, F16C, MOVBE and POPCNT, with AES-NI, PCLMULQDQ and
+// RDRAND, and the operating system's XSAVE.
+function featuresEcx() returns Count
+	return maskOf([ecxSse3, ecxPclmulqdq, ecxSsse3, ecxFma, ecxCmpxchg16b, ecxSse41, ecxSse42, ecxMovbe, ecxPopcnt, ecxAes, ecxXsave, ecxOsxsave, ecxAvx, ecxF16c, ecxRdrand])
+end 'featuresEcx'
+
+function featuresEdx() returns Count
+	return maskOf([edxFpu, edxVme, edxDe, edxPse, edxTsc, edxMsr, edxPae, edxMce, edxCmpxchg8b, edxApic, edxSep, edxMtrr, edxPge, edxMca, edxCmov, edxPat, edxPse36, edxClflush, edxMmx, edxFxsr, edxSse, edxSse2])
+end 'featuresEdx'
+
+// structuredEbx is leaf 7's: BMI1, AVX2, BMI2 (x86-64-v3's), the SHA extensions, and no AVX-512.
+function structuredEbx() returns Count
+	return maskOf([ebxBmi1, ebxAvx2, ebxBmi2, ebxErms, ebxInvpcid, ebxRdseed, ebxAdx, ebxSha])
+end 'structuredEbx'
+
+function leaves() returns CpuLeaves
+	var rows = CpuLeaves.create(0)
+	rows.push(CpuLeaf.make(leafVendor, subleaf: 0, eax: highestLeaf, ebx: vendorEbx, ecx: vendorEcx, edx: vendorEdx))
+	rows.push(CpuLeaf.make(leafFeatures, subleaf: 0, eax: signature, ebx: featuresEbx, ecx: featuresEcx(), edx: featuresEdx()))
+	rows.push(CpuLeaf.make(leafStructured, subleaf: 0, eax: 0, ebx: structuredEbx(), ecx: 0, edx: 0))
+	rows.push(CpuLeaf.make(leafExtendedVendor, subleaf: 0, eax: highestExtendedLeaf, ebx: 0, ecx: 0, edx: 0))
+	rows.push(CpuLeaf.make(leafExtendedFeatures, subleaf: 0, eax: signature, ebx: 0, ecx: maskOf([extendedEcxLahf, extendedEcxLzcnt]), edx: maskOf([extendedEdxSyscall, extendedEdxNx, extendedEdxPage1gb, extendedEdxRdtscp, extendedEdxLongMode])))
+	return rows
+end 'leaves'
+
+// cpuid is the word that a register (0 eax, 1 ebx, 2 ecx, 3 edx) holds after cpuid of a leaf and a subleaf, none for a leaf
+// the table has no row of.
+function cpuid(leaf Count, subleaf Count, register Count) returns Option with Count
+	if register >= registerCount then panic("model: cpuid has no register numbered {register}")
+	for row in leaves() 'rows'
+		if row.leaf == leaf and row.subleaf == subleaf then return Option.some(row.register(register))
+	end 'rows'
+	return Option.none
+end 'cpuid'
+
+// xgetbv is the word of an extended control register, none for one the processor has no meaning of.
+function xgetbv(index Count) returns Option with Count
+	if index == xcr0Index then return Option.some(xcr0)
+	return Option.none
+end 'xgetbv'
+
+// hwcap is the auxiliary vector's AT_HWCAP: x86's is leaf 1's edx.
+function hwcap() returns Count
+	return featuresEdx()
+end 'hwcap'
+
+// hwcap2 is the auxiliary vector's AT_HWCAP2: x86's has the ring 3 MWAIT and FSGSBASE bits, which the leaves of this CPU do not report.
+function hwcap2() returns Count
+	return 0
+end 'hwcap2'

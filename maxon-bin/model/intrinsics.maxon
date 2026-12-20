@@ -1,0 +1,223 @@
+// The code the backend writes in x64 outside the routines' vocabulary, each written once here as the model runs it: the
+// Linux entry stub, rt.stackWipe and rt.vectorRegistersStore. A call such code makes returns to an address past its start
+// by the step it goes on from, which the code of the image never holds an instruction at.
+
+// The steps of the entry stub: its start, the return of rt.runMain, and the return of rt.checkLeaks.
+let stubStart = 0 as Count
+
+let stubMainReturned = 1 as Count
+
+let stubLeaksChecked = 2 as Count
+
+function runIntrinsic(mutates m Machine, symbol String, start Count)
+	m.running = Running.intrinsicRunning(symbol.clone())
+	m.stepped()
+	let step = ir.wrapSub(m.pc, b: start)
+	if symbol == ir.rtSymbol(ir.Rt.rtEntry) 'entry'
+		entryStub(m, step: step, start: start)
+		return
+	end 'entry'
+	if step != stubStart 'inside'
+		m.gap(GapKind.unmodelled, what: "a jump into {symbol} past its start")
+		return
+	end 'inside'
+	if symbol == ir.rtSymbol(ir.Rt.rtStackWipe) 'wipe'
+		stackWipe(m)
+		return
+	end 'wipe'
+	if symbol == ir.rtSymbol(ir.Rt.rtVectorRegistersStore) 'store'
+		vectorRegistersStore(m)
+		return
+	end 'store'
+	m.gap(GapKind.unmodelled, what: "{symbol}, code the model has no meaning for")
+end 'runIntrinsic'
+
+function entryStub(mutates m Machine, step Count, start Count)
+	if step == stubStart 'start'
+		stubSetUp(m, start: start)
+		return
+	end 'start'
+	if step == stubMainReturned and m.linked.countsAllocations 'count'
+		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtCheckLeaks), first: m.regs.word(resultNumber(false)), second: Option.none, start: start, step: stubLeaksChecked)
+		return
+	end 'count'
+	if step == stubMainReturned or step == stubLeaksChecked 'exit'
+		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtStubExit), first: m.regs.word(resultNumber(false)), second: Option.some(backend.stubExitReturned as Count), start: start, step: stubExitStep)
+		return
+	end 'exit'
+	m.gap(GapKind.unmodelled, what: "rt.stubExit, which returned to the entry stub")
+end 'entryStub'
+
+// deepestFrame is the frame pointer of the deepest frame of a thread, which ends a walk of its frames.
+let deepestFrame = 0 as Count
+
+// stubExitStep is past the stub's steps: rt.stubExit ends the process, and a return from it is the stub's trap.
+let stubExitStep = 3 as Count
+
+// stubSetUp is the stub up to its call of rt.runMain: the process's start, the standard handles, fs at the main thread's
+// slot, the main thread's stack and its guard, the signal stack, the fault handler's actions, the handlers' addresses in
+// the main context, and the deepest frame's pointer.
+function stubSetUp(mutates m Machine, start Count)
+	let processStart = m.regs.sp()
+	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtProcessStart), value: processStart)
+	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStdin), value: backend.linuxStdinFd as Count)
+	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStdout), value: backend.linuxStdoutFd as Count)
+	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStderr), value: backend.linuxStderrFd as Count)
+	let context = m.resolve(ir.rtSymbol(ir.Rt.rtMainContext))
+	let slot = m.resolve(ir.rtSymbol(ir.Rt.rtTlsSlot))
+	m.storeWord(slot, value: context)
+	if not stubSucceeds(m, number: linuxSysArchPrctl, args: [linuxArchSetFs, slot] as Words, refusal: "arch_prctl(ARCH_SET_FS)") then return
+	match consumes guardedMap(m, bytes: stackReserveBytes, reserve: true, refusal: "the main thread's stack") 'stack'
+		some(guard) then mainStack(m, context: context, guard: guard)
+		none then return
+	end 'stack'
+	match consumes guardedMap(m, bytes: backend.faultStackGuarantee as Count + linuxPageBytes, reserve: false, refusal: "the signal stack") 'signals'
+		some(guard) then signalStack(m, guard: guard)
+		none then return
+	end 'signals'
+	if m.ended() then return
+	faultActions(m)
+	if m.ended() then return
+	let interrupt = m.resolve(backend.interruptSymbol())
+	m.storeWord(ir.wrapAdd(context, b: contextInterruptHandlerOffset), value: interrupt)
+	if backend.hasDumpHandler(ast.TargetSystem.linux) 'dump'
+		let dump = m.resolve(backend.dumpSymbol())
+		m.storeWord(ir.wrapAdd(context, b: contextDumpHandlerOffset), value: dump)
+	end 'dump'
+	m.regs.setFp(deepestFrame)
+	m.push(ir.wrapAdd(start, b: stubMainReturned))
+	m.jumpToSymbol(backend.runMainSymbol)
+end 'stubSetUp'
+
+function stubCall(mutates m Machine, symbol String, first Count, consumes second Option with Count, start Count, step Count)
+	m.regs.setWord(backend.internalArg(x64, index: 0) as Count, value: first)
+	setSecondArg(m, second: second)
+	m.push(ir.wrapAdd(start, b: step))
+	m.jumpToSymbol(symbol)
+end 'stubCall'
+
+// setSecondArg sets the second argument of a call of the stub, which one that passes one word leaves as it is.
+function setSecondArg(mutates m Machine, consumes second Option with Count)
+	match consumes second 'second'
+		some(word) then m.regs.setWord(backend.internalArg(x64, index: 1) as Count, value: word)
+		none then return
+	end 'second'
+end 'setSecondArg'
+
+// stubSucceeds makes a system call of the stub, which goes on where it returns 0; any other answer is the stub's panic, which
+// the model meets as a gap, as a kernel of the model refuses none of the stub's calls.
+function stubSucceeds(mutates m Machine, number Count, args Words, refusal String) returns bool
+	match consumes m.syscall(number, args: args) 'answer'
+		some(value) then stubAnswered(m, value: value, refusal: refusal)
+		none then return false
+	end 'answer'
+	return not m.ended()
+end 'stubSucceeds'
+
+function stubAnswered(mutates m Machine, value Count, refusal String)
+	if value != 0 then m.gap(GapKind.unmodelled, what: "the entry stub's panic, as {refusal} answered {value:x}")
+end 'stubAnswered'
+
+function guardedMap(mutates m Machine, bytes Count, reserve bool, refusal String) returns Option with Count
+	let flags = try backend.MapNumbers.of(ast.TargetSystem.linux).flags(reserve) as Count otherwise panic("model: a flag word below 0")
+	let args = [backend.noAddress as Count, bytes, linuxProtReadWrite, flags, ir.bitsOfWord(backend.noFile as ir.Word), backend.noOffset as Count] as Words
+	let address = match consumes m.syscall(linuxSysMmap, args: args) 'mapped'
+		some(value) gives value
+		none gives 0 as Count
+	end 'mapped'
+	if m.ended() then return Option.none
+	if address > ir.wrapSub(0, b: linuxErrnoLimit) 'refused'
+		m.gap(GapKind.unmodelled, what: "the entry stub's panic, as mmap of {refusal} answered {address:x}")
+		return Option.none
+	end 'refused'
+	if not stubSucceeds(m, number: linuxSysMprotect, args: [address, linuxPageBytes, linuxProtNone] as Words, refusal: "the guard of {refusal}") then return Option.none
+	return Option.some(address)
+end 'guardedMap'
+
+function mainStack(mutates m Machine, context Count, guard Count)
+	m.storeWord(ir.wrapAdd(context, b: contextStackGuardOffset), value: guard)
+	let top = ir.wrapAdd(guard, b: stackReserveBytes)
+	m.regs.setSp(top)
+	m.storeWord(ir.wrapAdd(context, b: contextStackRootOffset), value: top)
+end 'mainStack'
+
+function signalStack(mutates m Machine, guard Count)
+	let record = ir.wrapSub(m.regs.sp(), b: linuxStackRecordBytes)
+	m.regs.setSp(record)
+	m.storeWord(ir.wrapAdd(record, b: linuxStackSpOffset), value: ir.wrapAdd(guard, b: linuxPageBytes))
+	m.storeWord(ir.wrapAdd(record, b: linuxStackFlagsOffset), value: signalStackFlags)
+	m.storeWord(ir.wrapAdd(record, b: linuxStackSizeOffset), value: backend.faultStackGuarantee as Count)
+	let given = stubSucceeds(m, number: linuxSysSigaltstack, args: [record, backend.noOldStack as Count] as Words, refusal: "sigaltstack")
+	if given then m.regs.setSp(ir.wrapAdd(record, b: linuxStackRecordBytes))
+end 'signalStack'
+
+function faultActions(mutates m Machine)
+	let record = ir.wrapSub(m.regs.sp(), b: linuxSigactionBytes)
+	m.regs.setSp(record)
+	let handler = m.resolve(backend.faultSymbol)
+	m.storeWord(ir.wrapAdd(record, b: linuxSigactionHandlerOffset), value: handler)
+	m.storeWord(ir.wrapAdd(record, b: linuxSigactionFlagsOffset), value: linuxFaultActionFlags)
+	let restorer = m.resolve(ir.rtSymbol(ir.Rt.rtSigreturn))
+	m.storeWord(ir.wrapAdd(record, b: linuxSigactionRestorerOffset), value: restorer)
+	m.storeWord(ir.wrapAdd(record, b: linuxSigactionMaskOffset), value: linuxNoBlockedSignals)
+	for signal in target.caughtSignals(true) 'signals'
+		let number = ir.bitsOfWord(backend.signalImm(signal, system: ast.TargetSystem.linux) as ir.Word)
+		_ = m.syscall(linuxSysRtSigaction, args: [number, record, backend.noOldRecord as Count, linuxSignalMaskBytes] as Words)
+		if m.ended() then return
+	end 'signals'
+	m.regs.setSp(ir.wrapAdd(record, b: linuxSigactionBytes))
+end 'faultActions'
+
+// stackWipe is rt.stackWipe: given a count of bytes and a floor, it takes its return address off the stack, zeroes the vector
+// registers a call may change, then the words below the stack pointer down to the higher of the floor and the stack pointer
+// less the bytes, a block of wipeBlockBytes at a time from the top and then a word at a time, and returns.
+function stackWipe(mutates m Machine)
+	let bytes = m.regs.word(backend.internalArg(x64, index: 0) as Count)
+	let floor = m.regs.word(backend.internalArg(x64, index: 1) as Count)
+	let returnAddress = m.pop()
+	zeroChangedVectors(m)
+	var cursor = m.regs.sp()
+	var low = ir.wrapSub(cursor, b: bytes)
+	if low < floor then low = floor
+	while not m.ended() 'blocks'
+		let next = ir.wrapSub(cursor, b: backend.wipeBlockBytes)
+		if next < low then break 'blocks'
+		cursor = next
+		wipeWords(m, from: cursor, bytes: backend.wipeBlockBytes)
+	end 'blocks'
+	while cursor > low and not m.ended() 'words'
+		cursor = ir.wrapSub(cursor, b: bytesPerWord)
+		m.storeWord(cursor, value: 0)
+	end 'words'
+	m.push(returnAddress)
+	m.returnFrom()
+end 'stackWipe'
+
+function wipeWords(mutates m Machine, from Count, bytes Count)
+	for w in 0 upto bytes / bytesPerWord 'words'
+		m.storeWord(wordsPast(from, words: w), value: 0)
+	end 'words'
+end 'wipeWords'
+
+function zeroChangedVectors(mutates m Machine)
+	for n in backend.changedVectors(x64) 'vectors'
+		let number = vectorNumber(n)
+		for lane in 0 upto xmmLanes 'lanes'
+			m.regs.setLane(number, lane: lane, value: 0)
+		end 'lanes'
+	end 'vectors'
+end 'zeroChangedVectors'
+
+// vectorRegistersStore is rt.vectorRegistersStore, which reads the vector registers that the code of the functions leaves
+// behind. The model runs those functions over values it keeps outside the register file, which it never writes, so
+// what the store would give is no machine's: a gap of residue.
+function vectorRegistersStore(mutates m Machine)
+	m.gap(GapKind.residue, what: "the vector registers that the code of a function leaves behind")
+end 'vectorRegistersStore'
+
+// xmmLanes are the lanes of an xmm register, the 128 bits SSE's instructions move.
+let xmmLanes = backend.vectorBytes / bytesPerWord
+
+function vectorNumber(n target.RegNum) returns Count
+	return target.x64FirstVector as Count + n as Count
+end 'vectorNumber'

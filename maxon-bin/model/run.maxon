@@ -1,0 +1,90 @@
+// run runs a program for x64 Linux on the machine model: its image as the link made it in process and its functions as the
+// build lowered them, with input as its standard input, args and env as its arguments and environment, and seed for the
+// random bytes the kernel gives it. It ends as unfinished once it has taken steps steps (stepBound is the usual). It ends as the process does, or where the program meets what the model does not run: a
+// program whose link runs the scheduler, which the model has none of, ends before its first step.
+export function run(p ast.Project, consumes linked backend.Linked, lowered opt.LoweredLists, consumes input ByteArray, args Array with String, env Array with String, seed ir.Word, steps Count) returns ModelOutcome
+	if linked.scheduled then return ModelOutcome.make(ModelEnd.gap(GapKind.unmodelled, what: "a program whose link runs the scheduler", symbol: ir.rtSymbol(ir.Rt.rtEntry)), out: ByteArray.create(0), err: ByteArray.create(0))
+	let program = ProgramIndex.of(p, lowered: lowered, linked: linked)
+	var memory = Memory.new()
+	let sp = try loadProcess(memory, linked: linked, args: args, env: env, seed: seed) otherwise panic("model: the loader wrote outside the pages it mapped")
+	let entry = linked.start().entry
+	var m = Machine.make(memory, kernel: Kernel.new(input, seed: seed), program: program, linked: linked, pc: entry, limit: steps)
+	m.regs.setSp(sp)
+	execute(m, lowered: lowered)
+	return m.outcome()
+end 'run'
+
+function execute(mutates m Machine, lowered opt.LoweredLists)
+	while not m.ended() 'run'
+		let found = m.program.partAt(m.pc)
+		match consumes found 'part'
+			some(at) then runPart(m, lowered: lowered, at: at)
+			none then unheldCode(m)
+		end 'part'
+	end 'run'
+end 'execute'
+
+function runPart(mutates m Machine, lowered opt.LoweredLists, at Count)
+	let start = m.program.part(at).start
+	let kind = m.program.part(at).kind.clone()
+	match consumes kind 'kind'
+		irCode(code, unit) then runFunction(m, lowered: lowered, code: code, unit: unit, start: start)
+		routineCode(routine) then runRoutine(m, routine: routine)
+		intrinsicCode(symbol) then runIntrinsic(m, symbol: symbol, start: start)
+		unloweredCode(symbol) then m.gap(GapKind.unmodelled, what: "{symbol}, whose IR the build kept none of")
+		dataBytes then unheldCode(m)
+	end 'kind'
+end 'runPart'
+
+// unheldCode is a jump to an address no code of the image holds: a fetch from a page that is not mapped faults, and one from
+// a page that is, the image's data or the heap, is a gap.
+function unheldCode(mutates m Machine)
+	let address = m.pc
+	_ = m.load(address, width: ir.RawWidth.width8)
+	if not m.ended() then m.gap(GapKind.unmodelled, what: "a jump to {address:x}, which holds no code of the image")
+end 'unheldCode'
+
+function runFunction(mutates m Machine, lowered opt.LoweredLists, code Count, unit Count, start Count)
+	let path = m.program.pathOf(code).clone()
+	let functions = try lowered.get(table.itemAt(path, at: 0)) otherwise panic("model: a module past the lowered lists")
+	let f = bodyAlong(try functions.get(table.itemAt(path, at: 1)) otherwise panic("model: a function past its module's"), path: path, depth: firstBodyDepth)
+	if m.pc == start 'entered'
+		m.enterFrame(f, code: code, unit: unit, entry: start)
+	end 'entered' else 'resumed'
+		m.resumeFrame(f, code: code)
+	end 'resumed'
+	while m.inFrame and not m.ended() 'instrs'
+		stepInstr(m, f: f)
+	end 'instrs'
+end 'runFunction'
+
+// stepInstr runs the instruction of f the frame is at, or its block's terminator, past which the frame goes on unless the
+// instruction goes elsewhere.
+function stepInstr(mutates m Machine, f ir.IrFunction)
+	m.stepped()
+	let at = m.cur.at
+	if at < f.blockAt(m.cur.block).endAt 'instr'
+		m.cur.at = table.successor(at)
+		ir.visitInstr(m, f: f, x: f.instrAt(at))
+		return
+	end 'instr'
+	ir.visitTerm(m, f: f, t: f.blockAt(m.cur.block).term)
+end 'stepInstr'
+
+// firstBodyDepth is where the bodies start in a function's path, after its module and its place.
+let firstBodyDepth = 2 as Count
+
+// bodyAlong is the body of f at a path, from depth on: the path of a function is its module, its place among the module's
+// functions, and the bodies down to it.
+function bodyAlong(f ir.IrFunction, path FunctionPath, depth Count) returns borrowed ir.IrFunction
+	if depth >= path.count() then return f
+	return bodyAlong(f.bodyAt(table.itemAt(path, at: depth)), path: path, depth: table.successor(depth))
+end 'bodyAlong'
+
+function runRoutine(mutates m Machine, routine Count)
+	let step = m.program.routineAt(routine).stepAt(m.pc)
+	match consumes step 'step'
+		some(at) then runStep(m, routine: routine, at: at)
+		none then m.gap(GapKind.unmodelled, what: "a jump to {m.pc:x}, inside a step of {m.program.routineAt(routine).symbol}")
+	end 'step'
+end 'runRoutine'

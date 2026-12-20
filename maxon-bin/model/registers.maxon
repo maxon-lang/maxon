@@ -1,0 +1,141 @@
+// The registers of the model's x64: the general registers and the vector registers, by their numbers in the register file
+// (target.x64FirstVector on are vectors), each vector four 64-bit lanes, the lowest first.
+
+let vectorLanes = 4 as Count
+
+let generalCount = target.x64FirstVector as Count
+
+let vectorCount = (target.x64RegisterFileSize - target.x64FirstVector) as Count
+
+let stackPointer = target.X64Register.rsp
+
+let framePointer = target.X64Register.rbp
+
+type Registers
+	var general as Words
+	var vectors as Words
+
+	static function new() returns Registers
+		return Registers{general: Words.filled(generalCount, value: 0), vectors: Words.filled(vectorCount * vectorLanes, value: 0)}
+	end 'new'
+
+	// word is the word of the register of a number: a general register's, or a vector register's lowest lane.
+	function word(number Count) returns Count
+		if number < generalCount then return table.itemAt(general, at: number)
+		return self.lane(number, lane: 0)
+	end 'word'
+
+	// setWord sets the register of a number to a word: a vector register's lowest lane, the others 0, as movq leaves them.
+	function setWord(mutates self, number Count, value Count)
+		if number < generalCount 'general'
+			table.setItemAt(general, at: number, value: value)
+			return
+		end 'general'
+		for lane in 0 upto vectorLanes 'lanes'
+			self.setLane(number, lane: lane, value: value if lane == 0 else 0)
+		end 'lanes'
+	end 'setWord'
+
+	function lane(number Count, lane Count) returns Count
+		return table.itemAt(vectors, at: laneAt(number, lane: lane))
+	end 'lane'
+
+	function setLane(mutates self, number Count, lane Count, value Count)
+		table.setItemAt(vectors, at: laneAt(number, lane: lane), value: value)
+	end 'setLane'
+
+	function of(r target.X64Register) returns Count
+		return self.word(r.rawValue as Count)
+	end 'of'
+
+	function set(mutates self, r target.X64Register, value Count)
+		self.setWord(r.rawValue as Count, value: value)
+	end 'set'
+
+	function role(r backend.RoutineReg) returns Count
+		return self.of(backend.x64RoutineRegister(r))
+	end 'role'
+
+	function setRole(mutates self, r backend.RoutineReg, value Count)
+		self.set(backend.x64RoutineRegister(r), value: value)
+	end 'setRole'
+
+	function sp() returns Count
+		return self.of(stackPointer)
+	end 'sp'
+
+	function setSp(mutates self, value Count)
+		self.set(stackPointer, value: value)
+	end 'setSp'
+
+	function fp() returns Count
+		return self.of(framePointer)
+	end 'fp'
+
+	function setFp(mutates self, value Count)
+		self.set(framePointer, value: value)
+	end 'setFp'
+end 'Registers'
+
+function laneAt(number Count, lane Count) returns Count
+	if number < generalCount then panic("model: a lane of a general register")
+	return try (number - generalCount) * vectorLanes + lane otherwise panic("model: a lane past the register file")
+end 'laneAt'
+
+let signBit = 0x8000000000000000 as Count
+
+let lowByte = 255 as Count
+
+// ConditionFlags are the flags x64 sets of a subtraction or an and, which a conditional jump reads.
+type ConditionFlags
+	var zero as bool
+	var sign as bool
+	var carry as bool
+	var overflow as bool
+	var parityEven as bool
+
+	// ofCompare are the flags of cmp left, right: of left - right.
+	static function ofCompare(left Count, right Count) returns ConditionFlags
+		let difference = ir.wrapSub(left, b: right)
+		let overflow = ((left xor right) and (left xor difference) and signBit) != 0
+		return ConditionFlags{zero: difference == 0, sign: (difference and signBit) != 0, carry: left < right, overflow: overflow, parityEven: evenParity(difference)}
+	end 'ofCompare'
+
+	// ofTest are the flags of test left, right: of left and right, which clears the carry and the overflow.
+	static function ofTest(left Count, right Count) returns ConditionFlags
+		let both = left and right
+		return ConditionFlags{zero: both == 0, sign: (both and signBit) != 0, carry: false, overflow: false, parityEven: evenParity(both)}
+	end 'ofTest'
+
+	function holds(cond backend.MCond) returns bool
+		return match cond 'cond'
+			overflow gives overflow
+			noOverflow gives not overflow
+			below gives carry
+			aboveEqual gives not carry
+			equal gives zero
+			notEqual gives not zero
+			belowEqual gives carry or zero
+			above gives not carry and not zero
+			sign gives sign
+			noSign gives not sign
+			parity gives parityEven
+			noParity gives not parityEven
+			less gives sign != overflow
+			greaterEqual gives sign == overflow
+			lessEqual gives zero or sign != overflow
+			greater gives not zero and sign == overflow
+		end 'cond'
+	end 'holds'
+end 'ConditionFlags'
+
+// evenParity is x64's parity flag: whether the low byte of a result has an even number of set bits.
+function evenParity(value Count) returns bool
+	var bits = value and lowByte
+	var odd = 0 as Count
+	while bits != 0 'bits'
+		odd = odd xor (bits and 1)
+		bits = bits shr 1
+	end 'bits'
+	return odd == 0
+end 'evenParity'

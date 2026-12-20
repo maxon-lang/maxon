@@ -1,0 +1,341 @@
+// A test of the runtime that the corpus holds, which runs no scheduler, and one whose main green thread parks and readies
+// another, which runs it.
+let schedulerFreeTest = "allocator-hit-path-is-lock-free-with-no-scheduler.maxon"
+
+let scheduledTest = "a-held-green-thread-is-parked-not-polled-and-readied-by-its-release.maxon"
+
+// stringDrop is the drop routine of String, which a test of the runtime that frees a box of strings links.
+let stringDrop = "drop String"
+
+// runtimeTestFile is the path of the corpus's test of the runtime called name.
+function runtimeTestFile(name String) returns String
+	let tests = project.findHome().tests.clone()
+	if not tests.isSome() then panic("model image: the compiler finds no directory of tests")
+	return FilePath.joinedSpelling(FilePath.joinedSpelling(tests.unwrap(), name: "runtime"), name: name)
+end 'runtimeTestFile'
+
+// modelProgramOf is the corpus's test of the runtime called name compiled for the machine model, which must compile.
+function modelProgramOf(name String) returns ModelProgram
+	return modelProgramAt(runtimeTestFile(name))
+end 'modelProgramOf'
+
+// modelProgramAt is the test of the runtime at file compiled for the machine model, which must compile.
+function modelProgramAt(file String) returns ModelProgram
+	let home = project.findHome()
+	let process = TestProcess.start()
+	var errs = diag.ErrorList.create(0)
+	let compiled = compileForModel(file, given: process.options(home), errs: errs)
+	process.ended()
+	if errs.count() > 0 then panic("model image: {file} does not compile: {joinErrors(errs)}")
+	return match consumes compiled 'compiled'
+		some(program) gives program
+		none gives panic("model image: {file} compiled to no image")
+	end 'compiled'
+end 'modelProgramAt'
+
+// elfLoadSegments are the segments of an ELF image: its code, its read-only data and its data.
+let elfLoadSegments = 3 as Count
+
+// resolved is the address symbol resolves to, which the test needs the link to keep.
+function resolved(linked backend.Linked, symbol String) returns Count
+	return match consumes linked.resolve(symbol) 'address'
+		some(found) gives found
+		none gives panic("model image: {symbol} resolves to nothing the link keeps")
+	end 'address'
+end 'resolved'
+
+// sourceAt is what the part of the image that symbol resolves to came from.
+function sourceAt(linked backend.Linked, symbol String) returns backend.SectionSource
+	let address = resolved(linked, symbol: symbol)
+	return match consumes linked.sectionAt(address) 'section'
+		some(section) gives section.source
+		none gives panic("model image: {symbol} resolves to {address:x}, which no part of the image holds")
+	end 'section'
+end 'sourceAt'
+
+// routineSteps are the steps of the routine symbol resolves to, which must be a routine's of a step at least.
+function routineSteps(linked backend.Linked, symbol String) returns backend.RoutineSteps
+	return match consumes sourceAt(linked, symbol: symbol) 'source'
+		routine(_, steps) gives nonEmptySteps(steps, symbol: symbol)
+		irFunction(name, unit) gives panic("model image: {symbol} is the IR function {name} of the unit {unit}, not a routine")
+		intrinsic(name) gives panic("model image: {symbol} is the intrinsic {name}, not a routine")
+		data gives panic("model image: {symbol} is data, not a routine")
+	end 'source'
+end 'routineSteps'
+
+function nonEmptySteps(consumes steps backend.RoutineSteps, symbol String) returns backend.RoutineSteps
+	if steps.count() == 0 then panic("model image: the routine {symbol} has no step")
+	return steps
+end 'nonEmptySteps'
+
+// mainOf is the symbol of main that rt.mainGreen's steps call: their second, after the frame record their first pushes.
+function mainOf(mainGreen backend.RoutineSteps) returns String
+	return match (try mainGreen.get(1) otherwise panic("model image: rt.mainGreen has one step")).op 'call'
+		callSymbol(symbol) gives symbol.clone()
+		default panic("model image: the second step of rt.mainGreen calls no symbol")
+	end 'call'
+end 'mainOf'
+
+test 'a test of the runtime linked for the model resolves main to its IR, a drop routine to its steps and the entry to an intrinsic'
+	let program = modelProgramOf(schedulerFreeTest)
+	let linked = program.image.linked
+	if linked.scheduled then panic("model image: {schedulerFreeTest} runs the scheduler")
+	let mainGreen = routineSteps(linked, symbol: ir.rtSymbol(ir.Rt.rtMainGreen))
+	let main = mainOf(mainGreen)
+	match consumes sourceAt(linked, symbol: main) 'main'
+		irFunction(name, _) then table.assertEqStr(name, expected: main, label: "the link name of the function main resolves to")
+		default panic("model image: main, {main}, is not an IR function")
+	end 'main'
+	_ = routineSteps(linked, symbol: stringDrop)
+	match consumes sourceAt(linked, symbol: ir.rtSymbol(ir.Rt.rtEntry)) 'entry'
+		intrinsic(name) then table.assertEqStr(name, expected: ir.rtSymbol(ir.Rt.rtEntry), label: "the symbol of the intrinsic the entry resolves to")
+		default panic("model image: the entry is not an intrinsic")
+	end 'entry'
+	if program.image.lowered.count() == 0 then panic("model image: the program's image holds the code of no module")
+end 'a test of the runtime linked for the model resolves main to its IR, a drop routine to its steps and the entry to an intrinsic'
+
+test 'a routine linked for the model is its steps, one after another, from its start to its end'
+	let program = modelProgramOf(schedulerFreeTest)
+	let linked = program.image.linked
+	let symbol = ir.rtSymbol(ir.Rt.rtMainGreen)
+	let steps = routineSteps(linked, symbol: symbol)
+	let section = match consumes linked.sectionAt(steps.get(0).at) 'section'
+		some(found) gives found
+		none gives panic("model image: no part of the image holds {symbol}'s first step")
+	end 'section'
+	var at = section.start
+	for step in steps 'steps'
+		if step.at != at then panic("model image: a step of {symbol} starts at {step.at:x}, not at {at:x}, where the one before it ends")
+		at = step.finish
+	end 'steps'
+	if at != section.finish then panic("model image: the last step of {symbol} ends at {at:x}, not at its section's end, {section.finish:x}")
+end 'a routine linked for the model is its steps, one after another, from its start to its end'
+
+test 'a test of the runtime linked for the model maps its code, its read-only data and its data as segments'
+	let program = modelProgramOf(schedulerFreeTest)
+	let linked = program.image.linked
+	let segments = linked.segments()
+	if segments.count() != elfLoadSegments then panic("model image: {segments.count()} segments, not {elfLoadSegments}")
+	let entry = resolved(linked, symbol: ir.rtSymbol(ir.Rt.rtEntry))
+	var holders = 0 as Count
+	for segment in segments 'segments'
+		if entry >= segment.address and entry - segment.address < segment.size 'holds'
+			if not segment.access.executable then panic("model image: the entry is in a segment the program may not run")
+			holders = holders + 1
+		end 'holds'
+		if segment.access.executable and segment.access.writable then panic("model image: a segment the program may both run and write")
+	end 'segments'
+	if holders != 1 then panic("model image: {holders} segments hold the entry")
+end 'a test of the runtime linked for the model maps its code, its read-only data and its data as segments'
+
+test 'a test of the runtime that parks a green thread is linked for the model as one that runs the scheduler'
+	if not modelProgramOf(scheduledTest).image.linked.scheduled then panic("model image: {scheduledTest} runs no scheduler")
+end 'a test of the runtime that parks a green thread is linked for the model as one that runs the scheduler'
+
+// calleeSymbol is the symbol a lowered call calls, which must be one.
+function calleeSymbol(call backend.LoweredCall) returns String
+	return match call.callee 'callee'
+		symbol(name) gives name.clone()
+		closureCode gives panic("model image: a lowered call of the code a closure holds, not of a symbol")
+		tableEntry(entry) gives panic("model image: a lowered call of the entry {entry} of a table, not of a symbol")
+	end 'callee'
+end 'calleeSymbol'
+
+// argNames are the kinds of the arguments of a lowered call, in its order, as one line.
+function argNames(call backend.LoweredCall) returns String
+	var names = ""
+	for arg in call.args 'args'
+		let name = match arg 'arg'
+			word(value) gives "word {value}"
+			address(symbol) gives "address {symbol}"
+			boxBytes gives "boxBytes"
+			value gives "value"
+			subject gives "subject"
+			operandsFrom(first) gives "operandsFrom {first}"
+			firstWord gives "firstWord"
+			subjectValue gives "subjectValue"
+			subjectWord gives "subjectWord"
+			failureSite gives "failureSite"
+			failureMessage gives "failureMessage"
+		end 'arg'
+		names = "{names}{name};"
+	end 'args'
+	return names
+end 'argNames'
+
+test 'the allocator and a drop routine that a lowered call names are the code the image links of each'
+	let program = modelProgramOf(schedulerFreeTest)
+	let linked = program.image.linked
+	let alloc = backend.allocCall(ir.Rt.rtAlloc, record: Option.none)
+	let allocator = calleeSymbol(alloc)
+	match consumes sourceAt(linked, symbol: allocator) 'allocator'
+		irFunction(name, _) then table.assertEqStr(name, expected: allocator, label: "the IR function the entry of the allocator resolves to")
+		default panic("model image: the entry {allocator} of the allocator is not IR of the runtime")
+	end 'allocator'
+	let drop = backend.typeRoutineCall(stringDrop.clone())
+	_ = routineSteps(linked, symbol: calleeSymbol(drop))
+end 'the allocator and a drop routine that a lowered call names are the code the image links of each'
+
+test 'a lowered call passes its arguments in the order the entries of the runtime and the routines read them'
+	table.assertEqStr(argNames(backend.allocCall(ir.Rt.rtAlloc, record: Option.none)), expected: "boxBytes;", label: "an allocation")
+	let typed = backend.allocCall(ir.Rt.rtAlloc, record: Option.some(backend.BoxRecord.make(ir.interfaceValueBoxKind, typeName: Option.none)))
+	table.assertEqStr(calleeSymbol(typed), expected: ir.rtSymbol(ir.Rt.rtAllocTyped), label: "the callee of an allocation that names its box")
+	table.assertEqStr(argNames(typed), expected: "boxBytes;word {ir.interfaceValueBoxKind};word 0;", label: "an allocation that names its box")
+	table.assertEqStr(argNames(backend.typeRoutineCall(stringDrop.clone())), expected: "value;", label: "a routine's call")
+	table.assertEqStr(argNames(backend.callValueCall()), expected: "operandsFrom 1;subject;", label: "a call of a closure")
+	table.assertEqStr(argNames(backend.witnessCall(2, consumed: true)), expected: "subjectValue;operandsFrom 1;subjectWord;", label: "a call of a method of an interface value")
+	if not backend.witnessCall(2, consumed: true).frees or backend.witnessCall(2, consumed: false).frees then panic("model image: only a method that consumes its value frees the box of it")
+	table.assertEqStr(argNames(backend.freezeCall()), expected: "firstWord;", label: "a freeze")
+	table.assertEqStr(argNames(backend.failureCall()), expected: "failureSite;failureMessage;", label: "the panic of a failure")
+	let entry = match backend.isTypeCall().callee 'callee'
+		tableEntry(at) gives at
+		default panic("model image: a cast calls something other than an entry of the value's table")
+	end 'callee'
+	if entry == 0 then panic("model image: a cast reads the first entry of a table, which is no type's name")
+end 'a lowered call passes its arguments in the order the entries of the runtime and the routines read them'
+
+// assertRunsAsNative runs the corpus's test of the runtime called name on the machine model, which must end as its directives
+// say a native run does: its exit code and its standard output, with nothing on its standard error.
+function assertRunsAsNative(name String)
+	let file = runtimeTestFile(name)
+	var errs = diag.ErrorList.create(0)
+	let expect = readExpectation(file, errs: errs)
+	if errs.count() > 0 then panic("model run: the directives of {name} do not read: {joinErrors(errs)}")
+	let outcome = modelProgramAt(file).run([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), seed: 0, steps: model.stepBound)
+	let text = outcome.text()
+	match consumes outcome.ending 'ending'
+		exited(code) then assertExited(name, code: code, out: outcome.out, err: outcome.err, expect: expect)
+		default panic("model run: {name} ended as {text}")
+	end 'ending'
+end 'assertRunsAsNative'
+
+function assertExited(name String, code Count, out ByteArray, err ByteArray, expect Expectation)
+	table.assertEqStr(String.from(err), expected: "", label: "what {name} wrote to its standard error under the model")
+	table.assertEqStr(String.from(out), expected: expect.stdout, label: "what {name} wrote to its standard output under the model")
+	if code != expect.exit as Count then panic("model run: {name} exited with {code} under the model, not {expect.exit}")
+end 'assertExited'
+
+test 'a test of the runtime with no scheduler runs on the machine model to its exit'
+	assertRunsAsNative(schedulerFreeTest)
+end 'a test of the runtime with no scheduler runs on the machine model to its exit'
+
+test 'the exit door of a plain build runs on the machine model and prints what the program printed'
+	assertRunsAsNative("the-exit-door-of-a-plain-build-tests-nothing.maxon")
+end 'the exit door of a plain build runs on the machine model and prints what the program printed'
+
+test 'a frame buffer and a wiped one run on the machine model as they do natively'
+	assertRunsAsNative("a-frame-buffer-is-the-functions-own-area-and-a-wiped-one-is-zeroed.maxon")
+end 'a frame buffer and a wiped one run on the machine model as they do natively'
+
+test 'a vector of two constant words is read from data on the machine model'
+	assertRunsAsNative("a-vector-of-two-constant-words-is-read-from-data.maxon")
+end 'a vector of two constant words is read from data on the machine model'
+
+test 'the vector intrinsics of the runtime give on the machine model the words they do natively'
+	assertRunsAsNative("vectors.maxon")
+end 'the vector intrinsics of the runtime give on the machine model the words they do natively'
+
+test 'a copy of bytes of every size and alignment runs on the machine model and prints its counts'
+	assertRunsAsNative("raw-copy-bytes.maxon")
+end 'a copy of bytes of every size and alignment runs on the machine model and prints its counts'
+
+// unmappedAddress is an address below the image that no mapping of a process the model runs holds.
+let unmappedAddress = 65536 as Count
+
+let unmappedLoadSource = "let unmappedAddress = 65536 as Count\n\nfunction main() returns ExitCode\n\tif __Raw.loadWord(unmappedAddress, offset: 0) == 0 then return 1\n\treturn 0\nend 'main'\n"
+
+// guardWordOffset is where in the guard page of the main thread's stack guardStoreSource stores, once it has found that page
+// below its own frame; it exits with 3 where the page its context names is not.
+let guardWordOffset = 8 as Count
+
+let guardStoreSource = "let guardWordOffset = 8 as Count\n\nlet notTheGuard = 3 as ExitCode\n\nfunction main() returns ExitCode\n\tvar held = 0 as Count\n\tlet guard = __Raw.loadWord(__Raw.threadContext(), offset: contextStackGuardOffset)\n\tlet above = __Raw.wrappingSub(__Raw.addressOf(held), right: guard)\n\tif guard == 0 or above <= linuxPageBytes or above >= stackReserveBytes then return notTheGuard\n\t__Raw.storeWord(guard, offset: guardWordOffset, value: 1)\n\treturn 0\nend 'main'\n"
+
+// linuxPageMask is the bits of an address within its page on x64-linux.
+let linuxPageMask = 4095 as Count
+
+// outcomeOfSource runs source, a test of the runtime called name, on the machine model for at most steps steps, and gives how it
+// ended with the link name of its main.
+function outcomeOfSource(name String, source String, steps Count) returns SourceRun
+	var made = TestDirectory.make("model-faults", of: name)
+	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
+	try File.writeText(try FilePath.from(file) otherwise panic("model run: {file} is not a path"), content: source) otherwise panic("model run: cannot write {file}")
+	let program = modelProgramAt(file)
+	let main = mainOf(routineSteps(program.image.linked, symbol: ir.rtSymbol(ir.Rt.rtMainGreen)))
+	let outcome = program.run([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), seed: 0, steps: steps)
+	made.ended()
+	return SourceRun.make(outcome, main: main)
+end 'outcomeOfSource'
+
+// SourceRun is how the run of a program's source ended, and the link name of the program's main.
+type SourceRun
+	var outcome as model.ModelOutcome
+	var main as String
+
+	static function make(consumes outcome model.ModelOutcome, consumes main String) returns SourceRun
+		return SourceRun{outcome: outcome, main: main}
+	end 'make'
+end 'SourceRun'
+
+// faultOfMain runs source, a test of the runtime called name, on the machine model, which must end as a fault of access in its
+// main at an address whose place in its page is pageOffset: that address.
+function faultOfMain(name String, source String, access model.Access, pageOffset Count) returns Count
+	let run = outcomeOfSource(name, source: source, steps: model.stepBound)
+	let text = run.outcome.text()
+	return match consumes run.outcome.ending 'ending'
+		fault(got, address, symbol, _) gives faultAddress(name, got: got, address: address, symbol: symbol, access: access, main: run.main, pageOffset: pageOffset)
+		default panic("model run: {name} ended as {text}, not as a fault")
+	end 'ending'
+end 'faultOfMain'
+
+function faultAddress(name String, got model.Access, address Count, symbol String, access model.Access, main String, pageOffset Count) returns Count
+	if got != access then panic("model run: {name} faulted on a {got.name}, not a {access.name}")
+	table.assertEqStr(symbol, expected: main, label: "the function {name} faulted in")
+	if (address and linuxPageMask) != pageOffset then panic("model run: {name} faulted at {address:x}, not at {pageOffset} into a page")
+	return address
+end 'faultAddress'
+
+test 'a load from a page no mapping holds ends the run on the machine model as a fault of the read of its address in main'
+	let address = faultOfMain("unmapped-load", source: unmappedLoadSource, access: model.Access.read, pageOffset: 0)
+	if address != unmappedAddress then panic("model run: the unmapped load faulted at {address:x}, not at {unmappedAddress:x}")
+end 'a load from a page no mapping holds ends the run on the machine model as a fault of the read of its address in main'
+
+test 'a store to the guard page of the main stack ends the run on the machine model as a fault of the write in main'
+	_ = faultOfMain("guard-store", source: guardStoreSource, access: model.Access.write, pageOffset: guardWordOffset)
+end 'a store to the guard page of the main stack ends the run on the machine model as a fault of the write in main'
+
+// spinningSource is a program that never ends, which only the steps it is given end.
+let spinningSource = "function main() returns ExitCode\n\tvar n = 0 as Count\n\twhile n < 1 'spin'\n\t\tn = __Raw.wrappingAdd(n, right: 0)\n\tend 'spin'\n\treturn 0\nend 'main'\n"
+
+// spinningSteps are the steps that spinningSource is given: more than the program's start takes, which it spends in its loop.
+let spinningSteps = 2000000 as Count
+
+function assertSpinning(steps Count, symbol String, main String)
+	if steps != spinningSteps then panic("model run: the run named {steps} steps, not the {spinningSteps} it was given")
+	table.assertEqStr(symbol, expected: main, label: "the function the spinning program was in when its steps ran out")
+end 'assertSpinning'
+
+test 'a run that is not over after the steps it was given ends on the machine model as unfinished in main'
+	let run = outcomeOfSource("spinning", source: spinningSource, steps: spinningSteps)
+	let text = run.outcome.text()
+	match consumes run.outcome.ending 'ending'
+		unfinished(steps, symbol, _) then assertSpinning(steps, symbol: symbol, main: run.main)
+		default panic("model run: the spinning program ended as {text}, not as unfinished")
+	end 'ending'
+end 'a run that is not over after the steps it was given ends on the machine model as unfinished in main'
+
+// auxvSource prints the kinds of the entries of the auxiliary vector the process starts with, in their order.
+let auxvSource = "function main() returns ExitCode\n\tlet start = __Raw.loadAcquire(__Raw.processStartAddress(), offset: 0)\n\tlet argc = __Raw.loadWord(start, offset: 0)\n\tvar at = (try 8 * (argc + 2) otherwise 0) as Count\n\twhile __Raw.loadWord(start, offset: at) != 0 'env'\n\t\tat = __Raw.wrappingAdd(at, right: 8)\n\tend 'env'\n\tat = __Raw.wrappingAdd(at, right: 8)\n\tvar line = \"aux\"\n\twhile true 'aux'\n\t\tlet kind = __Raw.loadWord(start, offset: at)\n\t\tline = \"\{line\} \{kind\}\"\n\t\tif kind == 0 then break 'aux'\n\t\tat = __Raw.wrappingAdd(at, right: 16)\n\tend 'aux'\n\tprint(\"\{line\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// linuxAuxv is the kinds of the entries that create_elf_tables gives a static executable of x86-64 Linux, in its order: AT_HWCAP,
+// AT_PAGESZ, AT_CLKTCK, AT_PHDR, AT_PHENT, AT_PHNUM, AT_BASE, AT_FLAGS, AT_ENTRY, AT_UID, AT_EUID, AT_GID, AT_EGID, AT_SECURE,
+// AT_RANDOM, AT_HWCAP2, AT_EXECFN and AT_NULL.
+let linuxAuxv = "aux 16 6 17 3 4 5 7 8 9 11 12 13 14 23 25 26 31 0\n"
+
+test 'the process on the machine model starts with the auxiliary vector of a static executable of x86-64 Linux'
+	let run = outcomeOfSource("auxv", source: auxvSource, steps: model.stepBound)
+	let text = run.outcome.text()
+	match consumes run.outcome.ending 'ending'
+		exited(code) then table.assertEqStr(String.from(run.outcome.out), expected: linuxAuxv, label: "the auxiliary vector of the process, exit {code}")
+		default panic("model run: the auxiliary vector program ended as {text}")
+	end 'ending'
+end 'the process on the machine model starts with the auxiliary vector of a static executable of x86-64 Linux'

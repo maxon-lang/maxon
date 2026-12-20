@@ -1974,6 +1974,13 @@ function linkUnits(c Compile, mutates p ast.Project, consumes units backend.Unit
 		return backend.LinkFacts.none()
 	end 'unnamed'
 	let delivery = ast.Delivery.of(c.output, debugInfo: c.options.debugInfo, mapsSymbols: c.options.emitMap)
+	let facts = backend.compileProgram(p, modules: units, ready: ready, entry: entryOf(known), options: linkOptionsOf(c, p: p), delivery: delivery, version: c.options.productVersion)
+	delivered = Option.some(delivery)
+	return facts
+end 'linkUnits'
+
+// linkOptionsOf are the options of the entry and the link of the program of the compile c, of the project p.
+function linkOptionsOf(c Compile, p ast.Project) returns backend.RuntimeOptions
 	// --sanitize reports a box still live at the end of the program as a leak, which only the entry's check at exit finds.
 	var options = backend.RuntimeOptions.make(c.options.checksLiveness())
 	options.countsInstanceCopies = c.options.timings
@@ -1981,10 +1988,17 @@ function linkUnits(c Compile, mutates p ast.Project, consumes units backend.Unit
 	options.honoursHashEnvironment = c.options.honoursHashEnvironment
 	options.attachable = c.options.attachable
 	if c.options.debugStream then options.debugStreamNames = ir.debugStreamNameBlob(debugStreamNamesOf(p))
-	let facts = backend.compileProgram(p, modules: units, ready: ready, entry: entryOf(known), options: options, delivery: delivery, version: c.options.productVersion)
-	delivered = Option.some(delivery)
-	return facts
-end 'linkUnits'
+	return options
+end 'linkOptionsOf'
+
+// linkImage links the modules' units with the ready ones in memory, as the machine model runs the program, beside the code that
+// each module's unit was made of (madeCode). A module that the build cache restored has none, so the compile uses no cache.
+function linkImage(c Compile, mutates p ast.Project, consumes units backend.UnitList, ready frozen with backend.UnitList, known Known) returns ModelImage
+	if c.goal != Goal.image then panic("driver: a compile whose goal is {c.goal} links no image for the model")
+	if c.cache.enabled() then panic("driver: an image for the model is linked by a compile that uses the build cache, whose restored modules hold no code")
+	let linked = backend.linkProgram(p, modules: units, ready: ready, entry: entryOf(known), options: linkOptionsOf(c, p: p), mapsSymbols: false, describes: true)
+	return ModelImage.make(linked, lowered: madeCode(known.products()))
+end 'linkImage'
 
 // placeLinked places the files that linkUnits made, which the compile's caller does once the compile's measurements have ended
 // (timingReportOf): the measurements are a function of the program, and not of whether an output is there to be moved aside.

@@ -756,6 +756,59 @@ function compileRuntimeTest(file String, output String, options Options, mutates
 	return CompiledProgram.make(p, generated: generated)
 end 'compileRuntimeTest'
 
+// ModelImage is a program as the machine model runs it: the image its link made in memory, which no file holds, and the code of
+// each of its modules as the backend compiled it, in module order.
+type ModelImage
+	var linked as backend.Linked
+	var lowered as opt.LoweredLists
+
+	static function make(consumes linked backend.Linked, consumes lowered opt.LoweredLists) returns ModelImage
+		return ModelImage{linked: linked, lowered: lowered}
+	end 'make'
+end 'ModelImage'
+
+// ModelProgram is a program compiled for the machine model: its project, which names what the IR of its image calls, and its image.
+type ModelProgram
+	var p as ast.Project
+	var image as ModelImage
+
+	static function make(consumes p ast.Project, consumes image ModelImage) returns ModelProgram
+		return ModelProgram{p: p, image: image}
+	end 'make'
+
+	// run runs the program on the machine model with args as its arguments, the first the name of its executable, env as its
+	// environment (NAME=VALUE), input its standard input and seed the seed of the bytes its getrandom gives.
+	function run(args ast.StringList, env ast.StringList, consumes input ByteArray, seed ir.Word, steps Count) returns model.ModelOutcome
+		return model.run(p, linked: image.linked.clone(), lowered: image.lowered, input: input, args: args, env: env, seed: seed, steps: steps)
+	end 'run'
+end 'ModelProgram'
+
+// compileForModel is the test of the runtime at file compiled for the machine model, as the corpus compiles a test of the runtime
+// for the target it runs, and none where it does not compile, with its errors, sorted, in errs.
+function compileForModel(file String, given Options, mutates errs diag.ErrorList) returns Option with ModelProgram
+	var options = testOptions(given)
+	options.target = targetOrPanic(commandline.modelTargetName)
+	let program = modelProgramOfRuntimeTest(file, options: options, errs: errs)
+	diag.sortErrors(errs)
+	return program
+end 'compileForModel'
+
+// modelProgramOfRuntimeTest is the test of the runtime at file compiled as compileRuntimeTest compiles it and linked in memory for
+// the machine model, which runs x64-linux code alone, and none where it does not compile, with its errors in errs.
+function modelProgramOfRuntimeTest(file String, options Options, mutates errs diag.ErrorList) returns Option with ModelProgram
+	if options.target.arch != ast.TargetArch.x64 or options.target.system != ast.TargetSystem.linux then panic("driver: an image for the model of a compile for {options.target.name()}, which it does not run")
+	var p = projectFor(options)
+	var walk = project.Walk.new()
+	project.discoverRuntimeTest(p, path: file, walk: walk)
+	var memory = project.SourceFiles.disk()
+	stageDiscovered(p, first: 0, goal: Goal.image, options: options, memory: memory, walk: walk, errs: errs)
+	var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(0, count: p.moduleCount()), goal: Goal.image, makesProgram: true, output: "", options: options, ready: Ready.none(), errs: errs)
+	return match consumes exchange(run.image, value: Option.none as Option with ModelImage) 'image'
+		some(image) gives Option.some(ModelProgram.make(p, image: image))
+		none gives Option.none
+	end 'image'
+end 'modelProgramOfRuntimeTest'
+
 // prepareRuntime makes p the project of the runtime alone, checked, and gives the runtime's code, so that a program is
 // compiled by adding it to a copy of p and linking it with that code, which is the same for every program: the runtime's own
 // source is then loaded, checked and lowered once however many programs are compiled.

@@ -2,13 +2,6 @@
 // services, and reports a violation of the memory model. The program's output and exit code are its own, unless a
 // violation or a timeout ends the run. A program that schedules behaviours runs under the schedule that --seed picks.
 
-let violationExitCode = 4 as ExitCode
-
-let timeoutExitCode = 5 as ExitCode
-
-// unmodelledExitCode ends a program that uses what the native runtime does and the interpreter does not model.
-let unmodelledExitCode = 6 as ExitCode
-
 // parseSeed is the number a seed flag gives, as Go's strconv.ParseInt reads it in base 10: an optional sign and digits.
 function parseSeed(text String) returns Option with Count
 	var at = 0 as Count
@@ -40,6 +33,7 @@ end 'parseSeed'
 function interpCommand(args StringArray, honoursHashEnvironment bool, given Options) returns ExitCode
 	var seedBits = 0 as Count
 	var races = false
+	var models = false
 	var path = ""
 	var named = false
 	for i in 1 upto args.count() 'args'
@@ -50,7 +44,14 @@ function interpCommand(args StringArray, honoursHashEnvironment bool, given Opti
 				return commandline.refusedExitCodeOf(commandline.interpCommandName)
 			end 'invalid'
 			seedBits = number.unwrap()
-		end 'seed' else if args.get(i) == commandline.raceFlag 'race'
+		end 'seed' else if args.get(i).startsWith(commandline.modelFlagPrefix) 'model'
+			let target = try args.get(i).cutPrefix(commandline.modelFlagPrefix) otherwise panic("interp: a model flag begins with its prefix")
+			if target != commandline.modelTargetName 'invalid'
+				printError("--model takes {commandline.modelTargetName}\n")
+				return commandline.refusedExitCodeOf(commandline.interpCommandName)
+			end 'invalid'
+			models = true
+		end 'model' else if args.get(i) == commandline.raceFlag 'race'
 			races = true
 		end 'race' else if not named 'path'
 			path = args.get(i).clone()
@@ -61,6 +62,7 @@ function interpCommand(args StringArray, honoursHashEnvironment bool, given Opti
 		printError(commandline.usageBlock(commandline.interpCommandName))
 		return commandline.refusedExitCodeOf(commandline.interpCommandName)
 	end 'unnamed'
+	if models then return interpOnModel(path, seedBits: seedBits, given: given)
 	match consumes programPathOf(path, home: given.home) 'path'
 		inTier(held) then return printedRefusal(tierRefusal(commandline.interpCommandName, path: path, held: held), code: commandline.refusedExitCodeOf(commandline.interpCommandName))
 		program or
@@ -71,6 +73,44 @@ function interpCommand(args StringArray, honoursHashEnvironment bool, given Opti
 		refused(refusal) gives printRefusal(refusal)
 	end 'placed'
 end 'interpCommand'
+
+// interpOnModel runs the test of the runtime at path on the machine model, built and linked in memory for x64 Linux: its output
+// and exit code are its own, and a run that ends otherwise (a fault, a trap or a signal, a gap, too many steps) says how on
+// standard error and exits as modelExitCode says.
+function interpOnModel(path String, seedBits Count, given Options) returns ExitCode
+	var places = project.Places.new()
+	if not project.tierOf(given.home, path: path, places: places).isRuntimeTest() 'tier'
+		return printedRefusal("{commandline.interpCommandName}: '{path}' is not a test of the runtime, which is what {commandline.modelFlagPrefix}{commandline.modelTargetName} runs", code: commandline.refusedExitCodeOf(commandline.interpCommandName))
+	end 'tier'
+	var errs = diag.ErrorList.create(0)
+	let compiled = compileForModel(path, given: given, errs: errs)
+	if not compiled.isSome() then return report(errs)
+	let program = compiled.unwrap()
+	let entries = try Process.currentEnvironmentEntries() otherwise return printedRefusal("{commandline.interpCommandName}: the environment cannot be read", code: commandline.refusedExitCodeOf(commandline.interpCommandName))
+	return reportedModelEnd(program.run([path.clone()] as ast.StringList, env: environmentTexts(entries), input: ByteArray.create(0), seed: interp.seedOf(seedBits), steps: model.stepBound))
+end 'interpOnModel'
+
+// modelExitCode is the exit of a run on the model: the program's own where it exited; the 128 and the signal's number of a
+// child that the signal ended, as a shell reports it, for a fault, a trap or a signal, since the model delivers none to the
+// program; and the interpreter's own for a program the model cannot run yet and for one that took too many steps.
+function modelExitCode(ending model.ModelEnd) returns ExitCode
+	return match ending 'ending'
+		exited(code) gives ast.exitCodeOf(code)
+		fault or
+		trap or
+		signal gives target.signalExitCode(ending.killedBy().unwrap())
+		gap gives commandline.interpUnmodelledExitCode
+		unfinished gives commandline.interpTimeoutExitCode
+	end 'ending'
+end 'modelExitCode'
+
+// reportedModelEnd prints what the program wrote and, where the run did not exit, how it ended, and gives its exit.
+function reportedModelEnd(outcome model.ModelOutcome) returns ExitCode
+	print(String.from(outcome.out))
+	printError(String.from(outcome.err))
+	if not outcome.ending.exitCode().isSome() then printError("{outcome.ending.text()}\n")
+	return modelExitCode(outcome.ending)
+end 'reportedModelEnd'
 
 // interpAt runs the program at place under the interpreter, with its root's settings, as its build compiles it.
 function interpAt(place ProgramPlace, seedBits Count, races bool, honoursHashEnvironment bool, given Options) returns ExitCode
@@ -98,12 +138,12 @@ function interpLowered(p ast.Project, generated Generated, seed ir.Word, races b
 	for i in 0 upto out.violations.count() 'violations'
 		printError("{out.violations.get(i).text}\n")
 	end 'violations'
-	if out.violations.count() > 0 then return violationExitCode
+	if out.violations.count() > 0 then return commandline.interpViolationExitCode
 	if out.timedOut 'timedOut'
 		printError("timed out\n")
-		return timeoutExitCode
+		return commandline.interpTimeoutExitCode
 	end 'timedOut'
-	if out.unmodelled.isSome() then return unmodelledExitCode
+	if out.unmodelled.isSome() then return commandline.interpUnmodelledExitCode
 	return interpretedExitCode(out)
 end 'interpLowered'
 
@@ -136,3 +176,12 @@ function lowerSource(path String, text String, given Options) returns diag.Error
 	if errs.count() == 0 then _ = lowerForInterpreter(p, options: given, errs: errs)
 	return errs
 end 'lowerSource'
+
+// environmentTexts are the NAME=VALUE entries of an environment, as the model's loader takes them.
+function environmentTexts(entries StringArray) returns ast.StringList
+	var texts = ast.StringList.create(0)
+	for entry in entries 'each'
+		texts.push(entry.clone())
+	end 'each'
+	return texts
+end 'environmentTexts'

@@ -1,0 +1,45 @@
+// The model's clock: it moves by a fixed step for each visible step the executor takes and by a sleep's whole length, so a
+// program that reads the time reads the same one every run.
+
+// realtimeEpochNanos is CLOCK_REALTIME when the clock starts: 2024-01-01T00:00:00Z.
+let realtimeEpochNanos = 1704067200000000000 as Count
+
+// monotonicStartNanos is CLOCK_MONOTONIC and CLOCK_BOOTTIME when the clock starts.
+let monotonicStartNanos = 1000000000 as Count
+
+// stepNanos is how far one visible step moves the clock.
+let stepNanos = 1000 as Count
+
+// mostElapsedNanos bounds the time the clock has run, so that no reading of it passes a word: a sleep that goes past it
+// ends at it.
+let mostElapsedNanos = 4611686018427387904 as Count
+
+// MachineClock is the time the model has run, and every clock of the system as a reading of it.
+type MachineClock
+	var elapsed as Count
+
+	static function new() returns MachineClock
+		return MachineClock{elapsed: 0}
+	end 'new'
+
+	function tick(mutates self)
+		self.advance(stepNanos)
+	end 'tick'
+
+	function advance(mutates self, nanos Count)
+		let room = ir.wrapSub(mostElapsedNanos, b: elapsed)
+		if nanos >= room 'past'
+			elapsed = mostElapsedNanos
+		end 'past' else 'within'
+			elapsed = ir.wrapAdd(elapsed, b: nanos)
+		end 'within'
+	end 'advance'
+
+	// reading is the nanoseconds that a clock of the system reads, none for a clock the model does not keep.
+	function reading(clock Count) returns Option with Count
+		if clock == linuxClockRealtime then return Option.some(ir.wrapAdd(realtimeEpochNanos, b: elapsed))
+		if clock == linuxClockMonotonic or clock == linuxClockBoottime then return Option.some(ir.wrapAdd(monotonicStartNanos, b: elapsed))
+		if clock == linuxClockThreadCpu then return Option.some(elapsed)
+		return Option.none
+	end 'reading'
+end 'MachineClock'

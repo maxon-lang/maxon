@@ -23,6 +23,8 @@ enum Shape
 	flag
 	// a word
 	word
+	// the lanes of a vector, or a word's one
+	lanes
 end 'Shape'
 
 let maxonOutcome = "Outcome"
@@ -33,6 +35,8 @@ let outcomeFails = "Outcome.outcomeFails"
 
 let outcomeUndefined = "Outcome.outcomeUndefined"
 
+let outcomeDividesByZero = "Outcome.outcomeDividesByZero"
+
 let checkedFlag = "Checked"
 
 // highArguments are the operands of a high case's function.
@@ -40,20 +44,25 @@ let highArguments = "a, b: b, unsigned: unsigned"
 
 // evalParamsOf are the parameters of the evaluator of an operation: the enum that says what it computes, then its
 // registers as the words a and b, its other words, and its flags by name. A failure block that a flag makes there is the
-// parameter `checked`.
+// parameter `checked`. A function of lanes takes its enum, its registers as their lanes, a registers operand as the list of those lanes and its small numbers as counts.
 function evalParamsOf(o Op) returns EvalParams throws Problem
+	let ofLanes = isLanes(o)
 	var enumOp = EvalParams.create(0)
 	var regs = EvalParams.create(0)
 	var words = EvalParams.create(0)
 	var flags = EvalParams.create(0)
 	let letters = ["a", "b"]
 	for x in o.operands 'operands'
-		if x.kind == Kind.enum and isCasesOperand(o, name: x.name) 'enum'
+		if x.kind == Kind.enum and (ofLanes or isCasesOperand(o, name: x.name)) 'enum'
 			enumOp.push(EvalParam.make(output.lowerFirst(x.name), typ: x.required(OperandCell.enumName), kind: x.kind))
 		end 'enum' else if x.kind == Kind.reg 'reg'
 			if regs.count() == letters.count() then throw Problem.moreRegisters(x.line, op: o.name.clone())
-			regs.push(EvalParam.make((try letters.get(regs.count()) otherwise panic("ir: a register past a and b")).clone(), typ: "Word", kind: x.kind))
-		end 'reg' else if x.kind == Kind.word 'word'
+			regs.push(EvalParam.make((try letters.get(regs.count()) otherwise panic("ir: a register past a and b")).clone(), typ: "Lanes" if ofLanes else "Word", kind: x.kind))
+		end 'reg' else if x.kind == Kind.regs and ofLanes 'list'
+			words.push(EvalParam.make(output.lowerFirst(x.name), typ: "LaneLists", kind: x.kind))
+		end 'list' else if x.kind == Kind.int and ofLanes 'count'
+			words.push(EvalParam.make(output.lowerFirst(x.name), typ: "Count", kind: x.kind))
+		end 'count' else if x.kind == Kind.word 'word'
 			words.push(EvalParam.make(output.lowerFirst(x.name), typ: "Word", kind: x.kind))
 		end 'word' else if x.kind == Kind.flag or (x.kind == Kind.fail and x.flag.isSome()) 'flag'
 			flags.push(EvalParam.make(output.lowerFirst(try flagOf(o, x: x)), typ: "bool", kind: x.kind))
@@ -72,9 +81,20 @@ function isCasesOperand(o Op, name String) returns bool
 	return match o.eval 'eval'
 		byCase(of, _) gives of == name
 		none or
-		call gives false
+		call or
+		lanes gives false
 	end 'eval'
 end 'isCasesOperand'
+
+// isLanes is whether a function of the lanes of its registers computes what o computes.
+function isLanes(o Op) returns bool
+	return match o.eval 'eval'
+		lanes gives true
+		none or
+		call or
+		byCase gives false
+	end 'eval'
+end 'isLanes'
 
 // casesOf are the cases of the enum operand of that an operation computes by.
 function casesOf(t Table, o Op, of String) returns borrowed EnumCases throws Problem
@@ -86,6 +106,7 @@ function shapeOf(t Table, o Op) returns Shape throws Problem
 	return match o.eval 'eval'
 		none panic("ir: {o.name} computes nothing from its words, so it has no evaluator")
 		call(_, fits) gives callShape(o, fits: fits)
+		lanes gives Shape.lanes
 		byCase(of, _) gives try casesShape(t, o: o, of: of)
 	end 'eval'
 end 'shapeOf'
@@ -147,6 +168,7 @@ function checkEval(t Table) throws Problem
 		match o.eval 'eval'
 			none then continue 'ops'
 			call(_, fits) then try checkCall(o, fits: fits)
+			lanes then _ = try evalParamsOf(o)
 			byCase(of, over) then dispatched.push(try checkByCase(t, o: o, of: of, over: over))
 		end 'eval'
 	end 'ops'
@@ -290,6 +312,7 @@ function hasEvaluator(o Op) returns bool
 	return match o.eval 'eval'
 		none gives false
 		call or
+		lanes or
 		byCase gives true
 	end 'eval'
 end 'hasEvaluator'
@@ -307,12 +330,15 @@ function emitEvaluator(mutates w String, t Table, o Op) throws Problem
 		answer = maxonOutcome.clone()
 	end 'outcome' else if sh == Shape.flag 'flag'
 		answer = "bool"
-	end 'flag'
+	end 'flag' else if sh == Shape.lanes 'lanes'
+		answer = "Lanes"
+	end 'lanes'
 	let name = "eval{o.name}"
 	w = "{w}{evaluatorDoc(o, name: name)}function {name}({sig}) returns {answer}\n"
 	match o.eval 'body'
 		none then panic("ir: {o.name} computes nothing from its words, so it has no evaluator")
 		call(func, fits) then emitCallBody(w, func: func, fits: fits, params: params)
+		lanes(func) then emitCallBody(w, func: func, fits: Option.none, params: params)
 		byCase(of, over) then try emitCaseBody(w, t: t, o: o, of: of, over: over, params: params, sh: sh)
 	end 'body'
 	w = "{w}end '{name}'\n\n"
@@ -323,6 +349,7 @@ function evaluatorDoc(o Op, name String) returns String
 	return match o.eval 'eval'
 		none panic("ir: {o.name} computes nothing from its words, so it has no evaluator")
 		call(func, _) gives "// {name} is what the operation {o.name} computes, by {func}.\n"
+		lanes(func) gives "// {name} is what the operation {o.name} computes on the lanes of its registers, by {func}.\n"
 		byCase(of, _) gives "// {name} is what the operation {o.name} computes: the case of its {of} says how.\n"
 	end 'eval'
 end 'evaluatorDoc'
@@ -353,6 +380,7 @@ function emitCaseBody(mutates w String, t Table, o Op, of String, over Domain, p
 		outcome then emitOutcomeCases(w, e: e, sel: sel)
 		flag then try emitFlagCases(w, o: o, e: e, sel: sel, over: over, params: params)
 		word then emitDoubleCases(w, e: e, sel: sel, params: params)
+		lanes then panic("ir: {o.name} computes lanes by the cases of its enum, which no case form gives")
 	end 'shape'
 end 'emitCaseBody'
 
@@ -394,13 +422,13 @@ function emitWrap(mutates w String, fn String, fitsUnsigned String, fitsSigned S
 	w = "{w}\t\treturn {outcomeValue}\n"
 end 'emitWrap'
 
-// emitDivide writes a quotient or a remainder, truncated toward zero. A division by 0 and an unchecked i64.min / -1 have
-// no meaning, and a checked one fails.
+// emitDivide writes a quotient or a remainder, truncated toward zero. A division by 0 faults the processor, and a checked
+// i64.min / -1 fails; the unchecked one is the negation that the native code makes, which wraps to i64.min.
 function emitDivide(mutates w String, remainder bool)
 	let operator = "mod" if remainder else "/"
 	let what = "a signed remainder that fails past its tests" if remainder else "a signed division that overflows past its tests"
 	w = "{w}\t\tvalue = 0\n"
-	w = "{w}\t\tif b == 0 'zero'\n\t\t\treturn {outcomeUndefined}\n\t\tend 'zero'\n"
+	w = "{w}\t\tif b == 0 'zero'\n\t\t\treturn {outcomeDividesByZero}\n\t\tend 'zero'\n"
 	w = "{w}\t\tif unsigned 'unsigned'\n"
 	w = "{w}\t\t\tvalue = wordOfBits(try bitsOfWord(a) {operator} bitsOfWord(b) otherwise panic(\"ir: a division by 0 past its test\"))\n"
 	w = "{w}\t\t\treturn {outcomeValue}\n\t\tend 'unsigned'\n"
@@ -409,7 +437,7 @@ function emitDivide(mutates w String, remainder bool)
 		w = "{w}\t\t\treturn {outcomeValue}\n"
 	end 'remainder' else 'quotient'
 		w = "{w}\t\t\tif a == minWord 'overflow'\n"
-		w = "{w}\t\t\t\tif not checked 'unchecked'\n\t\t\t\t\treturn {outcomeUndefined}\n\t\t\t\tend 'unchecked'\n"
+		w = "{w}\t\t\t\tif not checked 'unchecked'\n\t\t\t\t\tvalue = a\n\t\t\t\t\treturn {outcomeValue}\n\t\t\t\tend 'unchecked'\n"
 		w = "{w}\t\t\t\treturn {outcomeFails}\n\t\t\tend 'overflow'\n"
 		w = "{w}\t\t\tvalue = 0 - a\n\t\t\treturn {outcomeValue}\n"
 	end 'quotient'

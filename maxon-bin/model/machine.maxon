@@ -1,0 +1,1614 @@
+// The executor: the model's x64 running the program's code, its memory, its registers and its kernel. A function of the
+// IR runs by the meaning of its operations over a frame the executor keeps (IrFrame), whose slots and frame boxes are in the
+// model's memory below a frame record of the convention, as the native code's are, and whose registers are the executor's
+// own: no code but the function's reads them. A routine runs by its steps over the register file (routineexec.maxon), and
+// intrinsic code by the meaning written for it once here (intrinsics.maxon).
+
+// laneSlots is how many 64-bit words an IR register has in a frame: a 256-bit vector's four, the most one holds.
+let laneSlots = 4 as Count
+
+// returnOffset is how far past the start of a function's code the return address of each of its calls is: an address
+// inside its code, which a walk of the frames finds the function by.
+let returnOffset = 1 as Count
+
+let x64 = ast.TargetArch.x64
+
+// AfterCall is what a function of the IR does with what a call it made gave, once the call returns: take its result and its
+// error, compare the name of a type with the one a cast wants, fill the box an allocation gave as an interface value's or
+// a closure's, store the second word of a String in a frozen value's box, or take a method's result and free the box of the
+// interface value the method consumed.
+union AfterCall
+	nothing
+	result(dst ir.Reg, float bool, err ir.Reg)
+	typeTest(dst ir.Reg, wanted Count)
+	boxFill(dst ir.Reg, stores backend.BoxStores, values ir.RegList)
+	frozen(dst ir.Reg, value ir.Reg)
+	witness(dst ir.Reg, float bool, err ir.Reg, iface Count, frees bool)
+end 'AfterCall'
+
+// IrFrame is a running function of the IR: which function, the unit whose code the link kept for it, where its code
+// starts, the block and the instruction it is at, the words of its registers (laneSlots each), the words of its
+// parameters as the convention passed them, its frame pointer, its stack pointer between calls, the stack pointer a call
+// it made left before the return address, and what it does when that call returns.
+type IrFrame
+	var code as Count
+	var unit as Count
+	var entry as Count
+	var block as Count
+	var at as Count
+	var values as Words
+	var params as Words
+	// wordAt is, of each parameter of the function, its first word in params (backend.layParams).
+	var wordAt as project.CountList
+	var base as Count
+	var top as Count
+	var callSp as Count
+	var after as AfterCall
+
+	static function make(code Count, unit Count, entry Count, first Count, consumes values Words) returns IrFrame
+		return IrFrame{code: code, unit: unit, entry: entry, block: 0, at: first, values: values, params: Words.create(0), wordAt: project.CountList.create(0), base: 0, top: 0, callSp: 0, after: AfterCall.nothing}
+	end 'make'
+
+	static function none() returns IrFrame
+		return IrFrame{code: 0, unit: 0, entry: 0, block: 0, at: 0, values: Words.create(0), params: Words.create(0), wordAt: project.CountList.create(0), base: 0, top: 0, callSp: 0, after: AfterCall.nothing}
+	end 'none'
+end 'IrFrame'
+
+typealias IrFrames = Array with IrFrame
+
+typealias Ending = Option with ModelEnd
+
+// CallWords are the words a call passes, in the order of the convention, each with whether it is a float.
+type CallWords
+	var words as Words
+	var floats as Flags
+
+	static function new() returns CallWords
+		return CallWords{words: Words.create(0), floats: Flags.create(0)}
+	end 'new'
+
+	function add(mutates self, value Count, float bool)
+		words.push(value)
+		floats.push(float)
+	end 'add'
+
+	function addAll(mutates self, value Words)
+		for word in value 'words'
+			self.add(word, float: false)
+		end 'words'
+	end 'addAll'
+end 'CallWords'
+
+// Running is the kind of code that runs: a function of the IR, a routine at a step, or intrinsic code.
+union Running
+	irRunning
+	routineRunning(routine Count)
+	intrinsicRunning(symbol String)
+end 'Running'
+
+function kindWords(k ir.IrKind) returns Count
+	return match k 'k'
+		kindScalar or
+		kindManaged gives 1
+		kindString or
+		kindVector gives 2
+		kindVector256 gives 4
+	end 'k'
+end 'kindWords'
+
+// displaced is an address and a displacement of the backend's, which may be below 0.
+function displaced(address Count, disp backend.Imm32) returns Count
+	return ir.wrapAdd(address, b: ir.bitsOfWord(disp as ir.Word))
+end 'displaced'
+
+// scaled is an index of elements of 1 shl shift bytes, in bytes, modulo the word as an address's arithmetic is.
+function scaled(index Count, shift Count) returns Count
+	return ir.wrapMul(index, b: try (1 as Count) shl shift otherwise panic("model: an element past the word"))
+end 'scaled'
+
+// wordsPast is the address words words past an address, modulo the word as an address's arithmetic is.
+function wordsPast(address Count, words Count) returns Count
+	return ir.wrapAdd(address, b: ir.wrapMul(words, b: bytesPerWord))
+end 'wordsPast'
+
+function operandAt(f ir.IrFunction, start Count, at Count) returns ir.Reg
+	return f.argAt(try start + at otherwise panic("model: an operand past the function's"))
+end 'operandAt'
+
+function valueAt(r ir.Reg, lane Count) returns Count
+	return try ir.regIndex(r) * laneSlots + lane otherwise panic("model: a register past memory")
+end 'valueAt'
+
+function resultNumber(float bool) returns Count
+	return backend.internalResult(x64, float: float) as Count
+end 'resultNumber'
+
+// Machine is the model's process: its memory, its kernel, its registers, the program's code and image, where it runs (pc,
+// the address of the code it runs), the frames of the functions of the IR that run and wait, and how the run ended once
+// it has. Once it has ended, nothing it does changes the outcome.
+type Machine implements ir.InstrVisitor, ir.TermVisitor
+	var memory as Memory
+	var kernel as Kernel
+	var regs as Registers
+	var program as ProgramIndex
+	var linked as backend.Linked
+	var pc as Count
+	var cur as IrFrame
+	var waiting as IrFrames
+	var hasFrame as bool
+	var running as Running
+	var step as Count
+	var inFrame as bool
+	var ending as Ending
+	var retired as Count
+	var limit as Count
+
+	static function make(consumes memory Memory, consumes kernel Kernel, consumes program ProgramIndex, consumes linked backend.Linked, pc Count, limit Count) returns Machine
+		return Machine{memory: memory, kernel: kernel, regs: Registers.new(), program: program, linked: linked, pc: pc, cur: IrFrame.none(), waiting: IrFrames.create(0), hasFrame: false, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)), step: 0, inFrame: false, ending: Option.none, retired: 0, limit: limit}
+	end 'make'
+
+	function ended() returns bool
+		return ending.isSome()
+	end 'ended'
+
+	function outcome(mutates self) returns ModelOutcome
+		let how = match consumes exchange(ending, value: Ending.none) 'ending'
+			some(found) gives found
+			none gives panic("model: the outcome of a run that has not ended")
+		end 'ending'
+		return ModelOutcome.make(how, out: kernel.stdout.clone(), err: kernel.stderr.clone())
+	end 'outcome'
+
+	function finish(mutates self, consumes how ModelEnd)
+		inFrame = false
+		if ending.isSome() then return
+		ending = Option.some(how)
+	end 'finish'
+
+	// stepped is the start of a step of the run: the clock moves, and a run that has taken its limit of steps ends.
+	function stepped(mutates self)
+		kernel.clock.tick()
+		retired = try retired + 1 otherwise panic("model: more steps than a word counts")
+		if retired > limit then self.finish(ModelEnd.unfinished(limit, symbol: self.placeName(), block: self.placeAt()))
+	end 'stepped'
+
+	function placeName() returns String
+		return match running 'running'
+			irRunning gives program.symbolOf(cur.code).clone()
+			routineRunning(routine) gives program.routineAt(routine).symbol.clone()
+			intrinsicRunning(symbol) gives symbol.clone()
+		end 'running'
+	end 'placeName'
+
+	function placeAt() returns Count
+		return match running 'running'
+			irRunning gives cur.block
+			routineRunning(_) gives step
+			intrinsicRunning(_) gives 0
+		end 'running'
+	end 'placeAt'
+
+	function gap(mutates self, kind GapKind, consumes what String)
+		let symbol = self.placeName()
+		self.finish(ModelEnd.gap(kind, what: what, symbol: symbol))
+	end 'gap'
+
+	function faulted(mutates self, fault Fault)
+		let symbol = self.placeName()
+		self.finish(ModelEnd.fault(fault.access(), address: fault.address(), symbol: symbol, block: self.placeAt()))
+	end 'faulted'
+
+	function trapped(mutates self)
+		let symbol = self.placeName()
+		self.finish(ModelEnd.trap(symbol, block: self.placeAt()))
+	end 'trapped'
+
+	function signalled(mutates self, signal Count)
+		let symbol = self.placeName()
+		self.finish(ModelEnd.signal(signal, symbol: symbol))
+	end 'signalled'
+
+	function exited(mutates self, code Count)
+		self.finish(ModelEnd.exited(code))
+	end 'exited'
+
+	// load and store are a load and a store of the program: a fault ends the run, and a load that faults gives 0, which
+	// nothing reads once the run has ended.
+	function load(mutates self, address Count, width ir.RawWidth) returns Count
+		return try memory.loadWord(address, width: width) otherwise (fault) 'faulted'
+			self.faulted(fault)
+			return 0
+		end 'faulted'
+	end 'load'
+
+	function store(mutates self, address Count, value Count, width ir.RawWidth)
+		try memory.storeWord(address, value: value, width: width) otherwise (fault) 'faulted'
+			self.faulted(fault)
+		end 'faulted'
+	end 'store'
+
+	function loadWord(mutates self, address Count) returns Count
+		return self.load(address, width: ir.RawWidth.width64)
+	end 'loadWord'
+
+	function storeWord(mutates self, address Count, value Count)
+		self.store(address, value: value, width: ir.RawWidth.width64)
+	end 'storeWord'
+
+	function push(mutates self, value Count)
+		let sp = ir.wrapSub(regs.sp(), b: bytesPerWord)
+		self.storeWord(sp, value: value)
+		regs.setSp(sp)
+	end 'push'
+
+	function pop(mutates self) returns Count
+		let sp = regs.sp()
+		let value = self.loadWord(sp)
+		regs.setSp(ir.wrapAdd(sp, b: bytesPerWord))
+		return value
+	end 'pop'
+
+	// resolve is the address of a symbol the code names, which the link must keep.
+	function resolve(mutates self, symbol String) returns Count
+		match consumes linked.resolve(symbol) 'address'
+			some(address) then return address
+			none then self.gap(GapKind.unmodelled, what: "{symbol}, which the link keeps no definition of")
+		end 'address'
+		return 0
+	end 'resolve'
+
+	function storeAtSymbol(mutates self, symbol String, value Count)
+		let address = self.resolve(symbol)
+		self.storeWord(address, value: value)
+	end 'storeAtSymbol'
+
+	function jumpToSymbol(mutates self, symbol String)
+		let address = self.resolve(symbol)
+		pc = address
+	end 'jumpToSymbol'
+
+	function returnFrom(mutates self)
+		let address = self.pop()
+		pc = address
+	end 'returnFrom'
+
+	function syscall(mutates self, number Count, args Words) returns Option with Count
+		let outcome = kernel.syscall(memory, number: number, args: args)
+		match consumes outcome 'outcome'
+			returned(value) then return Option.some(value)
+			exited(code) then self.exited(code)
+			signalled(signal) then self.signalled(signal)
+			gap(met) then self.gap(met.kind, what: met.what.clone())
+		end 'outcome'
+		return Option.none
+	end 'syscall'
+
+	// passArgs puts the words of a call where the internal convention passes them: those past its registers pushed, from the
+	// last down, and the rest in their registers.
+	function passArgs(mutates self, args CallWords)
+		var places = project.CountList.create(0)
+		_ = backend.placeArgs(x64, floats: args.floats, places: places)
+		var i = args.words.count()
+		while i > 0 'stack'
+			i = i - 1
+			if backend.isStackPlace(x64, place: table.itemAt(places, at: i)) then self.push(table.itemAt(args.words, at: i))
+		end 'stack'
+		for (at, place) in places.enumerated() 'registers'
+			if not backend.isStackPlace(x64, place: place) then regs.setWord(place, value: table.itemAt(args.words, at: at as Count))
+		end 'registers'
+	end 'passArgs'
+
+	// callFrom calls code at an address from the function of the IR that runs, which does what after says when it returns.
+	function callFrom(mutates self, target Count, args CallWords, consumes after AfterCall)
+		self.passArgs(args)
+		cur.callSp = regs.sp()
+		cur.after = after
+		self.push(ir.wrapAdd(cur.entry, b: returnOffset))
+		pc = target
+		inFrame = false
+	end 'callFrom'
+
+	function callLowered(mutates self, f ir.IrFunction, call backend.LoweredCall, inputs CallInputs, consumes after AfterCall)
+		let target = match call.callee 'callee'
+			symbol(name) gives self.resolve(name)
+			closureCode gives self.loadWord(ir.wrapAdd(inputs.subjectOf(), b: closureCodeOffset))
+			tableEntry(entry) gives self.tableEntryAddress(inputs.subjectOf(), entry: entry)
+		end 'callee'
+		var args = CallWords.new()
+		for arg in call.args 'args'
+			match arg 'arg'
+				word(value) then args.add(ir.bitsOfWord(value as ir.Word), float: false)
+				address(symbol) then args.add(self.resolve(symbol), float: false)
+				boxBytes then args.add(inputs.bytesOf(), float: false)
+				value then self.addPassed(args, f: f, inputs: inputs)
+				subject then args.add(inputs.subjectOf(), float: false)
+				operandsFrom(first) then self.addOperandsOf(args, f: f, inputs: inputs, first: first)
+				firstWord then args.add(self.firstWordOf(inputs), float: false)
+				subjectValue then args.add(self.loadWord(ir.wrapAdd(inputs.subjectOf(), b: ifaceValueOffset)), float: ir.isFloatAt(inputs.floatsOf(), place: 0))
+				subjectWord then args.add(self.loadWord(ir.wrapAdd(inputs.subjectOf(), b: backend.ifaceWordOffset)), float: false)
+				failureSite then self.addFailureText(args, inputs: inputs, message: false)
+				failureMessage then self.addFailureText(args, inputs: inputs, message: true)
+			end 'arg'
+			if self.ended() then return
+		end 'args'
+		self.callFrom(target, args: args, after: after)
+	end 'callLowered'
+
+	function addPassed(mutates self, mutates args CallWords, f ir.IrFunction, inputs CallInputs)
+		match inputs 'inputs'
+			value(r) then self.addValue(args, f: f, r: r, float: false)
+			placed(words) then args.addAll(words)
+			default panic("model: a lowered call passes a value where its instruction drops or copies none")
+		end 'inputs'
+	end 'addPassed'
+
+	function firstWordOf(inputs CallInputs) returns Count
+		return match inputs 'inputs'
+			value(r) gives self.word(r)
+			placed(words) gives table.itemAt(words, at: 0)
+			default panic("model: a lowered call passes a value where its instruction drops or copies none")
+		end 'inputs'
+	end 'firstWordOf'
+
+	function addOperandsOf(mutates self, mutates args CallWords, f ir.IrFunction, inputs CallInputs, first Count)
+		match inputs 'inputs'
+			call(start, count, floats, _) then self.addOperands(args, f: f, start: start, count: count, floats: floats, first: first)
+			default panic("model: a lowered call passes operands where its instruction has none")
+		end 'inputs'
+	end 'addOperandsOf'
+
+	// addFailureText adds the two words of the literal of the failure's site, or of its message, which ends the run where the
+	// unit keeps no bytes of it.
+	function addFailureText(mutates self, mutates args CallWords, inputs CallInputs, message bool)
+		match inputs 'inputs'
+			failure(site, text) then _ = self.addLiteral(args, text: text.clone() if message else site.clone())
+			default panic("model: a lowered call reports a failure its instruction does not have")
+		end 'inputs'
+	end 'addFailureText'
+
+	function tableEntryAddress(mutates self, iface Count, entry Count) returns Count
+		let witnesses = self.loadWord(ir.wrapAdd(iface, b: ifaceTableOffset))
+		return ir.wrapAdd(witnesses, b: try entry * backend.tableEntrySize(x64) otherwise panic("model: an entry past the table"))
+	end 'tableEntryAddress'
+
+	function addValue(mutates self, mutates args CallWords, f ir.IrFunction, r ir.Reg, float bool)
+		args.add(self.word(r), float: float)
+		if f.kindAt(r) == ir.IrKind.kindString then args.add(self.lane(r, lane: 1), float: false)
+	end 'addValue'
+
+	// addOperands adds the call's operands from first on, count of them in all from start of f's arguments, the floats as
+	// the mask says from the place first on.
+	function addOperands(mutates self, mutates args CallWords, f ir.IrFunction, start Count, count Count, floats ir.FloatMask, first Count)
+		for i in first upto count 'operands'
+			self.addValue(args, f: f, r: operandAt(f, start: start, at: i), float: ir.isFloatAt(floats, place: i))
+		end 'operands'
+	end 'addOperands'
+
+	// The registers of the function of the IR that runs: laneSlots words each, a word in the first, a String's two in the
+	// first two and a vector's lanes from the lowest.
+	function lane(r ir.Reg, lane Count) returns Count
+		return table.itemAt(cur.values, at: valueAt(r, lane: lane))
+	end 'lane'
+
+	function setLane(mutates self, r ir.Reg, lane Count, value Count)
+		table.setItemAt(cur.values, at: valueAt(r, lane: lane), value: value)
+	end 'setLane'
+
+	function word(r ir.Reg) returns Count
+		return self.lane(r, lane: 0)
+	end 'word'
+
+	function setWord(mutates self, r ir.Reg, value Count)
+		self.setLane(r, lane: 0, value: value)
+	end 'setWord'
+
+	function signed(r ir.Reg) returns ir.Word
+		return ir.wordOfBits(self.word(r))
+	end 'signed'
+
+	function setSigned(mutates self, r ir.Reg, value ir.Word)
+		self.setWord(r, value: ir.bitsOfWord(value))
+	end 'setSigned'
+
+	function setKept(mutates self, r ir.Reg, value Count)
+		if r != ir.noReg then self.setWord(r, value: value)
+	end 'setKept'
+
+	function setFlag(mutates self, r ir.Reg, holds bool)
+		self.setWord(r, value: 1 if holds else 0)
+	end 'setFlag'
+
+	function setString(mutates self, r ir.Reg, bytes Count, word Count)
+		self.setLane(r, lane: 0, value: bytes)
+		self.setLane(r, lane: 1, value: word)
+	end 'setString'
+
+	function lanes(f ir.IrFunction, r ir.Reg) returns ir.Lanes
+		var out = ir.Lanes.create(0)
+		for i in 0 upto kindWords(f.kindAt(r)) 'held'
+			out.push(self.lane(r, lane: i))
+		end 'held'
+		return out
+	end 'lanes'
+
+	function setLanes(mutates self, f ir.IrFunction, r ir.Reg, value ir.Lanes)
+		let held = kindWords(f.kindAt(r))
+		for i in 0 upto laneSlots 'lanes'
+			self.setLane(r, lane: i, value: (try value.get(i) otherwise 0) if i < held else 0)
+		end 'lanes'
+	end 'setLanes'
+
+	function loadValue(mutates self, f ir.IrFunction, r ir.Reg, address Count)
+		for i in 0 upto kindWords(f.kindAt(r)) 'words'
+			let value = self.loadWord(wordsPast(address, words: i))
+			self.setLane(r, lane: i, value: value)
+		end 'words'
+	end 'loadValue'
+
+	function storeValue(mutates self, f ir.IrFunction, r ir.Reg, address Count)
+		for i in 0 upto kindWords(f.kindAt(r)) 'words'
+			self.storeWord(wordsPast(address, words: i), value: self.lane(r, lane: i))
+		end 'words'
+	end 'storeValue'
+
+	function emptyValue(mutates self, f ir.IrFunction, r ir.Reg, address Count)
+		self.storeWord(address, value: 0)
+		if f.kindAt(r) == ir.IrKind.kindString then self.storeWord(ir.wrapAdd(address, b: stringWordOffset), value: 0)
+	end 'emptyValue'
+
+	function slotAddress(slot Count) returns Count
+		return displaced(cur.base, disp: backend.slotDisp(slot))
+	end 'slotAddress'
+
+	function argWord(f ir.IrFunction, start Count, at Count) returns Count
+		return self.word(operandAt(f, start: start, at: at))
+	end 'argWord'
+
+	// enterFrame starts a function of the IR at its first instruction, as its prologue does: the frame record, the frame of its
+	// slots and frame boxes, its parameters taken from where the convention passed them, and its owning slots emptied.
+	function enterFrame(mutates self, f ir.IrFunction, code Count, unit Count, entry Count)
+		if hasFrame then waiting.push(exchange(cur, value: IrFrame.none()))
+		let values = Words.filled(try f.regs.count() * laneSlots otherwise panic("model: registers past memory"), value: 0)
+		cur = IrFrame.make(code, unit: unit, entry: entry, first: f.blockAt(0).first, values: values)
+		hasFrame = true
+		running = Running.irRunning
+		self.push(regs.fp())
+		let base = regs.sp()
+		regs.setFp(base)
+		let bytes = target.alignUp(try (backend.slotsWords(f) + f.frameBoxes * backend.ifaceBoxWords) * bytesPerWord otherwise panic("model: a frame past memory"), alignment: frameAlignment)
+		let top = ir.wrapSub(base, b: bytes)
+		regs.setSp(top)
+		cur.base = base
+		cur.top = top
+		var floats = Flags.create(0)
+		var wordAt = project.CountList.create(0)
+		var positions = project.CountList.create(0)
+		backend.layParams(f, closure: program.isClosure(code), floats: floats, wordAt: wordAt, positions: positions)
+		var places = project.CountList.create(0)
+		_ = backend.placeArgs(x64, floats: floats, places: places)
+		var params = Words.create(0)
+		for position in positions 'params'
+			let place = table.itemAt(places, at: position)
+			if backend.isStackPlace(x64, place: place) 'stack'
+				let value = self.loadWord(displaced(base, disp: backend.paramDisp(place)))
+				params.push(value)
+			end 'stack' else 'register'
+				params.push(regs.word(place))
+			end 'register'
+		end 'params'
+		cur.params = params
+		cur.wordAt = wordAt
+		for (slot, kind) in f.slots.enumerated() 'slots'
+			if not ir.owning(kind) then continue 'slots'
+			self.storeWord(self.slotAddress(slot as Count), value: 0)
+			if kind == ir.IrKind.kindString then self.storeWord(ir.wrapAdd(self.slotAddress(slot as Count), b: stringWordOffset), value: 0)
+		end 'slots'
+		inFrame = true
+	end 'enterFrame'
+
+	// resumeFrame goes on with the function of the IR that waits for the call that returned to pc, once its frame is as the call
+	// left it, with what it does when the call returns.
+	function resumeFrame(mutates self, f ir.IrFunction, code Count)
+		if not hasFrame or cur.code != code or pc != ir.wrapAdd(cur.entry, b: returnOffset) 'stray'
+			self.gap(GapKind.unmodelled, what: "a return to {pc:x}, where no function waits for a call")
+			return
+		end 'stray'
+		running = Running.irRunning
+		if regs.sp() != cur.callSp or regs.fp() != cur.base 'moved'
+			self.gap(GapKind.unmodelled, what: "a call that did not give the frame of {program.symbolOf(code)} back as it found it")
+			return
+		end 'moved'
+		regs.setSp(cur.top)
+		inFrame = true
+		self.afterCall(f, after: exchange(cur.after, value: AfterCall.nothing))
+	end 'resumeFrame'
+
+	// takeResult takes what a call returned into dst, if the IR keeps it: a float from the float result's register, and a
+	// String's second word; and its error into err, if it throws.
+	function takeResult(mutates self, f ir.IrFunction, dst ir.Reg, float bool, err ir.Reg)
+		if dst != ir.noReg 'kept'
+			self.setWord(dst, value: regs.word(resultNumber(float)))
+			if f.kindAt(dst) == ir.IrKind.kindString then self.setLane(dst, lane: 1, value: regs.word(backend.internalSecondResultOf(x64) as Count))
+		end 'kept'
+		if err != ir.noReg then self.setWord(err, value: regs.word(backend.internalErrorOf(x64) as Count))
+	end 'takeResult'
+
+	function afterCall(mutates self, f ir.IrFunction, consumes after AfterCall)
+		let returned = regs.word(resultNumber(false))
+		match consumes after 'after'
+			nothing then return
+			result(dst, float, err) then self.takeResult(f, dst: dst, float: float, err: err)
+			typeTest(dst, wanted) then self.setFlag(dst, holds: returned == wanted)
+			boxFill(dst, stores, values) then self.boxFilled(f, dst: dst, box: returned, stores: stores, values: values)
+			frozen(dst, value) then self.frozenTaken(f, dst: dst, box: returned, value: value)
+			witness(dst, float, err, iface, frees) then self.methodReturned(f, dst: dst, float: float, err: err, iface: iface, frees: frees)
+		end 'after'
+	end 'afterCall'
+
+	function boxFilled(mutates self, f ir.IrFunction, dst ir.Reg, box Count, stores backend.BoxStores, values ir.RegList)
+		self.fillBox(f, box: box, stores: stores, values: values)
+		self.setWord(dst, value: box)
+	end 'boxFilled'
+
+	// frozenTaken takes the frozen value's box, and stores the second word of a String the box holds, which the runtime's
+	// freeze is not passed.
+	function frozenTaken(mutates self, f ir.IrFunction, dst ir.Reg, box Count, value ir.Reg)
+		self.takeResult(f, dst: dst, float: false, err: ir.noReg)
+		if f.kindAt(value) == ir.IrKind.kindString then self.storeWord(ir.wrapAdd(box, b: backend.frozenSecondWordAt()), value: self.lane(value, lane: 1))
+	end 'frozenTaken'
+
+	// methodReturned takes what a method returned, then frees the box of the interface value it consumed.
+	function methodReturned(mutates self, f ir.IrFunction, dst ir.Reg, float bool, err ir.Reg, iface Count, frees bool)
+		self.takeResult(f, dst: dst, float: float, err: err)
+		if not frees then return
+		var args = CallWords.new()
+		args.add(iface, float: false)
+		self.callFrom(self.resolve(ir.rtSymbol(ir.Rt.rtFree)), args: args, after: AfterCall.nothing)
+	end 'methodReturned'
+
+	function fillBox(mutates self, f ir.IrFunction, box Count, stores backend.BoxStores, values ir.RegList)
+		for store in stores 'stores'
+			let at = ir.wrapAdd(box, b: store.offset)
+			match store.field 'field'
+				word(value) then self.storeWord(at, value: ir.bitsOfWord(value as ir.Word))
+				address(symbol) then self.storeWord(at, value: self.resolve(symbol))
+				value(place) then self.storeValue(f, r: try values.get(place) otherwise panic("model: a store of a value that the box is not made from"), address: at)
+			end 'field'
+		end 'stores'
+	end 'fillBox'
+
+	// leaveFrame gives the frame of the function that runs back and returns to its caller, whose frame, if it is the IR's, is
+	// the one that waits next.
+	function leaveFrame(mutates self)
+		regs.setSp(cur.base)
+		let caller = self.pop()
+		regs.setFp(caller)
+		pc = self.pop()
+		inFrame = false
+		if waiting.isEmpty() 'last'
+			cur = IrFrame.none()
+			hasFrame = false
+			return
+		end 'last'
+		cur = waiting.pop()
+	end 'leaveFrame'
+
+	// goTo goes to a block of f, its parameters set from count of f's arguments from start, all read before any is set.
+	function goTo(mutates self, f ir.IrFunction, target ir.BlockID, start Count, count Count)
+		let block = try target as Count otherwise panic("model: a jump to no block")
+		var words = Words.create(0)
+		for i in 0 upto count 'read'
+			let r = operandAt(f, start: start, at: i)
+			for k in 0 upto laneSlots 'lanes'
+				words.push(self.lane(r, lane: k))
+			end 'lanes'
+		end 'read'
+		for i in 0 upto count 'write'
+			let r = f.blockParam(block, i: i)
+			for k in 0 upto laneSlots 'lanes'
+				self.setLane(r, lane: k, value: table.itemAt(words, at: try i * laneSlots + k otherwise panic("model: a block argument past memory")))
+			end 'lanes'
+		end 'write'
+		cur.block = block
+		cur.at = f.blockAt(block).first
+	end 'goTo'
+
+	function fail(mutates self, f ir.IrFunction, block ir.BlockID)
+		self.goTo(f, target: block, start: 0, count: 0)
+	end 'fail'
+
+	// outcomeOf sets dst to what an evaluator gave: its value, its failure block where it fails, the SIGFPE that the
+	// processor raises where it divides by 0, and a gap where the operation has no meaning, which lowering never lets run.
+	function outcomeOf(mutates self, f ir.IrFunction, x ir.Instr, outcome ir.Outcome, value ir.Word)
+		match outcome 'outcome'
+			outcomeValue then self.setSigned(x.dst, value: value)
+			outcomeFails then self.fail(f, block: ir.instrFail(x).unwrap())
+			outcomeDividesByZero then self.finish(ModelEnd.signal(target.linuxSignalNumber("SIGFPE"), symbol: self.placeName()))
+			outcomeUndefined then self.gap(GapKind.unmodelled, what: "{x.op.name} of operands it has no meaning for")
+		end 'outcome'
+	end 'outcomeOf'
+
+	function literal(text String) returns Option with Words
+		if backend.holdsInline(text) then return Option.some([ir.bitsOfWord(backend.inlineTextWord(text, from: 0, count: bytesPerWord) as ir.Word), ir.bitsOfWord(backend.inlineStringWord(text) as ir.Word)] as Words)
+		return match consumes linked.textAddress(cur.unit, text: text) 'address'
+			some(address) gives Option.some([address, ir.bitsOfWord(backend.literalWord(text) as ir.Word)] as Words)
+			none gives Option.none
+		end 'address'
+	end 'literal'
+
+	function setLiteral(mutates self, r ir.Reg, text String)
+		match consumes self.literal(text) 'literal'
+			some(words) then self.setString(r, bytes: table.itemAt(words, at: 0), word: table.itemAt(words, at: 1))
+			none then self.missingLiteral(text)
+		end 'literal'
+	end 'setLiteral'
+
+	function missingLiteral(mutates self, text String)
+		let symbol = program.symbolOf(cur.code).clone()
+		self.gap(GapKind.unmodelled, what: "the literal \"{text}\", which the unit of {symbol} keeps no bytes of")
+	end 'missingLiteral'
+
+	// The operations of the IR.
+
+	function visitConst(mutates self, f ir.IrFunction, x ir.Instr)
+		if f.kindAt(x.dst) != ir.IrKind.kindString 'word'
+			self.setSigned(x.dst, value: ir.constValue(x))
+			return
+		end 'word'
+		if ir.constValue(x) != 0 'other'
+			self.gap(GapKind.unmodelled, what: "a String register given the constant {ir.constValue(x)}")
+			return
+		end 'other'
+		self.setString(x.dst, bytes: 0, word: 0)
+	end 'visitConst'
+
+	function visitStr(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLiteral(x.dst, text: ir.strText(f, x: x))
+	end 'visitStr'
+
+	function visitDatum(mutates self, f ir.IrFunction, x ir.Instr)
+		let address = self.resolve(f.datumAt(ir.datumItem(x)).symbol)
+		self.setWord(x.dst, value: address)
+	end 'visitDatum'
+
+	function visitLoadSlot(mutates self, f ir.IrFunction, x ir.Instr)
+		self.loadValue(f, r: x.dst, address: self.slotAddress(ir.loadSlotSlot(x)))
+	end 'visitLoadSlot'
+
+	function visitStoreSlot(mutates self, f ir.IrFunction, x ir.Instr)
+		self.storeValue(f, r: ir.storeSlotSrc(x), address: self.slotAddress(ir.storeSlotSlot(x)))
+	end 'visitStoreSlot'
+
+	function visitSlotAddr(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setWord(x.dst, value: self.slotAddress(ir.slotAddrSlot(x)))
+	end 'visitSlotAddr'
+
+	function visitLoadParam(mutates self, f ir.IrFunction, x ir.Instr)
+		let w = table.itemAt(cur.wordAt, at: ir.loadParamParam(x))
+		self.setWord(x.dst, value: table.itemAt(cur.params, at: w))
+		if f.kindAt(x.dst) == ir.IrKind.kindString then self.setLane(x.dst, lane: 1, value: table.itemAt(cur.params, at: try w + 1 otherwise panic("model: a parameter past memory")))
+	end 'visitLoadParam'
+
+	function visitLazyArg(mutates self, f ir.IrFunction, x ir.Instr)
+		self.gap(GapKind.unmodelled, what: "a lazy argument that the expansion of lazy calls left")
+	end 'visitLazyArg'
+
+	function visitLazyRead(mutates self, f ir.IrFunction, x ir.Instr)
+		self.gap(GapKind.unmodelled, what: "a lazy parameter's read that the expansion of lazy calls left")
+	end 'visitLazyRead'
+
+	function visitLazyRelease(mutates self, f ir.IrFunction, x ir.Instr)
+		self.gap(GapKind.unmodelled, what: "a lazy parameter's release that the expansion of lazy calls left")
+	end 'visitLazyRelease'
+
+	function visitLoadField(mutates self, f ir.IrFunction, x ir.Instr)
+		self.loadValue(f, r: x.dst, address: ir.wrapAdd(self.word(ir.loadFieldObj(x)), b: ir.loadFieldOffset(x)))
+	end 'visitLoadField'
+
+	function visitStoreField(mutates self, f ir.IrFunction, x ir.Instr)
+		self.storeValue(f, r: ir.storeFieldSrc(x), address: ir.wrapAdd(self.word(ir.storeFieldObj(x)), b: ir.storeFieldOffset(x)))
+	end 'visitStoreField'
+
+	function visitFieldAddr(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setWord(x.dst, value: ir.wrapAdd(self.word(ir.fieldAddrObj(x)), b: ir.fieldAddrOffset(x)))
+	end 'visitFieldAddr'
+
+	function visitLoadAt(mutates self, f ir.IrFunction, x ir.Instr)
+		self.loadValue(f, r: x.dst, address: self.word(ir.loadAtAddr(x)))
+	end 'visitLoadAt'
+
+	function visitStoreAt(mutates self, f ir.IrFunction, x ir.Instr)
+		self.storeValue(f, r: ir.storeAtSrc(x), address: self.word(ir.storeAtAddr(x)))
+	end 'visitStoreAt'
+
+	function visitLoadByteAt(mutates self, f ir.IrFunction, x ir.Instr)
+		let value = self.load(self.word(ir.loadByteAtAddr(x)), width: ir.RawWidth.width8)
+		self.setWord(x.dst, value: value)
+	end 'visitLoadByteAt'
+
+	function visitStoreByteAt(mutates self, f ir.IrFunction, x ir.Instr)
+		self.store(self.word(ir.storeByteAtAddr(x)), value: self.word(ir.storeByteAtSrc(x)), width: ir.RawWidth.width8)
+	end 'visitStoreByteAt'
+
+	function visitLoadGlobal(mutates self, f ir.IrFunction, x ir.Instr)
+		let address = self.resolve(ir.rtSymbol(ir.loadGlobalSymbol(x)))
+		let value = self.loadWord(address)
+		self.setWord(x.dst, value: value)
+	end 'visitLoadGlobal'
+
+	function visitLoadRaw(mutates self, f ir.IrFunction, x ir.Instr)
+		let value = self.load(self.word(ir.loadRawAddr(x)), width: ir.loadRawWidth(x))
+		self.setWord(x.dst, value: value)
+	end 'visitLoadRaw'
+
+	function visitStoreRaw(mutates self, f ir.IrFunction, x ir.Instr)
+		self.store(self.word(ir.storeRawAddr(x)), value: self.word(ir.storeRawSrc(x)), width: ir.storeRawWidth(x))
+	end 'visitStoreRaw'
+
+	function visitLoadAcquire(mutates self, f ir.IrFunction, x ir.Instr)
+		let value = self.loadWord(self.word(ir.loadAcquireAddr(x)))
+		self.setWord(x.dst, value: value)
+	end 'visitLoadAcquire'
+
+	function visitStoreRelease(mutates self, f ir.IrFunction, x ir.Instr)
+		self.storeWord(self.word(ir.storeReleaseAddr(x)), value: self.word(ir.storeReleaseSrc(x)))
+	end 'visitStoreRelease'
+
+	function visitGlobalAddr(mutates self, f ir.IrFunction, x ir.Instr)
+		let address = self.resolve(ir.rtSymbol(ir.globalAddrSymbol(x)))
+		self.setWord(x.dst, value: address)
+	end 'visitGlobalAddr'
+
+	function visitCallImport(mutates self, f ir.IrFunction, x ir.Instr)
+		self.gap(GapKind.unmodelled, what: "the import {ir.callImportName(f, x: x)}, which Linux has none of")
+	end 'visitCallImport'
+
+	function visitSyscall(mutates self, f ir.IrFunction, x ir.Instr)
+		let start = ir.syscallArgsStart(x)
+		var args = Words.create(0)
+		for i in 1 upto ir.syscallArgsCount(x) 'args'
+			args.push(self.argWord(f, start: start, at: i))
+		end 'args'
+		let number = self.argWord(f, start: start, at: 0)
+		match consumes self.syscall(number, args: args) 'call'
+			some(value) then self.setKept(x.dst, value: value)
+			none then return
+		end 'call'
+	end 'visitSyscall'
+
+	function visitExitProcess(mutates self, f ir.IrFunction, x ir.Instr)
+		var args = Words.create(0)
+		for i in 0 upto ir.exitProcessCodeCount(x) 'code'
+			args.push(self.argWord(f, start: ir.exitProcessCodeStart(x), at: i))
+		end 'code'
+		_ = self.syscall(linuxSysExitGroup, args: args)
+	end 'visitExitProcess'
+
+	function visitAtomicAdd(mutates self, f ir.IrFunction, x ir.Instr)
+		let address = self.word(ir.atomicAddAddr(x))
+		let old = self.loadWord(address)
+		self.storeWord(address, value: ir.wrapAdd(old, b: self.word(ir.atomicAddSrc(x))))
+		self.setKept(x.dst, value: old)
+	end 'visitAtomicAdd'
+
+	function visitAtomicExchange(mutates self, f ir.IrFunction, x ir.Instr)
+		let address = self.word(ir.atomicExchangeAddr(x))
+		let old = self.loadWord(address)
+		self.storeWord(address, value: self.word(ir.atomicExchangeSrc(x)))
+		self.setKept(x.dst, value: old)
+	end 'visitAtomicExchange'
+
+	// visitCompareExchange is lock cmpxchg, one step: the word at the address, replaced by the new one where it is the one
+	// expected, and the word found either way.
+	function visitCompareExchange(mutates self, f ir.IrFunction, x ir.Instr)
+		let start = ir.compareExchangeArgsStart(x)
+		let address = self.argWord(f, start: start, at: 0)
+		let old = self.loadWord(address)
+		if old == self.argWord(f, start: start, at: 1) then self.storeWord(address, value: self.argWord(f, start: start, at: 2))
+		self.setKept(x.dst, value: old)
+	end 'visitCompareExchange'
+
+	function visitTally(mutates self, f ir.IrFunction, x ir.Instr)
+		let address = wordsPast(self.resolve(ir.tallyCounter(f, x: x)), words: ir.tallyIndex(x))
+		let count = self.loadWord(address)
+		self.storeWord(address, value: ir.wrapAdd(count, b: 1))
+	end 'visitTally'
+
+	function visitSpinPause(mutates self, f ir.IrFunction, x ir.Instr)
+		return
+	end 'visitSpinPause'
+
+	// visitCalleeStackDepth reads the word the link wrote of the most of the stack the calls of the function's code take, as the
+	// native code does.
+	function visitCalleeStackDepth(mutates self, f ir.IrFunction, x ir.Instr)
+		let address = match consumes linked.depthWordAddress(cur.unit, symbol: program.symbolOf(cur.code)) 'word'
+			some(at) gives at
+			none gives panic("model: a stack depth of {program.symbolOf(cur.code)} whose word the link did not keep")
+		end 'word'
+		let depth = self.loadWord(address)
+		self.setWord(x.dst, value: depth)
+	end 'visitCalleeStackDepth'
+
+	function visitFramePointer(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setWord(x.dst, value: cur.base)
+	end 'visitFramePointer'
+
+	function visitThreadContext(mutates self, f ir.IrFunction, x ir.Instr)
+		let context = self.loadWord(kernel.threadPointer)
+		self.setWord(x.dst, value: context)
+	end 'visitThreadContext'
+
+	function visitCallCode(mutates self, f ir.IrFunction, x ir.Instr)
+		let start = ir.callCodeArgsStart(x)
+		var args = CallWords.new()
+		for i in 1 upto ir.callCodeArgsCount(x) 'words'
+			args.add(self.argWord(f, start: start, at: i), float: false)
+		end 'words'
+		self.callFrom(self.argWord(f, start: start, at: 0), args: args, after: AfterCall.result(x.dst, float: false, err: ir.noReg))
+	end 'visitCallCode'
+
+	function visitCallHost(mutates self, f ir.IrFunction, x ir.Instr)
+		self.gap(GapKind.unmodelled, what: "callhost, a call by the host convention, which Linux makes none of")
+	end 'visitCallHost'
+
+	function visitCodeAddress(mutates self, f ir.IrFunction, x ir.Instr)
+		let address = self.resolve(program.calleeSymbol(ir.codeAddressCallee(f, x: x)).clone())
+		self.setWord(x.dst, value: address)
+	end 'visitCodeAddress'
+
+	function visitBodyAddress(mutates self, f ir.IrFunction, x ir.Instr)
+		let body = ir.bodyAddressBody(f, x: x)
+		var symbol = backend.bodySymbol(program.symbolOf(cur.code), index: body)
+		if backend.isBehaviourBody(f.bodyAt(body)) then symbol = backend.thunkSymbol(symbol)
+		let address = self.resolve(symbol)
+		self.setWord(x.dst, value: address)
+	end 'visitBodyAddress'
+
+	function visitBin(mutates self, f ir.IrFunction, x ir.Instr)
+		var value as ir.Word
+		let outcome = ir.evalBin(ir.binOp(x), a: self.signed(ir.binLeft(x)), b: self.signed(ir.binRight(x)), unsigned: ir.binUnsigned(x), checked: ir.binHasFail(x), value: value)
+		self.outcomeOf(f, x: x, outcome: outcome, value: value)
+	end 'visitBin'
+
+	function visitCmp(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setFlag(x.dst, holds: ir.evalCmp(ir.cmpOp(x), a: self.signed(ir.cmpLeft(x)), b: self.signed(ir.cmpRight(x)), unsigned: ir.cmpUnsigned(x)))
+	end 'visitCmp'
+
+	function visitFBin(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setSigned(x.dst, value: ir.evalFBin(ir.fBinOp(x), a: self.signed(ir.fBinLeft(x)), b: self.signed(ir.fBinRight(x))))
+	end 'visitFBin'
+
+	function visitFCmp(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setFlag(x.dst, holds: ir.evalFCmp(ir.fCmpOp(x), a: self.signed(ir.fCmpLeft(x)), b: self.signed(ir.fCmpRight(x))))
+	end 'visitFCmp'
+
+	function visitFUnary(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setSigned(x.dst, value: ir.evalFUnary(ir.fUnaryOp(x), a: self.signed(ir.fUnarySrc(x))))
+	end 'visitFUnary'
+
+	function visitIntToFloat(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setSigned(x.dst, value: ir.evalIntToFloat(self.signed(ir.intToFloatSrc(x)), unsigned: ir.intToFloatUnsigned(x)))
+	end 'visitIntToFloat'
+
+	function visitFloatToInt(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setSigned(x.dst, value: ir.evalFloatToInt(self.signed(ir.floatToIntSrc(x))))
+	end 'visitFloatToInt'
+
+	function visitNeg(mutates self, f ir.IrFunction, x ir.Instr)
+		var value as ir.Word
+		let outcome = ir.evalNeg(self.signed(ir.negSrc(x)), checked: ir.negHasFail(x), value: value)
+		self.outcomeOf(f, x: x, outcome: outcome, value: value)
+	end 'visitNeg'
+
+	function visitComplement(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setSigned(x.dst, value: ir.evalComplement(self.signed(ir.complementSrc(x))))
+	end 'visitComplement'
+
+	function visitNot(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setSigned(x.dst, value: ir.evalNot(self.signed(ir.notSrc(x))))
+	end 'visitNot'
+
+	function visitTrailingZeros(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setSigned(x.dst, value: ir.evalTrailingZeros(self.signed(ir.trailingZerosSrc(x))))
+	end 'visitTrailingZeros'
+
+	function visitByteSwap(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setSigned(x.dst, value: ir.evalByteSwap(self.signed(ir.byteSwapSrc(x)), width: ir.byteSwapWidth(x)))
+	end 'visitByteSwap'
+
+	function visitRotateLeft(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setSigned(x.dst, value: ir.evalRotateLeft(self.signed(ir.rotateLeftSrc(x)), amount: ir.rotateLeftAmount(x)))
+	end 'visitRotateLeft'
+
+	function visitCarry(mutates self, f ir.IrFunction, x ir.Instr)
+		let start = ir.carryArgsStart(x)
+		let left = ir.wordOfBits(self.argWord(f, start: start, at: backend.carryLeftArg))
+		let right = ir.wordOfBits(self.argWord(f, start: start, at: backend.carryRightArg))
+		let carryIn = ir.wordOfBits(self.argWord(f, start: start, at: backend.carryInArg))
+		self.setSigned(x.dst, value: ir.evalCarry(ir.carryOp(x), left: left, right: right, carryIn: carryIn))
+	end 'visitCarry'
+
+	function visitRotateLeft32(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setSigned(x.dst, value: ir.evalRotateLeft32(self.signed(ir.rotateLeft32Src(x)), amount: ir.rotateLeft32Amount(x)))
+	end 'visitRotateLeft32'
+
+	function visitGuard(mutates self, f ir.IrFunction, x ir.Instr)
+		if not ir.evalGuard(ir.guardKind(x), a: self.signed(ir.guardSrc(x)), bound: ir.guardBound(x)) then self.fail(f, block: ir.guardFail(x))
+	end 'visitGuard'
+
+	function visitLength(mutates self, f ir.IrFunction, x ir.Instr)
+		let src = ir.lengthSrc(x)
+		match ir.lengthOf(x) 'of'
+			collectionArray then self.setWord(x.dst, value: self.loadWord(ir.wrapAdd(self.word(src), b: arrayLengthOffset)))
+			collectionString then self.setWord(x.dst, value: ir.stringLengthOfWord(self.lane(src, lane: 1)))
+		end 'of'
+	end 'visitLength'
+
+	function visitBounds(mutates self, f ir.IrFunction, x ir.Instr)
+		if not ir.evalBounds(self.signed(ir.boundsIndex(x)), b: self.signed(ir.boundsLength(x))) then self.fail(f, block: ir.boundsFail(x))
+	end 'visitBounds'
+
+	function visitElemAddr(mutates self, f ir.IrFunction, x ir.Instr)
+		let data = self.loadWord(ir.wrapAdd(self.word(ir.elemAddrArr(x)), b: arrayDataOffset))
+		self.setWord(x.dst, value: ir.wrapAdd(data, b: scaled(self.word(ir.elemAddrIndex(x)), shift: ir.elemAddrShift(x))))
+	end 'visitElemAddr'
+
+	function visitElemLoad(mutates self, f ir.IrFunction, x ir.Instr)
+		let data = self.loadWord(ir.wrapAdd(self.word(ir.elemLoadArr(x)), b: arrayDataOffset))
+		self.loadValue(f, r: x.dst, address: ir.wrapAdd(data, b: scaled(self.word(ir.elemLoadIndex(x)), shift: ir.elemLoadShift(x))))
+	end 'visitElemLoad'
+
+	function visitLoadByte(mutates self, f ir.IrFunction, x ir.Instr)
+		let src = ir.loadByteSrc(x)
+		let at = self.word(ir.loadByteIndex(x))
+		match ir.loadByteOf(x) 'of'
+			collectionArray then self.setWord(x.dst, value: self.arrayByte(self.word(src), at: at))
+			collectionString then self.setWord(x.dst, value: self.stringByte(self.word(src), word: self.lane(src, lane: 1), at: at))
+		end 'of'
+	end 'visitLoadByte'
+
+	function arrayByte(mutates self, array Count, at Count) returns Count
+		let data = self.loadWord(ir.wrapAdd(array, b: arrayDataOffset))
+		return self.load(ir.wrapAdd(data, b: at), width: ir.RawWidth.width8)
+	end 'arrayByte'
+
+	function stringByte(mutates self, bytes Count, word Count, at Count) returns Count
+		if ir.holdsInlineWord(word) then return ir.inlineStringByte(bytes, word: word, at: at)
+		return self.load(ir.wrapAdd(bytes, b: at), width: ir.RawWidth.width8)
+	end 'stringByte'
+
+	function visitLoadWord(mutates self, f ir.IrFunction, x ir.Instr)
+		match ir.loadWordOf(x) 'of'
+			collectionArray then self.setWord(x.dst, value: self.arrayWord(self.word(ir.loadWordSrc(x)), at: self.word(ir.loadWordIndex(x)), bits: ir.loadWordWidth(x)))
+			collectionString then self.gap(GapKind.unmodelled, what: "a word read of a String whole, which opt/buffers splits before selection")
+		end 'of'
+	end 'visitLoadWord'
+
+	// arrayWord is the word of bits, zero-extended, at a byte index of the buffer of the array at an address.
+	function arrayWord(mutates self, array Count, at Count, bits Count) returns Count
+		let data = self.loadWord(ir.wrapAdd(array, b: arrayDataOffset))
+		return self.load(ir.wrapAdd(data, b: at), width: ir.rawWidthOfBits(bits))
+	end 'arrayWord'
+
+	function visitVecLoad(mutates self, f ir.IrFunction, x ir.Instr)
+		self.loadValue(f, r: x.dst, address: self.word(ir.vecLoadAddr(x)))
+	end 'visitVecLoad'
+
+	function visitVecStore(mutates self, f ir.IrFunction, x ir.Instr)
+		self.storeValue(f, r: ir.vecStoreSrc(x), address: self.word(ir.vecStoreAddr(x)))
+	end 'visitVecStore'
+
+	function visitVecZero(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecZero())
+	end 'visitVecZero'
+
+	function visitVecFromWords(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecFromWords(self.lanes(f, r: ir.vecFromWordsLow(x)), b: self.lanes(f, r: ir.vecFromWordsHigh(x))))
+	end 'visitVecFromWords'
+
+	function visitVecConst(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecConst(self.lanes(f, r: ir.vecConstLow(x)), b: self.lanes(f, r: ir.vecConstHigh(x))))
+	end 'visitVecConst'
+
+	function visitVecWord(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecWord(self.lanes(f, r: ir.vecWordSrc(x)), lane: ir.vecWordLane(x)))
+	end 'visitVecWord'
+
+	function visitVecMatchMask(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecMatchMask(self.lanes(f, r: ir.vecMatchMaskSrc(x)), stride: ir.vecMatchMaskStride(x)))
+	end 'visitVecMatchMask'
+
+	function visitVecBin(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecBin(ir.vecBinOp(x), a: self.lanes(f, r: ir.vecBinLeft(x)), b: self.lanes(f, r: ir.vecBinRight(x))))
+	end 'visitVecBin'
+
+	function visitVecShift(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecShift(ir.vecShiftOp(x), a: self.lanes(f, r: ir.vecShiftSrc(x)), amount: ir.vecShiftAmount(x)))
+	end 'visitVecShift'
+
+	function visitVecShuffleDwords(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecShuffleDwords(self.lanes(f, r: ir.vecShuffleDwordsSrc(x)), order: ir.vecShuffleDwordsOrder(x)))
+	end 'visitVecShuffleDwords'
+
+	function visitVecAlignBytes(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecAlignBytes(self.lanes(f, r: ir.vecAlignBytesHigh(x)), b: self.lanes(f, r: ir.vecAlignBytesLow(x)), amount: ir.vecAlignBytesAmount(x)))
+	end 'visitVecAlignBytes'
+
+	function visitVecBlendWords(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecBlendWords(self.lanes(f, r: ir.vecBlendWordsLeft(x)), b: self.lanes(f, r: ir.vecBlendWordsRight(x)), mask: ir.vecBlendWordsMask(x)))
+	end 'visitVecBlendWords'
+
+	function visitVecBlendDwords(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecBlendDwords(self.lanes(f, r: ir.vecBlendDwordsLeft(x)), b: self.lanes(f, r: ir.vecBlendDwordsRight(x)), mask: ir.vecBlendDwordsMask(x)))
+	end 'visitVecBlendDwords'
+
+	function visitVecHalves(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecHalves(self.lanes(f, r: ir.vecHalvesLow(x)), b: self.lanes(f, r: ir.vecHalvesHigh(x))))
+	end 'visitVecHalves'
+
+	function visitVecPermute128(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecPermute128(self.lanes(f, r: ir.vecPermute128Left(x)), b: self.lanes(f, r: ir.vecPermute128Right(x)), select: ir.vecPermute128Select(x)))
+	end 'visitVecPermute128'
+
+	function visitVecAes(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecAes(ir.vecAesOp(x), a: self.lanes(f, r: ir.vecAesState(x)), b: self.lanes(f, r: ir.vecAesKey(x))))
+	end 'visitVecAes'
+
+	function visitVecAesInvMix(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecAesInvMix(self.lanes(f, r: ir.vecAesInvMixSrc(x))))
+	end 'visitVecAesInvMix'
+
+	function visitVecAesArm(mutates self, f ir.IrFunction, x ir.Instr)
+		self.gap(GapKind.unmodelled, what: "vecaesarm, an operation of arm64's that x64's code has none of")
+	end 'visitVecAesArm'
+
+	function visitVecAesMix(mutates self, f ir.IrFunction, x ir.Instr)
+		self.gap(GapKind.unmodelled, what: "vecaesmix, an operation of arm64's that x64's code has none of")
+	end 'visitVecAesMix'
+
+	function visitVecClmul(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecClmul(self.lanes(f, r: ir.vecClmulLeft(x)), b: self.lanes(f, r: ir.vecClmulRight(x)), select: ir.vecClmulSelect(x)))
+	end 'visitVecClmul'
+
+	function visitVecSha(mutates self, f ir.IrFunction, x ir.Instr)
+		var args = ir.LaneLists.create(0)
+		for i in 0 upto ir.vecShaArgsCount(x) 'args'
+			args.push(self.lanes(f, r: f.argAt(try ir.vecShaArgsStart(x) + i otherwise panic("model: an argument of vecsha past the pool"))))
+		end 'args'
+		self.setLanes(f, r: x.dst, value: ir.evalVecSha(ir.vecShaOp(x), args: args))
+	end 'visitVecSha'
+
+	function visitVecSha1Rounds4(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setLanes(f, r: x.dst, value: ir.evalVecSha1Rounds4(self.lanes(f, r: ir.vecSha1Rounds4State(x)), b: self.lanes(f, r: ir.vecSha1Rounds4Words(x)), logic: ir.vecSha1Rounds4Logic(x)))
+	end 'visitVecSha1Rounds4'
+
+	function visitCpuid(mutates self, f ir.IrFunction, x ir.Instr)
+		let leaf = self.word(ir.cpuidLeaf(x))
+		let subleaf = self.word(ir.cpuidSubleaf(x))
+		match consumes cpuid(leaf, subleaf: subleaf, register: ir.cpuidRegister(x)) 'answer'
+			some(value) then self.setWord(x.dst, value: value)
+			none then self.gap(GapKind.unmodelled, what: "cpuid of the leaf {leaf:x} and the subleaf {subleaf}, which the model's processor has no answer for")
+		end 'answer'
+	end 'visitCpuid'
+
+	function visitXgetbv(mutates self, f ir.IrFunction, x ir.Instr)
+		let register = self.word(ir.xgetbvIndex(x))
+		match consumes xgetbv(register) 'answer'
+			some(value) then self.setWord(x.dst, value: value)
+			none then self.gap(GapKind.unmodelled, what: "xgetbv of the register {register}, which the model's processor has no answer for")
+		end 'answer'
+	end 'visitXgetbv'
+
+	function visitBuffer(mutates self, f ir.IrFunction, x ir.Instr)
+		let data = self.loadWord(ir.wrapAdd(self.word(ir.bufferSrc(x)), b: arrayDataOffset))
+		self.setWord(x.dst, value: data)
+	end 'visitBuffer'
+
+	// elementAt is the address of the element disp elements past the one at an index of a buffer, of 1 shl shift bytes each.
+	function elementAt(data Count, at Count, shift Count, disp ir.Word) returns Count
+		return ir.wrapAdd(ir.wrapAdd(data, b: scaled(at, shift: shift)), b: scaled(ir.bitsOfWord(disp), shift: shift))
+	end 'elementAt'
+
+	function visitElemAt(mutates self, f ir.IrFunction, x ir.Instr)
+		self.loadValue(f, r: x.dst, address: self.elementAt(self.word(ir.elemAtData(x)), at: self.word(ir.elemAtIndex(x)), shift: ir.elemAtShift(x), disp: ir.elemAtDisp(x)))
+	end 'visitElemAt'
+
+	function visitElemAddrAt(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setWord(x.dst, value: self.elementAt(self.word(ir.elemAddrAtData(x)), at: self.word(ir.elemAddrAtIndex(x)), shift: ir.elemAddrAtShift(x), disp: ir.elemAddrAtDisp(x)))
+	end 'visitElemAddrAt'
+
+	function visitByteAt(mutates self, f ir.IrFunction, x ir.Instr)
+		let address = self.elementAt(self.word(ir.byteAtData(x)), at: self.word(ir.byteAtIndex(x)), shift: 0, disp: ir.byteAtDisp(x))
+		let byte = self.load(address, width: ir.RawWidth.width8)
+		self.setWord(x.dst, value: byte)
+	end 'visitByteAt'
+
+	function visitWordAt(mutates self, f ir.IrFunction, x ir.Instr)
+		let address = self.elementAt(self.word(ir.wordAtData(x)), at: self.word(ir.wordAtIndex(x)), shift: 0, disp: ir.wordAtDisp(x))
+		let value = self.load(address, width: ir.wordAtWidth(x))
+		self.setWord(x.dst, value: value)
+	end 'visitWordAt'
+
+	function visitStrPtr(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setWord(x.dst, value: self.word(ir.strPtrSrc(x)))
+	end 'visitStrPtr'
+
+	// visitStrBytes is the address of a String's first byte: its first word, or, where it holds its bytes in its words, the
+	// frame box the instruction names, which they are written to in order.
+	function visitStrBytes(mutates self, f ir.IrFunction, x ir.Instr)
+		let src = ir.strBytesSrc(x)
+		let word = self.lane(src, lane: 1)
+		if not ir.holdsInlineWord(word) 'elsewhere'
+			self.setWord(x.dst, value: self.word(src))
+			return
+		end 'elsewhere'
+		let box = displaced(cur.base, disp: backend.frameBoxDisp(f, box: ir.strBytesBox(x)))
+		self.storeWord(box, value: self.word(src))
+		self.storeWord(ir.wrapAdd(box, b: stringWordOffset), value: ir.inlineStringRest(word))
+		self.setWord(x.dst, value: box)
+	end 'visitStrBytes'
+
+	function visitStrWord(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setWord(x.dst, value: self.lane(ir.strWordSrc(x), lane: 1))
+	end 'visitStrWord'
+
+	function visitStrMake(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setString(x.dst, bytes: self.word(ir.strMakeBytes(x)), word: self.word(ir.strMakeWord(x)))
+	end 'visitStrMake'
+
+	function visitStrNiche(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setString(x.dst, bytes: 0, word: ast.stringNiche)
+	end 'visitStrNiche'
+
+	function visitIsStrNiche(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setFlag(x.dst, holds: self.lane(ir.isStrNicheSrc(x), lane: 1) == ast.stringNiche)
+	end 'visitIsStrNiche'
+
+	// routineSymbol is the routine of kind of the type ty, which the unit that compiled the code that reaches it named.
+	function routineSymbol(kind backend.RoutineKind, ty ast.TypeID) returns String
+		return match consumes linked.routineSymbol(kind, ty: ty) 'named'
+			some(symbol) gives symbol
+			none gives panic("model: the {kind} of a type that no unit of the link named")
+		end 'named'
+	end 'routineSymbol'
+
+	// typeSymbol is the symbol of the data that names the type ty, which the unit that compiled the code that names it named.
+	function typeSymbol(ty ast.TypeID) returns String
+		return match consumes linked.typeSymbol(ty) 'named'
+			some(symbol) gives symbol
+			none gives panic("model: the name of a type that no unit of the link named")
+		end 'named'
+	end 'typeSymbol'
+
+	function allocate(mutates self, f ir.IrFunction, bytes Count, kind Count, ty ast.TypeID, consumes after AfterCall)
+		var record = Option.none as Option with backend.BoxRecord
+		if program.sanitized 'named'
+			var name = Option.none as Option with String
+			if ty != ast.noType then name = Option.some(self.typeSymbol(ty))
+			record = Option.some(backend.BoxRecord.make(kind, typeName: name))
+		end 'named'
+		self.callLowered(f, call: backend.allocCall(ir.Rt.rtAlloc, record: record), inputs: CallInputs.box(bytes), after: after)
+	end 'allocate'
+
+	function visitAlloc(mutates self, f ir.IrFunction, x ir.Instr)
+		self.allocate(f, bytes: ir.allocBytes(x), kind: ir.recordBoxKind, ty: ir.allocTy(f, x: x), after: AfterCall.result(x.dst, float: false, err: ir.noReg))
+	end 'visitAlloc'
+
+	function visitCall(mutates self, f ir.IrFunction, x ir.Instr)
+		let target = self.resolve(program.calleeSymbol(ir.callCallee(f, x: x)).clone())
+		var args = CallWords.new()
+		self.addOperands(args, f: f, start: ir.callArgsStart(x), count: ir.callArgsCount(x), floats: ir.callFloats(f, x: x), first: 0)
+		let err = errorRegOf(ir.callErrReg(x))
+		self.callFrom(target, args: args, after: AfterCall.result(x.dst, float: ir.callReturnsFloat(x), err: err))
+	end 'visitCall'
+
+	function visitWhen(mutates self, f ir.IrFunction, x ir.Instr)
+		self.gap(GapKind.unmodelled, what: "when, a message to a service, which the scheduler runs")
+	end 'visitWhen'
+
+	function visitAsync(mutates self, f ir.IrFunction, x ir.Instr)
+		self.gap(GapKind.unmodelled, what: "async, a coroutine, which the scheduler runs")
+	end 'visitAsync'
+
+	function closureBox(mutates self, f ir.IrFunction, dst ir.Reg, stores backend.BoxStores, start Count, count Count)
+		var captures = ir.RegList.create(0)
+		for i in 0 upto count 'captures'
+			captures.push(operandAt(f, start: start, at: i))
+		end 'captures'
+		self.allocate(f, bytes: backend.closureBoxBytes(count), kind: ir.functionValueBoxKind, ty: ast.noType, after: AfterCall.boxFill(dst, stores: stores.clone(), values: captures))
+	end 'closureBox'
+
+	function visitClosure(mutates self, f ir.IrFunction, x ir.Instr)
+		let count = ir.closureCapturesCount(x)
+		let stores = backend.bodyClosureStores(f, symbol: program.symbolOf(cur.code), index: ir.closureBody(f, x: x), captures: count)
+		self.closureBox(f, dst: x.dst, stores: stores, start: ir.closureCapturesStart(x), count: count)
+	end 'visitClosure'
+
+	function visitFuncValue(mutates self, f ir.IrFunction, x ir.Instr)
+		let stores = backend.closureStores(program.calleeSymbol(ir.funcValueCallee(f, x: x)), drop: "", captures: 0)
+		self.closureBox(f, dst: x.dst, stores: stores, start: 0, count: 0)
+	end 'visitFuncValue'
+
+	function visitCallValue(mutates self, f ir.IrFunction, x ir.Instr)
+		let start = ir.callValueArgsStart(x)
+		let inputs = CallInputs.call(start, count: ir.callValueArgsCount(x), floats: ir.callFloats(f, x: x), held: self.argWord(f, start: start, at: 0))
+		self.callLowered(f, call: backend.callValueCall(), inputs: inputs, after: AfterCall.result(x.dst, float: ir.callReturnsFloat(x), err: ir.noReg))
+	end 'visitCallValue'
+
+	function visitBox(mutates self, f ir.IrFunction, x ir.Instr)
+		let witnesses = ir.boxTable(f, x: x)
+		let stores = backend.ifaceStores(witnesses.symbol)
+		self.allocate(f, bytes: ifaceBoxBytes, kind: ir.interfaceValueBoxKind, ty: witnesses.concrete, after: AfterCall.boxFill(x.dst, stores: stores, values: [ir.boxValue(x)] as ir.RegList))
+	end 'visitBox'
+
+	function visitFrameBox(mutates self, f ir.IrFunction, x ir.Instr)
+		let box = displaced(cur.base, disp: backend.frameBoxDisp(f, box: ir.frameBoxBox(x)))
+		self.fillBox(f, box: box, stores: backend.ifaceStores(ir.frameBoxTable(f, x: x).symbol), values: [ir.frameBoxValue(x)] as ir.RegList)
+		self.setWord(x.dst, value: box)
+	end 'visitFrameBox'
+
+	function visitFrameArea(mutates self, f ir.IrFunction, x ir.Instr)
+		self.setWord(x.dst, value: displaced(cur.base, disp: backend.frameAreaDisp(f, box: ir.frameAreaBox(x), words: ir.frameAreaWords(x))))
+	end 'visitFrameArea'
+
+	function visitFrameWipe(mutates self, f ir.IrFunction, x ir.Instr)
+		let start = displaced(cur.base, disp: backend.frameAreaDisp(f, box: ir.frameWipeBox(x), words: ir.frameWipeWords(x)))
+		for w in 0 upto ir.frameWipeWords(x) 'words'
+			self.storeWord(wordsPast(start, words: w), value: 0)
+		end 'words'
+	end 'visitFrameWipe'
+
+	function visitCallWitness(mutates self, f ir.IrFunction, x ir.Instr)
+		let start = ir.callWitnessArgsStart(x)
+		let call = backend.witnessCall(ir.callWitnessSlot(x), consumed: ir.callWitnessRecv(x) == ir.ReceiverConv.receiverMoved)
+		let iface = self.argWord(f, start: start, at: 0)
+		let inputs = CallInputs.call(start, count: ir.callWitnessArgsCount(x), floats: ir.callFloats(f, x: x), held: iface)
+		let err = errorRegOf(ir.callWitnessErrReg(x))
+		self.callLowered(f, call: call, inputs: inputs, after: AfterCall.witness(x.dst, float: ir.callReturnsFloat(x), err: err, iface: iface, frees: call.frees))
+	end 'visitCallWitness'
+
+	function visitIsType(mutates self, f ir.IrFunction, x ir.Instr)
+		let wanted = self.resolve(self.typeSymbol(ir.isTypeTy(f, x: x)))
+		self.callLowered(f, call: backend.isTypeCall(), inputs: CallInputs.subject(self.word(ir.isTypeSrc(x))), after: AfterCall.typeTest(x.dst, wanted: wanted))
+	end 'visitIsType'
+
+	// dropValue calls the drop routine of the type ty with a value, which every drop does (backend.typeRoutineCall): the
+	// routine of a String does nothing with one whose word has no bit it acts on.
+	function dropValue(mutates self, f ir.IrFunction, ty ast.TypeID, inputs CallInputs)
+		self.callLowered(f, call: backend.typeRoutineCall(self.routineSymbol(backend.RoutineKind.dropRoutine, ty: ty)), inputs: inputs, after: AfterCall.nothing)
+	end 'dropValue'
+
+	function visitDrop(mutates self, f ir.IrFunction, x ir.Instr)
+		self.dropValue(f, ty: ir.dropTy(f, x: x), inputs: CallInputs.value(ir.dropSrc(x)))
+	end 'visitDrop'
+
+	function dropPlace(mutates self, f ir.IrFunction, address Count, ty ast.TypeID)
+		var words = Words.create(0)
+		for i in 0 upto backend.placeDropWords(program.dropsString(ty)) 'words'
+			let at = wordsPast(address, words: i)
+			words.push(self.loadWord(at))
+			self.storeWord(at, value: 0)
+		end 'words'
+		self.dropValue(f, ty: ty, inputs: CallInputs.placed(words))
+	end 'dropPlace'
+
+	function visitDropSlot(mutates self, f ir.IrFunction, x ir.Instr)
+		self.dropPlace(f, address: self.slotAddress(ir.dropSlotSlot(x)), ty: ir.dropSlotTy(f, x: x))
+	end 'visitDropSlot'
+
+	function visitDropAt(mutates self, f ir.IrFunction, x ir.Instr)
+		self.dropPlace(f, address: self.word(ir.dropAtAddr(x)), ty: ir.dropAtTy(f, x: x))
+	end 'visitDropAt'
+
+	function visitMoveSlot(mutates self, f ir.IrFunction, x ir.Instr)
+		let address = self.slotAddress(ir.moveSlotSlot(x))
+		self.loadValue(f, r: x.dst, address: address)
+		self.emptyValue(f, r: x.dst, address: address)
+	end 'visitMoveSlot'
+
+	function visitMoveAt(mutates self, f ir.IrFunction, x ir.Instr)
+		let address = self.word(ir.moveAtAddr(x))
+		self.loadValue(f, r: x.dst, address: address)
+		self.emptyValue(f, r: x.dst, address: address)
+	end 'visitMoveAt'
+
+	// visitCopy calls the copy routine of the value's type, whose result is the copy: a String's routine gives one whose word
+	// has no bit it acts on as it is.
+	function visitCopy(mutates self, f ir.IrFunction, x ir.Instr)
+		self.callLowered(f, call: backend.typeRoutineCall(self.routineSymbol(backend.RoutineKind.copyRoutine, ty: ir.copyTy(f, x: x))), inputs: CallInputs.value(ir.copySrc(x)), after: AfterCall.result(x.dst, float: false, err: ir.noReg))
+	end 'visitCopy'
+
+	// The terminators.
+
+	function visitJump(mutates self, f ir.IrFunction, t ir.Term)
+		self.goTo(f, target: ir.jumpTarget(t), start: ir.jumpArgsStart(t), count: ir.jumpArgsCount(t))
+	end 'visitJump'
+
+	function visitBranch(mutates self, f ir.IrFunction, t ir.Term)
+		if self.word(ir.branchCond(t)) != 0 'taken'
+			self.goTo(f, target: ir.branchIfTrue(t), start: ir.branchTrueArgsStart(t), count: ir.branchTrueArgsCount(t))
+		end 'taken' else 'notTaken'
+			self.goTo(f, target: ir.branchIfFalse(t), start: ir.branchFalseArgsStart(t), count: ir.branchFalseArgsCount(t))
+		end 'notTaken'
+	end 'visitBranch'
+
+	function visitSwitch(mutates self, f ir.IrFunction, t ir.Term)
+		let value = self.signed(ir.switchValue(t))
+		let start = ir.switchCasesStart(t)
+		for i in 0 upto ir.switchCasesCount(t) 'cases'
+			let arm = f.caseAt(try start + i otherwise panic("model: a case past the function's"))
+			if arm.value == value 'match'
+				self.goTo(f, target: arm.target, start: arm.argsStart(), count: arm.argsCount())
+				return
+			end 'match'
+		end 'cases'
+		self.goTo(f, target: ir.switchFallback(t), start: ir.switchFallbackArgsStart(t), count: ir.switchFallbackArgsCount(t))
+	end 'visitSwitch'
+
+	// visitRet returns the value in the convention's register for it, a float's or a word's, a String's second word in its
+	// own, and 0 in the error register of a function that throws.
+	function visitRet(mutates self, f ir.IrFunction, t ir.Term)
+		let value = ir.retValue(t)
+		regs.setWord(resultNumber(f.floatResult), value: self.word(value))
+		if f.kindAt(value) == ir.IrKind.kindString then regs.setWord(backend.internalSecondResultOf(x64) as Count, value: self.lane(value, lane: 1))
+		if program.throws(cur.code) then regs.setWord(backend.internalErrorOf(x64) as Count, value: 0)
+		self.leaveFrame()
+	end 'visitRet'
+
+	// visitThrow returns an error, with the result registers cleared.
+	function visitThrow(mutates self, f ir.IrFunction, t ir.Term)
+		regs.setWord(backend.internalErrorOf(x64) as Count, value: self.word(ir.throwErr(t)))
+		regs.setWord(resultNumber(f.floatResult), value: 0)
+		if f.stringResult then regs.setWord(backend.internalSecondResultOf(x64) as Count, value: 0)
+		self.leaveFrame()
+	end 'visitThrow'
+
+	function visitTrap(mutates self, f ir.IrFunction, t ir.Term)
+		self.trapped()
+	end 'visitTrap'
+
+	// The calls of the runtime's entries (callruntime) as native code makes them (backend.runtimeShape): a String's length,
+	// bits and view from its words, a word of a box, the entries written in place with the call of the entry, or the panic of
+	// the call's failure, where the place is not there, and the entry called with the call's words otherwise.
+
+	function visitCallRuntime(mutates self, f ir.IrFunction, x ir.Instr)
+		let start = ir.callRuntimeArgsStart(x)
+		let constants = backend.runtimeConstantsOf(f, defs: program.definitionsAt(cur.code), start: start, count: ir.callRuntimeArgsCount(x))
+		match consumes backend.runtimeShape(f, ins: x, constants: constants) 'shape'
+			stringLength then self.setWord(x.dst, value: ir.stringLengthOfWord(self.lane(f.argAt(start), lane: 1)))
+			stringView then self.stringView(f, x: x)
+			stringBit(mask) then self.setWord(x.dst, value: self.lane(f.argAt(start), lane: 1) and ir.bitsOfWord(mask as ir.Word))
+			boxWord(offset) then self.loadValue(f, r: x.dst, address: ir.wrapAdd(self.word(f.argAt(start)), b: offset))
+			serviceEnding then self.gap(GapKind.unmodelled, what: "the ending of a service, which the scheduler runs")
+			freeze then self.freeze(f, x: x)
+			boxReply then self.gap(GapKind.unmodelled, what: "a reply to a service, which the scheduler runs")
+			boxedString then self.gap(GapKind.unmodelled, what: "an awaited String, which the scheduler gives")
+			failing(failure) then self.failingCall(f, failure: failure, dst: x.dst)
+			entry then self.entryCall(f, x: x)
+			writeWord(width) then self.writeWord(f, start: start, width: width)
+			inPlace(entry, keeps, size) then self.inPlace(f, x: x, entry: entry, keeps: keeps, size: size)
+		end 'shape'
+	end 'visitCallRuntime'
+
+	// stringView is rt.str.view's (text, from, length) after its bounds are checked: the address of the byte at from and a word
+	// of the length, the text's ASCII bit and the view bit; a view that holds its bytes in its words is the entry's.
+	function stringView(mutates self, f ir.IrFunction, x ir.Instr)
+		let start = ir.callRuntimeArgsStart(x)
+		let text = f.argAt(start)
+		let from = self.argWord(f, start: start, at: viewFromOperand)
+		let length = self.argWord(f, start: start, at: viewLengthOperand)
+		let word = self.lane(text, lane: 1)
+		if length <= stringInlineBytes or ir.holdsInlineWord(word) 'entry'
+			self.entryCall(f, x: x)
+			return
+		end 'entry'
+		let shifted = try length shl stringLengthShift otherwise panic("model: a view past the length a word holds")
+		self.setString(x.dst, bytes: ir.wrapAdd(self.word(text), b: from), word: shifted or (word and stringAsciiBit) or stringViewBit)
+	end 'stringView'
+
+	function freeze(mutates self, f ir.IrFunction, x ir.Instr)
+		let value = f.argAt(ir.callRuntimeArgsStart(x))
+		self.callLowered(f, call: backend.freezeCall(), inputs: CallInputs.value(value), after: AfterCall.frozen(x.dst, value: value))
+	end 'freeze'
+
+	function entryCall(mutates self, f ir.IrFunction, x ir.Instr)
+		var args = CallWords.new()
+		self.addOperands(args, f: f, start: ir.callRuntimeArgsStart(x), count: ir.callRuntimeArgsCount(x), floats: noFloats, first: 0)
+		self.callFrom(self.resolve(ir.rtSymbol(ir.callRuntimeSymbol(x))), args: args, after: AfterCall.result(x.dst, float: false, err: ir.noReg))
+	end 'entryCall'
+
+	function failingCall(mutates self, f ir.IrFunction, failure ir.Index, dst ir.Reg)
+		self.callLowered(f, call: backend.failureCall(), inputs: CallInputs.failure(f.stringAt(failure), message: f.stringAt(ir.failureMessage(failure))), after: AfterCall.result(dst, float: false, err: ir.noReg))
+	end 'failingCall'
+
+	// addLiteral adds the two words of a String literal to a call, false where the unit keeps no bytes of it, which ends the run.
+	function addLiteral(mutates self, mutates args CallWords, text String) returns bool
+		match consumes self.literal(text) 'literal'
+			some(words) then args.addAll(words)
+			none then self.missingLiteral(text)
+		end 'literal'
+		return not self.ended()
+	end 'addLiteral'
+
+	// writeWord stores the low width bytes of the third operand over a byte array's bytes at the second.
+	function writeWord(mutates self, f ir.IrFunction, start Count, width Count)
+		let data = self.loadWord(ir.wrapAdd(self.argWord(f, start: start, at: 0), b: arrayDataOffset))
+		self.store(ir.wrapAdd(data, b: self.argWord(f, start: start, at: 1)), value: self.argWord(f, start: start, at: 2), width: widthOfBytes(width))
+	end 'writeWord'
+
+	// inPlace runs an entry written in place: its place, where it is there, and the slow path, the panic of the call's failure
+	// or the entry, where it is not.
+	function inPlace(mutates self, f ir.IrFunction, x ir.Instr, entry backend.InPlaceEntry, keeps bool, size Count)
+		let start = ir.callRuntimeArgsStart(x)
+		let box = self.argWord(f, start: start, at: 0)
+		let index = self.argWord(f, start: start, at: 1)
+		let done = match entry 'entry'
+			arrayElem gives self.elementIn(box, index: index, bytes: scaled(1, shift: wordElementShift), keeps: keeps, dst: x.dst)
+			stringsElem gives self.elementIn(box, index: index, bytes: scaled(1, shift: stringElementShift), keeps: keeps, dst: x.dst)
+			stringsOpen gives self.opened(box, index: index, bytes: scaled(1, shift: stringElementShift), keeps: keeps, dst: x.dst)
+			recordsElem gives self.elementIn(box, index: index, bytes: size, keeps: keeps, dst: x.dst)
+			recordsOpen gives self.opened(box, index: index, bytes: size, keeps: keeps, dst: x.dst)
+			bytesGet gives self.byteGot(box, index: index, keeps: keeps, dst: x.dst)
+			bytesSet gives self.byteSet(box, index: index, byte: self.argWord(f, start: start, at: 2))
+			arrayInsert gives self.inserted(box, index: index, value: self.argWord(f, start: start, at: 2), width: ir.RawWidth.width64, shift: wordElementShift)
+			bytesInsert gives self.inserted(box, index: index, value: self.argWord(f, start: start, at: 2), width: ir.RawWidth.width8, shift: 0)
+			appendWord gives self.appended(box, word: index, width: size)
+			stringByteAt gives self.stringByteAt(box, word: self.lane(f.argAt(start), lane: 1), index: index, keeps: keeps, dst: x.dst)
+		end 'entry'
+		if done or self.ended() then return
+		let failure = ir.callFailure(f, x: x)
+		if failure != ir.noFailure 'failure'
+			self.failingCall(f, failure: failure, dst: x.dst)
+			return
+		end 'failure'
+		self.entryCall(f, x: x)
+	end 'inPlace'
+
+	// below is whether an index is below the length the box of an array holds, unsigned, as an index the entry refuses never is.
+	function below(mutates self, box Count, index Count) returns bool
+		return index < self.loadWord(ir.wrapAdd(box, b: arrayLengthOffset))
+	end 'below'
+
+	function dataOf(mutates self, box Count) returns Count
+		return self.loadWord(ir.wrapAdd(box, b: arrayDataOffset))
+	end 'dataOf'
+
+	// elementIn is whether an index is below the array's length, and if it is, the address of the element, of bytes bytes, there.
+	function elementIn(mutates self, box Count, index Count, bytes Count, keeps bool, dst ir.Reg) returns bool
+		if not self.below(box, index: index) then return false
+		let at = ir.wrapAdd(self.dataOf(box), b: ir.wrapMul(index, b: bytes))
+		if keeps then self.setWord(dst, value: at)
+		return true
+	end 'elementIn'
+
+	// pushed counts an element at the end of an array whose buffer has room for it and gives the address of the elements, none
+	// where the index is not the length or there is no room.
+	function pushed(mutates self, box Count, index Count) returns Option with Count
+		let lengthAt = ir.wrapAdd(box, b: arrayLengthOffset)
+		if index != self.loadWord(lengthAt) then return Option.none
+		if index >= self.loadWord(ir.wrapAdd(box, b: arrayCapacityOffset)) then return Option.none
+		self.storeWord(lengthAt, value: ir.wrapAdd(index, b: 1))
+		return Option.some(self.dataOf(box))
+	end 'pushed'
+
+	// opened opens the room at the end of an array for an element of bytes bytes, which the entry leaves zeroed: an empty String
+	// or a record's words, which a shrink may have left.
+	function opened(mutates self, box Count, index Count, bytes Count, keeps bool, dst ir.Reg) returns bool
+		match consumes self.pushed(box, index: index) 'room'
+			some(data) then self.openedAt(ir.wrapAdd(data, b: ir.wrapMul(index, b: bytes)), bytes: bytes, keeps: keeps, dst: dst)
+			none then return false
+		end 'room'
+		return true
+	end 'opened'
+
+	function openedAt(mutates self, at Count, bytes Count, keeps bool, dst ir.Reg)
+		var offset = 0 as Count
+		while offset < bytes 'words'
+			self.storeWord(ir.wrapAdd(at, b: offset), value: 0)
+			offset = ir.wrapAdd(offset, b: bytesPerWord)
+		end 'words'
+		if keeps then self.setWord(dst, value: at)
+	end 'openedAt'
+
+	function byteGot(mutates self, box Count, index Count, keeps bool, dst ir.Reg) returns bool
+		if not self.below(box, index: index) then return false
+		let byte = self.load(ir.wrapAdd(self.dataOf(box), b: index), width: ir.RawWidth.width8)
+		if keeps then self.setWord(dst, value: byte)
+		return true
+	end 'byteGot'
+
+	function byteSet(mutates self, box Count, index Count, byte Count) returns bool
+		if not self.below(box, index: index) then return false
+		self.store(ir.wrapAdd(self.dataOf(box), b: index), value: byte, width: ir.RawWidth.width8)
+		return true
+	end 'byteSet'
+
+	function inserted(mutates self, box Count, index Count, value Count, width ir.RawWidth, shift Count) returns bool
+		match consumes self.pushed(box, index: index) 'room'
+			some(data) then self.store(ir.wrapAdd(data, b: scaled(index, shift: shift)), value: value, width: width)
+			none then return false
+		end 'room'
+		return true
+	end 'inserted'
+
+	function appended(mutates self, box Count, word Count, width Count) returns bool
+		let lengthAt = ir.wrapAdd(box, b: arrayLengthOffset)
+		let length = self.loadWord(lengthAt)
+		let room = ir.wrapAdd(length, b: width)
+		if room > self.loadWord(ir.wrapAdd(box, b: arrayCapacityOffset)) then return false
+		self.storeWord(lengthAt, value: room)
+		self.store(ir.wrapAdd(self.dataOf(box), b: length), value: word, width: widthOfBytes(width))
+		return true
+	end 'appended'
+
+	function stringByteAt(mutates self, bytes Count, word Count, index Count, keeps bool, dst ir.Reg) returns bool
+		if index >= ir.stringLengthOfWord(word) then return false
+		let byte = self.stringByte(bytes, word: word, at: index)
+		if keeps then self.setWord(dst, value: byte)
+		return true
+	end 'stringByteAt'
+end 'Machine'
+
+// CallInputs are what a lowered call's arguments are made from at the instruction that makes it (backend.CallArg): the bytes
+// of the box it allocates, the value it drops or copies (an IR register, or the words of a place), the subject it is made
+// for, the run of the instruction's operands (count from start, floats as their mask) with its subject, and the site and
+// message of the failure it reports.
+union CallInputs
+	box(bytes Count)
+	value(r ir.Reg)
+	placed(words Words)
+	subject(held Count)
+	call(start Count, count Count, floats ir.FloatMask, held Count)
+	failure(site String, message String)
+
+	function bytesOf() returns Count
+		return match self 'inputs'
+			box(bytes) gives bytes
+			default panic("model: a lowered call passes the bytes of a box its instruction does not allocate")
+		end 'inputs'
+	end 'bytesOf'
+
+	function subjectOf() returns Count
+		return match self 'inputs'
+			subject(held) gives held
+			call(_, _, _, held) gives held
+			default panic("model: a lowered call is made for a value its instruction does not have")
+		end 'inputs'
+	end 'subjectOf'
+
+	function floatsOf() returns ir.FloatMask
+		return match self 'inputs'
+			call(_, _, floats, _) gives floats
+			default panic("model: a lowered call passes operands where its instruction has none")
+		end 'inputs'
+	end 'floatsOf'
+end 'CallInputs'
+
+// frameAlignment is the alignment of a frame's size, the stack's at a call.
+let frameAlignment = 16 as Count
+
+let viewFromOperand = 1 as Count
+
+let viewLengthOperand = 2 as Count
+
+let noFloats = 0 as ir.FloatMask
+
+// widthOfBytes is the RawWidth of a word of bytes bytes, which a lowering gives as 2, 4 or 8.
+function widthOfBytes(bytes Count) returns ir.RawWidth
+	if bytes == halfWordBytes then return ir.RawWidth.width16
+	if bytes == quarterWordBytes then return ir.RawWidth.width32
+	if bytes == bytesPerWord then return ir.RawWidth.width64
+	panic("model: a word of {bytes} bytes")
+end 'widthOfBytes'
+
+let halfWordBytes = 2 as Count
+
+let quarterWordBytes = 4 as Count
+
+// errorRegOf is the register a call's error goes into, noReg for a call that throws none, as a kept result's is.
+function errorRegOf(err Option with ir.Reg) returns ir.Reg
+	return match err 'err'
+		some(r) gives r
+		none gives ir.noReg
+	end 'err'
+end 'errorRegOf'

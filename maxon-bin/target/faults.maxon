@@ -21,6 +21,19 @@ export union Fault
 		end 'fault'
 	end 'words'
 
+	// signal is the signal of Linux whose delivery raises the fault: a segmentation violation for a bad access and a stack
+	// overflow, and a floating-point exception for the arithmetic faults, which the divide and the float unit raise alike.
+	export function signal() returns Count
+		return match self 'fault'
+			stackOverflow or
+			accessViolation gives linuxSignalNumber("SIGSEGV")
+			divideByZero or
+			integerOverflow or
+			floatingPoint gives linuxSignalNumber("SIGFPE")
+			thrown(words) gives thrownSignalOf(words)
+		end 'fault'
+	end 'signal'
+
 	// opening is the fault line's first words: a fault that Go's sighandler turns into a panic is a panic line, and a thrown
 	// signal a fatal error, as Go's throw writes one.
 	export function opening() returns String
@@ -55,6 +68,11 @@ export type SystemSignal
 	export function has(flag Count) returns bool
 		return (flags and flag) != 0
 	end 'has'
+
+	// catchable is whether a program may set an action for the signal: every one but SIGKILL and SIGSTOP, which the system keeps.
+	export function catchable() returns bool
+		return not has(signalUncatchableFlag)
+	end 'catchable'
 
 	// number is the signal's number on Linux or on macOS, none where that system lacks it.
 	export function number(linuxSystem bool) returns Option with Count
@@ -125,6 +143,14 @@ export function signalNumbered(number Count, linuxSystem bool) returns Option wi
 	end 'rows'
 	return Option.none
 end 'signalNumbered'
+
+// linuxSignalNumber is the number that Linux gives the signal called name, a row of signalTable.
+export function linuxSignalNumber(name String) returns Count
+	for s in signalTable() 'rows'
+		if s.name == name then return s.number(true).unwrap()
+	end 'rows'
+	panic("target: signalTable has no signal {name}")
+end 'linuxSignalNumber'
 
 // thrownFault is the fault a signal of a system is when the handler throws it, none for a signal it does not throw.
 export function thrownFault(number Count, linuxSystem bool) returns Option with Fault
@@ -247,3 +273,24 @@ export function isStackOverflow(faultAddress Count, stackPointer Count, guards p
 	end 'guards'
 	return false
 end 'isStackOverflow'
+
+// thrownSignalOf is the number on Linux of the signal that the handler throws with words.
+function thrownSignalOf(words String) returns Count
+	for s in caughtSignals(true) 'rows'
+		if s.thrown() and s.words == words then return s.number(true).unwrap()
+	end 'rows'
+	panic("target: no signal is thrown with the words {words}")
+end 'thrownSignalOf'
+
+// faultLineSignal is the signal of Linux that the fault line text opens says ended a program, none for text that opens no fault line.
+export function faultLineSignal(text String) returns Option with Count
+	for fault in [Fault.stackOverflow, Fault.accessViolation, Fault.divideByZero, Fault.integerOverflow, Fault.floatingPoint] as Faults 'faults'
+		if text.startsWith("{fault.opening()}{fault.words()}") then return Option.some(fault.signal())
+	end 'faults'
+	for s in caughtSignals(true) 'rows'
+		if s.thrown() and text.startsWith("{Fault.thrown(s.words.clone()).opening()}{s.words}") then return Option.some(s.number(true).unwrap())
+	end 'rows'
+	return Option.none
+end 'faultLineSignal'
+
+typealias Faults = Array with Fault

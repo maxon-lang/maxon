@@ -123,14 +123,14 @@ function arm64BranchOnResult(mutates u CodeUnit, value FullRangeInt, cond MCond,
 end 'arm64BranchOnResult'
 
 // MapNumbers are a system's values of mmap and mprotect.
-type MapNumbers
+export type MapNumbers
 	var pageBytes as FullRangeInt
 	var protNone as FullRangeInt
 	var protReadWrite as FullRangeInt
 	var anonPrivate as FullRangeInt
 	var noReserve as FullRangeInt
 
-	static function of(system ast.TargetSystem) returns MapNumbers
+	export static function of(system ast.TargetSystem) returns MapNumbers
 		return match system 'system'
 			linux gives MapNumbers{pageBytes: linuxPageBytes, protNone: linuxProtNone, protReadWrite: linuxProtReadWrite, anonPrivate: linuxMapAnonPrivate, noReserve: linuxMapNoReserve}
 			macos gives MapNumbers{pageBytes: macosPageBytes, protNone: macosProtNone, protReadWrite: macosProtReadWrite, anonPrivate: macosMapAnonPrivate, noReserve: macosMapNoReserve}
@@ -139,7 +139,7 @@ type MapNumbers
 	end 'of'
 
 	// flags are the flags of zeroed pages of no file, which a reserve has the system commit a page at a time.
-	function flags(reserve bool) returns FullRangeInt
+	export function flags(reserve bool) returns FullRangeInt
 		if reserve then return anonPrivate or noReserve
 		return anonPrivate
 	end 'flags'
@@ -300,7 +300,7 @@ end 'Arm64StackRecord'
 
 // emitArm64SignalStack gives the running thread a stack of faultStackGuarantee bytes that its signals run on above a guard
 // page of its own, as x64's does, through a stack_t below the stack pointer, a room the stack's alignment rounds up. Its
-// flags are a word of zeros on either system, whose stack_t pads them to one. The room also keeps stubReserve, which the
+// flags are a word on either system, whose stack_t pads them to one. The room also keeps stubReserve, which the
 // guarded map takes, across it: macOS's rt.threadStart holds the thread's context there. It goes to failed when the system
 // refuses any step.
 function emitArm64SignalStack(mutates u CodeUnit, system ast.TargetSystem, failed LabelID)
@@ -315,7 +315,7 @@ function emitArm64SignalStack(mutates u CodeUnit, system ast.TargetSystem, faile
 	u.asm.arm64MovImm(stubTemp, value: numbers.pageBytes)
 	u.asm.arm64Add(stubTemp, left: stubReserve, right: stubTemp)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: record.sp, src: stubTemp)
-	u.asm.arm64Store(target.Arm64Register.sp, disp: record.flags, src: arm64ZeroRegister)
+	arm64StoreStubWord(u, disp: record.flags, value: signalStackFlags)
 	u.asm.arm64MovImm(stubTemp, value: faultStackGuarantee)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: record.size, src: stubTemp)
 	u.asm.arm64Mov(arm64StubArg(0), src: target.Arm64Register.sp)
@@ -352,8 +352,18 @@ function emitArm64LinuxSigactionFields(mutates u CodeUnit)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: linuxSigactionFlagsOffset, src: stubTemp)
 	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
 	u.asm.arm64Store(target.Arm64Register.sp, disp: linuxSigactionRestorerOffset, src: stubTemp)
-	u.asm.arm64Store(target.Arm64Register.sp, disp: linuxSigactionMaskOffset, src: arm64ZeroRegister)
+	arm64StoreStubWord(u, disp: linuxSigactionMaskOffset, value: linuxNoBlockedSignals)
 end 'emitArm64LinuxSigactionFields'
+
+// arm64StoreStubWord stores the word value at disp above the stack pointer: from the zero register where it is 0.
+function arm64StoreStubWord(mutates u CodeUnit, disp FullRangeInt, value FullRangeInt)
+	if value == 0 'zero'
+		u.asm.arm64Store(target.Arm64Register.sp, disp: disp, src: arm64ZeroRegister)
+		return
+	end 'zero'
+	u.asm.arm64MovImm(stubTemp, value: value)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: disp, src: stubTemp)
+end 'arm64StoreStubWord'
 
 // emitArm64SignalCall is x64's emitSignalSyscall: on macOS libSystem's sigaction or pthread_sigmask.
 function emitArm64SignalCall(mutates u CodeUnit, system ast.TargetSystem, call Arm64StubCall, first FullRangeInt, record Imm32)

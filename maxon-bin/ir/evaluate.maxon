@@ -23,10 +23,12 @@ let maxWord = 9223372036854775807 as Word
 let wordBits = 64 as Word
 
 // Outcome is what an operation on given operands does: gives its value, fails its check (only a checked operation can),
-// or has no meaning, which a guard before it or the range analysis rules out, so lowering never lets it run.
+// divides by 0, which the processor faults on, or has no meaning, which a guard before it or the range analysis rules out, so
+// lowering never lets it run.
 export enum Outcome
 	outcomeValue
 	outcomeFails
+	outcomeDividesByZero
 	outcomeUndefined
 end 'Outcome'
 
@@ -275,3 +277,285 @@ end 'intToFloat'
 function floatToInt(a Word) returns Word
 	return ast.floatTrunc(bitsOfWord(a)) as Word
 end 'floatToInt'
+
+// Lanes are the 64-bit lanes of a vector, the lowest first, or the one lane of a word: what the vector operations compute on
+// and give. A 256-bit vector's operations that x64 does per 128-bit half (its shuffles, alignments and byte shifts) do so here on
+// each half of the lanes they are given.
+export typealias Lanes = Array with Count
+
+let laneBytes = 8 as Count
+
+let halfLanes = 2 as Count
+
+let halfBytes = 16 as Count
+
+let laneDwords = 2 as Count
+
+let halfDwords = 4 as Count
+
+let laneWords16 = 4 as Count
+
+let halfWords16 = 8 as Count
+
+let byteMask = 0xFF as Count
+
+let word16Mask = 0xFFFF as Count
+
+let word16Bits = 16 as Count
+
+// shuffleZeroBit is the bit of a byte of pshufb's selector that gives 0, and shuffleIndexMask the bits that pick a byte of its
+// half.
+let shuffleZeroBit = 0x80 as Count
+
+let shuffleIndexMask = 15 as Count
+
+// dwordSelectMask is the two bits of pshufd's order that pick a 32-bit lane of the half.
+let dwordSelectMask = 3 as Count
+
+let dwordSelectBits = 2 as Count
+
+// halfSelectMask is the bits of vperm2i128's select that pick one of the four halves, halfZeroBit the bit that gives a zero
+// half instead, and halfSelectBits how far the high half's are from the low half's.
+let halfSelectMask = 3 as Count
+
+let halfZeroBit = 8 as Count
+
+let halfSelectBits = 4 as Count
+
+// clmulLaneBit is the bit of pclmulqdq's select that picks the high lane of a vector, the left's at the bottom of it and the
+// right's clmulRightShift up.
+let clmulLaneBit = 1 as Count
+
+let clmulRightShift = 4 as Count
+
+function laneAt(v Lanes, at Count) returns Count
+	return table.itemAt(v, at: at)
+end 'laneAt'
+
+// shiftedLeft is bits moved up by a count below 64, the bits that leave the word dropped.
+function shiftedLeft(bits Count, count Count) returns Count
+	return try (bits and (allBits shr count)) shl count otherwise panic("ir: a shift that keeps the bits in the word moves them out")
+end 'shiftedLeft'
+
+// partAt is the part of width bits, each of mask, at place at of a vector's lanes, from the lowest.
+function partAt(v Lanes, at Count, perLane Count, width Count, mask Count) returns Count
+	let shift = try (at mod perLane) * width otherwise panic("ir: a part past its lane")
+	return (laneAt(v, at: try at / perLane otherwise panic("ir: a lane of no parts")) shr shift) and mask
+end 'partAt'
+
+// withPart puts value, width bits, at place at of the lanes, whose bits there are 0.
+function withPart(mutates v Lanes, at Count, perLane Count, width Count, value Count)
+	let lane = try at / perLane otherwise panic("ir: a lane of no parts")
+	let shift = try (at mod perLane) * width otherwise panic("ir: a part past its lane")
+	table.setItemAt(v, at: lane, value: laneAt(v, at: lane) or shiftedLeft(value, count: shift))
+end 'withPart'
+
+function byteAt(v Lanes, at Count) returns Count
+	return partAt(v, at: at, perLane: laneBytes, width: byteBits, mask: byteMask)
+end 'byteAt'
+
+function dwordAt(v Lanes, at Count) returns Count
+	return partAt(v, at: at, perLane: laneDwords, width: halfBits, mask: lowHalf)
+end 'dwordAt'
+
+function vectorBytesOf(v Lanes) returns Count
+	return try v.count() * laneBytes otherwise panic("ir: a vector past memory")
+end 'vectorBytesOf'
+
+function dwordsOf(v Lanes) returns Count
+	return v.count() * laneDwords
+end 'dwordsOf'
+
+// halfStart is where the 128-bit half of a part at a place starts, of parts that many to a half.
+function halfStart(at Count, perHalf Count) returns Count
+	return try at - (at mod perHalf) otherwise panic("ir: a half of no parts")
+end 'halfStart'
+
+function zeroLanes(count Count) returns Lanes
+	return Lanes.filled(count, value: 0)
+end 'zeroLanes'
+
+function vectorZero() returns Lanes
+	return zeroLanes(halfLanes)
+end 'vectorZero'
+
+function vectorOfWords(a Lanes, b Lanes) returns Lanes
+	return [laneAt(a, at: 0), laneAt(b, at: 0)] as Lanes
+end 'vectorOfWords'
+
+function laneOf(a Lanes, lane Count) returns Lanes
+	return [laneAt(a, at: lane)] as Lanes
+end 'laneOf'
+
+// matchMask is the word of stride bits for each byte of a, from the lowest, all set where the byte is 255.
+function matchMask(a Lanes, stride Count) returns Lanes
+	let ones = try shiftedLeft(1, count: stride) - 1 otherwise panic("ir: a stride of no bits")
+	var mask = 0 as Count
+	for i in 0 upto vectorBytesOf(a) 'bytes'
+		if byteAt(a, at: i) == byteMask then mask = mask or shiftedLeft(ones, count: try i * stride otherwise panic("ir: a mask past the word"))
+	end 'bytes'
+	return [mask] as Lanes
+end 'matchMask'
+
+function vectorBin(op VecBinOp, a Lanes, b Lanes) returns Lanes
+	if op == VecBinOp.vecShuffleBytes then return shuffledBytes(a, b: b)
+	var out = Lanes.create(0)
+	for (i, x) in a.enumerated() 'lanes'
+		out.push(laneBin(op, x: x, y: laneAt(b, at: i as Count)))
+	end 'lanes'
+	return out
+end 'vectorBin'
+
+// laneBin is what op gives of a lane of each vector, for an op that computes each lane from those alone.
+function laneBin(op VecBinOp, x Count, y Count) returns Count
+	return match op 'op'
+		vecXor gives x xor y
+		vecAnd gives x and y
+		vecOr gives x or y
+		vecAddLanes32 gives (wrapAdd(x, b: y) and lowHalf) or shiftedLeft(wrapAdd(x shr halfBits, b: y shr halfBits) and lowHalf, count: halfBits)
+		vecAddLanes64 gives wrapAdd(x, b: y)
+		vecCompareBytesEqual gives equalBytes(x, y: y)
+		vecShuffleBytes panic("ir: a shuffle of bytes reads other lanes than its own")
+	end 'op'
+end 'laneBin'
+
+// equalBytes is the lane whose bytes are 255 where x's and y's are equal and 0 where they are not.
+function equalBytes(x Count, y Count) returns Count
+	var out = 0 as Count
+	for i in 0 upto laneBytes 'bytes'
+		let shift = i * byteBits
+		if ((x shr shift) and byteMask) == ((y shr shift) and byteMask) then out = out or shiftedLeft(byteMask, count: shift)
+	end 'bytes'
+	return out
+end 'equalBytes'
+
+// shuffledBytes is pshufb: each byte of a's half that the byte of b at the same place picks, or 0 where its top bit is set.
+function shuffledBytes(a Lanes, b Lanes) returns Lanes
+	var out = zeroLanes(a.count())
+	for i in 0 upto vectorBytesOf(a) 'bytes'
+		let pick = byteAt(b, at: i)
+		if (pick and shuffleZeroBit) != 0 then continue 'bytes'
+		let from = try halfStart(i, perHalf: halfBytes) + (pick and shuffleIndexMask) otherwise panic("ir: a byte past the vector")
+		withPart(out, at: i, perLane: laneBytes, width: byteBits, value: byteAt(a, at: from))
+	end 'bytes'
+	return out
+end 'shuffledBytes'
+
+function vectorShift(op VecShiftOp, a Lanes, amount Count) returns Lanes
+	return match op 'op'
+		vecShiftBytesUp gives bytesMoved(a, up: true, amount: amount)
+		vecShiftBytesDown gives bytesMoved(a, up: false, amount: amount)
+		vecShiftLanesLeft gives a.map(function(x Count) gives shiftedLeft(x, count: amount))
+		vecShiftLanesRight gives a.map(function(x Count) gives x shr amount)
+		vecShiftLanes32Left gives a.map(function(x Count) gives dwordsShifted(x, left: true, amount: amount))
+		vecShiftLanes32Right gives a.map(function(x Count) gives dwordsShifted(x, left: false, amount: amount))
+	end 'op'
+end 'vectorShift'
+
+// dwordsShifted is each 32-bit half of a lane shifted by amount, below 32, zeros coming in.
+function dwordsShifted(x Count, left bool, amount Count) returns Count
+	let low = x and lowHalf
+	let high = x shr halfBits
+	if left then return (shiftedLeft(low, count: amount) and lowHalf) or shiftedLeft(shiftedLeft(high, count: amount) and lowHalf, count: halfBits)
+	return (low shr amount) or shiftedLeft(high shr amount, count: halfBits)
+end 'dwordsShifted'
+
+// bytesMoved is each 128-bit half of a moved up (pslldq) or down (psrldq) by amount bytes, zeros coming in.
+function bytesMoved(a Lanes, up bool, amount Count) returns Lanes
+	var out = zeroLanes(a.count())
+	for i in 0 upto vectorBytesOf(a) 'bytes'
+		let inHalf = i mod halfBytes
+		var from as Count
+		if up 'up'
+			if inHalf < amount then continue 'bytes'
+			from = inHalf - amount
+		end 'up' else 'down'
+			from = try inHalf + amount otherwise panic("ir: a byte past the vector")
+			if from >= halfBytes then continue 'bytes'
+		end 'down'
+		withPart(out, at: i, perLane: laneBytes, width: byteBits, value: byteAt(a, at: try halfStart(i, perHalf: halfBytes) + from otherwise panic("ir: a byte past the vector")))
+	end 'bytes'
+	return out
+end 'bytesMoved'
+
+// shuffleDwords is pshufd: each 32-bit lane of a half the lane of a's half that its two bits of order pick.
+function shuffleDwords(a Lanes, order Count) returns Lanes
+	var out = zeroLanes(a.count())
+	for i in 0 upto dwordsOf(a) 'dwords'
+		let start = halfStart(i, perHalf: halfDwords)
+		let pick = (order shr (try (i - start) * dwordSelectBits otherwise panic("ir: a lane past its half"))) and dwordSelectMask
+		withPart(out, at: i, perLane: laneDwords, width: halfBits, value: dwordAt(a, at: try start + pick otherwise panic("ir: a lane past the vector")))
+	end 'dwords'
+	return out
+end 'shuffleDwords'
+
+// alignBytes is palignr: of each half, the 16 bytes from amount on of the 32 that b's half and then a's make.
+function alignBytes(a Lanes, b Lanes, amount Count) returns Lanes
+	var out = zeroLanes(a.count())
+	for i in 0 upto vectorBytesOf(a) 'bytes'
+		let start = halfStart(i, perHalf: halfBytes)
+		let from = try (i mod halfBytes) + amount otherwise panic("ir: a byte past the vector")
+		if from >= halfBytes + halfBytes then continue 'bytes'
+		let low = from < halfBytes
+		let at = try start + (from if low else from - halfBytes) otherwise panic("ir: a byte past the vector")
+		let byte = byteAt(b, at: at) if low else byteAt(a, at: at)
+		withPart(out, at: i, perLane: laneBytes, width: byteBits, value: byte)
+	end 'bytes'
+	return out
+end 'alignBytes'
+
+// blendWords is pblendw: each 16-bit lane b's where the bit of mask for its place in its half is set, and a's where it is clear.
+function blendWords(a Lanes, b Lanes, mask Count) returns Lanes
+	var out = zeroLanes(a.count())
+	let words = try a.count() * laneWords16 otherwise panic("ir: a vector past memory")
+	for i in 0 upto words 'words'
+		let right = ((mask shr (i mod halfWords16)) and 1) != 0
+		let word = partAt(b, at: i, perLane: laneWords16, width: word16Bits, mask: word16Mask) if right else partAt(a, at: i, perLane: laneWords16, width: word16Bits, mask: word16Mask)
+		withPart(out, at: i, perLane: laneWords16, width: word16Bits, value: word)
+	end 'words'
+	return out
+end 'blendWords'
+
+// blendDwords is vpblendd: each 32-bit lane b's where its bit of mask is set, and a's where it is clear.
+function blendDwords(a Lanes, b Lanes, mask Count) returns Lanes
+	var out = zeroLanes(a.count())
+	for i in 0 upto dwordsOf(a) 'dwords'
+		let dword = dwordAt(b, at: i) if ((mask shr i) and 1) != 0 else dwordAt(a, at: i)
+		withPart(out, at: i, perLane: laneDwords, width: halfBits, value: dword)
+	end 'dwords'
+	return out
+end 'blendDwords'
+
+function vectorHalves(a Lanes, b Lanes) returns Lanes
+	return [laneAt(a, at: 0), laneAt(a, at: 1), laneAt(b, at: 0), laneAt(b, at: 1)] as Lanes
+end 'vectorHalves'
+
+// permute128 is vperm2i128: each half of the result the half of a or b that its four bits of select pick, or zero.
+function permute128(a Lanes, b Lanes, select Count) returns Lanes
+	var out = Lanes.create(0)
+	for half in 0 upto halfLanes 'halves'
+		let bits = select shr (half * halfSelectBits)
+		let pick = bits and halfSelectMask
+		let first = (pick mod halfLanes) * halfLanes
+		for lane in 0 upto halfLanes 'lanes'
+			let at = first + lane
+			let word = laneAt(a, at: at) if pick < halfLanes else laneAt(b, at: at)
+			out.push(0 if (bits and halfZeroBit) != 0 else word)
+		end 'lanes'
+	end 'halves'
+	return out
+end 'permute128'
+
+// carrylessProduct is pclmulqdq: the 128-bit carry-less product of the lane of a and the lane of b that select picks.
+function carrylessProduct(a Lanes, b Lanes, select Count) returns Lanes
+	let x = laneAt(a, at: select and clmulLaneBit)
+	let y = laneAt(b, at: (select shr clmulRightShift) and clmulLaneBit)
+	var low = 0 as Count
+	var high = 0 as Count
+	for i in 0 upto wordBits as Count 'bits'
+		if ((y shr i) and 1) == 0 then continue 'bits'
+		low = low xor shiftedLeft(x, count: i)
+		if i > 0 then high = high xor (x shr (wordBits as Count - i))
+	end 'bits'
+	return [low, high] as Lanes
+end 'carrylessProduct'

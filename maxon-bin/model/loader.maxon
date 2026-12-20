@@ -1,0 +1,121 @@
+// The process as x86-64 Linux starts it: the image's segments mapped at their addresses with their access, and the stack
+// create_elf_tables lays out, from its pointer up: the argument count, the arguments, 0, the environment, 0 and the
+// auxiliary vector as a static executable of x86-64 Linux has it, in the order of create_elf_tables, and above them the random
+// bytes AT_RANDOM names and the strings, the executable's file name first.
+
+typealias Texts = Array with String
+
+// stackTop is the top of the stack Linux gives a process of 47-bit addresses, and initialStackBytes how much of it is
+// mapped below, the stack's usual soft limit.
+let stackTop = 0x7ffffffff000 as Count
+
+let initialStackBytes = 0x800000 as Count
+
+// auxRandomStream is the second word of the state of the generator the bytes of AT_RANDOM come from, apart from getrandom's.
+let auxRandomStream = 0x5851f42d4c957f2d as Count
+
+// stackAlignment is the alignment of the stack pointer the process starts with.
+let stackAlignment = 16 as Count
+
+// loadProcess maps the image and lays out the initial stack, whose pointer it gives: the arguments, the environment and the
+// random bytes as a run of the program with seed has them.
+function loadProcess(mutates memory Memory, linked backend.Linked, args Texts, env Texts, seed ir.Word) returns Count throws Fault
+	for segment in linked.segments() 'segments'
+		try mapSegment(memory, segment: segment)
+	end 'segments'
+	return try initialStack(memory, start: linked.start(), args: args, env: env, seed: seed)
+end 'loadProcess'
+
+// mapSegment maps the pages of a segment, writes its bytes and gives the pages its access; the rest of its size is zero.
+function mapSegment(mutates memory Memory, segment backend.LoadSegment) throws Fault
+	let first = segment.address and not pageOffsetMask
+	let length = match consumes pagesRoundedUp(ir.wrapSub(ir.wrapAdd(segment.address, b: segment.size), b: first)) 'pages'
+		some(bytes) gives bytes
+		none gives panic("model: a segment of the image past the address space")
+	end 'pages'
+	if not memory.isFree(first, length: length) then panic("model: two segments of the image share a page")
+	memory.map(first, length: length, protection: linuxProtReadWrite)
+	try memory.writeBytes(segment.address, bytes: segment.bytes)
+	memory.protect(first, length: length, protection: protectionOf(segment.access))
+end 'mapSegment'
+
+let pageOffsetMask = linuxPageBytes - 1
+
+function protectionOf(access backend.SegmentAccess) returns Count
+	var protection = linuxProtNone
+	if access.readable then protection = protection or linuxProtRead
+	if access.writable then protection = protection or linuxProtWrite
+	if access.executable then protection = protection or linuxProtExec
+	return protection
+end 'protectionOf'
+
+function initialStack(mutates memory Memory, start target.ElfStart, args Texts, env Texts, seed ir.Word) returns Count throws Fault
+	let base = stackTop - initialStackBytes
+	memory.map(base, length: initialStackBytes, protection: linuxProtReadWrite)
+	var strings = ByteArray.create(0)
+	var argOffsets = Words.create(0)
+	var envOffsets = Words.create(0)
+	addStrings(strings, offsets: argOffsets, texts: args)
+	addStrings(strings, offsets: envOffsets, texts: env)
+	let execfnOffset = strings.count()
+	let execfn = try args.get(0) otherwise panic("model: a process without the name of its executable")
+	strings.append(execfn.toByteArray())
+	strings.push(0 as Byte)
+	let stringsAt = try stackTop - bytesPerWord - strings.count() otherwise panic("model: arguments past the stack")
+	let execfnAt = ir.wrapAdd(stringsAt, b: execfnOffset)
+	try memory.writeBytes(stringsAt, bytes: strings)
+	let randomAt = alignedDown(try stringsAt - linuxAtRandomBytes otherwise panic("model: arguments past the stack"))
+	var random = interp.Rng.stream(seed, lo: auxRandomStream)
+	for w in 0 upto linuxAtRandomBytes / bytesPerWord 'random'
+		try memory.storeWord(wordsPast(randomAt, words: w), value: random.uint64(), width: ir.RawWidth.width64)
+	end 'random'
+	var vector = Words.create(0)
+	vector.push(args.count())
+	addPointers(vector, base: stringsAt, offsets: argOffsets)
+	addPointers(vector, base: stringsAt, offsets: envOffsets)
+	addAux(vector, kind: linuxAtHwcap, value: hwcap())
+	addAux(vector, kind: linuxAtPagesz, value: linuxPageBytes)
+	addAux(vector, kind: linuxAtClktck, value: linuxClockTicks)
+	addAux(vector, kind: linuxAtPhdr, value: start.programHeaders)
+	addAux(vector, kind: linuxAtPhent, value: start.headerBytes)
+	addAux(vector, kind: linuxAtPhnum, value: start.headerCount)
+	addAux(vector, kind: linuxAtBase, value: 0)
+	addAux(vector, kind: linuxAtFlags, value: 0)
+	addAux(vector, kind: linuxAtEntry, value: start.entry)
+	addAux(vector, kind: linuxAtUid, value: modelUserId)
+	addAux(vector, kind: linuxAtEuid, value: modelUserId)
+	addAux(vector, kind: linuxAtGid, value: modelUserId)
+	addAux(vector, kind: linuxAtEgid, value: modelUserId)
+	addAux(vector, kind: linuxAtSecure, value: 0)
+	addAux(vector, kind: linuxAtRandom, value: randomAt)
+	addAux(vector, kind: linuxAtHwcap2, value: hwcap2())
+	addAux(vector, kind: linuxAtExecfn, value: execfnAt)
+	addAux(vector, kind: linuxAtNull, value: 0)
+	let sp = alignedDown(try randomAt - vector.count() * bytesPerWord otherwise panic("model: arguments past the stack"))
+	try memory.storeWords(sp, words: vector)
+	return sp
+end 'initialStack'
+
+function alignedDown(address Count) returns Count
+	return address and not (stackAlignment - 1)
+end 'alignedDown'
+
+function addStrings(mutates strings ByteArray, mutates offsets Words, texts Texts)
+	for text in texts 'texts'
+		offsets.push(strings.count())
+		strings.append(text.toByteArray())
+		strings.push(0 as Byte)
+	end 'texts'
+end 'addStrings'
+
+function addPointers(mutates vector Words, base Count, offsets Words)
+	for offset in offsets 'pointers'
+		vector.push(ir.wrapAdd(base, b: offset))
+	end 'pointers'
+	vector.push(0)
+end 'addPointers'
+
+function addAux(mutates vector Words, kind Count, value Count)
+	vector.push(kind)
+	vector.push(value)
+end 'addAux'

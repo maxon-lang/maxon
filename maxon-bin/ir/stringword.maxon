@@ -1,0 +1,42 @@
+// How a String's word is read, from the layout constants of the table that the runtime and the backend's code agree on: the
+// one decoder of the compiler's executors (the machine model, the debugger) and the widths the backend's code reads the
+// same fields by.
+
+// inlineCountBits is the width of the count of the bytes a String holds in its words, above stringCountShift.
+export let inlineCountBits = (stringInlineShift - stringCountShift) as Count
+
+// inlineRestBits is the width of the bytes after the eighth of a String that holds its bytes in its words, between
+// stringLengthShift and stringCountShift.
+export let inlineRestBits = (stringCountShift - stringLengthShift) as Count
+
+let inlineCountMask = ((1 as Count) shl inlineCountBits) - 1
+
+let inlineRestMask = ((1 as Count) shl inlineRestBits) - 1
+
+let stringByteMask = 255 as Count
+
+// holdsInlineWord is whether the word of a String says it holds its bytes in its words: its top bit is set.
+export function holdsInlineWord(word Count) returns bool
+	return (word shr stringInlineShift) != 0
+end 'holdsInlineWord'
+
+// stringLengthOfWord is the length in bytes that the word of a String holds: the count of the bytes it holds in its words, or
+// the word shifted down past the flags.
+export function stringLengthOfWord(word Count) returns Count
+	if holdsInlineWord(word) then return (word shr stringCountShift) and inlineCountMask
+	return word shr stringLengthShift
+end 'stringLengthOfWord'
+
+// inlineStringRest is the bytes after the eighth of a String that holds its bytes in its words, moved down to the bottom.
+export function inlineStringRest(word Count) returns Count
+	return (word shr stringLengthShift) and inlineRestMask
+end 'inlineStringRest'
+
+// inlineStringByte is the byte at an index below its count of a String that holds its bytes in its words: the first eight in
+// the first word, which first is, and the rest in the word, which word is, above stringLengthShift.
+export function inlineStringByte(first Count, word Count, at Count) returns Count
+	let shift = try (at * bitsOfByte) otherwise panic("ir: a byte past the words of a String")
+	if at < wordBytes then return (first shr shift) and stringByteMask
+	let inRest = try shift - wordBytes * bitsOfByte otherwise panic("ir: a byte of the second word of a String before it")
+	return (inlineStringRest(word) shr inRest) and stringByteMask
+end 'inlineStringByte'

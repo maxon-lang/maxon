@@ -1,12 +1,13 @@
 // The instructions that the drop and copy routines, the tables of interface values, the thunks and the start routines
-// are written with, each by the assembler of the architecture compiled for (asm_x64.maxon, asm_arm64.maxon): a load, a
-// store, an addition, a comparison, a branch, a call, a frame, the passing of an argument. They name registers by the
-// role the routines give them (RoutineReg), which each architecture's own registers play. Every register they work in is
-// one that every call may leave holding anything, so a routine keeps no callee-saved register. On x64 each of them is the
-// one instruction the routines were first written in, so its code is what it was.
+// are written with (RoutineOp), each by the assembler of the architecture compiled for (asm_x64.maxon, asm_arm64.maxon): a
+// load, a store, an addition, a comparison, a branch, a call, a frame, the passing of an argument. They name registers by
+// the role the routines give them (RoutineReg), which each architecture's own registers play. Every register they work in
+// is one that every call may leave holding anything, so a routine keeps no callee-saved register. RoutineOp.emit is the one
+// writer of them: it writes an op's instructions and records the op among the unit's steps, where its section is a routine's, so a
+// model of the machine runs the routine by its ops and never by its bytes.
 
 // RoutineReg is a register of the routines by its role.
-enum RoutineReg
+export enum RoutineReg
 	// work, second and third hold the routine's values between calls; work is the one a routine's call takes its
 	// argument from and gives its result in.
 	work
@@ -63,8 +64,102 @@ let rThunkBase = RoutineReg.thunkBase
 
 let rThunkWord = RoutineReg.thunkWord
 
+// RoutineOp is an instruction of the routines, whatever the architecture writes it as. An op that names an argument by its
+// index names the internal convention's word argument of that place; a label is one of the section's, bound by its bind.
+export union RoutineOp
+	// prologue opens the routine's frame, words below the frame pointer, and stores the argument in the first.
+	prologue(words Count)
+	// leaveFrame gives the frame of prologue back, leaving the stack as the routine was entered with it.
+	leaveFrame
+	// enterStub and leaveStub bracket a routine with no frame of its own that calls with a frame record: a walk of the frames
+	// below the top goes from record to record, so a routine that calls without one ends every walk through it. On arm64 the
+	// record also keeps the link register, which the call writes.
+	enterStub
+	leaveStub
+	load(dst RoutineReg, base RoutineReg, disp Imm32)
+	store(base RoutineReg, disp Imm32, src RoutineReg)
+	move(dst RoutineReg, src RoutineReg)
+	moveImm(dst RoutineReg, imm FullRangeInt)
+	zero(dst RoutineReg)
+	// addImm, shrImm, add, sub and mul set dst to itself and the operand.
+	addImm(dst RoutineReg, imm Imm32)
+	shrImm(dst RoutineReg, shift Count)
+	add(dst RoutineReg, src RoutineReg)
+	sub(dst RoutineReg, src RoutineReg)
+	mul(dst RoutineReg, src RoutineReg)
+	// branchCompare, branchCompareImm and branchTest go to label where cond holds of left compared with right or with imm, or
+	// of the and of left and right compared with 0. No other op reads or leaves a condition.
+	branchCompare(cond MCond, left RoutineReg, right RoutineReg, label LabelID)
+	branchCompareImm(cond MCond, left RoutineReg, imm Imm32, label LabelID)
+	branchTest(cond MCond, left RoutineReg, right RoutineReg, label LabelID)
+	jump(label LabelID)
+	bind(label LabelID)
+	callSymbol(symbol String)
+	jumpSymbol(symbol String)
+	callRegister(reg RoutineReg)
+	// address puts the address of a symbol in a register, and loadSymbol and storeSymbol read and write the word it names.
+	address(dst RoutineReg, symbol String)
+	loadSymbol(dst RoutineReg, symbol String)
+	storeSymbol(symbol String, src RoutineReg)
+	ret
+	// trap stops the program where no code should run.
+	trap
+	// lockAdd adds src to the word at base plus disp as one atomic step, a full fence, and leaves the word it found in src.
+	lockAdd(base RoutineReg, disp Imm32, src RoutineReg)
+	// copyBytes copies as many bytes as second says from copyFrom to copyTo, and leaves the three and third holding
+	// anything; on arm64 it leaves x0 to x8 holding anything too, as every call may (its routine holds nothing in them
+	// across it). Its target is always a box its routine has just allocated, so the two never overlap, and a copy may read
+	// and write them in any order. The count is above 0: a routine with nothing to copy skips the copy itself, and the copy
+	// checks nothing.
+	copyBytes
+	// openArgs, passArg and closeArgs pass the words of a call past the convention's registers, count of them, on the
+	// stack: on x64 each is pushed, from the last down, and taken off the stack after the call; on arm64 the stack is moved
+	// down for all of them first, each is stored at its place from the stack pointer, and the stack is moved back after.
+	openArgs(count Count)
+	passArg(slot Count, src RoutineReg)
+	closeArgs(count Count)
+	// loadArgWord loads into argument index the word at base plus disp; argFrom moves argument from into argument index;
+	// argOfRole moves a routine register into argument index and roleOfArg argument index into a routine register;
+	// addImmArg adds a constant to argument index.
+	loadArgWord(index Count, base RoutineReg, disp Imm32)
+	argFrom(index Count, from Count)
+	argOfRole(index Count, src RoutineReg)
+	roleOfArg(dst RoutineReg, index Count)
+	addImmArg(index Count, imm Imm32)
+	// loadPlace loads into the register of a place in one, by its number in the register file of the architecture the op
+	// was written for, the word at base plus disp: a float's bits into its vector register.
+	loadPlace(place Count, float bool, base RoutineReg, disp Imm32)
+	// resultFromFloat moves the bits of the convention's float result into its word result.
+	resultFromFloat
+
+	// emit writes the op in the instructions of the architecture a into u, and records it, with where they are, among the
+	// steps of the routine being written (CodeUnit.noteStep).
+	function emit(consumes self, mutates u CodeUnit, a ast.TargetArch)
+		let at = u.asm.pos()
+		match a 'arch'
+			x64 then x64Op(u, op: self)
+			arm64 then arm64Op(u, op: self)
+		end 'arch'
+		u.noteStep(self, at: at)
+	end 'emit'
+end 'RoutineOp'
+
+// RoutineStep is an op as RoutineOp.emit wrote it: the op, where its instructions start and where they finish. A unit's steps are offsets of
+// its code; a link's (SectionSource.routine) are addresses of its image.
+export type RoutineStep
+	export var op as RoutineOp
+	export var at as Count
+	export var finish as Count
+
+	export static function make(consumes op RoutineOp, at Count, finish Count) returns RoutineStep
+		return RoutineStep{op: op, at: at, finish: finish}
+	end 'make'
+end 'RoutineStep'
+
+export typealias RoutineSteps = Array with RoutineStep
+
 // x64RoutineRegister is the x64 register of a role: the registers the routines were written in.
-function x64RoutineRegister(r RoutineReg) returns target.X64Register
+export function x64RoutineRegister(r RoutineReg) returns target.X64Register
 	return match r 'role'
 		work gives rax
 		second gives rcx
@@ -107,16 +202,101 @@ function arm64RoutineRegister(r RoutineReg) returns target.Arm64Register
 	end 'role'
 end 'arm64RoutineRegister'
 
-// The frame of a routine: the frame pointer and, on arm64, the return address saved, the frame pointer pointed at them,
-// and room for the argument and the locals below it, where the prologue stores the argument.
-function rPrologue(mutates u CodeUnit, a ast.TargetArch, words Count)
-	let bytes = try words * wordBytes otherwise panic("routines: a routine with locals past memory")
-	match a 'arch'
-		x64 then x64RoutinePrologue(u, bytes: bytes)
-		arm64 then arm64RoutinePrologue(u, bytes: bytes)
-	end 'arch'
-end 'rPrologue'
+function x64Op(mutates u CodeUnit, op RoutineOp)
+	match op 'op'
+		prologue(words) then x64RoutinePrologue(u, bytes: routineFrameBytes(words))
+		leaveFrame then x64LeaveFrame(u)
+		enterStub then x64EnterFrame(u, start: u.asm.pos(), below: 0)
+		leaveStub then u.asm.pop(rbp)
+		load(dst, base, disp) then u.asm.load(x64RoutineRegister(dst), base: x64RoutineRegister(base), disp: disp)
+		store(base, disp, src) then u.asm.store(x64RoutineRegister(base), disp: disp, src: x64RoutineRegister(src))
+		move(dst, src) then u.asm.mov(x64RoutineRegister(dst), src: x64RoutineRegister(src))
+		moveImm(dst, imm) then u.asm.movImm(x64RoutineRegister(dst), imm: imm)
+		zero(dst) then u.asm.bitXor(x64RoutineRegister(dst), src: x64RoutineRegister(dst))
+		addImm(dst, imm) then u.asm.addImm(x64RoutineRegister(dst), imm: imm)
+		shrImm(dst, shift) then u.asm.shrImm(x64RoutineRegister(dst), imm: try shift as Imm8 otherwise panic("routines: a shift past the word"))
+		add(dst, src) then u.asm.add(x64RoutineRegister(dst), src: x64RoutineRegister(src))
+		sub(dst, src) then u.asm.sub(x64RoutineRegister(dst), src: x64RoutineRegister(src))
+		mul(dst, src) then u.asm.imul(x64RoutineRegister(dst), src: x64RoutineRegister(src))
+		branchCompare(cond, left, right, label) then x64BranchCompare(u, cond: cond, left: left, right: right, label: label)
+		branchCompareImm(cond, left, imm, label) then x64BranchCompareImm(u, cond: cond, left: left, imm: imm, label: label)
+		branchTest(cond, left, right, label) then x64BranchTest(u, cond: cond, left: left, right: right, label: label)
+		jump(label) then u.asm.jmp(label)
+		bind(label) then u.asm.bind(label)
+		callSymbol(symbol) then u.asm.callSymbol(symbol)
+		jumpSymbol(symbol) then u.asm.jmpSymbol(symbol)
+		callRegister(reg) then u.asm.callRegister(x64RoutineRegister(reg))
+		address(dst, symbol) then u.asm.leaSymbol(x64RoutineRegister(dst), symbol: symbol)
+		loadSymbol(dst, symbol) then u.asm.loadSymbol(x64RoutineRegister(dst), symbol: symbol)
+		storeSymbol(symbol, src) then u.asm.storeSymbol(symbol, src: x64RoutineRegister(src))
+		ret then u.asm.ret()
+		trap then u.asm.ud2()
+		lockAdd(base, disp, src) then u.asm.lockXadd(x64RoutineRegister(base), disp: disp, src: x64RoutineRegister(src))
+		copyBytes then u.asm.repMovsb()
+		openArgs(_) then return
+		passArg(_, src) then u.asm.push(x64RoutineRegister(src))
+		closeArgs(count) then x64CloseArgs(u, count: count)
+		loadArgWord(index, base, disp) then u.asm.load(x64InternalArg(index), base: x64RoutineRegister(base), disp: disp)
+		argFrom(index, from) then u.asm.mov(x64InternalArg(index), src: x64InternalArg(from))
+		argOfRole(index, src) then u.asm.mov(x64InternalArg(index), src: x64RoutineRegister(src))
+		roleOfArg(dst, index) then u.asm.mov(x64RoutineRegister(dst), src: x64InternalArg(index))
+		addImmArg(index, imm) then u.asm.addImm(x64InternalArg(index), imm: imm)
+		loadPlace(place, float, base, disp) then x64LoadPlace(u, number: regNumOfCount(place), float: float, base: x64RoutineRegister(base), disp: disp)
+		resultFromFloat then u.asm.moveFromVector(resultWord(), src: target.x64RegisterOf((x64InternalFloatResult - target.x64FirstVector) as target.RegNum))
+	end 'op'
+end 'x64Op'
 
+function arm64Op(mutates u CodeUnit, op RoutineOp)
+	match op 'op'
+		prologue(words) then arm64RoutinePrologue(u, bytes: routineFrameBytes(words))
+		leaveFrame then arm64LeaveFrame(u)
+		enterStub then arm64EnterFrame(u, below: 0)
+		leaveStub then u.asm.arm64Leave()
+		load(dst, base, disp) then u.asm.arm64Load(arm64RoutineRegister(dst), base: arm64RoutineRegister(base), disp: disp as FullRangeInt)
+		store(base, disp, src) then u.asm.arm64Store(arm64RoutineRegister(base), disp: disp as FullRangeInt, src: arm64RoutineRegister(src))
+		move(dst, src) then u.asm.arm64Mov(arm64RoutineRegister(dst), src: arm64RoutineRegister(src))
+		moveImm(dst, imm) then u.asm.arm64MovImm(arm64RoutineRegister(dst), value: imm)
+		zero(dst) then u.asm.arm64MovImm(arm64RoutineRegister(dst), value: 0)
+		addImm(dst, imm) then u.asm.arm64AddImm(arm64RoutineRegister(dst), src: arm64RoutineRegister(dst), value: imm as FullRangeInt)
+		shrImm(dst, shift) then u.asm.arm64ShrImm(arm64RoutineRegister(dst), src: arm64RoutineRegister(dst), shift: try shift as Arm64Imm6 otherwise panic("routines: a shift past the word"))
+		add(dst, src) then u.asm.arm64Add(arm64RoutineRegister(dst), left: arm64RoutineRegister(dst), right: arm64RoutineRegister(src))
+		sub(dst, src) then u.asm.arm64Sub(arm64RoutineRegister(dst), left: arm64RoutineRegister(dst), right: arm64RoutineRegister(src))
+		mul(dst, src) then u.asm.arm64Mul(arm64RoutineRegister(dst), left: arm64RoutineRegister(dst), right: arm64RoutineRegister(src))
+		branchCompare(cond, left, right, label) then arm64BranchCompare(u, cond: cond, left: left, right: right, label: label)
+		branchCompareImm(cond, left, imm, label) then arm64BranchCompareImm(u, cond: cond, left: left, imm: imm, label: label)
+		branchTest(cond, left, right, label) then arm64BranchTest(u, cond: cond, left: left, right: right, label: label)
+		jump(label) then u.asm.arm64Jump(label)
+		bind(label) then u.asm.bind(label)
+		callSymbol(symbol) then u.asm.arm64CallSymbol(symbol)
+		jumpSymbol(symbol) then u.asm.arm64JumpSymbol(symbol)
+		callRegister(reg) then u.asm.arm64CallRegister(arm64RoutineRegister(reg))
+		address(dst, symbol) then u.asm.arm64Address(arm64RoutineRegister(dst), symbol: symbol)
+		loadSymbol(dst, symbol) then u.asm.arm64LoadSymbol(arm64RoutineRegister(dst), symbol: symbol)
+		storeSymbol(symbol, src) then u.asm.arm64StoreSymbol(symbol, src: arm64RoutineRegister(src))
+		ret then u.asm.arm64Ret()
+		trap then u.asm.arm64Brk()
+		lockAdd(base, disp, src) then arm64LockAdd(u, base: arm64RoutineRegister(base), disp: disp, src: arm64RoutineRegister(src))
+		copyBytes then arm64CopyBytes(u)
+		openArgs(count) then arm64OpenArgs(u, count: count)
+		passArg(slot, src) then u.asm.arm64Store(target.Arm64Register.sp, disp: arm64Disp(try slot * wordBytes otherwise panic("routines: an argument past memory")), src: arm64RoutineRegister(src))
+		closeArgs(count) then arm64CloseArgs(u, count: count)
+		loadArgWord(index, base, disp) then u.asm.arm64Load(arm64InternalArg(index), base: arm64RoutineRegister(base), disp: disp as FullRangeInt)
+		argFrom(index, from) then u.asm.arm64Mov(arm64InternalArg(index), src: arm64InternalArg(from))
+		argOfRole(index, src) then u.asm.arm64Mov(arm64InternalArg(index), src: arm64RoutineRegister(src))
+		roleOfArg(dst, index) then u.asm.arm64Mov(arm64RoutineRegister(dst), src: arm64InternalArg(index))
+		addImmArg(index, imm) then u.asm.arm64AddImm(arm64InternalArg(index), src: arm64InternalArg(index), value: imm as FullRangeInt)
+		loadPlace(place, float, base, disp) then arm64LoadPlace(u, number: regNumOfCount(place), float: float, base: arm64RoutineRegister(base), disp: disp)
+		resultFromFloat then encodeArm64FmovXD(u.asm.code, dest: arm64ResultWord(), src: arm64VectorOfNumber((arm64InternalFloatResult as Count) - target.arm64FirstVector))
+	end 'op'
+end 'arm64Op'
+
+// routineFrameBytes is the room below the frame pointer of a routine's frame of words.
+export function routineFrameBytes(words Count) returns Count
+	return try words * wordBytes otherwise panic("routines: a routine with locals past memory")
+end 'routineFrameBytes'
+
+// The frame of a routine (RoutineOp.prologue): the frame pointer and, on arm64, the return address saved, the frame pointer
+// pointed at them, and room for the argument and the locals below it, where the prologue stores the argument.
 function x64RoutinePrologue(mutates u CodeUnit, bytes Count)
 	x64EnterFrame(u, start: u.asm.pos(), below: bytes)
 	u.asm.store(rbp, disp: routineArg, src: argWord())
@@ -129,20 +309,9 @@ end 'arm64RoutinePrologue'
 
 // rEpilogue gives the frame back and returns.
 function rEpilogue(mutates u CodeUnit, a ast.TargetArch)
-	rLeaveFrame(u, a: a)
-	match a 'arch'
-		x64 then u.asm.ret()
-		arm64 then u.asm.arm64Ret()
-	end 'arch'
+	RoutineOp.leaveFrame.emit(u, a: a)
+	RoutineOp.ret.emit(u, a: a)
 end 'rEpilogue'
-
-// rLeaveFrame gives the frame of rPrologue back, leaving the stack as the routine was entered with it.
-function rLeaveFrame(mutates u CodeUnit, a ast.TargetArch)
-	match a 'arch'
-		x64 then x64LeaveFrame(u)
-		arm64 then arm64LeaveFrame(u)
-	end 'arch'
-end 'rLeaveFrame'
 
 function x64LeaveFrame(mutates u CodeUnit)
 	u.asm.mov(rsp, src: rbp)
@@ -153,16 +322,6 @@ function arm64LeaveFrame(mutates u CodeUnit)
 	u.asm.arm64Mov(target.Arm64Register.sp, src: arm64FramePointer)
 	u.asm.arm64Leave()
 end 'arm64LeaveFrame'
-
-// rEnterStub and rLeaveStub bracket a routine with no frame of its own that calls, with a frame record: a walk of the frames
-// below the top goes from record to record, so a routine that calls without one ends every walk through it. On arm64 the
-// record also keeps the link register, which the call writes.
-function rEnterStub(mutates u CodeUnit, a ast.TargetArch)
-	match a 'arch'
-		x64 then x64EnterFrame(u, start: u.asm.pos(), below: 0)
-		arm64 then arm64EnterFrame(u, below: 0)
-	end 'arch'
-end 'rEnterStub'
 
 // x64EnterFrame begins the frame of a function written here, its frame record over the return address and below bytes under
 // it, and describes the frame of the function that starts at start.
@@ -200,193 +359,35 @@ function describeWrittenFrame(mutates u CodeUnit, start Count, size Count) retur
 	return prologue
 end 'describeWrittenFrame'
 
-function rLeaveStub(mutates u CodeUnit, a ast.TargetArch)
-	match a 'arch'
-		x64 then u.asm.pop(rbp)
-		arm64 then u.asm.arm64Leave()
-	end 'arch'
-end 'rLeaveStub'
+function x64BranchCompare(mutates u CodeUnit, cond MCond, left RoutineReg, right RoutineReg, label LabelID)
+	u.asm.cmp(x64RoutineRegister(left), right: x64RoutineRegister(right))
+	u.asm.jcc(cond, label: label)
+end 'x64BranchCompare'
 
-function rLoad(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, base RoutineReg, disp Imm32)
-	match a 'arch'
-		x64 then u.asm.load(x64RoutineRegister(dst), base: x64RoutineRegister(base), disp: disp)
-		arm64 then u.asm.arm64Load(arm64RoutineRegister(dst), base: arm64RoutineRegister(base), disp: disp as FullRangeInt)
-	end 'arch'
-end 'rLoad'
+function x64BranchCompareImm(mutates u CodeUnit, cond MCond, left RoutineReg, imm Imm32, label LabelID)
+	u.asm.cmpImm(x64RoutineRegister(left), imm: imm)
+	u.asm.jcc(cond, label: label)
+end 'x64BranchCompareImm'
 
-function rStore(mutates u CodeUnit, a ast.TargetArch, base RoutineReg, disp Imm32, src RoutineReg)
-	match a 'arch'
-		x64 then u.asm.store(x64RoutineRegister(base), disp: disp, src: x64RoutineRegister(src))
-		arm64 then u.asm.arm64Store(arm64RoutineRegister(base), disp: disp as FullRangeInt, src: arm64RoutineRegister(src))
-	end 'arch'
-end 'rStore'
+function x64BranchTest(mutates u CodeUnit, cond MCond, left RoutineReg, right RoutineReg, label LabelID)
+	u.asm.test(x64RoutineRegister(left), right: x64RoutineRegister(right))
+	u.asm.jcc(cond, label: label)
+end 'x64BranchTest'
 
-function rMov(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, src RoutineReg)
-	match a 'arch'
-		x64 then u.asm.mov(x64RoutineRegister(dst), src: x64RoutineRegister(src))
-		arm64 then u.asm.arm64Mov(arm64RoutineRegister(dst), src: arm64RoutineRegister(src))
-	end 'arch'
-end 'rMov'
+function arm64BranchCompare(mutates u CodeUnit, cond MCond, left RoutineReg, right RoutineReg, label LabelID)
+	u.asm.arm64Cmp(arm64RoutineRegister(left), right: arm64RoutineRegister(right))
+	u.asm.arm64BranchIf(cond, label: label)
+end 'arm64BranchCompare'
 
-function rMovImm(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, imm FullRangeInt)
-	match a 'arch'
-		x64 then u.asm.movImm(x64RoutineRegister(dst), imm: imm)
-		arm64 then u.asm.arm64MovImm(arm64RoutineRegister(dst), value: imm)
-	end 'arch'
-end 'rMovImm'
+function arm64BranchCompareImm(mutates u CodeUnit, cond MCond, left RoutineReg, imm Imm32, label LabelID)
+	u.asm.arm64CmpImm(arm64RoutineRegister(left), value: imm as FullRangeInt)
+	u.asm.arm64BranchIf(cond, label: label)
+end 'arm64BranchCompareImm'
 
-// rZero sets a register to 0.
-function rZero(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg)
-	match a 'arch'
-		x64 then u.asm.bitXor(x64RoutineRegister(dst), src: x64RoutineRegister(dst))
-		arm64 then u.asm.arm64MovImm(arm64RoutineRegister(dst), value: 0)
-	end 'arch'
-end 'rZero'
-
-// rAddImm, rAdd, rSub and rMul set dst to itself and the operand.
-function rAddImm(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, imm Imm32)
-	match a 'arch'
-		x64 then u.asm.addImm(x64RoutineRegister(dst), imm: imm)
-		arm64 then u.asm.arm64AddImm(arm64RoutineRegister(dst), src: arm64RoutineRegister(dst), value: imm as FullRangeInt)
-	end 'arch'
-end 'rAddImm'
-
-function rShrImm(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, shift Count)
-	match a 'arch'
-		x64 then u.asm.shrImm(x64RoutineRegister(dst), imm: try shift as Imm8 otherwise panic("routines: a shift past the word"))
-		arm64 then u.asm.arm64ShrImm(arm64RoutineRegister(dst), src: arm64RoutineRegister(dst), shift: try shift as Arm64Imm6 otherwise panic("routines: a shift past the word"))
-	end 'arch'
-end 'rShrImm'
-
-function rAdd(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, src RoutineReg)
-	match a 'arch'
-		x64 then u.asm.add(x64RoutineRegister(dst), src: x64RoutineRegister(src))
-		arm64 then u.asm.arm64Add(arm64RoutineRegister(dst), left: arm64RoutineRegister(dst), right: arm64RoutineRegister(src))
-	end 'arch'
-end 'rAdd'
-
-function rSub(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, src RoutineReg)
-	match a 'arch'
-		x64 then u.asm.sub(x64RoutineRegister(dst), src: x64RoutineRegister(src))
-		arm64 then u.asm.arm64Sub(arm64RoutineRegister(dst), left: arm64RoutineRegister(dst), right: arm64RoutineRegister(src))
-	end 'arch'
-end 'rSub'
-
-function rMul(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, src RoutineReg)
-	match a 'arch'
-		x64 then u.asm.imul(x64RoutineRegister(dst), src: x64RoutineRegister(src))
-		arm64 then u.asm.arm64Mul(arm64RoutineRegister(dst), left: arm64RoutineRegister(dst), right: arm64RoutineRegister(src))
-	end 'arch'
-end 'rMul'
-
-// rCmp, rCmpImm and rTest set the flags, which a branch of a condition reads: a comparison, and the and of two registers,
-// which sets them as a comparison of it with 0.
-function rCmp(mutates u CodeUnit, a ast.TargetArch, left RoutineReg, right RoutineReg)
-	match a 'arch'
-		x64 then u.asm.cmp(x64RoutineRegister(left), right: x64RoutineRegister(right))
-		arm64 then u.asm.arm64Cmp(arm64RoutineRegister(left), right: arm64RoutineRegister(right))
-	end 'arch'
-end 'rCmp'
-
-function rCmpImm(mutates u CodeUnit, a ast.TargetArch, left RoutineReg, imm Imm32)
-	match a 'arch'
-		x64 then u.asm.cmpImm(x64RoutineRegister(left), imm: imm)
-		arm64 then u.asm.arm64CmpImm(arm64RoutineRegister(left), value: imm as FullRangeInt)
-	end 'arch'
-end 'rCmpImm'
-
-function rTest(mutates u CodeUnit, a ast.TargetArch, left RoutineReg, right RoutineReg)
-	match a 'arch'
-		x64 then u.asm.test(x64RoutineRegister(left), right: x64RoutineRegister(right))
-		arm64 then encodeArm64TstRegReg(u.asm.code, left: arm64RoutineRegister(left), right: arm64RoutineRegister(right))
-	end 'arch'
-end 'rTest'
-
-function rBranch(mutates u CodeUnit, a ast.TargetArch, cond MCond, label LabelID)
-	match a 'arch'
-		x64 then u.asm.jcc(cond, label: label)
-		arm64 then u.asm.arm64BranchIf(cond, label: label)
-	end 'arch'
-end 'rBranch'
-
-// rBranchOnZero compares reg with 0 and goes to label where cond holds.
-function rBranchOnZero(mutates u CodeUnit, a ast.TargetArch, reg RoutineReg, cond MCond, label LabelID)
-	rTest(u, a: a, left: reg, right: reg)
-	rBranch(u, a: a, cond: cond, label: label)
-end 'rBranchOnZero'
-
-function rJump(mutates u CodeUnit, a ast.TargetArch, label LabelID)
-	match a 'arch'
-		x64 then u.asm.jmp(label)
-		arm64 then u.asm.arm64Jump(label)
-	end 'arch'
-end 'rJump'
-
-function rCallSymbol(mutates u CodeUnit, a ast.TargetArch, symbol String)
-	match a 'arch'
-		x64 then u.asm.callSymbol(symbol)
-		arm64 then u.asm.arm64CallSymbol(symbol)
-	end 'arch'
-end 'rCallSymbol'
-
-function rJumpSymbol(mutates u CodeUnit, a ast.TargetArch, symbol String)
-	match a 'arch'
-		x64 then u.asm.jmpSymbol(symbol)
-		arm64 then u.asm.arm64JumpSymbol(symbol)
-	end 'arch'
-end 'rJumpSymbol'
-
-function rCallRegister(mutates u CodeUnit, a ast.TargetArch, reg RoutineReg)
-	match a 'arch'
-		x64 then u.asm.callRegister(x64RoutineRegister(reg))
-		arm64 then u.asm.arm64CallRegister(arm64RoutineRegister(reg))
-	end 'arch'
-end 'rCallRegister'
-
-// rAddress puts the address of a symbol in a register, and rLoadSymbol and rStoreSymbol read and write the word it names.
-function rAddress(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, symbol String)
-	match a 'arch'
-		x64 then u.asm.leaSymbol(x64RoutineRegister(dst), symbol: symbol)
-		arm64 then u.asm.arm64Address(arm64RoutineRegister(dst), symbol: symbol)
-	end 'arch'
-end 'rAddress'
-
-function rLoadSymbol(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, symbol String)
-	match a 'arch'
-		x64 then u.asm.loadSymbol(x64RoutineRegister(dst), symbol: symbol)
-		arm64 then u.asm.arm64LoadSymbol(arm64RoutineRegister(dst), symbol: symbol)
-	end 'arch'
-end 'rLoadSymbol'
-
-function rStoreSymbol(mutates u CodeUnit, a ast.TargetArch, symbol String, src RoutineReg)
-	match a 'arch'
-		x64 then u.asm.storeSymbol(symbol, src: x64RoutineRegister(src))
-		arm64 then u.asm.arm64StoreSymbol(symbol, src: arm64RoutineRegister(src))
-	end 'arch'
-end 'rStoreSymbol'
-
-function rRet(mutates u CodeUnit, a ast.TargetArch)
-	match a 'arch'
-		x64 then u.asm.ret()
-		arm64 then u.asm.arm64Ret()
-	end 'arch'
-end 'rRet'
-
-// rTrap stops the program where no code should run.
-function rTrap(mutates u CodeUnit, a ast.TargetArch)
-	match a 'arch'
-		x64 then u.asm.ud2()
-		arm64 then u.asm.arm64Brk()
-	end 'arch'
-end 'rTrap'
-
-// rLockAdd adds src to the word at base plus disp as one atomic step, a full fence, and leaves the word it found in src.
-function rLockAdd(mutates u CodeUnit, a ast.TargetArch, base RoutineReg, disp Imm32, src RoutineReg)
-	match a 'arch'
-		x64 then u.asm.lockXadd(x64RoutineRegister(base), disp: disp, src: x64RoutineRegister(src))
-		arm64 then arm64LockAdd(u, base: arm64RoutineRegister(base), disp: disp, src: arm64RoutineRegister(src))
-	end 'arch'
-end 'rLockAdd'
+function arm64BranchTest(mutates u CodeUnit, cond MCond, left RoutineReg, right RoutineReg, label LabelID)
+	encodeArm64TstRegReg(u.asm.code, left: arm64RoutineRegister(left), right: arm64RoutineRegister(right))
+	u.asm.arm64BranchIf(cond, label: label)
+end 'arm64BranchTest'
 
 function arm64LockAdd(mutates u CodeUnit, base target.Arm64Register, disp Imm32, src target.Arm64Register)
 	var at = base
@@ -396,17 +397,6 @@ function arm64LockAdd(mutates u CodeUnit, base target.Arm64Register, disp Imm32,
 	end 'offset'
 	encodeArm64Ldaddal(u.asm.code, dest: src, src: src, base: at)
 end 'arm64LockAdd'
-
-// rCopyBytes copies as many bytes as second says from copyFrom to copyTo, and leaves the three and third holding anything;
-// on arm64 it leaves x0 to x8 holding anything too, as every call may (its routine holds nothing in them across it). Its
-// target is always a box its routine has just allocated, so the two never overlap, and a copy may read and write them in
-// any order. The count is above 0: a routine with nothing to copy skips the copy itself, and the copy checks nothing.
-function rCopyBytes(mutates u CodeUnit, a ast.TargetArch)
-	match a 'arch'
-		x64 then u.asm.repMovsb()
-		arm64 then arm64CopyBytes(u)
-	end 'arch'
-end 'rCopyBytes'
 
 // The sizes of arm64CopyBytes's cases, Go's memmove's plan: up to copySmallBytes bytes are a word, a half word, a quarter
 // word or a byte from each end, overlapping in the middle; up to copyMediumBytes, the pairs of words from each end; above
@@ -549,7 +539,7 @@ function arm64CopyPairEnds(mutates u CodeUnit, bytes Count, each Count, above La
 	u.asm.arm64Jump(done)
 end 'arm64CopyPairEnds'
 
-// arm64CopyBytes is rCopyBytes on arm64, by size as Go's memmove copies: no loop below copyMediumBytes, and every byte
+// arm64CopyBytes is RoutineOp.copyBytes on arm64, by size as Go's memmove copies: no loop below copyMediumBytes, and every byte
 // read once or twice but never a byte outside the source.
 function arm64CopyBytes(mutates u CodeUnit)
 	let count = arm64RoutineRegister(rSecond)
@@ -607,89 +597,22 @@ function requireThunkScratch(a ast.TargetArch, count Count)
 	end 'scratch'
 end 'requireThunkScratch'
 
-// rOpenArgs, rPassArg and rCloseArgs pass the words of a call past the convention's registers, count of them, on the
-// stack: on x64 each is pushed, from the last down, and taken off the stack after the call; on arm64 the stack is moved
-// down for all of them first, each is stored at its place from the stack pointer, and the stack is moved back after.
-function rOpenArgs(mutates u CodeUnit, a ast.TargetArch, count Count)
-	match a 'arch'
-		x64 then return
-		arm64 then arm64OpenArgs(u, count: count)
-	end 'arch'
-end 'rOpenArgs'
-
 function arm64OpenArgs(mutates u CodeUnit, count Count)
 	if count > 0 then u.asm.arm64ReserveStack(arm64ArgRoom(count))
 end 'arm64OpenArgs'
 
-function rPassArg(mutates u CodeUnit, a ast.TargetArch, slot Count, src RoutineReg)
-	match a 'arch'
-		x64 then u.asm.push(x64RoutineRegister(src))
-		arm64 then u.asm.arm64Store(target.Arm64Register.sp, disp: arm64Disp(try slot * wordBytes otherwise panic("routines: an argument past memory")), src: arm64RoutineRegister(src))
-	end 'arch'
-end 'rPassArg'
+function x64CloseArgs(mutates u CodeUnit, count Count)
+	if count > 0 then u.asm.addImm(rsp, imm: imm32Of(try count * wordBytes otherwise panic("routines: a call past memory")))
+end 'x64CloseArgs'
 
-function rCloseArgs(mutates u CodeUnit, a ast.TargetArch, count Count)
-	if count == 0 then return
-	match a 'arch'
-		x64 then u.asm.addImm(rsp, imm: imm32Of(try count * wordBytes otherwise panic("routines: a call past memory")))
-		arm64 then u.asm.arm64ReleaseStack(arm64ArgRoom(count))
-	end 'arch'
-end 'rCloseArgs'
+function arm64CloseArgs(mutates u CodeUnit, count Count)
+	if count > 0 then u.asm.arm64ReleaseStack(arm64ArgRoom(count))
+end 'arm64CloseArgs'
 
 // arm64ArgRoom is the room on the stack of count words of arguments, which keeps the stack pointer aligned.
 function arm64ArgRoom(count Count) returns Count
 	return target.alignUp(try count * wordBytes otherwise panic("routines: a call past memory"), alignment: arm64StackAlignment)
 end 'arm64ArgRoom'
-
-// rLoadArgWord loads into the register of the internal convention's word argument i the word at base plus disp.
-function rLoadArgWord(mutates u CodeUnit, a ast.TargetArch, index Count, base RoutineReg, disp Imm32)
-	match a 'arch'
-		x64 then u.asm.load(x64InternalArg(index), base: x64RoutineRegister(base), disp: disp)
-		arm64 then u.asm.arm64Load(arm64InternalArg(index), base: arm64RoutineRegister(base), disp: disp as FullRangeInt)
-	end 'arch'
-end 'rLoadArgWord'
-
-// rArgFrom moves into the register of the internal convention's word argument i that of its word argument from.
-function rArgFrom(mutates u CodeUnit, a ast.TargetArch, index Count, from Count)
-	match a 'arch'
-		x64 then u.asm.mov(x64InternalArg(index), src: x64InternalArg(from))
-		arm64 then u.asm.arm64Mov(arm64InternalArg(index), src: arm64InternalArg(from))
-	end 'arch'
-end 'rArgFrom'
-
-// rArgOfRole moves into the register of the internal convention's word argument i a routine register.
-function rArgOfRole(mutates u CodeUnit, a ast.TargetArch, index Count, src RoutineReg)
-	match a 'arch'
-		x64 then u.asm.mov(x64InternalArg(index), src: x64RoutineRegister(src))
-		arm64 then u.asm.arm64Mov(arm64InternalArg(index), src: arm64RoutineRegister(src))
-	end 'arch'
-end 'rArgOfRole'
-
-// rRoleOfArg moves into a routine register the register of the internal convention's word argument i.
-function rRoleOfArg(mutates u CodeUnit, a ast.TargetArch, dst RoutineReg, index Count)
-	match a 'arch'
-		x64 then u.asm.mov(x64RoutineRegister(dst), src: x64InternalArg(index))
-		arm64 then u.asm.arm64Mov(arm64RoutineRegister(dst), src: arm64InternalArg(index))
-	end 'arch'
-end 'rRoleOfArg'
-
-// rAddImmArg adds a constant to the register of the internal convention's word argument i.
-function rAddImmArg(mutates u CodeUnit, a ast.TargetArch, index Count, imm Imm32)
-	match a 'arch'
-		x64 then u.asm.addImm(x64InternalArg(index), imm: imm)
-		arm64 then u.asm.arm64AddImm(arm64InternalArg(index), src: arm64InternalArg(index), value: imm as FullRangeInt)
-	end 'arch'
-end 'rAddImmArg'
-
-// rLoadPlace loads into the register of a place in one, by its number in the register file, the word at base plus disp:
-// a float's bits into its vector register.
-function rLoadPlace(mutates u CodeUnit, a ast.TargetArch, place Count, float bool, base RoutineReg, disp Imm32)
-	let number = try place as target.RegNum otherwise panic("routines: a place past the register file")
-	match a 'arch'
-		x64 then x64LoadPlace(u, number: number, float: float, base: x64RoutineRegister(base), disp: disp)
-		arm64 then arm64LoadPlace(u, number: number, float: float, base: arm64RoutineRegister(base), disp: disp)
-	end 'arch'
-end 'rLoadPlace'
 
 function x64LoadPlace(mutates u CodeUnit, number target.RegNum, float bool, base target.X64Register, disp Imm32)
 	if float 'vector'
@@ -707,17 +630,9 @@ function arm64LoadPlace(mutates u CodeUnit, number target.RegNum, float bool, ba
 	end 'word'
 end 'arm64LoadPlace'
 
-// rResultFromFloat moves the bits of the convention's float result into its word result.
-function rResultFromFloat(mutates u CodeUnit, a ast.TargetArch)
-	match a 'arch'
-		x64 then u.asm.moveFromVector(resultWord(), src: target.x64RegisterOf((x64InternalFloatResult - target.x64FirstVector) as target.RegNum))
-		arm64 then encodeArm64FmovXD(u.asm.code, dest: arm64ResultWord(), src: arm64VectorOfNumber((arm64InternalFloatResult as Count) - target.arm64FirstVector))
-	end 'arch'
-end 'rResultFromFloat'
-
 // tableEntrySize is the size of an entry of the table of an interface value on an architecture: on arm64 the address of
 // a type's name and the return take three instructions.
-function tableEntrySize(a ast.TargetArch) returns Count
+export function tableEntrySize(a ast.TargetArch) returns Count
 	return match a 'arch'
 		x64 gives tableEntryBytes
 		arm64 gives arm64TableEntryBytes

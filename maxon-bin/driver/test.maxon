@@ -63,6 +63,15 @@ let unsupportedTargetsPrefix = "// unsupported-targets:"
 // names it where the host lacks it. A value that names no capability fails the read of the program.
 let hostPrefix = "// host:"
 
+// modelGapPrefix says what the program's run on the machine model ends in, since it meets what the model has no meaning for: the
+// kind of gap, one of model.directiveKindNames. The corpus holds the program's model run to ending in exactly that.
+let modelGapPrefix = "// model-gap:"
+
+// modelJobSuffix is what a test of the runtime's job that runs it on the machine model adds to the name of the program's own.
+let modelJobSuffix = " [model]"
+
+let modelSchedulerReason = "the link of the program for x64 Linux runs the scheduler, which the machine model has none of"
+
 let schedulesPrefix = "// schedules:"
 
 // A program may say whether its link gives it the scheduler (maxon-bin/backend/start.maxon), which nothing it does can show: a
@@ -186,6 +195,11 @@ type Expectation
 	var mentionsConcurrency as bool
 	// unsupportedTargets are the names of the targets the program does not run on, separated by commas.
 	var unsupportedTargets as String
+	// modelGap is the kind of gap that the program's run on the machine model ends in (modelGapPrefix), which the program says
+	// when that run cannot give what its other directives expect.
+	var modelGap as Option with model.GapKind
+	// modelled is whether the job runs the program on the machine model, as the job of its own name runs it natively.
+	var modelled as bool
 	// hosts are the capabilities of the host that the program needs (hostPrefix), without which it is skipped for the host.
 	var hosts as HostCapabilities
 	// saysScheduler is whether the program says whether its link gives it the scheduler, and scheduled what it says.
@@ -201,7 +215,7 @@ type Expectation
 	var files as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
+		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), modelGap: Option.none, modelled: false, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
 	end 'new'
 end 'Expectation'
 
@@ -252,11 +266,13 @@ type TestResult
 	end 'unsupported'
 end 'TestResult'
 
-// FailedRun is which run of a program failed: its executable's, the sanitized build's (--sanitize) or the interpreter's.
+// FailedRun is which run of a program failed: its executable's, the sanitized build's (--sanitize), the interpreter's or the
+// machine model's.
 enum FailedRun
 	native
 	sanitized
 	interpreted
+	modelled
 end 'FailedRun'
 
 // withoutSuffix is text without suffix, which it ends with.
@@ -420,7 +436,13 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 			some(capability) then expect.hosts.push(capability)
 			none then panic("test: {file}: malformed host: {value} names no capability of a host: write one of {hostCapabilityValues()}")
 		end 'capability'
-	end 'host' else if line.startsWith(expectSchedulerPrefix) 'scheduler'
+	end 'host' else if line.startsWith(modelGapPrefix) 'modelGap'
+		let value = trimSpace(afterPrefix(line, prefix: modelGapPrefix))
+		match consumes model.directiveKindNamed(value) 'kind'
+			some(kind) then expect.modelGap = Option.some(kind)
+			none then panic("test: {file}: malformed model-gap: {value} names no kind of gap: write one of {model.directiveKindNames()}")
+		end 'kind'
+	end 'modelGap' else if line.startsWith(expectSchedulerPrefix) 'scheduler'
 		let answer = trimSpace(afterPrefix(line, prefix: expectSchedulerPrefix))
 		if answer != schedulerUsed and answer != schedulerUnused 'malformed'
 			panic("test: {file}: malformed expect-scheduler: write {schedulerUsed} or {schedulerUnused}")
@@ -1065,7 +1087,9 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 		if project.tierOf(options.base.home, path: file, places: places).isRuntimeTest() 'runtimeTier'
 			expect.runtimeTier = true
 			refuseRuntimeMarkers(expect, file: file)
-		end 'runtimeTier'
+		end 'runtimeTier' else 'ordinary'
+			refuseModelGap(expect, file: file)
+		end 'ordinary'
 		expect.irTier = file.startsWith(tierPrefix(entry.root, tier: irTierDir))
 		let leftOut = options.behavioursOnly and not mayScheduleBehaviours(expect, file: file)
 		// A program that is run by hand is still compiled by a run that runs none (compileOnly), since that holds no time.
@@ -1079,6 +1103,7 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 			let copyName = "{entry.name}#{copy}" if copies > 1 else entry.name.clone()
 			jobs.push(Job.corpus(CorpusJob.make(file.clone(), name: copyName, expect: expect.clone(), leftOut: leftOut, byHand: byHand, copying: Copies.of(copy, copies: copies, first: first))))
 		end 'copies'
+		if holdsModelRun(expect, options: options) and not (leftOut or byHand) then jobs.push(Job.corpus(modelJobOf(file, name: entry.name, expect: expect)))
 	end 'tests'
 	let tests = jobs.count()
 	let shared = runtimeSwitched(options, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: false)
@@ -1199,6 +1224,7 @@ end 'mayScheduleBehaviours'
 // it can against what its directives say before the executable runs. The executable lives only as long as the test.
 function stageProgram(shared SharedRuntime, job CorpusJob, index Count, exe String, options CorpusOptions) returns Staged
 	if job.expect.refusals.count() > 0 then return Staged.done(TestResult.failed(job.expect.refusals.joined(separator: newlineText)))
+	if job.expect.modelled then return stageModelRun(shared, job: job, exe: exe, options: options)
 	// Before the target's skip, since the tally counts a program skipped for the host apart by the same test (CorpusTally.take).
 	let lacked = options.honours.hostSkipOf(job.expect.hosts)
 	if lacked.isSome() then return Staged.done(TestResult.unsupported(lacked.unwrap()))

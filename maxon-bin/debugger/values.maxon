@@ -37,17 +37,7 @@ let mostChildren = 32 as Count
 
 let mostTextBytes = 256 as Count
 
-// The layout of a String's word and of an array's box (maxon-bin/backend/layout_gen.maxon): a String of 1 to 15 bytes holds them
-// in its two words, the first eight in the first and the rest in the second above stringLengthShift, their count at
-// stringCountShift and its top bit set.
-let stringLengthShift = 3 as Count
-
-let stringCountShift = 59 as Count
-
-let inlineCountMask = 15 as Count
-
-let inlineBit = 0x8000000000000000 as Count
-
+// The layout of an array's box (maxon-bin/backend/layout_gen.maxon).
 let bitsPerByte = 8 as Count
 
 let arrayLengthAt = 0 as Count
@@ -456,11 +446,11 @@ function stringText(host M, reader mxdbg.MxdbgReader, source Source, most Count)
 	let words = stringWords(host, reader: reader, source: source)
 	if not words.isSome() then return Option.none
 	let held = words.unwrap()
-	if held.lengthWord >= inlineBit 'inline'
-		let count = (held.lengthWord shr stringCountShift) and inlineCountMask
+	if ir.holdsInlineWord(held.lengthWord) 'inline'
+		let count = ir.stringLengthOfWord(held.lengthWord)
 		return Option.some(StringText.make(count, bytes: inlineBytes(held, count: count if count < most else most)))
 	end 'inline'
-	let length = held.lengthWord shr stringLengthShift
+	let length = ir.stringLengthOfWord(held.lengthWord)
 	let shown = length if length < most else most
 	if shown == 0 then return Option.some(StringText.make(length, bytes: ByteArray.create(0)))
 	return match consumes host.readMemory(held.bytesAt, count: shown) 'read'
@@ -473,13 +463,7 @@ end 'stringText'
 function inlineBytes(held StringWords, count Count) returns ByteArray
 	var bytes = ByteArray.create(0)
 	for i in 0 upto count 'bytes'
-		var word = held.bytesAt
-		var at = i
-		if i >= wordBytes 'second'
-			word = held.lengthWord shr stringLengthShift
-			at = i - wordBytes
-		end 'second'
-		bytes.push(((word shr (try at * bitsPerByte otherwise panic("debugger: a byte past a String's words"))) and byteMask) as Byte)
+		bytes.push(try ir.inlineStringByte(held.bytesAt, word: held.lengthWord, at: i) as Byte otherwise panic("debugger: a byte of a String past 255"))
 	end 'bytes'
 	return bytes
 end 'inlineBytes'

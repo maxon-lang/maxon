@@ -90,9 +90,15 @@ export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitMo
 		w.count(u.sections.get(i).importFixups)
 		w.count(u.sections.get(i).alignment)
 		w.flag(u.sections.get(i).preemptible)
+		w.count(u.sections.get(i).kind.rawValue)
+		w.count(u.sections.get(i).steps)
 		w.count(u.sections.get(i).stackBytes)
 		w.flag(u.sections.get(i).stackKnown)
 	end 'sections'
+	w.count(u.steps.count())
+	for step in u.steps 'steps'
+		writeStep(w, step: step)
+	end 'steps'
 	writeLines(u, w: w, modules: modules)
 	writeDebugTypes(w, types: u.debugTypes)
 end 'writeUnit'
@@ -271,11 +277,16 @@ export function readUnit(mutates r table.ByteReader, modules UnitModules) return
 		let data = r.count()
 		let imports = r.count()
 		let alignment = r.count()
-		var section = CodeSection.make(code, symbolFixups: symbols, dataFixups: data, importFixups: imports, alignment: alignment, preemptible: r.flag())
+		let preemptible = r.flag()
+		let kind = try SectionKind.fromRawValue(r.count()) otherwise panic("backend: a kept unit holds a section of no kind")
+		var section = CodeSection.make(code, symbolFixups: symbols, dataFixups: data, importFixups: imports, alignment: alignment, preemptible: preemptible, kind: kind, steps: r.count())
 		section.stackBytes = r.count()
 		section.stackKnown = r.flag()
 		u.sections.push(section)
 	end 'sections'
+	for _ in 0 upto r.items() 'steps'
+		u.steps.push(readStep(r))
+	end 'steps'
 	readLines(u, r: r, modules: modules)
 	u.debugTypes = readDebugTypes(r)
 	return u
@@ -330,3 +341,208 @@ function readSymbols(mutates r table.ByteReader) returns SymbolDefList
 	end 'defs'
 	return defs
 end 'readSymbols'
+
+// RoutineOpTag is the case of a RoutineOp, which a kept unit lays out first of the op.
+enum RoutineOpTag
+	prologue
+	leaveFrame
+	enterStub
+	leaveStub
+	load
+	store
+	move
+	moveImm
+	zero
+	addImm
+	shrImm
+	add
+	sub
+	mul
+	branchCompare
+	branchCompareImm
+	branchTest
+	jump
+	bind
+	callSymbol
+	jumpSymbol
+	callRegister
+	address
+	loadSymbol
+	storeSymbol
+	ret
+	trap
+	lockAdd
+	copyBytes
+	openArgs
+	passArg
+	closeArgs
+	loadArgWord
+	argFrom
+	argOfRole
+	roleOfArg
+	addImmArg
+	loadPlace
+	resultFromFloat
+end 'RoutineOpTag'
+
+// KeptOp is a RoutineOp as a kept unit lays it out: its case and a field of each kind that a case holds, which the case it
+// is reads and no other.
+type KeptOp
+	var tag as RoutineOpTag
+	var first as RoutineReg
+	var second as RoutineReg
+	var count as Count
+	var other as Count
+	var signed as FullRangeInt
+	var symbol as String
+	var float as bool
+
+	static function of(tag RoutineOpTag, first RoutineReg = RoutineReg.work, second RoutineReg = RoutineReg.work, count Count = 0, other Count = 0, signed FullRangeInt = 0, symbol String = "", float bool = false) returns KeptOp
+		return KeptOp{tag: tag, first: first, second: second, count: count, other: other, signed: signed, symbol: symbol.clone(), float: float}
+	end 'of'
+
+	function disp() returns Imm32
+		return try signed as Imm32 otherwise panic("backend: a kept routine's displacement past 32 bits")
+	end 'disp'
+
+	function label() returns LabelID
+		return try count as LabelID otherwise panic("backend: a kept routine's label past its labels")
+	end 'label'
+
+	function cond() returns MCond
+		return try MCond.fromRawValue(other) otherwise panic("backend: a kept routine's branch of no condition")
+	end 'cond'
+end 'KeptOp'
+
+function keptOpOf(op RoutineOp) returns KeptOp
+	return match op 'op'
+		prologue(words) gives KeptOp.of(RoutineOpTag.prologue, count: words)
+		leaveFrame gives KeptOp.of(RoutineOpTag.leaveFrame)
+		enterStub gives KeptOp.of(RoutineOpTag.enterStub)
+		leaveStub gives KeptOp.of(RoutineOpTag.leaveStub)
+		load(dst, base, disp) gives KeptOp.of(RoutineOpTag.load, first: dst, second: base, signed: disp as FullRangeInt)
+		store(base, disp, src) gives KeptOp.of(RoutineOpTag.store, first: src, second: base, signed: disp as FullRangeInt)
+		move(dst, src) gives KeptOp.of(RoutineOpTag.move, first: dst, second: src)
+		moveImm(dst, imm) gives KeptOp.of(RoutineOpTag.moveImm, first: dst, signed: imm)
+		zero(dst) gives KeptOp.of(RoutineOpTag.zero, first: dst)
+		addImm(dst, imm) gives KeptOp.of(RoutineOpTag.addImm, first: dst, signed: imm as FullRangeInt)
+		shrImm(dst, shift) gives KeptOp.of(RoutineOpTag.shrImm, first: dst, count: shift)
+		add(dst, src) gives KeptOp.of(RoutineOpTag.add, first: dst, second: src)
+		sub(dst, src) gives KeptOp.of(RoutineOpTag.sub, first: dst, second: src)
+		mul(dst, src) gives KeptOp.of(RoutineOpTag.mul, first: dst, second: src)
+		branchCompare(cond, left, right, label) gives KeptOp.of(RoutineOpTag.branchCompare, first: left, second: right, count: label as Count, other: cond.rawValue)
+		branchCompareImm(cond, left, imm, label) gives KeptOp.of(RoutineOpTag.branchCompareImm, first: left, count: label as Count, other: cond.rawValue, signed: imm as FullRangeInt)
+		branchTest(cond, left, right, label) gives KeptOp.of(RoutineOpTag.branchTest, first: left, second: right, count: label as Count, other: cond.rawValue)
+		jump(label) gives KeptOp.of(RoutineOpTag.jump, count: label as Count)
+		bind(label) gives KeptOp.of(RoutineOpTag.bind, count: label as Count)
+		callSymbol(symbol) gives KeptOp.of(RoutineOpTag.callSymbol, symbol: symbol)
+		jumpSymbol(symbol) gives KeptOp.of(RoutineOpTag.jumpSymbol, symbol: symbol)
+		callRegister(reg) gives KeptOp.of(RoutineOpTag.callRegister, first: reg)
+		address(dst, symbol) gives KeptOp.of(RoutineOpTag.address, first: dst, symbol: symbol)
+		loadSymbol(dst, symbol) gives KeptOp.of(RoutineOpTag.loadSymbol, first: dst, symbol: symbol)
+		storeSymbol(symbol, src) gives KeptOp.of(RoutineOpTag.storeSymbol, first: src, symbol: symbol)
+		ret gives KeptOp.of(RoutineOpTag.ret)
+		trap gives KeptOp.of(RoutineOpTag.trap)
+		lockAdd(base, disp, src) gives KeptOp.of(RoutineOpTag.lockAdd, first: src, second: base, signed: disp as FullRangeInt)
+		copyBytes gives KeptOp.of(RoutineOpTag.copyBytes)
+		openArgs(count) gives KeptOp.of(RoutineOpTag.openArgs, count: count)
+		passArg(slot, src) gives KeptOp.of(RoutineOpTag.passArg, first: src, count: slot)
+		closeArgs(count) gives KeptOp.of(RoutineOpTag.closeArgs, count: count)
+		loadArgWord(index, base, disp) gives KeptOp.of(RoutineOpTag.loadArgWord, second: base, count: index, signed: disp as FullRangeInt)
+		argFrom(index, from) gives KeptOp.of(RoutineOpTag.argFrom, count: index, other: from)
+		argOfRole(index, src) gives KeptOp.of(RoutineOpTag.argOfRole, first: src, count: index)
+		roleOfArg(dst, index) gives KeptOp.of(RoutineOpTag.roleOfArg, first: dst, count: index)
+		addImmArg(index, imm) gives KeptOp.of(RoutineOpTag.addImmArg, count: index, signed: imm as FullRangeInt)
+		loadPlace(place, float, base, disp) gives KeptOp.of(RoutineOpTag.loadPlace, second: base, count: place, signed: disp as FullRangeInt, float: float)
+		resultFromFloat gives KeptOp.of(RoutineOpTag.resultFromFloat)
+	end 'op'
+end 'keptOpOf'
+
+function opOfKept(k KeptOp) returns RoutineOp
+	return match k.tag 'tag'
+		prologue gives RoutineOp.prologue(k.count)
+		leaveFrame gives RoutineOp.leaveFrame
+		enterStub gives RoutineOp.enterStub
+		leaveStub gives RoutineOp.leaveStub
+		load gives RoutineOp.load(k.first, base: k.second, disp: k.disp())
+		store gives RoutineOp.store(k.second, disp: k.disp(), src: k.first)
+		move gives RoutineOp.move(k.first, src: k.second)
+		moveImm gives RoutineOp.moveImm(k.first, imm: k.signed)
+		zero gives RoutineOp.zero(k.first)
+		addImm gives RoutineOp.addImm(k.first, imm: k.disp())
+		shrImm gives RoutineOp.shrImm(k.first, shift: k.count)
+		add gives RoutineOp.add(k.first, src: k.second)
+		sub gives RoutineOp.sub(k.first, src: k.second)
+		mul gives RoutineOp.mul(k.first, src: k.second)
+		branchCompare gives RoutineOp.branchCompare(k.cond(), left: k.first, right: k.second, label: k.label())
+		branchCompareImm gives RoutineOp.branchCompareImm(k.cond(), left: k.first, imm: k.disp(), label: k.label())
+		branchTest gives RoutineOp.branchTest(k.cond(), left: k.first, right: k.second, label: k.label())
+		jump gives RoutineOp.jump(k.label())
+		bind gives RoutineOp.bind(k.label())
+		callSymbol gives RoutineOp.callSymbol(k.symbol.clone())
+		jumpSymbol gives RoutineOp.jumpSymbol(k.symbol.clone())
+		callRegister gives RoutineOp.callRegister(k.first)
+		address gives RoutineOp.address(k.first, symbol: k.symbol.clone())
+		loadSymbol gives RoutineOp.loadSymbol(k.first, symbol: k.symbol.clone())
+		storeSymbol gives RoutineOp.storeSymbol(k.symbol.clone(), src: k.first)
+		ret gives RoutineOp.ret
+		trap gives RoutineOp.trap
+		lockAdd gives RoutineOp.lockAdd(k.second, disp: k.disp(), src: k.first)
+		copyBytes gives RoutineOp.copyBytes
+		openArgs gives RoutineOp.openArgs(k.count)
+		passArg gives RoutineOp.passArg(k.count, src: k.first)
+		closeArgs gives RoutineOp.closeArgs(k.count)
+		loadArgWord gives RoutineOp.loadArgWord(k.count, base: k.second, disp: k.disp())
+		argFrom gives RoutineOp.argFrom(k.count, from: k.other)
+		argOfRole gives RoutineOp.argOfRole(k.count, src: k.first)
+		roleOfArg gives RoutineOp.roleOfArg(k.first, index: k.count)
+		addImmArg gives RoutineOp.addImmArg(k.count, imm: k.disp())
+		loadPlace gives RoutineOp.loadPlace(k.count, float: k.float, base: k.second, disp: k.disp())
+		resultFromFloat gives RoutineOp.resultFromFloat
+	end 'tag'
+end 'opOfKept'
+
+// signedBias moves a kept op's signed field into what a count holds.
+let signedBias = 9223372036854775808 as Count
+
+// writeStep lays out a step of a routine: its op, as a KeptOp, and where its code is.
+function writeStep(mutates w table.ByteWriter, step RoutineStep)
+	let k = keptOpOf(step.op)
+	w.count(k.tag.rawValue)
+	w.count(k.first.rawValue)
+	w.count(k.second.rawValue)
+	w.count(k.count)
+	w.count(k.other)
+	w.count(biasedOf(k.signed))
+	w.text(k.symbol)
+	w.flag(k.float)
+	w.count(step.at)
+	w.count(step.finish)
+end 'writeStep'
+
+function readStep(mutates r table.ByteReader) returns RoutineStep
+	let tag = try RoutineOpTag.fromRawValue(r.count()) otherwise panic("backend: a kept routine's op of no case")
+	let first = keptRegister(r)
+	let second = keptRegister(r)
+	let count = r.count()
+	let other = r.count()
+	let signed = signedOf(r.count())
+	let symbol = r.text()
+	let k = KeptOp.of(tag, first: first, second: second, count: count, other: other, signed: signed, symbol: symbol, float: r.flag())
+	let at = r.count()
+	return RoutineStep.make(opOfKept(k), at: at, finish: r.count())
+end 'readStep'
+
+function keptRegister(mutates r table.ByteReader) returns RoutineReg
+	return try RoutineReg.fromRawValue(r.count()) otherwise panic("backend: a kept routine's register of no role")
+end 'keptRegister'
+
+function biasedOf(n FullRangeInt) returns Count
+	if n >= 0 then return signedBias + (n as Count)
+	return signedBias - 1 - ((-1 - n) as Count)
+end 'biasedOf'
+
+function signedOf(biased Count) returns FullRangeInt
+	if biased >= signedBias then return (biased - signedBias) as FullRangeInt
+	return -1 - ((signedBias - 1 - biased) as FullRangeInt)
+end 'signedOf'

@@ -1,0 +1,336 @@
+// What a link made: the executable, and, for a model of the machine that runs it (link's describes), the parts it runs it by:
+// where each symbol the code reaches is, what each live part of the image came from, and the segments a loader maps.
+
+// Linked is the executable of a link, the map of its code's symbols and the lines of its code when the link was asked for
+// them, whether the program runs the scheduler (SchedulerChoice), whether its entry checks for a live box when main returns
+// (RuntimeOptions.countAllocations), and its parts when the link was asked to describe them.
+export type Linked
+	var image as Image
+	var symbolMap as String
+	var lines as CodeLines
+	export var scheduled as bool
+	export var countsAllocations as bool
+	var copies as InstanceCopies
+	var parts as LinkedParts
+
+	static function make(consumes image Image, consumes symbolMap String, consumes lines CodeLines, scheduled bool, consumes copies InstanceCopies, consumes parts LinkedParts) returns Linked
+		return Linked{image: image, symbolMap: symbolMap, lines: lines, scheduled: scheduled, countsAllocations: false, copies: copies, parts: parts}
+	end 'make'
+
+	// resolve is the address that the code's references to symbol reach, where the link keeps what it names: in a program
+	// whose way puts a substitute in its place (SchedulerChoice), the substitute's.
+	export function resolve(symbol String) returns Option with Count
+		parts.requireDescribed()
+		var slot as Count
+		if parts.addresses.find(symbol, slot: slot) then return Option.some(parts.addresses.valueAt(slot))
+		return Option.none
+	end 'resolve'
+
+	// sectionAt is the live part of the image that holds address, and none where no part does: the headers, the gaps that
+	// align a section and the addresses past the image.
+	export function sectionAt(address Count) returns Option with LinkedSection
+		parts.requireDescribed()
+		if parts.starts.count() == 0 or address < parts.starts.get(0) then return Option.none
+		let (after, _) = parts.starts.binarySearch(table.successor(address))
+		let found = try parts.sections.get(table.predecessor(after as Count)) otherwise panic("link: a part past the image's")
+		if address >= found.finish then return Option.none
+		return Option.some(found.clone())
+	end 'sectionAt'
+
+	// segments are the segments of the image, as a loader maps them.
+	export function segments() returns LoadSegments
+		parts.requireDescribed()
+		return elfSegments(image.file)
+	end 'segments'
+
+	// start is what Linux hands the process of the image about it: where its program headers are, their count and its entry.
+	export function start() returns target.ElfStart
+		parts.requireDescribed()
+		return try target.elfStart(image.file) otherwise panic("link: the image the link made has a header past its end")
+	end 'start'
+
+	// sections are the live parts of the image, in the order of their addresses.
+	export function sections() returns borrowed LinkedSections
+		parts.requireDescribed()
+		return parts.sections
+	end 'sections'
+
+	// routineSymbol is the symbol a unit of the link gave the routine of kind of the type ty (RoutineSet.symbol), none where no
+	// unit's code reaches it.
+	export function routineSymbol(kind RoutineKind, ty ast.TypeID) returns Option with String
+		parts.requireDescribed()
+		return match kind 'kind'
+			dropRoutine gives parts.drops.copied(ty as Count)
+			copyRoutine gives parts.copies.copied(ty as Count)
+		end 'kind'
+	end 'routineSymbol'
+
+	// typeSymbol is the symbol of the data that names the type ty (CodeUnit.typeNameOf), none where no unit's code names it.
+	export function typeSymbol(ty ast.TypeID) returns Option with String
+		parts.requireDescribed()
+		return parts.types.copied(ty as Count)
+	end 'typeSymbol'
+
+	// textAddress is where the image holds the bytes of a literal the code of the unit at place unit of the layout points at
+	// (stringInto), none where that unit keeps no such literal.
+	export function textAddress(unit Count, text String) returns Option with Count
+		parts.requireDescribed()
+		return addressIn(parts.texts, unit: unit, key: text)
+	end 'textAddress'
+
+	// depthWordAddress is where the image holds the word of the stack depth of the function symbol (__Raw.calleeStackDepth)
+	// that the code of the unit at place unit of the layout reads, none where that unit keeps no such word.
+	export function depthWordAddress(unit Count, symbol String) returns Option with Count
+		parts.requireDescribed()
+		return addressIn(parts.depthWords, unit: unit, key: symbol)
+	end 'depthWordAddress'
+end 'Linked'
+
+// addressIn is the address that the map of the unit at place unit of the layout holds of key, none where it holds none.
+function addressIn(units Array with table.StringMap with Count, unit Count, key String) returns Option with Count
+	let addresses = try units.get(unit) otherwise panic("link: a unit past the layout's")
+	var slot as Count
+	if addresses.find(key, slot: slot) then return Option.some(addresses.valueAt(slot))
+	return Option.none
+end 'addressIn'
+
+// SectionSource is what a live part of a linked image came from (SectionKind): the code of an IR function, by its link name
+// and the place in the layout of the unit that compiled it, whose literals it points at; a routine, by its symbol and its steps, at their
+// addresses; intrinsic code, by the symbol it defines at its start; or data.
+export union SectionSource
+	irFunction(linkName String, unit Count)
+	routine(symbol String, steps RoutineSteps)
+	intrinsic(symbol String)
+	data
+end 'SectionSource'
+
+// LinkedSection is a live part of a linked image, from its first address up to the one past its last, and what it came from: a
+// section of code, or the read-only data or the data whole.
+export type LinkedSection
+	export var start as Count
+	export var finish as Count
+	export var source as SectionSource
+
+	static function make(start Count, finish Count, consumes source SectionSource) returns LinkedSection
+		return LinkedSection{start: start, finish: finish, source: source}
+	end 'make'
+end 'LinkedSection'
+
+export typealias LinkedSections = Array with LinkedSection
+
+// TextAddresses are the addresses of the live literals of a unit's code, by their text.
+typealias TextAddresses = table.StringMap with Count
+
+typealias UnitTexts = Array with TextAddresses
+
+// DepthWordAddresses are the addresses of the live stack depth words of a unit's data (DataSection.stackDepthOffset), by the
+// symbol of the function each is of.
+typealias DepthWordAddresses = table.StringMap with Count
+
+typealias UnitDepthWords = Array with DepthWordAddresses
+
+// SegmentAccess is what a program may do with a segment of its image.
+export type SegmentAccess
+	export var readable as bool
+	export var writable as bool
+	export var executable as bool
+
+	// of is the access of a segment whose ELF flags are flags.
+	static function of(flags Count) returns SegmentAccess
+		return SegmentAccess{readable: (flags and target.elfSegmentRead) != 0, writable: (flags and target.elfSegmentWrite) != 0, executable: (flags and target.elfSegmentExecute) != 0}
+	end 'of'
+end 'SegmentAccess'
+
+// LoadSegment is a segment of an image as a loader maps it: the address it starts at, the bytes of the file it holds there,
+// the size it takes in memory, whose bytes past the file's are zero, and what the program may do with it.
+export type LoadSegment
+	export var address as Count
+	export var bytes as ByteArray
+	export var size as Count
+	export var access as SegmentAccess
+
+	static function make(address Count, consumes bytes ByteArray, size Count, consumes access SegmentAccess) returns LoadSegment
+		return LoadSegment{address: address, bytes: bytes, size: size, access: access}
+	end 'make'
+end 'LoadSegment'
+
+export typealias LoadSegments = Array with LoadSegment
+
+// LinkedParts are the parts of a link that describes them: the address of each symbol whose definition the link keeps, as the
+// code's references to it reach it, the live parts of the image in the order of their addresses, with the start of each, and
+// the addresses of each unit's live literals.
+type LinkedParts
+	var described as bool
+	var addresses as table.StringMap with Count
+	var sections as LinkedSections
+	var starts as project.CountList
+	var texts as UnitTexts
+	var depthWords as UnitDepthWords
+	// drops, copies and types are the symbols the units gave the drop and copy routines of the types their code reaches and
+	// the names of the types it names, by the type.
+	var drops as RoutineSymbols
+	var copies as RoutineSymbols
+	var types as TypeSymbols
+
+	static function none() returns LinkedParts
+		return LinkedParts{described: false, addresses: table.StringMap.new(), sections: LinkedSections.create(0), starts: project.CountList.create(0), texts: UnitTexts.create(0), depthWords: UnitDepthWords.create(0), drops: RoutineSymbols.new(), copies: RoutineSymbols.new(), types: TypeSymbols.new()}
+	end 'none'
+
+	// addNames adds the symbols the unit u gave the routines and the names of types.
+	function addNames(mutates self, u CodeUnit)
+		addSymbols(u.needed.dropSymbols, into: drops)
+		addSymbols(u.needed.copySymbols, into: copies)
+		addSymbols(u.typeSymbols, into: types)
+	end 'addNames'
+
+	function requireDescribed()
+		if not described then panic("link: the parts of a link that was not asked to describe them")
+	end 'requireDescribed'
+
+	// add adds the live part section, which starts past every part added before it.
+	function add(mutates self, consumes section LinkedSection)
+		if starts.count() > 0 and section.start < (try sections.get(table.predecessor(sections.count())) otherwise panic("link: a part past the image's")).finish 'order'
+			panic("link: the parts of the image overlap or are out of the order of their addresses")
+		end 'order'
+		starts.push(section.start)
+		sections.push(section)
+	end 'add'
+end 'LinkedParts'
+
+// addSymbols adds the symbol of each type that from has to into, where every unit that names a type gives it the same one.
+function addSymbols(from table.IntMap with String, mutates into table.IntMap with String)
+	for slot in 0 upto from.capacity() 'symbols'
+		if not table.mapSlotOccupied(from.stateAt(slot)) then continue 'symbols'
+		let ty = from.keyAt(slot)
+		match consumes into.copied(ty) 'known'
+			some(symbol) then requireSameSymbol(symbol, other: from.valueAt(slot))
+			none then into.insert(ty, value: from.valueAt(slot).clone())
+		end 'known'
+	end 'symbols'
+end 'addSymbols'
+
+function requireSameSymbol(symbol String, other String)
+	if symbol != other then panic("link: two units name one type {symbol} and {other}")
+end 'requireSameSymbol'
+
+// describeParts are the parts of a link whose code and data are placed and patched (link), with the references of its code
+// as they were patched: a substitute's symbol is described as its own only by the map of the code's symbols (symbolMapText).
+function describeParts(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, image Image, places TablePlaces, sizes LinkSizes) returns LinkedParts
+	if image.format != ast.ImageFormat.elf then panic("link: a description of an image that is not ELF, which no model loads")
+	var parts = LinkedParts.none()
+	parts.described = true
+	for u in 0 upto links.count() 'units'
+		let l = links.get(u)
+		// A unit's definitions are numbered from its first id, its code's and then its data's.
+		let afterCode = addAddresses(parts, links: links, symbols: symbols, defined: defined, image: image, places: places, defs: units.at(u).codeSymbols, first: l.firstID)
+		_ = addAddresses(parts, links: links, symbols: symbols, defined: defined, image: image, places: places, defs: units.at(u).dataSymbols, first: afterCode)
+		addLiveSections(parts, l: l, u: units.at(u), unit: u, image: image)
+		parts.texts.push(liveTexts(l, data: units.at(u).data, image: image))
+		parts.depthWords.push(liveDepthWords(l, data: units.at(u).data, image: image))
+		parts.addNames(units.at(u))
+	end 'units'
+	for rt in [ir.Rt.rtPreemptibleCode, ir.Rt.rtWaitNames, ir.Rt.rtCodeStart, ir.Rt.rtCodeEnd] as ir.RtList 'tables'
+		let symbol = ir.rtSymbol(rt)
+		addAddress(parts, links: links, symbols: symbols, defined: defined, image: image, places: places, symbol: symbol, id: lookupSymbol(symbols, symbol: symbol))
+	end 'tables'
+	addData(parts, image: image, rva: image.constRva, bytes: sizes.constant)
+	addData(parts, image: image, rva: image.dataRva, bytes: sizes.data)
+	return parts
+end 'describeParts'
+
+// addAddresses adds the addresses of the definitions defs, numbered from first on (addAddress), and is the number after them.
+function addAddresses(mutates parts LinkedParts, links LinkUnitList, symbols SymbolIds, defined LinkTargetList, image Image, places TablePlaces, defs SymbolDefList, first Count) returns Count
+	var id = first
+	for def in defs 'defs'
+		addAddress(parts, links: links, symbols: symbols, defined: defined, image: image, places: places, symbol: def.symbol, id: id)
+		id = table.successor(id)
+	end 'defs'
+	return id
+end 'addAddresses'
+
+// addData adds the bytes of the image's data at rva, read-only or not, as one part.
+function addData(mutates parts LinkedParts, image Image, rva Count, bytes Count)
+	let start = target.sum(image.base, b: rva)
+	parts.add(LinkedSection.make(start, finish: target.sum(start, b: bytes), source: SectionSource.data))
+end 'addData'
+
+// addAddress adds the address of symbol, of the definition id, where it is the symbol's own and the link keeps what it names.
+function addAddress(mutates parts LinkedParts, links LinkUnitList, symbols SymbolIds, defined LinkTargetList, image Image, places TablePlaces, symbol String, id Count)
+	if lookupSymbol(symbols, symbol: symbol) != id then return
+	let t = try defined.get(id) otherwise panic("defined: index out of range")
+	if not isLiveTarget(links, t: t) then return
+	parts.addresses.insert(symbol.clone(), value: target.sum(image.base, b: targetRva(links, t: t, image: image, places: places)))
+end 'addAddress'
+
+// liveDepthWords are the addresses of the stack depth words of a unit's data whose pieces the link keeps, which it fills in
+// (fillStackDepths); l is the unit's link.
+function liveDepthWords(l LinkUnit, data DataSection, image Image) returns DepthWordAddresses
+	var words = DepthWordAddresses.new()
+	for word in data.depths 'depths'
+		let piece = containing(l.pieces, offset: word.pos)
+		if not l.liveDataAt(piece) then continue 'depths'
+		words.insert(word.symbol.clone(), value: target.sum(image.base, b: pieceRva(l, piece: piece, offset: word.pos, image: image)))
+	end 'depths'
+	return words
+end 'liveDepthWords'
+
+// liveTexts are the addresses of the literals of a unit's data whose pieces the link keeps; l is the unit's link.
+function liveTexts(l LinkUnit, data DataSection, image Image) returns TextAddresses
+	var texts = TextAddresses.new()
+	for slot in 0 upto data.literals.capacity() 'literals'
+		if not table.mapSlotOccupied(data.literals.stateAt(slot)) then continue 'literals'
+		let offset = data.literals.valueAt(slot)
+		let (after, _) = l.pieces.binarySearch(table.successor(offset))
+		let piece = table.predecessor(after as Count)
+		if not l.liveDataAt(piece) then continue 'literals'
+		texts.insert(data.literals.keyAt(slot).clone(), value: target.sum(image.base, b: pieceRva(l, piece: piece, offset: offset, image: image)))
+	end 'literals'
+	return texts
+end 'liveTexts'
+
+// addLiveSections adds the live sections of the unit u, whose link is l, at place unit of the layout, which put them after those
+// of every unit before it.
+function addLiveSections(mutates parts LinkedParts, l LinkUnit, u CodeUnit, unit Count, image Image)
+	var symbol = 0 as Count
+	for s in 0 upto l.liveCode.count() 'sections'
+		let section = l.sectionAt(s)
+		while symbol < u.codeSymbols.count() and u.codeSymbolAt(symbol).offset < section.code 'before'
+			symbol = table.successor(symbol)
+		end 'before'
+		if not l.liveCodeAt(s) then continue 'sections'
+		let next = l.sectionAt(table.successor(s))
+		let start = target.sum(image.base, b: target.sum(image.textRva, b: target.sum(l.codeBase, b: l.codeAtAt(s))))
+		let finish = target.sum(start, b: try next.code - section.code otherwise panic("link: a section that ends before it starts"))
+		parts.add(LinkedSection.make(start, finish: finish, source: sourceOf(section, next: next, u: u, unit: unit, symbol: symbol, start: start)))
+	end 'sections'
+end 'addLiveSections'
+
+// sourceOf is what the section, which next follows in its unit u at place unit of the layout, which starts it at start, came from;
+// symbol is the first of u's code symbols that is not defined before it.
+function sourceOf(section CodeSection, next CodeSection, u CodeUnit, unit Count, symbol Count, start Count) returns SectionSource
+	return match section.kind 'kind'
+		compiled gives SectionSource.irFunction(symbolAtStart(u, symbol: symbol, section: section), unit: unit)
+		routine gives SectionSource.routine(symbolAtStart(u, symbol: symbol, section: section), steps: placedSteps(u, section: section, next: next, start: start))
+		intrinsic gives SectionSource.intrinsic(symbolAtStart(u, symbol: symbol, section: section))
+	end 'kind'
+end 'sourceOf'
+
+// symbolAtStart is the symbol u defines at the start of section, which symbol, the first of its code symbols not defined before
+// the section, is.
+function symbolAtStart(u CodeUnit, symbol Count, section CodeSection) returns String
+	if symbol >= u.codeSymbols.count() or u.codeSymbolAt(symbol).offset != section.code then panic("link: a section that defines no symbol at its start")
+	return u.codeSymbolAt(symbol).symbol.clone()
+end 'symbolAtStart'
+
+// placedSteps are the steps of the routine's section, which next follows, at the addresses of the image whose layout starts it
+// at start.
+function placedSteps(u CodeUnit, section CodeSection, next CodeSection, start Count) returns RoutineSteps
+	var placed = RoutineSteps.create(0)
+	for k in section.steps upto next.steps 'steps'
+		let step = try u.steps.get(k) otherwise panic("link: a section's step past the unit's")
+		let at = target.sum(start, b: try step.at - section.code otherwise panic("link: a step before its section"))
+		let finish = target.sum(start, b: try step.finish - section.code otherwise panic("link: a step before its section"))
+		placed.push(RoutineStep.make(step.op.clone(), at: at, finish: finish))
+	end 'steps'
+	return placed
+end 'placedSteps'

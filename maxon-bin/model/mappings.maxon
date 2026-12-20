@@ -1,0 +1,84 @@
+// The calls of the kernel that change the address space: mmap, munmap, mprotect and madvise, each as the kernel answers it for
+// anonymous private memory and refusing with the errno it gives.
+
+// The flags of an mmap that the model knows: a flag outside them is a gap, since it names a kind of mapping the model has none of.
+let knownMapFlags = linuxMapPrivate or linuxMapAnonymous or linuxMapFixed or linuxMapNoReserve
+
+let knownProtections = linuxProtRead or linuxProtWrite or linuxProtExec
+
+// mmapCall is mmap(address, length, protection, flags, fd, offset) of anonymous private memory: at the address where the
+// flags say it is fixed, and else at the address given where nothing is mapped there, and else where the space has room. A map
+// that takes the address space past limit, RLIMIT_AS, fails as Linux's may_expand_vm refuses it, a fixed one counting only the
+// pages it adds.
+function mmapCall(mutates memory Memory, args Words, limit Count) returns SyscallOutcome
+	let address = argumentAt(args, at: 0)
+	let length = argumentAt(args, at: 1)
+	let protection = argumentAt(args, at: 2)
+	let flags = argumentAt(args, at: 3)
+	if (flags and linuxMapAnonymous) == 0 then return gapOf(GapKind.files, what: "mmap of a file")
+	if (flags and not knownMapFlags) != 0 then return gapOf(GapKind.unmodelled, what: "mmap with the flags {flags}")
+	if (flags and linuxMapPrivate) == 0 then return gapOf(GapKind.unmodelled, what: "mmap of shared memory")
+	if length == 0 or (protection and not knownProtections) != 0 then return failure(linuxEinval)
+	let rounded = pagesRoundedUp(length)
+	if not rounded.isSome() then return failure(linuxEnomem)
+	let bytes = rounded.unwrap()
+	let fixed = (flags and linuxMapFixed) != 0
+	if fixed and not pageAligned(address) then return failure(linuxEinval)
+	if fixed and (address > userSpaceEnd or bytes > userSpaceEnd - address) then return failure(linuxEnomem)
+	if memory.mappedBytesAfter(address, length: bytes, fixed: fixed) > limit then return failure(linuxEnomem)
+	var placed = address
+	if not fixed and not (pageAligned(address) and address >= mmapFloor and address <= userSpaceEnd and bytes <= userSpaceEnd - address and memory.isFree(address, length: bytes)) 'search'
+		let found = memory.findFree(bytes)
+		if not found.isSome() then return failure(linuxEnomem)
+		placed = found.unwrap()
+	end 'search'
+	memory.map(placed, length: bytes, protection: protection)
+	return SyscallOutcome.returned(placed)
+end 'mmapCall'
+
+// munmapCall is munmap(address, length): the pages of the range are gone, whether or not they were mapped.
+function munmapCall(mutates memory Memory, args Words) returns SyscallOutcome
+	let address = argumentAt(args, at: 0)
+	let length = argumentAt(args, at: 1)
+	let rounded = pagesRoundedUp(length)
+	if not pageAligned(address) or length == 0 or not rounded.isSome() then return failure(linuxEinval)
+	let bytes = rounded.unwrap()
+	if address > userSpaceEnd or bytes > userSpaceEnd - address then return failure(linuxEinval)
+	memory.unmap(address, length: bytes)
+	return SyscallOutcome.returned(0)
+end 'munmapCall'
+
+// mprotectCall is mprotect(address, length, protection): a range that is all mapped takes the protection.
+function mprotectCall(mutates memory Memory, args Words) returns SyscallOutcome
+	let address = argumentAt(args, at: 0)
+	let length = argumentAt(args, at: 1)
+	let protection = argumentAt(args, at: 2)
+	let rounded = pagesRoundedUp(length)
+	if not pageAligned(address) or (protection and not knownProtections) != 0 or not rounded.isSome() then return failure(linuxEinval)
+	let bytes = rounded.unwrap()
+	if bytes == 0 then return SyscallOutcome.returned(0)
+	if address > userSpaceEnd or bytes > userSpaceEnd - address or not memory.isMapped(address, length: bytes) then return failure(linuxEnomem)
+	memory.protect(address, length: bytes, protection: protection)
+	return SyscallOutcome.returned(0)
+end 'mprotectCall'
+
+// madviseCall is madvise(address, length, advice): DONTNEED makes the pages of a mapped range zero at their next touch, the
+// other advice that the kernel has changes nothing the model keeps, and advice it has not is a gap.
+function madviseCall(mutates memory Memory, args Words) returns SyscallOutcome
+	let address = argumentAt(args, at: 0)
+	let length = argumentAt(args, at: 1)
+	let advice = argumentAt(args, at: 2)
+	let rounded = pagesRoundedUp(length)
+	if not pageAligned(address) or not rounded.isSome() then return failure(linuxEinval)
+	let bytes = rounded.unwrap()
+	let dontNeed = advice == linuxMadvDontNeed
+	if not dontNeed and not keptAdvice(advice) then return gapOf(GapKind.unmodelled, what: "madvise with the advice {advice}")
+	if bytes == 0 then return SyscallOutcome.returned(0)
+	if address > userSpaceEnd or bytes > userSpaceEnd - address or not memory.isMapped(address, length: bytes) then return failure(linuxEnomem)
+	if dontNeed then memory.discard(address, length: bytes)
+	return SyscallOutcome.returned(0)
+end 'madviseCall'
+
+function keptAdvice(advice Count) returns bool
+	return advice == linuxMadvNormal or advice == linuxMadvRandom or advice == linuxMadvSequential or advice == linuxMadvWillNeed or advice == linuxMadvFree or advice == linuxMadvMergeable or advice == linuxMadvUnmergeable or advice == linuxMadvHugePage or advice == linuxMadvNoHugePage or advice == linuxMadvDontDump or advice == linuxMadvDoDump
+end 'keptAdvice'

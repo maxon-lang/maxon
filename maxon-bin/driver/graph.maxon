@@ -65,6 +65,8 @@ enum Goal
 	units
 	// executable links an executable.
 	executable
+	// image links the program in memory, as the machine model runs it, and writes no file.
+	image
 end 'Goal'
 
 enum TaskState
@@ -384,6 +386,7 @@ function lowersBodies(goal Goal) returns bool
 		lowered gives true
 		units gives true
 		executable gives true
+		image gives true
 	end 'g'
 end 'lowersBodies'
 
@@ -398,6 +401,7 @@ function readsLoweredIr(goal Goal) returns bool
 		lowered gives true
 		units gives true
 		executable gives true
+		image gives true
 	end 'g'
 end 'readsLoweredIr'
 
@@ -411,6 +415,7 @@ function makesCode(goal Goal) returns bool
 		lowered gives false
 		units gives true
 		executable gives true
+		image gives true
 	end 'g'
 end 'makesCode'
 
@@ -424,6 +429,7 @@ function runsLowered(goal Goal) returns bool
 		lowered gives true
 		units gives false
 		executable gives false
+		image gives false
 	end 'g'
 end 'runsLowered'
 
@@ -438,6 +444,7 @@ function endsAtProgram(goal Goal) returns bool
 		lowered gives false
 		units gives false
 		executable gives false
+		image gives false
 	end 'g'
 end 'endsAtProgram'
 
@@ -451,6 +458,7 @@ function endsInProjectTask(goal Goal) returns bool
 		lowered gives false
 		units gives true
 		executable gives true
+		image gives true
 	end 'g'
 end 'endsInProjectTask'
 
@@ -543,6 +551,8 @@ type Run
 	var made as backend.UnitList
 	// scheduled is whether the executable the link made runs the scheduler (backend.LinkFacts).
 	var scheduled as bool
+	// image is the program a compile whose goal is the image linked in memory, for the machine model.
+	var image as Option with ModelImage
 	// pending are the files the link made, which the compile's caller places once the measurements have ended (placeLinked).
 	var pending as Option with backend.PendingDelivery
 	// irText is the text of the IR that the program stage kept, when the options keep it (Options.keepsIrText).
@@ -559,7 +569,7 @@ type Run
 	static function make(consumes compile Compile) returns Run
 		let plan = check.EntryPlan.none(compile.makesProgram)
 		let graph = TaskGraph.new(compile.compiled)
-		return Run{compile: compile, graph: graph, work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, pending: Option.none, irText: "", reported: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: Option.none}
+		return Run{compile: compile, graph: graph, work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, image: Option.none, pending: Option.none, irText: "", reported: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: Option.none}
 	end 'make'
 
 	// doneAgain is whether a module of the run has it done again (ModuleWork.doneAgain), so that it linked nothing.
@@ -636,6 +646,7 @@ function lowersOrFinds(goal Goal) returns bool
 		lowered gives true
 		units gives true
 		executable gives true
+		image gives true
 	end 'g'
 end 'lowersOrFinds'
 
@@ -905,7 +916,7 @@ function programTask(mutates run Run, mutates p ast.Project, known Known, ready 
 end 'programTask'
 
 // linkTask is linkUnits on the project, which holds the modules' homes from then on, with each module's unit; a compile whose
-// goal is the units keeps them instead (made).
+// goal is the units keeps them instead (made), and one whose goal is the image links them in memory (linkImage).
 function linkTask(mutates run Run, mutates p ast.Project, known Known, ready frozen with Ready, mutates errs diag.ErrorList)
 	putHomes(run, p: p)
 	var units = backend.UnitList.create(0)
@@ -916,6 +927,12 @@ function linkTask(mutates run Run, mutates p ast.Project, known Known, ready fro
 		run.made = units
 		return
 	end 'units'
+	if run.compile.goal == Goal.image 'image'
+		let image = linkImage(run.compile, p: p, units: units, ready: ready.units, known: known)
+		run.scheduled = image.linked.scheduled
+		run.image = Option.some(image)
+		return
+	end 'image'
 	var delivered as Option with ast.Delivery
 	var linked = linkUnits(run.compile, p: p, units: units, ready: ready.units, known: known, delivered: delivered, errs: errs)
 	run.scheduled = linked.scheduled

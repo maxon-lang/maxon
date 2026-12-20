@@ -140,41 +140,13 @@ function pePlaces(image ByteArray) returns ImagePlaces throws UnplacedImage
 	return ImagePlaces.make(arch, entry: entry, spans: spans)
 end 'pePlaces'
 
-// The ELF fields of the places: the machine, the entry and the program headers' place, size and count in the file's header; in a
-// program header, where its file bytes are loaded.
-let elfMachineAt = 18 as Count
-
-let elfEntryAt = 24 as Count
-
-let elfProgramHeadersAt = 32 as Count
-
-let elfProgramHeaderSizeAt = 54 as Count
-
-let elfProgramHeaderCountAt = 56 as Count
-
-let elfSegmentFileOffsetAt = 8 as Count
-
-let elfSegmentAddressAt = 16 as Count
-
-let elfSegmentFileBytesAt = 32 as Count
-
 function elfPlaces(image ByteArray) returns ImagePlaces throws UnplacedImage
-	let arch = try archOf(try field(image, at: elfMachineAt, width: fieldWidth16), x64: target.elfMachineX64, arm64: target.elfMachineArm64)
-	let entry = try field(image, at: elfEntryAt, width: fieldWidth64)
-	var header = try field(image, at: elfProgramHeadersAt, width: fieldWidth64)
-	let headerBytes = try field(image, at: elfProgramHeaderSizeAt, width: fieldWidth16)
-	let count = try field(image, at: elfProgramHeaderCountAt, width: fieldWidth16)
+	let arch = try archOf(try field(image, at: target.elfMachineAt, width: fieldWidth16), x64: target.elfMachineX64, arm64: target.elfMachineArm64)
+	let entry = try field(image, at: target.elfEntryAt, width: fieldWidth64)
 	var loads = ImageSpans.create(0)
-	for _ in 0 upto count 'headers'
-		let kind = try field(image, at: header, width: fieldWidth32)
-		if kind == target.elfProgramLoad 'load'
-			let fileOffset = try field(image, at: try offsetPast(header, bytes: elfSegmentFileOffsetAt), width: fieldWidth64)
-			let address = try field(image, at: try offsetPast(header, bytes: elfSegmentAddressAt), width: fieldWidth64)
-			let bytes = try field(image, at: try offsetPast(header, bytes: elfSegmentFileBytesAt), width: fieldWidth64)
-			loads.push(ImageSpan.make(address, fileOffset: fileOffset, bytes: bytes))
-		end 'load'
-		header = try offsetPast(header, bytes: headerBytes)
-	end 'headers'
+	for load in try target.elfLoads(image) otherwise throw UnplacedImage.cutShort 'loads'
+		loads.push(ImageSpan.make(load.address, fileOffset: load.fileOffset, bytes: load.fileBytes))
+	end 'loads'
 	let base = try baseOf(loads)
 	return ImagePlaces.make(arch, entry: try addressPast(entry, base: base), spans: try rebased(loads, base: base))
 end 'elfPlaces'

@@ -34,7 +34,9 @@
 #   an operation, an instruction or a terminator, in the order of the opcodes: what it gives (- nothing, value a register,
 #   optional a register or noReg for a call whose value nothing reads), its effects, what it computes from its operands'
 #   words (none: nothing from them alone, as memory, calls, addresses and control; call <function> [<fits>]: a hand-written
-#   function of its operands, with the one that says whether the value fits for an operation that can be Checked; cases
+#   function of its operands, with the one that says whether the value fits for an operation that can be Checked; lanes
+#   <function>: a hand-written function of its enum, its registers as their 64-bit lanes, the lowest first, a word as its one,
+#   a regs operand as the list of those, and its small numbers, which gives the lanes of its value; cases
 #   <operand> words|doubles [<order function>]: as the case of its enum operand says, over 64-bit integers or the doubles
 #   their words hold, the cases of orders of doubles by the function that gives the order of two), and the printer's
 #   template, where {Name} is an operand and the result, when there is one, comes before it as `%3 = `.
@@ -405,54 +407,54 @@ operand	VecLoad	Addr	reg	a	-	-	-	-
 instr	VecStore	-	Writes	none	vecstore {Addr}, {Src}	VecStore writes the vector Src to the 16 bytes at an address (32 for a 256-bit one), which need no alignment.
 operand	VecStore	Addr	reg	a	-	-	-	-
 operand	VecStore	Src	reg	b	-	-	-	-
-instr	VecZero	value	-	none	veczero	VecZero gives the vector of 16 zero bytes.
-instr	VecFromWords	value	-	none	vecwords {Low}, {High}	VecFromWords gives the vector whose low 64-bit lane is Low and whose high lane is High.
+instr	VecZero	value	-	lanes vectorZero	veczero	VecZero gives the vector of 16 zero bytes.
+instr	VecFromWords	value	-	lanes vectorOfWords	vecwords {Low}, {High}	VecFromWords gives the vector whose low 64-bit lane is Low and whose high lane is High.
 operand	VecFromWords	Low	reg	a	-	-	-	-
 operand	VecFromWords	High	reg	b	-	-	-	-
-instr	VecConst	value	-	none	vecconst {Low}, {High}	VecConst gives the vector whose low 64-bit lane is the constant that Low holds and whose high lane the one High\nholds: 16 bytes of the unit's read-only data, which one aligned load reads (the fold makes it of a VecFromWords of two\nconstants).
+instr	VecConst	value	-	lanes vectorOfWords	vecconst {Low}, {High}	VecConst gives the vector whose low 64-bit lane is the constant that Low holds and whose high lane the one High\nholds: 16 bytes of the unit's read-only data, which one aligned load reads (the fold makes it of a VecFromWords of two\nconstants).
 operand	VecConst	Low	reg	a	-	-	-	-
 operand	VecConst	High	reg	b	-	-	-	-
-instr	VecWord	value	-	none	vecword {Src}, {Lane}	VecWord gives the 64-bit lane Lane (0, the low one, or 1) of the vector Src.
+instr	VecWord	value	-	lanes laneOf	vecword {Src}, {Lane}	VecWord gives the 64-bit lane Lane (0, the low one, or 1) of the vector Src.
 operand	VecWord	Src	reg	a	-	-	-	-
 operand	VecWord	Lane	int	imm	-	-	-	-
-instr	VecMatchMask	value	-	none	vecmatchmask {Src}, {Stride}	VecMatchMask gives a word whose bits say which bytes of the vector Src, each 0 or 255 as CompareBytesEqual makes them,\nare 255: Stride bits for each byte, from the lowest bit for byte 0, all set where the byte is 255 and all clear where it\nis 0. Stride is the target's (1 on x64, pmovmskb; 4 on arm64, shrn by 4 of the 16-bit lanes and fmov), and the word's other\nbits are 0; for a vector with other bytes the word is the target's own.
+instr	VecMatchMask	value	-	lanes matchMask	vecmatchmask {Src}, {Stride}	VecMatchMask gives a word whose bits say which bytes of the vector Src, each 0 or 255 as CompareBytesEqual makes them,\nare 255: Stride bits for each byte, from the lowest bit for byte 0, all set where the byte is 255 and all clear where it\nis 0. Stride is the target's (1 on x64, pmovmskb; 4 on arm64, shrn by 4 of the 16-bit lanes and fmov), and the word's other\nbits are 0; for a vector with other bytes the word is the target's own.
 operand	VecMatchMask	Src	reg	a	-	-	-	-
 operand	VecMatchMask	Stride	int	imm	-	-	-	-
-instr	VecBin	value	-	none	vec{Op} {Left}, {Right}	VecBin is Left Op Right on two vectors.
+instr	VecBin	value	-	lanes vectorBin	vec{Op} {Left}, {Right}	VecBin is Left Op Right on two vectors.
 operand	VecBin	Op	enum	sub	-	VecBinOp	-	-
 operand	VecBin	Left	reg	a	-	-	-	-
 operand	VecBin	Right	reg	b	-	-	-	-
-instr	VecShift	value	-	none	vec{Op} {Src}, {Amount}	VecShift is the vector Src shifted by Op by Amount, a constant: 1 to 15 bytes, 1 to 63 bits of a 64-bit lane, or 1 to 31 of a 32-bit one.
+instr	VecShift	value	-	lanes vectorShift	vec{Op} {Src}, {Amount}	VecShift is the vector Src shifted by Op by Amount, a constant: 1 to 15 bytes, 1 to 63 bits of a 64-bit lane, or 1 to 31 of a 32-bit one.
 operand	VecShift	Op	enum	sub	-	VecShiftOp	-	-
 operand	VecShift	Src	reg	a	-	-	-	-
 operand	VecShift	Amount	int	imm	-	-	-	-
-instr	VecShuffleDwords	value	-	none	vecshufdwords {Src}, {Order}	VecShuffleDwords gives the vector whose 32-bit lane i is lane (Order >> 2i) & 3 of Src, Order a constant\nbelow 256: x64's pshufd.
+instr	VecShuffleDwords	value	-	lanes shuffleDwords	vecshufdwords {Src}, {Order}	VecShuffleDwords gives the vector whose 32-bit lane i is lane (Order >> 2i) & 3 of Src, Order a constant\nbelow 256: x64's pshufd.
 operand	VecShuffleDwords	Src	reg	a	-	-	-	-
 operand	VecShuffleDwords	Order	int	imm	-	-	-	-
-instr	VecAlignBytes	value	-	none	vecalignbytes {High}, {Low}, {Amount}	VecAlignBytes gives the 16 bytes from byte Amount on of the 32 that are Low and then High, Amount a constant\nfrom 1 to 15: x64's palignr and arm64's ext.
+instr	VecAlignBytes	value	-	lanes alignBytes	vecalignbytes {High}, {Low}, {Amount}	VecAlignBytes gives the 16 bytes from byte Amount on of the 32 that are Low and then High, Amount a constant\nfrom 1 to 15: x64's palignr and arm64's ext.
 operand	VecAlignBytes	High	reg	a	-	-	-	-
 operand	VecAlignBytes	Low	reg	b	-	-	-	-
 operand	VecAlignBytes	Amount	int	imm	-	-	-	-
-instr	VecBlendWords	value	-	none	vecblendwords {Left}, {Right}, {Mask}	VecBlendWords gives the vector whose 16-bit lane i is Right's where bit i of Mask is set and Left's where it\nis clear, Mask a constant below 256: x64's pblendw.
+instr	VecBlendWords	value	-	lanes blendWords	vecblendwords {Left}, {Right}, {Mask}	VecBlendWords gives the vector whose 16-bit lane i is Right's where bit i of Mask is set and Left's where it\nis clear, Mask a constant below 256: x64's pblendw.
 operand	VecBlendWords	Left	reg	a	-	-	-	-
 operand	VecBlendWords	Right	reg	b	-	-	-	-
 operand	VecBlendWords	Mask	int	imm	-	-	-	-
-instr	VecBlendDwords	value	-	none	vecblenddwords {Left}, {Right}, {Mask}	VecBlendDwords gives the 256-bit vector whose 32-bit lane i is Right's where bit i of Mask is set and Left's where it\nis clear, Mask a constant below 256: x64's vpblendd.
+instr	VecBlendDwords	value	-	lanes blendDwords	vecblenddwords {Left}, {Right}, {Mask}	VecBlendDwords gives the 256-bit vector whose 32-bit lane i is Right's where bit i of Mask is set and Left's where it\nis clear, Mask a constant below 256: x64's vpblendd.
 operand	VecBlendDwords	Left	reg	a	-	-	-	-
 operand	VecBlendDwords	Right	reg	b	-	-	-	-
 operand	VecBlendDwords	Mask	int	imm	-	-	-	-
-instr	VecHalves	value	-	none	vechalves {Low}, {High}	VecHalves gives the 256-bit vector whose low 128 bits are the vector Low and whose high 128 bits are the vector High:\nx64's vinserti128.
+instr	VecHalves	value	-	lanes vectorHalves	vechalves {Low}, {High}	VecHalves gives the 256-bit vector whose low 128 bits are the vector Low and whose high 128 bits are the vector High:\nx64's vinserti128.
 operand	VecHalves	Low	reg	a	-	-	-	-
 operand	VecHalves	High	reg	b	-	-	-	-
-instr	VecPermute128	value	-	none	vecpermute128 {Left}, {Right}, {Select}	VecPermute128 gives the 256-bit vector whose low and high halves are each one of the four halves of Left and Right (low\nhalf of Left 0, its high half 1, Right's low half 2, its high half 3) that bits 0 and 1 and bits 4 and 5 of Select name, a\nhalf being zero where bit 3 or bit 7 is set: Select is a constant below 256 and x64's vperm2i128 immediate.
+instr	VecPermute128	value	-	lanes permute128	vecpermute128 {Left}, {Right}, {Select}	VecPermute128 gives the 256-bit vector whose low and high halves are each one of the four halves of Left and Right (low\nhalf of Left 0, its high half 1, Right's low half 2, its high half 3) that bits 0 and 1 and bits 4 and 5 of Select name, a\nhalf being zero where bit 3 or bit 7 is set: Select is a constant below 256 and x64's vperm2i128 immediate.
 operand	VecPermute128	Left	reg	a	-	-	-	-
 operand	VecPermute128	Right	reg	b	-	-	-	-
 operand	VecPermute128	Select	int	imm	-	-	-	-
-instr	VecAes	value	-	none	vecaes.{Op} {State}, {Key}	VecAes is one AES round of State with the round key Key, by Op.
+instr	VecAes	value	-	lanes aesRound	vecaes.{Op} {State}, {Key}	VecAes is one AES round of State with the round key Key, by Op.
 operand	VecAes	Op	enum	sub	-	VecAesOp	-	-
 operand	VecAes	State	reg	a	-	-	-	-
 operand	VecAes	Key	reg	b	-	-	-	-
-instr	VecAesInvMix	value	-	none	vecaesinvmix {Src}	VecAesInvMix is InvMixColumns of Src, which turns an encryption round key into the decryption key of the same\nround: x64's aesimc and arm64's.
+instr	VecAesInvMix	value	-	lanes aesInverseMix	vecaesinvmix {Src}	VecAesInvMix is InvMixColumns of Src, which turns an encryption round key into the decryption key of the same\nround: x64's aesimc and arm64's.
 operand	VecAesInvMix	Src	reg	a	-	-	-	-
 instr	VecAesArm	value	-	none	vecaesarm.{Op} {State}, {Key}	VecAesArm is arm64's aese or aesd of State with Key, by Op; only arm64's back end selects it.
 operand	VecAesArm	Op	enum	sub	-	VecAesArmOp	-	-
@@ -460,14 +462,14 @@ operand	VecAesArm	State	reg	a	-	-	-	-
 operand	VecAesArm	Key	reg	b	-	-	-	-
 instr	VecAesMix	value	-	none	vecaesmix {Src}	VecAesMix is MixColumns of Src, arm64's aesmc; only arm64's back end selects it.
 operand	VecAesMix	Src	reg	a	-	-	-	-
-instr	VecClmul	value	-	none	vecclmul {Left}, {Right}, {Select}	VecClmul is the carry-less product of a 64-bit lane of Left and one of Right, the 128 bits of it: Select is\n0x00, 0x01, 0x10 or 0x11, whose low digit picks Left's lane and whose high digit Right's, as pclmulqdq's immediate does.
+instr	VecClmul	value	-	lanes carrylessProduct	vecclmul {Left}, {Right}, {Select}	VecClmul is the carry-less product of a 64-bit lane of Left and one of Right, the 128 bits of it: Select is\n0x00, 0x01, 0x10 or 0x11, whose low digit picks Left's lane and whose high digit Right's, as pclmulqdq's immediate does.
 operand	VecClmul	Left	reg	a	-	-	-	-
 operand	VecClmul	Right	reg	b	-	-	-	-
 operand	VecClmul	Select	int	imm	-	-	-	-
-instr	VecSha	value	-	none	vecsha.{Op}({Args})	VecSha is the SHA-1, SHA-256 or SHA-512 instruction Op of its one to three vectors in Args, the first of which the instruction\nreads and gives the result in place of: x64's Rnds2 takes the state's C, D, G and H, then A, B, E and F, then the two\nmessage words with their constants (which it reads in xmm0), Msg1 and Msg2 two vectors of the schedule; arm64's H and H2\ntake the half of the state they give, the other half and the message words with their constants, Su0 two vectors of the\nschedule and Su1 three; the SHA-1 instructions take the vectors that their rows in maxon-bin/ast/builtins_raw.tsv name.
+instr	VecSha	value	-	lanes shaInstruction	vecsha.{Op}({Args})	VecSha is the SHA-1, SHA-256 or SHA-512 instruction Op of its one to three vectors in Args, the first of which the instruction\nreads and gives the result in place of: x64's Rnds2 takes the state's C, D, G and H, then A, B, E and F, then the two\nmessage words with their constants (which it reads in xmm0), Msg1 and Msg2 two vectors of the schedule; arm64's H and H2\ntake the half of the state they give, the other half and the message words with their constants, Su0 two vectors of the\nschedule and Su1 three; the SHA-1 instructions take the vectors that their rows in maxon-bin/ast/builtins_raw.tsv name.\nOnly x64's instructions compute.
 operand	VecSha	Op	enum	sub	-	VecShaOp	-	-
 operand	VecSha	Args	regs	a	b	-	-	-
-instr	VecSha1Rounds4	value	-	none	vecsha1rounds4 {State}, {Words}, {Logic}	VecSha1Rounds4 is x64's sha1rnds4: four rounds of SHA-1 of the state's A to D in State (A in the highest 32-bit\nlane), with the four words of Words, E added to the highest, by the round function Logic, a constant below 4 (0 choose,\n1 parity, 2 majority, 3 parity); only x64's back end selects it.
+instr	VecSha1Rounds4	value	-	lanes sha1Rounds4	vecsha1rounds4 {State}, {Words}, {Logic}	VecSha1Rounds4 is x64's sha1rnds4: four rounds of SHA-1 of the state's A to D in State (A in the highest 32-bit\nlane), with the four words of Words, E added to the highest, by the round function Logic, a constant below 4 (0 choose,\n1 parity, 2 majority, 3 parity); only x64's back end selects it.
 operand	VecSha1Rounds4	State	reg	a	-	-	-	-
 operand	VecSha1Rounds4	Words	reg	b	-	-	-	-
 operand	VecSha1Rounds4	Logic	int	imm	-	-	-	-

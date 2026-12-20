@@ -1,0 +1,91 @@
+// The bits that the runtime's probeCpu tests in the answers of cpuid and xgetbv: a processor that has all of them is the one
+// that runs the vector, AES and SHA paths of the runtime.
+let probeAesBits = 0x2080202 as Count
+
+let probeVectorBaseline = 0x80200 as Count
+
+let probeShaBit = 0x20000000 as Count
+
+let probeOsxsaveBit = 0x8000000 as Count
+
+let probeAvxBit = 0x10000000 as Count
+
+let probeAvx2Bits = 0x128 as Count
+
+let probeVectorState = 6 as Count
+
+let probeFeatureLeaf = 1 as Count
+
+let probeStructuredLeaf = 7 as Count
+
+let eax = 0 as Count
+
+let ebx = 1 as Count
+
+let ecx = 2 as Count
+
+let edx = 3 as Count
+
+function answer(leaf Count, register Count) returns Count
+	return cpuid(leaf, subleaf: 0, register: register).clone().unwrap()
+end 'answer'
+
+test 'the leaves that the runtime probe reads are answered, with a processor that has AES, SHA and AVX2'
+	Expect.isTrue(answer(0, register: eax) >= probeStructuredLeaf, message: "the highest leaf reaches the structured leaf")
+	let features = answer(probeFeatureLeaf, register: ecx)
+	Expect.equal(features and probeAesBits, expected: probeAesBits)
+	Expect.equal(features and probeVectorBaseline, expected: probeVectorBaseline)
+	Expect.equal(features and probeOsxsaveBit, expected: probeOsxsaveBit)
+	Expect.equal(features and probeAvxBit, expected: probeAvxBit)
+	let structured = answer(probeStructuredLeaf, register: ebx)
+	Expect.isTrue((structured and probeShaBit) != 0, message: "the processor has the SHA instructions")
+	Expect.equal(structured and probeAvx2Bits, expected: probeAvx2Bits)
+	Expect.equal(xgetbv(0).clone().unwrap() and probeVectorState, expected: probeVectorState)
+end 'the leaves that the runtime probe reads are answered, with a processor that has AES, SHA and AVX2'
+
+test 'a processor without AVX-512 and an XCR0 of x87, SSE and AVX state'
+	let structured = answer(probeStructuredLeaf, register: ebx)
+	let avx512Foundation = 0x10000 as Count
+	Expect.equal(structured and avx512Foundation, expected: 0)
+	Expect.equal(xgetbv(0).clone().unwrap(), expected: 7)
+	Expect.isFalse(xgetbv(1).isSome(), message: "XCR1 is no register the processor has")
+end 'a processor without AVX-512 and an XCR0 of x87, SSE and AVX state'
+
+test 'a leaf with no row is no answer, and the vendor is GenuineIntel'
+	Expect.isFalse(cpuid(0x15, subleaf: 0, register: eax).isSome(), message: "leaf 0x15 has no row")
+	Expect.isFalse(cpuid(probeStructuredLeaf, subleaf: 1, register: eax).isSome(), message: "subleaf 1 of leaf 7 has no row")
+	Expect.equal(answer(0, register: ebx), expected: 0x756e6547)
+	Expect.equal(answer(0, register: edx), expected: 0x49656e69)
+	Expect.equal(answer(0, register: ecx), expected: 0x6c65746e)
+end 'a leaf with no row is no answer, and the vendor is GenuineIntel'
+
+test 'the hardware capabilities of the auxiliary vector are the feature bits of leaf 1'
+	Expect.equal(hwcap(), expected: answer(probeFeatureLeaf, register: edx))
+	Expect.isTrue(hwcap() != 0, message: "the processor has features")
+end 'the hardware capabilities of the auxiliary vector are the feature bits of leaf 1'
+
+test 'the clock reads a fixed epoch at its start and moves by a step per tick'
+	var clock = MachineClock.new()
+	Expect.equal(clock.reading(linuxClockRealtime).clone().unwrap(), expected: realtimeEpochNanos)
+	Expect.equal(clock.reading(linuxClockMonotonic).clone().unwrap(), expected: monotonicStartNanos)
+	Expect.equal(clock.reading(linuxClockBoottime).clone().unwrap(), expected: monotonicStartNanos)
+	Expect.equal(clock.reading(linuxClockThreadCpu).clone().unwrap(), expected: 0)
+	clock.tick()
+	clock.tick()
+	Expect.equal(clock.reading(linuxClockMonotonic).clone().unwrap(), expected: monotonicStartNanos + 2 * stepNanos)
+	Expect.equal(clock.reading(linuxClockRealtime).clone().unwrap(), expected: realtimeEpochNanos + 2 * stepNanos)
+	Expect.isFalse(clock.reading(99).isSome(), message: "a clock the model does not keep reads nothing")
+end 'the clock reads a fixed epoch at its start and moves by a step per tick'
+
+test 'a sleep moves the clock by its length, and the clock never reads past its bound'
+	var clock = MachineClock.new()
+	clock.advance(5000000000)
+	Expect.equal(clock.reading(linuxClockMonotonic).clone().unwrap(), expected: monotonicStartNanos + 5000000000)
+	let before = clock.reading(linuxClockMonotonic).clone().unwrap()
+	clock.tick()
+	Expect.isTrue(clock.reading(linuxClockMonotonic).clone().unwrap() > before, message: "the clock is monotonic")
+	clock.advance(u64.max)
+	Expect.equal(clock.reading(linuxClockThreadCpu).clone().unwrap(), expected: mostElapsedNanos)
+	clock.tick()
+	Expect.equal(clock.reading(linuxClockThreadCpu).clone().unwrap(), expected: mostElapsedNanos)
+end 'a sleep moves the clock by its length, and the clock never reads past its bound'

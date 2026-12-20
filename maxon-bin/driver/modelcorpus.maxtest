@@ -1,0 +1,123 @@
+// modelGapOutcome is a run on the machine model that ended in a gap of kind, with a line written.
+function modelGapOutcome(kind model.GapKind) returns model.ModelOutcome
+	return model.ModelOutcome.make(model.ModelEnd.gap(kind, what: "a call", symbol: "main"), out: String.toByteArray("one\n"), err: ByteArray.create(0))
+end 'modelGapOutcome'
+
+// modelExitOutcome is a run on the machine model that exited with code after it wrote out.
+function modelExitOutcome(code Count, out String) returns model.ModelOutcome
+	return model.ModelOutcome.make(model.ModelEnd.exited(code), out: String.toByteArray(out), err: ByteArray.create(0))
+end 'modelExitOutcome'
+
+// signalOutcome is a run on the machine model that ended by the signal, after it wrote out.
+function signalOutcome(signal Count, out String) returns model.ModelOutcome
+	return model.ModelOutcome.make(model.ModelEnd.signal(signal, symbol: "main"), out: String.toByteArray(out), err: ByteArray.create(0))
+end 'signalOutcome'
+
+// stoppedOutcome is a run on the machine model that stopped at a gap of files, after it wrote out.
+function stoppedOutcome(out String) returns model.ModelOutcome
+	return model.ModelOutcome.make(model.ModelEnd.gap(model.GapKind.files, what: "a call", symbol: "main"), out: String.toByteArray(out), err: ByteArray.create(0))
+end 'stoppedOutcome'
+
+test 'a model-gap directive names the kind of gap that the run on the machine model ends in'
+	let expect = expectationOfLine("// model-gap: files")
+	let named = expect.modelGap.clone()
+	if not named.isSome() then panic("modelcorpus: the directive names no kind")
+	if named.unwrap() != model.GapKind.files then panic("modelcorpus: the directive names another kind than files")
+	if expectationOfLine("//> one").modelGap.isSome() then panic("modelcorpus: a program with no directive names a kind")
+end 'a model-gap directive names the kind of gap that the run on the machine model ends in'
+
+test 'a model-gap directive is refused in a program that is no test of the runtime'
+	var expect = expectationOfLine("// model-gap: signals")
+	refuseModelGap(expect, file: "tests/run/p.maxon")
+	requireRefusal(expect, fragments: fragmentsOf("tests/run/p.maxon", second: "directive of the tests of the runtime"), what: "a model-gap in another tier")
+end 'a model-gap directive is refused in a program that is no test of the runtime'
+
+test 'a run on the machine model is judged as the native run is, by its output and its exit code'
+	let expect = expectationOfLine("//> one")
+	let passed = modelRunResult(modelExitOutcome(0, out: "one\n"), expect: expect, file: "p.maxon")
+	if passed.outcome != TestOutcome.testPassed then panic("modelcorpus: a run that wrote what the program says is {passed.detail}")
+	let wrong = modelRunResult(modelExitOutcome(0, out: "two\n"), expect: expect, file: "p.maxon")
+	if wrong.outcome != TestOutcome.testFailed or not wrong.detail.contains("on the machine model") then panic("modelcorpus: a run that wrote other bytes passed or does not say where: {wrong.detail}")
+	let exit = modelRunResult(modelExitOutcome(3, out: "one\n"), expect: expect, file: "p.maxon")
+	if exit.outcome != TestOutcome.testFailed then panic("modelcorpus: a run that exited with 3 where 0 is expected passed")
+end 'a run on the machine model is judged as the native run is, by its output and its exit code'
+
+test 'a run on the machine model that ends in a gap fails unless the program says so, naming the directive that excuses it'
+	let expect = expectationOfLine("//> one")
+	let missed = modelRunResult(modelGapOutcome(model.GapKind.processes), expect: expect, file: "p.maxon")
+	if missed.outcome != TestOutcome.testFailed or not missed.detail.contains("`// model-gap: processes`") then panic("modelcorpus: a gap with no directive passed or does not name its directive: {missed.detail}")
+	let unmodelled = modelRunResult(modelGapOutcome(model.GapKind.unmodelled), expect: expect, file: "p.maxon")
+	if unmodelled.outcome != TestOutcome.testFailed or unmodelled.detail.contains("model-gap: unmodelled") then panic("modelcorpus: a gap no directive excuses passed or names a directive: {unmodelled.detail}")
+end 'a run on the machine model that ends in a gap fails unless the program says so, naming the directive that excuses it'
+
+test 'a model-gap directive holds the run to ending in exactly that gap, and a run that exits makes it stale'
+	let expect = twoLines("// model-gap: files", second: "//> one")
+	let held = modelRunResult(modelGapOutcome(model.GapKind.files), expect: expect, file: "p.maxon")
+	if held.outcome != TestOutcome.testPassed then panic("modelcorpus: a run that ended in the gap the program names is {held.detail}")
+	let other = modelRunResult(modelGapOutcome(model.GapKind.processes), expect: expect, file: "p.maxon")
+	if other.outcome != TestOutcome.testFailed then panic("modelcorpus: a run that ended in another gap passed")
+	let stale = modelRunResult(modelExitOutcome(0, out: ""), expect: expect, file: "p.maxon")
+	if stale.outcome != TestOutcome.testFailed or not stale.detail.contains("stale") then panic("modelcorpus: a run that exited passed or does not call the directive stale: {stale.detail}")
+	let killed = signalOutcome(6, out: "")
+	let signals = modelRunResult(killed, expect: expectationOfLine("// model-gap: signals"), file: "p.maxon")
+	if signals.outcome != TestOutcome.testPassed then panic("modelcorpus: a signal is not the gap of signals: {signals.detail}")
+end 'a model-gap directive holds the run to ending in exactly that gap, and a run that exits makes it stale'
+
+// threeLines is the directives and the output of a program that writes two lines.
+function threeLines(directive String) returns Expectation
+	var lines = StringArray.create(0)
+	lines.push(directive.clone())
+	lines.push("// expect-exit: 2")
+	lines.push("//> one")
+	lines.push("//> two")
+	return expectationOf(lines)
+end 'threeLines'
+
+test 'a program that ends by a signal is held to all of its output, and a program that stops short of its end to a prefix of it'
+	let early = signalOutcome(6, out: "one\n")
+	let planted = modelRunResult(early, expect: threeLines("// model-gap: signals"), file: "p.maxon")
+	if planted.outcome != TestOutcome.testFailed or not planted.detail.contains("wrote other") then panic("modelcorpus: a signal that came before the program's second line passed: {planted.detail}")
+	let whole = signalOutcome(6, out: "one\ntwo\n")
+	let ended = modelRunResult(whole, expect: threeLines("// model-gap: signals"), file: "p.maxon")
+	if ended.outcome != TestOutcome.testPassed then panic("modelcorpus: a signal after all of the program's output failed: {ended.detail}")
+	let stopped = stoppedOutcome("one\n")
+	let prefix = modelRunResult(stopped, expect: threeLines("// model-gap: files"), file: "p.maxon")
+	if prefix.outcome != TestOutcome.testPassed then panic("modelcorpus: a gap after a prefix of the program's output failed: {prefix.detail}")
+	let strayed = stoppedOutcome("zero\n")
+	let other = modelRunResult(strayed, expect: threeLines("// model-gap: files"), file: "p.maxon")
+	if other.outcome != TestOutcome.testFailed then panic("modelcorpus: a gap after output that is no prefix of the program's passed")
+end 'a program that ends by a signal is held to all of its output, and a program that stops short of its end to a prefix of it'
+
+test 'a model-gap of signals is held to the signal that the fault line of the program says ended it'
+	var lines = StringArray.create(0)
+	lines.push("// model-gap: signals")
+	lines.push("// expect-exit: 2")
+	lines.push("// expect-stderr: fatal error: abort at rip=0x")
+	let expect = expectationOf(lines)
+	let aborted = signalOutcome(6, out: "")
+	if modelRunResult(aborted, expect: expect, file: "p.maxon").outcome != TestOutcome.testPassed then panic("modelcorpus: SIGABRT failed a program that says an abort")
+	let faulted = model.ModelOutcome.make(model.ModelEnd.fault(model.Access.read, address: 0, symbol: "main", block: 0), out: ByteArray.create(0), err: ByteArray.create(0))
+	let wrong = modelRunResult(faulted, expect: expect, file: "p.maxon")
+	if wrong.outcome != TestOutcome.testFailed or not wrong.detail.contains("signal") then panic("modelcorpus: a fault passed for a program that says an abort: {wrong.detail}")
+end 'a model-gap of signals is held to the signal that the fault line of the program says ended it'
+
+test 'a model-gap directive on a program whose link runs the scheduler is refused, and a program with none is unsupported'
+	let refused = scheduledModelResult(expectationOfLine("// model-gap: signals"))
+	if refused.outcome != TestOutcome.testFailed or not refused.detail.contains("delete the directive") then panic("modelcorpus: a directive on a scheduled program passed: {refused.detail}")
+	if scheduledModelResult(expectationOfLine("//> one")).outcome != TestOutcome.testUnsupported then panic("modelcorpus: a scheduled program with no directive is not unsupported")
+end 'a model-gap directive on a program whose link runs the scheduler is refused, and a program with none is unsupported'
+
+test 'the failed job of a run on the machine model names the command that runs it again on the model'
+	let failed = modelFailure("on the machine model: stdout differs")
+	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName)
+	let note = hashPinNote("tests/runtime/p.maxon", pins: pins, run: failed.failedRun)
+	if not note.contains("maxon --hash-env interp --model=x64-linux tests/runtime/p.maxon") then panic("modelcorpus: the rerun of a failed model job is{note}")
+end 'the failed job of a run on the machine model names the command that runs it again on the model'
+
+test 'a program that exits 0 and goes on after a signal is held to a prefix of its output'
+	var lines = StringArray.create(0)
+	lines.push("// model-gap: signals")
+	lines.push("//> one")
+	let early = signalOutcome(10, out: "")
+	if modelRunResult(early, expect: expectationOf(lines), file: "p.maxon").outcome != TestOutcome.testPassed then panic("modelcorpus: a signal before the output of a program that exits 0 failed")
+end 'a program that exits 0 and goes on after a signal is held to a prefix of its output'
