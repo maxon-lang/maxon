@@ -1,0 +1,208 @@
+// What the tests of a run share whose child leaves a process that holds the child's pipes, the holder. The holder and the child come to
+// the test (HolderPlaces), which says when each goes on (holderSet) while the run goes in a coroutine. Both are this program run again,
+// each in a role, with the port of its own place as the argument after the role.
+// with: rendezvous
+// with: runs
+
+// A configuration names a deadline, which no detached process has.
+let UnusedDeadlineMs = 60000
+
+// HolderPlaces is where the two processes of one run come, each to a place of its own, since they come in no order.
+export type HolderPlaces
+	var holders as Rendezvous
+	var children as Rendezvous
+	let steps as StepsBound
+
+	// open makes the places of one run, whose steps are to be done inside the bound.
+	export static function open(steps StepsBound) returns Self
+		return Self{holders: Rendezvous.open(steps.withinMs), children: Rendezvous.open(steps.withinMs), steps: steps.clone()}
+	end 'open'
+
+	export function holderPort() returns String
+		return self.holders.port()
+	end 'holderPort'
+
+	export function childPort() returns String
+		return self.children.port()
+	end 'childPort'
+
+	function close(destructs self)
+		self.holders.close()
+		self.children.close()
+	end 'close'
+end 'HolderPlaces'
+
+// SetHolder is a holder that holds the pipes. A quiet one is held until the test lets it go, and a noisy one writes for its life. The end
+// of the run's tree ends either one that is in the tree, and on Linux and macOS a noisy one outside it ends once the run has closed the
+// pipes, whose break ends it.
+export type SetHolder
+	var member as HeldMember
+	let process as ProcessHandle
+	export let pid as Pid
+
+	static function of(consumes member HeldMember, consumes process ProcessHandle) returns Self
+		let pid = member.pid
+		return Self{member: member, process: process, pid: pid}
+	end 'of'
+
+	export function runs() returns bool
+		return not (try self.process.hasEnded() otherwise panic("the holder could not be asked whether it has ended"))
+	end 'runs'
+
+	// endedByRun is whether the end of the run ended the holder: it is let go only after the look for its end.
+	export function endedByRun(destructs self, withinMs WaitDeadlineMs) returns bool
+		let gone = endedOrKilled(self.process, withinMs: withinMs)
+		self.member.letGo()
+		self.process.close()
+		return gone
+	end 'endedByRun'
+
+	// endsOnceLetGo is whether the holder, which no end of the run reached, ends once it is let go.
+	export function endsOnceLetGo(destructs self, withinMs WaitDeadlineMs) returns bool
+		self.member.letGo()
+		let gone = endedOrKilled(self.process, withinMs: withinMs)
+		self.process.close()
+		return gone
+	end 'endsOnceLetGo'
+end 'SetHolder'
+
+// endedOrKilled is whether the process has ended within withinMs, and ends one that has not.
+export function endedOrKilled(process ProcessHandle, withinMs WaitDeadlineMs) returns bool
+	if hasEndedWithin(process, withinMs: withinMs) then return true
+	try process.kill() otherwise panic("the holder refused its kill")
+	_ = hasEndedWithin(process, withinMs: withinMs)
+	return false
+end 'endedOrKilled'
+
+function hasEndedWithin(process ProcessHandle, withinMs WaitDeadlineMs) returns bool
+	let found = try process.waitExit(WaitDeadline.within(withinMs)) otherwise panic("the holder was not waited for")
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'hasEndedWithin'
+
+// holderSet returns once the holder holds the pipes and the child, which has then written all it writes, has been let go; a noisy
+// holder has begun to write by then.
+// The child's last write comes before the noise: on Windows the two write through one inherited handle of the pipe, a synchronous file
+// object, whose lock a write that waits for room in the pipe holds, so that a write of the child's would wait without bound once the
+// run reads more slowly than the holder writes.
+export function holderSet(consumes places HolderPlaces, noisy bool) returns SetHolder
+	var both = places
+	var member = both.holders.metBy("the holder of the pipes", bound: both.steps)
+	let process = openedHolder(member)
+	let child = both.children.metBy("the child after its last write", bound: both.steps)
+	if noisy 'noise'
+		member.letGo()
+		member = both.holders.metBy("the holder after its first noise", bound: both.steps)
+	end 'noise'
+	child.letGo()
+	both.close()
+	return SetHolder.of(member, process: process)
+end 'holderSet'
+
+// openedHolder opens a holder by the identity it said, since the run's deadline can end a holder that has come, after which its id may be
+// another process's.
+function openedHolder(member HeldMember) returns ProcessHandle
+	let identity = try ProcessIdentity.fromString(member.said) otherwise panic("the holder said no identity: {member.said}")
+	return try identity.open() otherwise (e) 'unopened'
+		panic("the holder {identity} did not open, or the run had ended it: {e}")
+	end 'unopened'
+end 'openedHolder'
+
+// holdsPipes is a quiet holder: it holds the pipes it was given until the test lets it go, and says its identity.
+export function holdsPipes(port String)
+	let own = try Process.open(Process.id()) otherwise panic("the holder cannot open itself")
+	let identity = own.identity()
+	own.close()
+	heldByTest(port, line: "{identity}")
+end 'holdsPipes'
+
+// writesNoise is a noisy holder: once it is let go it writes to its output and its error without pause, for lifeMs.
+export function writesNoise(port String, lifeMs DurationMs)
+	holdsPipes(port)
+	writeNoise()
+	tellTest(port, line: "writes")
+	let begun = Clock.nowMs()
+	while Clock.elapsedMs(begun) < lifeMs 'noise'
+		writeNoise()
+	end 'noise'
+end 'writesNoise'
+
+function writeNoise()
+	print(NoiseLine)
+	printError(NoiseLine)
+end 'writeNoise'
+
+// hasWrittenAll is the step of a child after its last write: the child goes on once the holder is set.
+export function hasWrittenAll(port String)
+	heldByTest(port, line: "has written all it writes")
+end 'hasWrittenAll'
+
+// jobArguments are the arguments of the system's shell that start this program in holderRole as a job in the background, which has the
+// shell's pipes but for what redirects sends elsewhere, and then are this program in childRole. What launcher names runs the job.
+export function jobArguments(me FilePath, launcher String, holderRole String, redirects String, childRole String, holderPort String, childPort String) returns StringArray
+	let script = "{launcher} \"$0\" {holderRole} \"$1\" {redirects} & exec \"$0\" {childRole} \"$2\""
+	return ["-c".clone(), script.trim().clone(), me.path.clone(), holderPort.clone(), childPort.clone()]
+end 'jobArguments'
+
+// LeavesGroup is the launcher of a job that leads a process group of its own (perl's setpgrp, which is setpgid(0, 0)), which puts it
+// outside the tree of a run on macOS.
+export let LeavesGroup = "/usr/bin/perl -e 'setpgrp(0, 0); exec @ARGV'"
+
+// HolderShell is the system's shell as the child of a run: it starts the holder in the background, by the shell's own start, so that
+// it has the child's pipes and is in the run's tree, which a start made by a Maxon child would end with that child, and then the child
+// in the foreground.
+export type HolderShell
+	export let executable as Executable
+	export let arguments as StringArray
+	let staged as FilePathArray
+
+	export static function of(me FilePath, holderRole String, childRole String, places HolderPlaces) returns Self
+		#if os(Windows)
+			// cmd takes the text of a command line as it stands and not as the library quotes a token, so it reads a script, which lies in
+			// a directory that no other shell has.
+			let area = try Directory.createTemporary("maxon-holder-shell-*") otherwise panic("the directory of the shell's script cannot be made")
+			let script = area.join("start.cmd")
+			let background = "start \"\" /b \"{me.path}\" {holderRole} {places.holderPort()}"
+			let foreground = "\"{me.path}\" {childRole} {places.childPort()}"
+			try File.writeText(script.clone(), content: "@echo off\r\n{background}\r\n{foreground}\r\n") otherwise panic("the script {script.path} cannot be written")
+			return Self{executable: Executable.name("cmd.exe"), arguments: ["/d".clone(), "/c".clone(), script.path.clone()], staged: [area]}
+		#else
+			let arguments = jobArguments(me, launcher: "", holderRole: holderRole, redirects: "", childRole: childRole, holderPort: places.holderPort(), childPort: places.childPort())
+			return Self{executable: Executable.path(pathOf("/bin/sh")), arguments: arguments, staged: FilePathArray.create(0)}
+		#endif
+	end 'of'
+
+	// unstage removes the script of the shell, on the system where it has one, once its run has returned.
+	export function unstage()
+		for area in self.staged 'staged'
+			if Directory.removeTree(area, waitForBusy: Directory.afterRunWait).count() > 0 then panic("the script in {area.path} cannot be deleted")
+		end 'staged'
+	end 'unstage'
+end 'HolderShell'
+
+// starterExecutable is the child of a run whose holder holds some of the run's streams, which starts the holder in the run's tree and
+// then is the child. On macOS it is the system's shell, whose background job is of the group the run holds, which a detach would leave
+// (jobArguments). Elsewhere it is this program as the starter, which starts the holder through the library with exactly the streams it
+// is to hold (startHolder): a shell of Windows hands a process it starts every pipe it holds.
+export function starterExecutable(me FilePath) returns Executable
+	#if os(macOS)
+		return Executable.path(pathOf("/bin/sh"))
+	#else
+		return Executable.path(me.clone())
+	#endif
+end 'starterExecutable'
+
+// startHolder starts this program in holderRole, detached, with the streams it is given, and lets go of it while it runs.
+export function startHolder(me FilePath, holderRole String, port String, consumes input InputSource, consumes output OutputDestination, consumes errors OutputDestination)
+	var configuration = Configuration.create(Executable.path(me.clone()), deadline: UnusedDeadlineMs)
+	configuration.arguments = [holderRole.clone(), port.clone()]
+	configuration.standardInput = input
+	configuration.standardOutput = output
+	configuration.standardError = errors
+	let started = try configuration.runDetached() otherwise (e) 'unstarted'
+		panic("the holder did not start: {e.displayReason()}")
+	end 'unstarted'
+	started.close()
+end 'startHolder'

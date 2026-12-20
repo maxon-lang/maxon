@@ -1,17 +1,20 @@
 // A run's end on macOS ends the child's tree, which is the groups the run holds and nothing else, and leaves a process the child
 // started that leads a group of its own and holds the run's pipes; the run still ends at its end, its own ends of the pipes
 // closed. The child is the system's shell, which starts the survivor in the background, where it moves into a group of its own
-// (perl's setpgrp, which is setpgid(0, 0)) and holds the shell's pipes, and then this program as the child in the foreground. The
+// (LeavesGroup) and holds the shell's pipes, and then is this program as the child in the foreground. The
 // survivor is the shell's start: one that a Maxon child made by an attached run would be in the group of that run's anchor, which
-// ends it with that child. The library's runChildFedAfterLine, ended by its RunEnd once the survivor has written its id, reports the
-// end as it would a deadline (ChildEnd.deadline) and returns while the survivor runs. A child that exits once the survivor has written
-// its id leaves the survivor holding the output, and the run's deadline, which the survivor outlives, answers outputHeld with the
-// child's exit and ends a tree the survivor is not in. The survivor ends only once this program releases it, after the run has
+// ends it with that child. The library's runChildFedAfterLine, ended by its RunEnd once the survivor holds the pipes, reports the
+// end as it would a deadline (ChildEnd.deadline) and returns while the survivor runs. A child that exits once the survivor holds the
+// pipes leaves the survivor holding the output, and the run's deadline, which the survivor outlives, answers outputHeld with the
+// child's exit and ends a tree the survivor is not in. The survivor ends only once this program lets it go, after the run has
 // returned. The child and the survivor are this program run again.
+// with: rendezvous
+// with: runs
+// with: holders
 // native-only: streams on macos
 // unsupported-targets: x64-windows, x64-linux, arm64-linux
 //> ending deadline, the run ended at its end true, survivor outlived the run true, released true
-//> exit 0, held stdout and stderr, the run ended at its deadline true, survivor outlived the run true, released true
+//> exited 0, held stdout and stderr, the run ended at its deadline true, survivor outlived the run true, released true
 
 let ExitingChildRole = "exiting-child"
 
@@ -19,120 +22,31 @@ let WaitingChildRole = "waiting-child"
 
 let SurvivorRole = "survivor"
 
-let AnchorLine = "anchor"
+// WaitingChildLifeMs is far past the end of every run.
+let WaitingChildLifeMs = 30000
 
-let FeedLine = "hello"
-
-let IdEnd = "\n"
-
-let ShellPath = "/bin/sh"
-
-let HeldDeadlineMs = 30000
+// HeldDeadlineMs is the deadline of the run that its RunEnd ends far before it. It comes before StepMs, so that a run whose processes do
+// not all come says what they wrote.
+let HeldDeadlineMs = 7000
 
 // ExitedDeadlineMs is the deadline of a run whose child exits while the survivor holds its output: far past the child's exit, and far
 // short of the survivor's life, which lasts until it is released.
 let ExitedDeadlineMs = 3000
 
+// StepMs bounds the steps of the survivors and of the children of both runs together, short of the runner's deadline, so that the test
+// names the one that fails.
+let StepMs = 9000
+
 let GraceMs = 3000
 
-let PollMs = 5
-
-function endsWithinGrace(handle ProcessHandle) returns bool
-	let found = try handle.waitExit(WaitDeadline.within(GraceMs)) otherwise panic("the survivor could not be waited for")
-	return match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-end 'endsWithinGrace'
-
-function hasEnded(handle ProcessHandle) returns bool
-	return try handle.hasEnded() otherwise panic("the survivor could not be asked whether it has ended")
-end 'hasEnded'
-
-function pathOf(spelling String) returns FilePath
-	return try FilePath.from(spelling) otherwise panic("{spelling} is not a path")
-end 'pathOf'
-
-function awaitFile(path FilePath)
-	while not File.exists(path) 'file'
-		sleep(PollMs)
-	end 'file'
-end 'awaitFile'
-
-// survivor writes its id, ended by a line end so that a reader never takes part of it, and runs until it is released.
-function survivor(marker String, release String) returns ExitCode
-	try File.writeText(pathOf(marker), content: "{Process.id()}{IdEnd}") otherwise panic("the survivor cannot write its id")
-	awaitFile(pathOf(release))
-	return 0
-end 'survivor'
-
-// readFeed prints the anchor and reads the line that the run feeds.
-function readFeed()
-	print("{AnchorLine}\n")
-	var input = Console.stdin()
-	_ = try input.readLine() otherwise LineOrEnd.ended
-end 'readFeed'
-
-// exitingChild reads its feed and, once the survivor has written its id, ends.
-function exitingChild(marker String) returns ExitCode
+// child prints the anchor, reads the line that the run feeds and goes on once the survivor holds the pipes: it ends, or, where it waits,
+// does not end by itself.
+function child(port String, waits bool) returns ExitCode
 	readFeed()
-	awaitFile(pathOf(marker))
+	hasWrittenAll(port)
+	if waits then sleep(WaitingChildLifeMs)
 	return 0
-end 'exitingChild'
-
-// waitingChild reads its feed and does not end by itself.
-function waitingChild() returns ExitCode
-	readFeed()
-	sleep(HeldDeadlineMs)
-	return 0
-end 'waitingChild'
-
-// shellArguments are the arguments of the shell that start this program as the survivor in the background, in a group of its own
-// and with the shell's pipes, and then this program as the child in the foreground.
-function shellArguments(me FilePath, childRole String, marker String, release String) returns StringArray
-	return ["-c".clone(), "/usr/bin/perl -e 'setpgrp(0, 0); exec @ARGV' \"$0\" {SurvivorRole} \"$1\" \"$2\" </dev/null & exec \"$0\" {childRole} \"$1\"", me.path.clone(), marker.clone(), release.clone()]
-end 'shellArguments'
-
-function survivorId(marker FilePath) returns Pid
-	while true 'written'
-		let text = try File.readText(marker.clone()) otherwise ""
-		if text.endsWith(IdEnd) then return try Pid.fromString(text.trim()) otherwise panic("the survivor wrote no process id: {text}")
-		sleep(PollMs)
-	end 'written'
-	panic("the survivor's id was never read")
-end 'survivorId'
-
-// endAtMarker opens the survivor once it has written its id, ends the run where endsRun, and gives the survivor.
-function endAtMarker(runEnd RunEnd.handle, marker String, endsRun bool) returns ProcessHandle
-	let path = pathOf(marker)
-	awaitFile(path)
-	let pid = survivorId(path)
-	let survivorHandle = try Process.open(pid) otherwise panic("the survivor {pid} cannot be opened: it has ended already or is refused")
-	if endsRun then _ = try await runEnd.end() otherwise false
-	return survivorHandle
-end 'endAtMarker'
-
-function endingText(ending ChildEnd) returns String
-	return match ending 'ending'
-		exited(code) gives "exit {code}"
-		reapedElsewhere gives "reaped elsewhere"
-		deadline gives "deadline"
-		waitFailed(refusal) gives "wait failed ({refusal.displayReason()})"
-	end 'ending'
-end 'endingText'
-
-function removeFile(spelling String)
-	let path = pathOf(spelling)
-	if File.exists(path) then try File.delete(path) otherwise panic("{spelling} cannot be deleted")
-end 'removeFile'
-
-function namedStreams(streams HeldStreams) returns String
-	return match streams 'streams'
-		stdout gives "stdout"
-		stderr gives "stderr"
-		both gives "stdout and stderr"
-	end 'streams'
-end 'namedStreams'
+end 'child'
 
 // outcomeText says how the run ended: at its deadline after the child's exit, with a process outside its tree holding the output
 // (outputHeld), or as a deadline, for the end that was asked for.
@@ -140,43 +54,27 @@ function outcomeText(outcome FedChildOutcome) returns String
 	return match outcome 'outcome'
 		ran(r) gives "ending {endingText(r.ending)}"
 		outputBroken(_, reason, _) gives "broken: {reason}"
-		outputHeld(streams, r) gives "{endingText(r.ending)}, held {namedStreams(streams)}"
+		outputHeld(streams, r) gives "{endingText(r.ending)}, held {streamsText(streams)}"
 	end 'outcome'
 end 'outcomeText'
 
-function reportOf(consumes outcome FedChildOutcome) returns ChildRunReport
-	return match consumes outcome 'outcome'
-		ran(r) gives r
-		outputBroken(_, _, r) gives r
-		outputHeld(_, r) gives r
-	end 'outcome'
-end 'reportOf'
-
-function held(me FilePath, childRole String) returns String
-	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
-	let marker = area.join("minimaxon-run-end-macos-id-{childRole}-{Process.id()}").path.clone()
-	let release = area.join("minimaxon-run-end-macos-release-{childRole}-{Process.id()}").path.clone()
-	removeFile(marker)
-	removeFile(release)
+function held(me FilePath, childRole String, steps StepsBound) returns String
+	let places = HolderPlaces.open(steps)
+	let arguments = jobArguments(me, launcher: LeavesGroup, holderRole: SurvivorRole, redirects: "</dev/null", childRole: childRole, holderPort: places.holderPort(), childPort: places.childPort())
 	let runEnd = spawn RunEnd.create()
-	let asking = runEnd.handle
 	let endsRun = childRole == WaitingChildRole
 	let deadlineMs = HeldDeadlineMs if endsRun else ExitedDeadlineMs
-	let ending = async endAtMarker(asking, marker: marker, endsRun: endsRun)
-	let outcome = try runChildFedAfterLine(Executable.path(pathOf(ShellPath)), argv: shellArguments(me, childRole: childRole, marker: marker, release: release), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: deadlineMs, anchor: AnchorLine, feed: FeedLine, runEnd: Option.some(runEnd.handle)) otherwise (e) 'failed'
-		panic("the run threw: {e.displayReason()}")
-	end 'failed'
+	let expected = FedEnd.byRunEnd if endsRun else FedEnd.heldAtDeadline
+	let running = async fedRun(Executable.path(pathOf("/bin/sh")), argv: arguments, deadlineMs: deadlineMs, expected: expected, runEnd: Option.some(runEnd.handle))
+	let survivor = holderSet(places, noisy: false)
+	if endsRun then _ = try await runEnd.handle.end() otherwise panic("the RunEnd stopped")
+	let outcome = await running
 	let outcomeSaid = outcomeText(outcome)
 	let report = reportOf(outcome)
-	let survivorHandle = await ending
-	let outlived = not hasEnded(survivorHandle)
-	try File.writeText(pathOf(release), content: "") otherwise panic("the release cannot be written")
-	let released = endsWithinGrace(survivorHandle)
-	survivorHandle.close()
+	let outlived = survivor.runs()
+	let released = survivor.endsOnceLetGo(GraceMs)
 	runEnd.handle.shutdown()
 	runEnd.wait()
-	removeFile(marker)
-	removeFile(release)
 	let ended = "at its end {report.elapsedMs < HeldDeadlineMs}" if endsRun else "at its deadline {report.elapsedMs >= ExitedDeadlineMs}"
 	return "{outcomeSaid}, the run ended {ended}, survivor outlived the run {outlived}, released {released}"
 end 'held'
@@ -184,12 +82,15 @@ end 'held'
 function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let mode = (try CommandLine.args().get(1) otherwise "").clone()
-	let marker = (try CommandLine.args().get(2) otherwise "").clone()
-	let release = (try CommandLine.args().get(3) otherwise "").clone()
-	if mode == SurvivorRole then return survivor(marker, release: release)
-	if mode == ExitingChildRole then return exitingChild(marker)
-	if mode == WaitingChildRole then return waitingChild()
-	print("{held(me, childRole: WaitingChildRole)}\n")
-	print("{held(me, childRole: ExitingChildRole)}\n")
+	let port = (try CommandLine.args().get(2) otherwise "").clone()
+	if mode == SurvivorRole 'survivor'
+		holdsPipes(port)
+		return 0
+	end 'survivor'
+	if mode == ExitingChildRole then return child(port, waits: false)
+	if mode == WaitingChildRole then return child(port, waits: true)
+	let steps = StepsBound.within(StepMs)
+	print("{held(me, childRole: WaitingChildRole, steps: steps)}\n")
+	print("{held(me, childRole: ExitingChildRole, steps: steps)}\n")
 	return 0
 end 'main'

@@ -1,0 +1,213 @@
+// What the tests share whose run goes in a coroutine while main waits for the run's processes (rendezvous). Such a run may fail before
+// the process that main waits for has come, and main would then blame that process. So each run here is told how it is to end, and any
+// other end fails the test at once, with the run's own reason and what its processes had written.
+
+export let NoiseLine = "noise\n"
+
+// The line that a child fed by a run prints first, and the line that the run then feeds it (readFeed).
+let AnchorLine = "anchor"
+
+let FeedLine = "hello"
+
+// FedEnd is how a run of a fed child is to end.
+export enum FedEnd
+	// The child exits 0, and its output ends.
+	atExit
+	// The child exits 0, and a process that it leaves holds the output at the run's deadline.
+	heldAtDeadline
+	// The RunEnd of the run ends it before its deadline, while the child runs.
+	byRunEnd
+end 'FedEnd'
+
+// fedRun runs a child that reads its feed (readFeed) to the end that is expected.
+export function fedRun(executable Executable, argv StringArray, deadlineMs WaitDeadlineMs, expected FedEnd, runEnd Option with RunEnd.handle = Option.none, endsTreeAtExit bool = false) returns FedChildOutcome
+	let outcome = try runChildFedAfterLine(executable, argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: deadlineMs, anchor: AnchorLine, feed: FeedLine, runEnd: runEnd, endsTreeAtExit: endsTreeAtExit) otherwise (e) 'failed'
+		panic("the run failed: {failureText(e, deadlineMs: deadlineMs)}")
+	end 'failed'
+	if not endedAs(expected, outcome: outcome, deadlineMs: deadlineMs) then panic("the run failed: {fedFailureText(outcome, deadlineMs: deadlineMs)}")
+	return outcome
+end 'fedRun'
+
+function endedAs(expected FedEnd, outcome FedChildOutcome, deadlineMs WaitDeadlineMs) returns bool
+	return match outcome 'outcome'
+		ran(r) gives match expected 'expected'
+			atExit gives endingText(r.ending) == exitText(0)
+			byRunEnd gives isDeadline(r.ending) and r.elapsedMs < deadlineMs as DurationMs
+			heldAtDeadline gives false
+		end 'expected'
+		outputHeld(_, r) gives expected == FedEnd.heldAtDeadline and endingText(r.ending) == exitText(0)
+		outputBroken gives false
+	end 'outcome'
+end 'endedAs'
+
+function fedFailureText(outcome FedChildOutcome, deadlineMs WaitDeadlineMs) returns String
+	return match outcome 'outcome'
+		ran(r) gives deadlineText(deadlineMs, stdout: r.stdout, stderr: r.stderr) if isDeadline(r.ending) and r.elapsedMs >= deadlineMs as DurationMs else "{endingText(r.ending)}; {writtenText(r.stdout, stderr: r.stderr)}"
+		outputBroken(_, reason, r) gives "the output broke: {reason}; {endingText(r.ending)}; {writtenText(r.stdout, stderr: r.stderr)}"
+		outputHeld(streams, r) gives "{streams.heldReason()}; {endingText(r.ending)}; {writtenText(r.stdout, stderr: r.stderr)}"
+	end 'outcome'
+end 'fedFailureText'
+
+// isDeadline is whether the run was ended before its child had exited: by its deadline, or by its RunEnd, which it reports alike.
+function isDeadline(ending ChildEnd) returns bool
+	return match ending 'ending'
+		deadline gives true
+		exited or
+		reapedElsewhere or
+		waitFailed gives false
+	end 'ending'
+end 'isDeadline'
+
+// readFeed is the first step of a child that fedRun runs.
+export function readFeed()
+	print("{AnchorLine}\n")
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise LineOrEnd.ended
+end 'readFeed'
+
+// HeldOutput is what a run said whose output was held at its deadline.
+export type HeldOutput
+	export let streams as String
+	export let status as String
+	export let atDeadline as bool
+	export let stdout as String
+	export let stderr as String
+
+	static function of(streams HeldStreams, status TerminationStatus, atDeadline bool, stdout String, stderr String) returns Self
+		return Self{streams: streamsText(streams), status: statusText(status), atDeadline: atDeadline, stdout: stdout.clone(), stderr: stderr.clone()}
+	end 'of'
+end 'HeldOutput'
+
+// heldRun runs a child that exits with childCode while a process that it leaves holds its output until the run's deadline.
+export function heldRun(configuration Configuration, childCode ExitCode) returns HeldOutput
+	let begun = Clock.nowMs()
+	let out = try configuration.run() otherwise (e) 'ended'
+		let atDeadline = Clock.elapsedMs(begun) >= configuration.deadline as DurationMs
+		let held = match e 'error'
+			outputHeld(streams, status, stdout, stderr, _) gives HeldOutput.of(streams, status: status, atDeadline: atDeadline, stdout: stdout, stderr: stderr)
+			timeout or
+			executableNotFound or
+			spawnFailed or
+			busy or
+			ioFailed or
+			treeNotEnded or
+			detachRefused or
+			inputTooLarge or
+			statusLost panic("the run failed: {failureText(e, deadlineMs: configuration.deadline)}")
+		end 'error'
+		if held.status != exitText(childCode) then panic("the run failed: {failureText(e, deadlineMs: configuration.deadline)}")
+		return held
+	end 'ended'
+	panic("the run failed: nothing held its output; {statusText(out.status)}; {writtenText(out.stdout, stderr: out.stderr)}")
+end 'heldRun'
+
+// EndedRun is what a run said that its RunEnd ended.
+export type EndedRun
+	export let stdout as String
+	export let elapsedMs as DurationMs
+	export let timedOut as bool
+	export let deadlineFired as bool
+
+	static function of(e MxSubprocessError, elapsedMs DurationMs, stdout String) returns Self
+		return Self{stdout: stdout.clone(), elapsedMs: elapsedMs, timedOut: e.timedOut(), deadlineFired: e.deadlineFired()}
+	end 'of'
+end 'EndedRun'
+
+// endedRun runs a child that the RunEnd of the run ends, before the run's own deadline.
+export function endedRun(configuration Configuration) returns EndedRun
+	let out = try configuration.run() otherwise (e) 'ended'
+		let ended = match e 'error'
+			timeout(elapsedMs, stdout, _) gives EndedRun.of(e, elapsedMs: elapsedMs, stdout: stdout)
+			executableNotFound or
+			spawnFailed or
+			busy or
+			ioFailed or
+			treeNotEnded or
+			detachRefused or
+			inputTooLarge or
+			statusLost or
+			outputHeld panic("the run failed: {failureText(e, deadlineMs: configuration.deadline)}")
+		end 'error'
+		if ended.elapsedMs >= configuration.deadline as DurationMs then panic("the run failed: {failureText(e, deadlineMs: configuration.deadline)}")
+		return ended
+	end 'ended'
+	panic("the run failed: no end ended it; {statusText(out.status)}; {writtenText(out.stdout, stderr: out.stderr)}")
+end 'endedRun'
+
+// exitedRun runs a child that exits with childCode and leaves nothing that holds its output.
+export function exitedRun(configuration Configuration, childCode ExitCode) returns MxCollectedOutput
+	let out = try configuration.run() otherwise (e) 'failed'
+		panic("the run failed: {failureText(e, deadlineMs: configuration.deadline)}")
+	end 'failed'
+	if statusText(out.status) != exitText(childCode) then panic("the run failed: {statusText(out.status)}; {writtenText(out.stdout, stderr: out.stderr)}")
+	return out
+end 'exitedRun'
+
+// exitText is the statusText, and the endingText, of a child that exited with code.
+function exitText(code ExitCode) returns String
+	return "exited {code}"
+end 'exitText'
+
+function failureText(e MxSubprocessError, deadlineMs WaitDeadlineMs) returns String
+	return match e 'error'
+		timeout(_, stdout, stderr) gives deadlineText(deadlineMs, stdout: stdout, stderr: stderr)
+		treeNotEnded(_, stdout, stderr, _) gives "{e.displayReason()}; {writtenText(stdout, stderr: stderr)}"
+		statusLost(stdout, stderr) gives "{e.displayReason()}; {writtenText(stdout, stderr: stderr)}"
+		outputHeld(_, status, stdout, stderr, _) gives "{e.displayReason()}; {statusText(status)}; {writtenText(stdout, stderr: stderr)}"
+		executableNotFound or
+		spawnFailed or
+		busy or
+		ioFailed or
+		detachRefused or
+		inputTooLarge gives e.displayReason()
+	end 'error'
+end 'failureText'
+
+function deadlineText(deadlineMs WaitDeadlineMs, stdout String, stderr String) returns String
+	return "its deadline of {deadlineMs} ms came before its processes had all come to the test, or nothing ended it once they had; {writtenText(stdout, stderr: stderr)}"
+end 'deadlineText'
+
+// writtenText is what the processes of a run wrote but for the noise, whose length has no bound.
+function writtenText(stdout String, stderr String) returns String
+	return "stdout=[{shown(stdout.replace(NoiseLine, with: ""))}] stderr=[{shown(stderr.replace(NoiseLine, with: ""))}]"
+end 'writtenText'
+
+export function shown(bytes String) returns String
+	return bytes.replace("\n", with: "|")
+end 'shown'
+
+export function statusText(status TerminationStatus) returns String
+	return match status 'status'
+		exited(code) gives "exited {code}"
+		signalled(signal) gives "signalled {signal}"
+	end 'status'
+end 'statusText'
+
+export function streamsText(streams HeldStreams) returns String
+	return match streams 'streams'
+		stdout gives "stdout"
+		stderr gives "stderr"
+		both gives "stdout and stderr"
+	end 'streams'
+end 'streamsText'
+
+export function endingText(ending ChildEnd) returns String
+	return match ending 'ending'
+		exited(code) gives "exited {code}"
+		reapedElsewhere gives "reaped elsewhere"
+		deadline gives "deadline"
+		waitFailed(refusal) gives "wait failed ({refusal.displayReason()})"
+	end 'ending'
+end 'endingText'
+
+export function reportOf(consumes outcome FedChildOutcome) returns ChildRunReport
+	return match consumes outcome 'outcome'
+		ran(r) gives r
+		outputBroken(_, _, r) gives r
+		outputHeld(_, r) gives r
+	end 'outcome'
+end 'reportOf'
+
+export function pathOf(spelling String) returns FilePath
+	return try FilePath.from(spelling) otherwise panic("{spelling} is not a path")
+end 'pathOf'

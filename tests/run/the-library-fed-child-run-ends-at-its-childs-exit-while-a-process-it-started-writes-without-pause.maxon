@@ -1,142 +1,41 @@
 // The library's runChildFedAfterLine, run to the exit of its child with the end of the child's tree at its exit (endsTreeAtExit),
 // sees that exit while a process the child started goes on writing to the pipes it shares with the child, and ends that process, so
-// the output is not held. The child is the system's shell, which
-// starts a survivor in the background (the shell's own start, so that it is in the run's tree, which a start made by a Maxon child
-// would end with that child), this program run again, that writes without pause, and then this program run once more as the child,
-// which prints its anchor once the survivor has said it runs and, once it is fed its line, exits; the run reports the exit, ends the
-// survivor, and does so within a bound that the survivor's own life, ninety seconds, is far above.
-// The survivor's noise begins only once the child has written all it writes. On Windows the child and the survivor write through
-// one inherited handle of the pipe, a synchronous file object, whose lock a write that waits for room in the pipe holds: once the run
-// reads more slowly than the survivor writes, as under load, the survivor holds that lock nearly always and a write of the child's
-// waits for it without bound.
+// the output is not held. The child is the system's shell, which starts a survivor in the background, this program run again, and then
+// is this program run once more in the foreground (HolderShell), which prints its anchor and, once it is fed its line and the survivor
+// writes without pause, exits; the run reports the exit, has the survivor's noise in what it read, ends the survivor, and does so within
+// a bound that the survivor's own life, ninety seconds, is far above.
+// with: rendezvous
+// with: runs
+// with: holders
 // native-only: streams on linux, macos
 // native-only: foreignProgram on windows
-//> ending exited 0, tree ended at the exit, survivor gone true, prompt true
+//> ending exited 0, tree ended at the exit, the survivor's noise in the run's output and error true, survivor gone true, prompt true
 
 let ChildRole = "chatty-child"
 
 let SurvivorRole = "chatty-survivor"
 
-let SurvivorLine = "survivor "
-
-let AnchorLine = "anchor"
-
-let FeedLine = "hello"
-
-let NoiseLine = "noise"
-
 let SurvivorLifeMs = 90000
 
-let DeadlineMs = 4000
+// DeadlineMs is the deadline of the run, which ends far before it. It comes before StepMs, so that a run whose processes do not all come
+// says what they wrote.
+let DeadlineMs = 7000
 
-let MarkerPollMs = 5
+// StepMs bounds the steps of the survivor and of the child together, short of the runner's deadline, so that the test
+// names the one that fails.
+let StepMs = 8000
 
 let GraceMs = 3000
 
 let PromptBoundMs = 30000
 
-function survivorIdentityIn(stdout String) returns ProcessIdentity
-	for line in stdout.split("\n") 'eachLine'
-		if line.startsWith(SurvivorLine) then return try ProcessIdentity.fromString(line.sliceBytes(SurvivorLine.byteLength(), endPos: line.byteLength()).trim()) otherwise panic("the survivor named no process identity: {line}")
-	end 'eachLine'
-	panic("the survivor named no process identity: {stdout}")
-end 'survivorIdentityIn'
-
-// endsWithinGrace says whether the survivor of an identity, said only in the output that the run kept, has ended within the grace: an
-// identity that no process has is an ended one.
-function endsWithinGrace(identity ProcessIdentity) returns bool
-	let found = try identity.waitExit(WaitDeadline.within(GraceMs)) otherwise panic("the survivor {identity} could not be waited for")
-	return match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-end 'endsWithinGrace'
-
-// ownIdentity is the identity of this process, opened by its own id, which no other process has.
-function ownIdentity() returns ProcessIdentity
-	let own = try Process.open(Process.id()) otherwise panic("this process could not be opened")
-	let identity = own.identity()
-	own.close()
-	return identity
-end 'ownIdentity'
-
-function pathOf(spelling String) returns FilePath
-	return try FilePath.from(spelling) otherwise panic("{spelling} is not a path")
-end 'pathOf'
-
-// writeNoise is the survivor: it says its identity, which reaches the run before the marker it writes next says it has, and then
-// writes without pause.
-function writeNoise(marker String) returns ExitCode
-	print("{SurvivorLine}{ownIdentity()}\n")
-	try File.writeText(pathOf(marker), content: "") otherwise panic("the survivor cannot write its marker")
-	while not File.exists(pathOf(doneMarkerOf(marker))) 'childDone'
-		sleep(MarkerPollMs)
-	end 'childDone'
-	let begun = Clock.nowMs()
-	while Clock.elapsedMs(begun) < SurvivorLifeMs 'noise'
-		print("{NoiseLine}\n")
-	end 'noise'
-	return 0
-end 'writeNoise'
-
-// shellExecutable is the system's shell, which is the child of the run.
-function shellExecutable() returns Executable
-	#if os(Windows)
-		return Executable.name("cmd.exe")
-	#else
-		return Executable.path(pathOf("/bin/sh"))
-	#endif
-end 'shellExecutable'
-
-// shellArguments are the arguments of the shell that start this program as the survivor, in the background, where it shares the
-// pipes of the child, and then this program as the child, in the foreground. Both are given the marker, which the survivor writes.
-// The shell of Windows reads a script that is staged beside the marker, since cmd takes the text of a command line as it stands and
-// not as the library quotes a token.
-function shellArguments(me FilePath, marker String) returns StringArray
-	#if os(Windows)
-		let script = "{marker}.cmd"
-		try File.writeText(pathOf(script), content: "@echo off\r\nstart \"\" /b \"{me.path}\" {SurvivorRole} \"{marker}\"\r\n\"{me.path}\" {ChildRole} \"{marker}\"\r\n") otherwise panic("the script {script} cannot be written")
-		return ["/d".clone(), "/c".clone(), script.clone()]
-	#else
-		return ["-c".clone(), "\"$0\" {SurvivorRole} \"$1\" & exec \"$0\" {ChildRole} \"$1\"", me.path.clone(), marker.clone()]
-	#endif
-end 'shellArguments'
-
-// doneMarkerOf is the marker that the child writes once it has written all it writes, which starts the survivor's noise.
-function doneMarkerOf(marker String) returns String
-	return "{marker}.done"
-end 'doneMarkerOf'
-
-// removeStaged removes the markers, and on Windows the script that shellArguments staged for them.
-function removeStaged(marker String)
-	if File.exists(pathOf(marker)) then try File.delete(pathOf(marker)) otherwise panic("the marker {marker} cannot be deleted")
-	if File.exists(pathOf(doneMarkerOf(marker))) then try File.delete(pathOf(doneMarkerOf(marker))) otherwise panic("the marker of the child's last write cannot be deleted")
-	#if os(Windows)
-		if File.exists(pathOf("{marker}.cmd")) then try File.delete(pathOf("{marker}.cmd")) otherwise panic("the script of {marker} cannot be deleted")
-	#endif
-end 'removeStaged'
-
-// runChild is the child: it prints its anchor once the survivor has written its marker, reads one line and ends.
-function runChild(marker String) returns ExitCode
-	while not File.exists(pathOf(marker)) 'survivorUp'
-		sleep(MarkerPollMs)
-	end 'survivorUp'
-	print("{AnchorLine}\n")
-	var input = Console.stdin()
-	_ = try input.readLine() otherwise LineOrEnd.ended
+// runChild is the child: it prints its anchor, reads one line and ends once the survivor writes.
+function runChild(port String) returns ExitCode
+	readFeed()
 	print("done\n")
-	try File.writeText(pathOf(doneMarkerOf(marker)), content: "") otherwise panic("the child cannot write its marker of its last write")
+	hasWrittenAll(port)
 	return 0
 end 'runChild'
-
-function endingText(ending ChildEnd) returns String
-	return match ending 'ending'
-		exited(code) gives "exited {code}"
-		reapedElsewhere gives "reaped elsewhere"
-		deadline gives "deadline"
-		waitFailed(refusal) gives "wait failed ({refusal.displayReason()})"
-	end 'ending'
-end 'endingText'
 
 function treeEndedAtExit(atExit ExitTreeEnd) returns bool
 	return match atExit 'atExit'
@@ -149,23 +48,20 @@ end 'treeEndedAtExit'
 function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let mode = (try CommandLine.args().get(1) otherwise "").clone()
-	let marker = (try CommandLine.args().get(2) otherwise "").clone()
-	if mode == SurvivorRole then return writeNoise(marker)
-	if mode == ChildRole then return runChild(marker)
-	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
-	let staged = area.join("minimaxon-fed-chatty-{Process.id()}").path.clone()
-	removeStaged(staged)
-	let outcome = try runChildFedAfterLine(shellExecutable(), argv: shellArguments(me, marker: staged), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: DeadlineMs, anchor: AnchorLine, feed: FeedLine, endsTreeAtExit: true) otherwise (e) 'failed'
-		print("the run threw: {e.displayReason()}\n")
-		return 1
-	end 'failed'
-	let report = match consumes outcome 'outcome'
-		ran(r) gives r
-		outputBroken(_, _, r) gives r
-		outputHeld(streams, _) panic("the output was held: {streams.heldReason()}")
-	end 'outcome'
-	removeStaged(staged)
+	let port = (try CommandLine.args().get(2) otherwise "").clone()
+	if mode == SurvivorRole 'survivor'
+		writesNoise(port, lifeMs: SurvivorLifeMs)
+		return 0
+	end 'survivor'
+	if mode == ChildRole then return runChild(port)
+	let places = HolderPlaces.open(StepsBound.within(StepMs))
+	let shell = HolderShell.of(me, holderRole: SurvivorRole, childRole: ChildRole, places: places)
+	let running = async fedRun(shell.executable, argv: shell.arguments, deadlineMs: DeadlineMs, expected: FedEnd.atExit, endsTreeAtExit: true)
+	let survivor = holderSet(places, noisy: true)
+	let report = reportOf(await running)
+	shell.unstage()
 	let ended = "tree ended at the exit" if treeEndedAtExit(report.exitTreeEnd) else "tree not ended at the exit"
-	print("ending {endingText(report.ending)}, {ended}, survivor gone {endsWithinGrace(survivorIdentityIn(report.stdout))}, prompt {report.elapsedMs < PromptBoundMs}\n")
+	let noise = report.stdout.contains(NoiseLine) and report.stderr.contains(NoiseLine)
+	print("ending {endingText(report.ending)}, {ended}, the survivor's noise in the run's output and error {noise}, survivor gone {survivor.endedByRun(GraceMs)}, prompt {report.elapsedMs < PromptBoundMs}\n")
 	return 0
 end 'main'

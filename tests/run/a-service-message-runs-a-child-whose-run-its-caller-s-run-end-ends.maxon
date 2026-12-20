@@ -1,14 +1,19 @@
 // A service's message may run a child whose run holds a RunEnd: the run binds to the RunEnd without waiting on it, so the message
-// never waits on another party. main asks for the end once the child has written a marker file after its output, and the run the
-// message made reports the end as its deadline would: a timeout that carries what the child had written. The run's deadline only
-// bounds a child that never writes the marker. The child is this program run again.
-// native-only: manages
+// never waits on another party. main asks for the end once the child has said that it has written its output, and the run the
+// message made reports the end as its deadline would: a timeout that carries what the child had written. The child is held until the
+// run has returned, so nothing but the end ends it. The child is this program run again.
+// with: rendezvous
+// with: runs
+// native-only: crossProcessWait
 //> the message's run: timeout stdout=[written] beforeDeadline=true
 //> the end asked for: true
 
-let ChildDeadlineMs = 30000 as WaitDeadlineMs
+// ChildDeadlineMs is the deadline of the run, which its RunEnd ends far before it. It comes before StepMs, so that a run whose child does
+// not come says what the child wrote.
+let ChildDeadlineMs = 7000 as WaitDeadlineMs
 
-let MarkerPollMs = 5
+// StepMs bounds the child's start short of the runner's deadline, so that the test names a child that never writes.
+let StepMs = 8000
 
 let ChildRole = "child"
 
@@ -17,65 +22,41 @@ service Runner
 		return Self{}
 	end 'create'
 
-	// run runs this program as a child that writes its marker and then sleeps, in a run that runEnd ends.
-	export function run(own FilePath, marker FilePath, runEnd RunEnd.handle) returns String
+	// run runs this program as a child that writes and is then held, in a run that runEnd ends.
+	export function run(own FilePath, port String, runEnd RunEnd.handle) returns String
 		var configuration = Configuration.create(Executable.path(own.clone()), deadline: ChildDeadlineMs)
 		configuration.arguments.push(ChildRole)
-		configuration.arguments.push(marker.path.clone())
-		configuration.standardError = OutputDestination.discard
+		configuration.arguments.push(port.clone())
 		configuration.runEnd = Option.some(runEnd.clone())
-		let out = try configuration.run() otherwise (e) 'failed'
-			return match e 'kind'
-				timeout(elapsedMs, stdout, _) gives "timeout stdout=[{stdout}] beforeDeadline={elapsedMs < ChildDeadlineMs as DurationMs}"
-				executableNotFound or
-				spawnFailed or
-				busy or
-				ioFailed or
-				treeNotEnded or
-				detachRefused or
-				inputTooLarge or
-				statusLost or
-				outputHeld gives "failed {e.displayReason()}"
-			end 'kind'
-		end 'failed'
-		return "ran to its end with {out.stdout}"
+		let ended = endedRun(configuration)
+		return "timeout stdout=[{ended.stdout}] beforeDeadline={ended.elapsedMs < ChildDeadlineMs as DurationMs}"
 	end 'run'
 end 'Runner'
 
-function child(marker FilePath) returns ExitCode
+function child(port String) returns ExitCode
 	print("written")
-	try File.writeText(marker, content: "") otherwise panic("the child cannot write its marker")
-	sleep(60000)
+	heldByTest(port, line: "has written")
 	return 0
 end 'child'
 
-function removeMarker(marker FilePath)
-	if File.exists(marker) then try File.delete(marker.clone()) otherwise panic("the marker {marker.path} cannot be deleted")
-end 'removeMarker'
-
 function main() returns ExitCode
 	let args = CommandLine.args()
-	if args.count() > 2 'child'
-		return child(try FilePath.from(args.get(2)) otherwise panic("the marker is not a path"))
-	end 'child'
+	if args.count() > 2 then return child(args.get(2))
 	let own = try Process.executablePath() otherwise panic("this program names no executable")
-	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
-	let marker = area.join("minimaxon-service-run-end-{Process.id()}")
-	removeMarker(marker)
+	var rendezvous = Rendezvous.open(StepMs)
 	let runEnd = spawn RunEnd.create()
 	let runner = spawn Runner.create()
-	let ran = try runner.handle.run(own, marker: marker.clone(), runEnd: runEnd.handle) otherwise panic("the runner stopped")
-	while not File.exists(marker) 'marker'
-		sleep(MarkerPollMs)
-	end 'marker'
+	let ran = try runner.handle.run(own, port: rendezvous.port(), runEnd: runEnd.handle) otherwise panic("the runner stopped")
+	let held = rendezvous.met("the child after its output")
 	let asked = try await runEnd.handle.end() otherwise panic("the RunEnd stopped")
 	let said = await ran
+	held.letGo()
+	rendezvous.close()
 	print("the message's run: {said}\n")
 	print("the end asked for: {asked}\n")
 	runner.handle.shutdown()
 	runner.wait()
 	runEnd.handle.shutdown()
 	runEnd.wait()
-	removeMarker(marker)
 	return 0
 end 'main'

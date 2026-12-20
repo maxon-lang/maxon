@@ -28,6 +28,26 @@ let LineMost = 4096
 
 let LineFeedByte = 10
 
+export typealias LeftMs = int(1 to 4294967295)
+
+// StepsBound is one bound that several waits in a row share, each having what the waits before it have left, so that a test of many steps
+// still ends inside the deadline its runner gives it, and names the step that fails.
+export type StepsBound
+	let begun as InstantMs
+	export let withinMs as SocketDeadlineMs
+
+	export static function within(withinMs SocketDeadlineMs) returns Self
+		return Self{begun: Clock.nowMs(), withinMs: withinMs}
+	end 'within'
+
+	// leftMs is what is left, at least 1, since a socket takes 0 for no deadline.
+	export function leftMs() returns LeftMs
+		let left = Clock.remainingMs(self.begun, deadlineMs: self.withinMs as DurationMs)
+		if left == 0 then return 1
+		return try left as LeftMs otherwise panic("more is left than the bound")
+	end 'leftMs'
+end 'StepsBound'
+
 // Rendezvous is where the processes of one test come to.
 export type Rendezvous
 	var listener as TcpListener
@@ -48,15 +68,20 @@ export type Rendezvous
 
 	// met waits for the next process to come. The step names what the test waits for, in the panic of a wait that ends without it.
 	export function met(mutates self, step String) returns HeldMember
-		try self.listener.setAcceptDeadline(self.withinMs) otherwise (e) 'unbounded'
+		return self.metBy(step, bound: StepsBound.within(self.withinMs))
+	end 'met'
+
+	// metBy is met inside a bound that the wait shares with others.
+	export function metBy(mutates self, step String, bound StepsBound) returns HeldMember
+		try self.listener.setAcceptDeadline(bound.leftMs() as SocketDeadlineMs) otherwise (e) 'unbounded'
 			panic("{step}: the wait for it has no bound: {e}")
 		end 'unbounded'
 		var connection = try self.listener.accept() otherwise (e) 'nobody'
-			panic("{step}: no process came within {self.withinMs} ms: {e}")
+			panic("{step}: no process came within {bound.withinMs} ms: {e}")
 		end 'nobody'
-		let line = lineOf(connection, withinMs: self.withinMs, step: step)
+		let line = lineOf(connection, bound: bound, step: step)
 		return HeldMember.of(connection, line: line)
-	end 'met'
+	end 'metBy'
 
 	// told waits for the next process to come and lets it go, and is what it said.
 	export function told(mutates self, step String) returns String
@@ -118,8 +143,8 @@ export type HeldMember
 end 'HeldMember'
 
 // lineOf is the line that a process says, without its line feed. One that ends before it has said it fails the step.
-function lineOf(mutates connection TcpClient, withinMs SocketDeadlineMs, step String) returns String
-	try connection.setReadDeadline(withinMs) otherwise (e) 'unbounded'
+function lineOf(mutates connection TcpClient, bound StepsBound, step String) returns String
+	try connection.setReadDeadline(bound.leftMs() as SocketDeadlineMs) otherwise (e) 'unbounded'
 		panic("{step}: the wait for its line has no bound: {e}")
 	end 'unbounded'
 	var said = ByteArray.create(0)

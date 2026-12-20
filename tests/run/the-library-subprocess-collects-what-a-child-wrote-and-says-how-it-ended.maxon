@@ -5,7 +5,9 @@
 // what is read), discarded or, for the output, inherited, where it is this program's own; the end its caller asks for
 // (RunEnd), once the child says it has written, ends a child that goes on as a deadline would, and the error that says so
 // carries what it had written.
-// native-only: manages
+// with: rendezvous
+// with: runs
+// native-only: crossProcessWait
 //> plain: exited 3 succeeded=false exitCode=3 stdout=[out:one two] stderr=[err:one two] pid=true timed=true
 //> run: exited 3 stdout=[out:one two] stderr=[err:one two]
 //> none: exited 0 stdout=[read=0] stderr=[]
@@ -20,23 +22,13 @@
 
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
-// The sleeper's run ends when it has written its marker; SleeperDeadlineMs only bounds a child that never does. The marker is
-// looked for every MarkerPollMs.
-let SleeperDeadlineMs = 30000
+// The run of the held child ends once the child has said that it has written, and the child is held until the run has returned, so that
+// nothing but the end ends it; HeldDeadlineMs only bounds an end that ends nothing and a child that does not come, and comes before
+// StepMs, so that the run says what the child wrote.
+let HeldDeadlineMs = 7000
 
-let MarkerPollMs = 5
-
-// endAtMarker ends the run that holds runEnd once its child has written the marker.
-function endAtMarker(runEnd RunEnd.handle, marker FilePath)
-	while not File.exists(marker) 'marker'
-		sleep(MarkerPollMs)
-	end 'marker'
-	_ = try await runEnd.end() otherwise false
-end 'endAtMarker'
-
-function removeMarker(marker FilePath)
-	if File.exists(marker) then try File.delete(marker.clone()) otherwise panic("the marker {marker.path} cannot be deleted")
-end 'removeMarker'
+// StepMs bounds the held child's start short of the runner's deadline, so that the test names a child that never writes.
+let StepMs = 8000
 
 // childArguments are the arguments that make this program a child of a mode.
 function childArguments(mode String) returns StringArray
@@ -53,21 +45,13 @@ function configurationOf(executable Executable, mode String) returns Configurati
 	return configuration
 end 'configurationOf'
 
-// describeStatus says how a child ended.
-function describeStatus(status TerminationStatus) returns String
-	return match status 'status'
-		exited(code) gives "exited {code}"
-		signalled(signal) gives "signalled {signal}"
-	end 'status'
-end 'describeStatus'
-
 // describe runs the configuration to its end and prints how the child ended and what it wrote, as one line.
 function describe(label String, configuration Configuration, capped bool)
 	let out = try configuration.run() otherwise (e) 'failed'
 		print("{label}: failed {e.displayReason()}\n")
 		return
 	end 'failed'
-	print("{label}: {describeStatus(out.status)}")
+	print("{label}: {statusText(out.status)}")
 	if capped 'cap'
 		print(" stdout={out.stdout.byteLength()} whole={out.stdout.byteLength() == 10}\n")
 	end 'cap' else 'text'
@@ -101,13 +85,11 @@ function child(mode String) returns ExitCode
 		print(text)
 		return 0
 	end 'capped'
-	if mode == "sleeper" 'sleeper'
+	if mode == "held" 'held'
 		print("partial")
-		let marker = try FilePath.from(try CommandLine.args().get(3) otherwise panic("the sleeper names no marker")) otherwise panic("the marker is not a path")
-		try File.writeText(marker, content: "") otherwise panic("the sleeper cannot write its marker")
-		sleep(60000)
+		heldByTest(try CommandLine.args().get(3) otherwise panic("the held child has no port"), line: "has written")
 		return 0
-	end 'sleeper'
+	end 'held'
 	return 9
 end 'child'
 
@@ -137,7 +119,7 @@ function main() returns ExitCode
 	let own = try Process.executablePath() otherwise return 1
 	let executable = Executable.path(own)
 	let plain = try MxSubprocess.run(executable.clone(), arguments: childArguments("plain"), deadline: childRunDeadlineMs) otherwise return 2
-	print("plain: {describeStatus(plain.status)} succeeded={plain.succeeded()} exitCode={plain.exitCode()} stdout=[{plain.stdout}] stderr=[{plain.stderr}] pid={plain.pid > 0} timed={plain.durationMs < 60000}\n")
+	print("plain: {statusText(plain.status)} succeeded={plain.succeeded()} exitCode={plain.exitCode()} stdout=[{plain.stdout}] stderr=[{plain.stderr}] pid={plain.pid > 0} timed={plain.durationMs < 60000}\n")
 	describe("run", configuration: configurationOf(executable.clone(), mode: "plain"), capped: false)
 	var none = configurationOf(executable.clone(), mode: "echo")
 	none.standardInput = InputSource.none
@@ -159,38 +141,21 @@ function main() returns ExitCode
 	capped.standardOutput = OutputDestination.collect(10)
 	capped.standardError = OutputDestination.discard
 	describe("capped", configuration: capped, capped: true)
-	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
-	let marker = area.join("minimaxon-collects-sleeper-{Process.id()}")
-	removeMarker(marker)
-	var sleeper = configurationOf(executable.clone(), mode: "sleeper")
-	sleeper.arguments.push(marker.path.clone())
-	sleeper.deadline = SleeperDeadlineMs
-	sleeper.standardError = OutputDestination.discard
+	var rendezvous = Rendezvous.open(StepMs)
+	var held = configurationOf(executable.clone(), mode: "held")
+	held.arguments.push(rendezvous.port())
+	held.deadline = HeldDeadlineMs
 	let runEnd = spawn RunEnd.create()
-	sleeper.runEnd = Option.some(runEnd.handle)
-	let asking = runEnd.handle
-	let ending = async endAtMarker(asking, marker: marker)
-	try 'deadline'
-		_ = sleeper.run()
-		print("ended: ran to its end\n")
-	end 'deadline' otherwise (e) 'late'
-		match e 'kind'
-			timeout(elapsedMs, stdout, _) then print("ended: timeout timedOut={e.timedOut()} fired={e.deadlineFired()} stdout=[{stdout}] beforeDeadline={elapsedMs < SleeperDeadlineMs}\n")
-			executableNotFound or
-			spawnFailed or
-			busy or
-			ioFailed or
-			treeNotEnded or
-			detachRefused or
-			inputTooLarge or
-			statusLost or
-			outputHeld then print("ended: failed {e.displayReason()}\n")
-		end 'kind'
-	end 'late'
-	ending.cancel()
+	held.runEnd = Option.some(runEnd.handle)
+	let running = async endedRun(held)
+	let child = rendezvous.met("the held child after its output")
+	_ = try await runEnd.handle.end() otherwise panic("the RunEnd stopped")
+	let ended = await running
+	print("ended: timeout timedOut={ended.timedOut} fired={ended.deadlineFired} stdout=[{ended.stdout}] beforeDeadline={ended.elapsedMs < HeldDeadlineMs}\n")
+	child.letGo()
+	rendezvous.close()
 	runEnd.handle.shutdown()
 	runEnd.wait()
-	removeMarker(marker)
 	print("abnormal: {abnormal()}\n")
 	return 0
 end 'main'

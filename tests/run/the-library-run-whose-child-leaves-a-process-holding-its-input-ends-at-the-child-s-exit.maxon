@@ -7,6 +7,8 @@
 // this program run again. The holder says that it runs and is held until the run has returned; it ends within a bound once it is let
 // go.
 // with: rendezvous
+// with: runs
+// with: holders
 // native-only: foreignProgram on macos
 // native-only: manages on linux, windows
 //> collected: ran exited 0 stdout=[out:one|] stderr=[], holder released true
@@ -25,6 +27,7 @@ let ChildExitCode = 0
 // RunDeadlineMs only bounds a run that never ends at the child's exit; a run that does ends far below it.
 let RunDeadlineMs = 5000
 
+// HolderStartMs bounds the starts of both holders together, short of the runner's deadline.
 let HolderStartMs = 8000
 
 let GraceMs = 3000
@@ -33,10 +36,6 @@ let GraceMs = 3000
 let InputDoublings = 16
 
 let LaterWrite = "late"
-
-function pathOf(spelling String) returns FilePath
-	return try FilePath.from(spelling) otherwise panic("{spelling} is not a path")
-end 'pathOf'
 
 // holder holds the input it was given, and never reads it, until it is let go.
 function holder(port String) returns ExitCode
@@ -50,72 +49,28 @@ function child() returns ExitCode
 	return ChildExitCode
 end 'child'
 
-// starterExecutable is the child of a run that has a holder, which starts the holder in the run's tree and then this program as the
-// child. On macOS it is the system's shell, whose background job is of the group the run holds, which a detach would leave. Elsewhere
-// it is this program as the starter, which starts the holder through the library with exactly the streams it is to hold: a shell of
-// Windows hands a process it starts every pipe it holds.
-function starterExecutable(me FilePath) returns Executable
-	#if os(macOS)
-		return Executable.path(pathOf("/bin/sh"))
-	#else
-		return Executable.path(me.clone())
-	#endif
-end 'starterExecutable'
-
 // starterArguments are the arguments of the starter. The shell gives the holder its own input by name (a background job of a shell
 // without job control has the null device for its input otherwise) and its output and error the null device.
 function starterArguments(me FilePath, port String) returns StringArray
 	#if os(macOS)
-		return ["-c".clone(), "\"$0\" {HolderRole} \"$1\" <&0 >/dev/null 2>/dev/null & exec \"$0\" {ChildRole} \"$1\"", me.path.clone(), port.clone()]
+		return jobArguments(me, launcher: "", holderRole: HolderRole, redirects: "<&0 >/dev/null 2>/dev/null", childRole: ChildRole, holderPort: port, childPort: port)
 	#else
 		return [StarterRole.clone(), port.clone()]
 	#endif
 end 'starterArguments'
 
-// starter starts the holder, detached, with its input the run's and its output and error discarded, lets it go while it runs, and
-// then is the child.
+// starter starts the holder with its input the run's and its output and error discarded, and then is the child.
 function starter(me FilePath, port String) returns ExitCode
-	var configuration = Configuration.create(Executable.path(me.clone()), deadline: RunDeadlineMs)
-	configuration.arguments = [HolderRole.clone(), port.clone()]
-	configuration.standardInput = InputSource.inherit
-	configuration.standardOutput = OutputDestination.discard
-	configuration.standardError = OutputDestination.discard
-	let started = try configuration.runDetached() otherwise (e) 'unstarted'
-		panic("the holder did not start: {e.displayReason()}")
-	end 'unstarted'
-	started.close()
+	startHolder(me, holderRole: HolderRole, port: port, input: InputSource.inherit, output: OutputDestination.discard, errors: OutputDestination.discard)
 	return child()
 end 'starter'
 
-function statusText(status TerminationStatus) returns String
-	return match status 'status'
-		exited(code) gives "exited {code}"
-		signalled(signal) gives "signalled {signal}"
-	end 'status'
-end 'statusText'
-
-function shown(bytes String) returns String
-	return bytes.replace("\n", with: "|")
-end 'shown'
-
-function endedWithinGrace(handle ProcessHandle) returns bool
-	let found = try handle.waitExit(WaitDeadline.within(GraceMs)) otherwise panic("the holder was not waited for")
-	return match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-end 'endedWithinGrace'
-
 // released says whether the holder ends within a bound after it is let go.
-function released(mutates rendezvous Rendezvous) returns bool
-	let held = rendezvous.met("the holder of the run's input")
+function released(mutates rendezvous Rendezvous, steps StepsBound) returns bool
+	let held = rendezvous.metBy("the holder of the run's input", bound: steps)
 	let handle = held.process()
 	held.letGo()
-	let gone = endedWithinGrace(handle)
-	if not gone 'left'
-		try handle.kill() otherwise panic("the holder refused its kill")
-		_ = endedWithinGrace(handle)
-	end 'left'
+	let gone = endedOrKilled(handle, withinMs: GraceMs)
 	handle.close()
 	return gone
 end 'released'
@@ -129,30 +84,23 @@ function largeInput() returns String
 end 'largeInput'
 
 // collectedText runs the child to its end, with an input larger than a pipe holds, and says how the run ended.
-function collectedText(me FilePath) returns String
+function collectedText(me FilePath, steps StepsBound) returns String
 	var rendezvous = Rendezvous.open(HolderStartMs)
 	let port = rendezvous.port()
 	var configuration = Configuration.create(starterExecutable(me), deadline: RunDeadlineMs)
 	configuration.arguments = starterArguments(me, port: port)
 	configuration.standardInput = InputSource.bytes(largeInput())
-	let outcome = collectedOutcome(configuration)
-	let ended = released(rendezvous)
+	let out = exitedRun(configuration, childCode: ChildExitCode)
+	let ended = released(rendezvous, steps: steps)
 	rendezvous.close()
-	return "collected: {outcome}, holder released {ended}"
+	return "collected: ran {statusText(out.status)} stdout=[{shown(out.stdout)}] stderr=[{shown(out.stderr)}], holder released {ended}"
 end 'collectedText'
-
-function collectedOutcome(configuration Configuration) returns String
-	let out = try configuration.run() otherwise (e) 'failed'
-		return "failed: {e.displayReason()}"
-	end 'failed'
-	return "ran {statusText(out.status)} stdout=[{shown(out.stdout)}] stderr=[{shown(out.stderr)}]"
-end 'collectedOutcome'
 
 // laterWriteText waits for the exit of a streaming child that exits without reading its input, and says whether a write to its input
 // after that throws ioFailed (the wording of that error is the library's).
 function laterWriteText(mutates child StreamingSubprocess) returns String
 	let code = try child.wait(WaitDeadline.within(RunDeadlineMs)) otherwise (e) 'unwaited'
-		return "wait failed: {e.displayReason()}"
+		panic("the child was not waited for: {e.displayReason()}")
 	end 'unwaited'
 	try child.writeStdin(LaterWrite) otherwise (e) 'refused'
 		return "waited {code}, later write ioFailed {e.displayReason().startsWith("I/O failed")}"
@@ -161,7 +109,7 @@ function laterWriteText(mutates child StreamingSubprocess) returns String
 end 'laterWriteText'
 
 // streamingText starts the child with an input the caller writes, waits for its exit and writes to its input.
-function streamingText(me FilePath) returns String
+function streamingText(me FilePath, steps StepsBound) returns String
 	var rendezvous = Rendezvous.open(HolderStartMs)
 	let port = rendezvous.port()
 	var child = try StreamingSubprocess.spawnTraceable(starterExecutable(me), arguments: starterArguments(me, port: port), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false) otherwise (e) 'unstarted'
@@ -169,7 +117,7 @@ function streamingText(me FilePath) returns String
 	end 'unstarted'
 	let outcome = laterWriteText(child)
 	child.release()
-	let ended = released(rendezvous)
+	let ended = released(rendezvous, steps: steps)
 	rendezvous.close()
 	return "streaming: {outcome}, holder released {ended}"
 end 'streamingText'
@@ -181,7 +129,8 @@ function main() returns ExitCode
 	if mode == ChildRole then return child()
 	if mode == StarterRole then return starter(me, port: port)
 	if mode == HolderRole then return holder(port)
-	print("{collectedText(me)}\n")
-	print("{streamingText(me)}\n")
+	let steps = StepsBound.within(HolderStartMs)
+	print("{collectedText(me, steps: steps)}\n")
+	print("{streamingText(me, steps: steps)}\n")
 	return 0
 end 'main'

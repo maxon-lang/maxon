@@ -1,19 +1,23 @@
 // A run's output ends at its pipes' end, never at the child's exit: the child is a shell that starts a job in the background, says
-// the job's id and exits, and the job holds both of the shell's pipes until it has seen the shell exit, and only then redirects them
+// the job's id and exits, and the job holds both of the shell's pipes until the shell has exited, and only then redirects them
 // to the null device and sleeps, as `cmd >/dev/null 2>&1 &` does in the window between its fork and its redirect. The run waits
 // for that end and returns the shell's own status and the job's id, with no error, every time: run after run, and as many runs at
-// once, each on a thread of a parallel loop. The job sees the exit by the shell's state in `ps`, which is gone or a zombie once the
-// shell has exited, where `kill -0` would still find the zombie that a Linux run's reaper keeps until the run is let go, and wait for
-// ever. Each job is ended by the identity it had as its run gave its id. Windows has no such shell, no `ps` and no fork that holds
-// the parent's handles until it redirects.
+// once, each on a thread of a parallel loop. A run that fails ends the test, with its reason. The job and the shell each run this
+// program as a member for that step: the shell is open while it is held, and the job is let go once the shell has ended on that
+// handle, which the zombie that a Linux run's reaper keeps until the run is let go does not delay. Each job is ended by the identity it
+// had as its run gave its id. Windows has no such shell and no fork that holds the parent's handles until it redirects.
+// with: rendezvous
+// with: runs
 // unsupported-targets: x64-windows
 // native-only: foreignProgram
-//> serial runs 8, ran 8, errors 0, mismatches 0
-//> loaded runs 64, ran 64, errors 0, mismatches 0
+//> serial runs 8, ran 8, mismatches 0
+//> loaded runs 64, ran 64, mismatches 0
 
-// The size is given because Linux's `ps` otherwise asks the terminal the runner sits on, and writes to its error of one it finds
-// too small.
-let Script = "export COLUMNS=80 LINES=24; p=$$; (while ps -o stat= -p $p | grep -qv Z; do :; done; exec >/dev/null 2>&1; exec sleep 61) & echo $!"
+let Script = "(\"$0\" await \"$1\" job; exec >/dev/null 2>&1; exec sleep 61) & echo $!; \"$0\" await \"$2\" $$"
+
+// StepMs bounds the steps of the job and of the shell of a run together, short of the runner's deadline, so that the test
+// names the one that fails.
+let StepMs = 8000
 
 let SerialRuns = 8
 
@@ -21,8 +25,9 @@ let Threads = 16
 
 let CoroutinesEach = 4
 
-// RunDeadlineMs only bounds a run that never ends, which is an error of the run.
-let RunDeadlineMs = 60000
+// RunDeadlineMs bounds a run that never ends, or whose processes do not all come. It comes before StepMs, so that such a run says what
+// they wrote.
+let RunDeadlineMs = 7000
 
 typealias RunCount = int(0 to 1000000)
 
@@ -30,18 +35,16 @@ typealias Jobs = Array with ProcessIdentity
 
 type Tally
 	var ran as RunCount
-	var errors as RunCount
 	var mismatches as RunCount
 	var first as String
 	var jobs as Jobs
 
 	static function create() returns Tally
-		return Tally{ran: 0, errors: 0, mismatches: 0, first: "", jobs: Jobs.create(0)}
+		return Tally{ran: 0, mismatches: 0, first: "", jobs: Jobs.create(0)}
 	end 'create'
 
 	function add(mutates self, other Tally)
 		self.ran = try self.ran + other.ran otherwise panic("more runs than counted")
-		self.errors = try self.errors + other.errors otherwise panic("more errors than runs")
 		self.mismatches = try self.mismatches + other.mismatches otherwise panic("more mismatches than runs")
 		if self.first == "" then self.first = other.first.clone()
 		for job in other.jobs 'jobs'
@@ -60,7 +63,7 @@ type Tally
 			try handle.kill() otherwise panic("the job {job} refused its kill")
 			handle.close()
 		end 'jobs'
-		let line = "{label}, ran {self.ran}, errors {self.errors}, mismatches {self.mismatches}"
+		let line = "{label}, ran {self.ran}, mismatches {self.mismatches}"
 		if self.first == "" then return line
 		return "{line}; first failure: {self.first}"
 	end 'endJobs'
@@ -70,19 +73,36 @@ typealias Tallies = Array with Tally
 
 typealias Runners = Array with Promise with Tally
 
-function shell() returns FilePath
-	return try FilePath.from("/bin/sh") otherwise panic("/bin/sh is not a path")
-end 'shell'
+// letGoInTurn lets the shell of a run go once its job holds its pipes, and the job once the shell has exited.
+function letGoInTurn(mutates jobs Rendezvous, mutates shells Rendezvous, name String)
+	let steps = StepsBound.within(StepMs)
+	let job = jobs.metBy("{name}: the job that holds the pipes", bound: steps)
+	let held = shells.metBy("{name}: the shell before its exit", bound: steps)
+	let id = try Pid.fromString(held.said) otherwise panic("{name}: the shell said no id: {held.said}")
+	let shellProcess = try Process.open(id) otherwise (e) 'unopened'
+		panic("{name}: the held shell {id} did not open: {e.name}")
+	end 'unopened'
+	held.letGo()
+	let found = try shellProcess.waitExit(WaitDeadline.within(steps.leftMs() as WaitDeadlineMs)) otherwise panic("{name}: the shell {id} was not waited for")
+	match found 'found'
+		ended then job.letGo()
+		stillRunning panic("{name}: the shell {id} ran on after it was let go")
+	end 'found'
+	shellProcess.close()
+end 'letGoInTurn'
 
-// runOnce runs the shell once and counts it: a run that threw, or one whose shell did not exit 0 with the job's id alone.
+// runOnce runs the shell once and counts it, and as a mismatch where it did not give the job's id alone.
 function runOnce(mutates tally Tally, name String)
-	var configuration = Configuration.create(Executable.path(shell()), deadline: RunDeadlineMs)
-	configuration.arguments = ["-c".clone(), Script.clone()]
-	let out = try configuration.run() otherwise (e) 'threw'
-		tally.errors = try tally.errors + 1 otherwise panic("more errors than runs")
-		tally.failed("{name} threw: {e.displayReason()}")
-		return
-	end 'threw'
+	var configuration = Configuration.create(Executable.path(pathOf("/bin/sh")), deadline: RunDeadlineMs)
+	let own = try Process.executablePath() otherwise panic("this program's path is unknown")
+	var jobs = Rendezvous.open(StepMs)
+	var shells = Rendezvous.open(StepMs)
+	configuration.arguments = ["-c".clone(), Script.clone(), own.path.clone(), jobs.port(), shells.port()]
+	let running = async exitedRun(configuration, childCode: 0)
+	letGoInTurn(jobs, shells: shells, name: name)
+	jobs.close()
+	shells.close()
+	let out = await running
 	tally.ran = try tally.ran + 1 otherwise panic("more runs than counted")
 	let job = try Pid.fromString(out.stdout.trim()) otherwise (e) 'unsaid'
 		tally.mismatches = try tally.mismatches + 1 otherwise panic("more mismatches than runs")
@@ -96,13 +116,9 @@ function runOnce(mutates tally Tally, name String)
 	end 'unopened'
 	tally.jobs.push(handle.identity())
 	handle.close()
-	let exited = match out.status 'status'
-		exited(code) gives code == 0
-		signalled gives false
-	end 'status'
-	if not exited or out.stderr != "" 'mismatched'
+	if out.stderr != "" 'mismatched'
 		tally.mismatches = try tally.mismatches + 1 otherwise panic("more mismatches than runs")
-		tally.failed("{name} ended otherwise, or wrote [{out.stderr}] to its error")
+		tally.failed("{name} wrote [{out.stderr}] to its error")
 	end 'mismatched'
 end 'runOnce'
 
@@ -126,6 +142,7 @@ function thread(index Count) returns Tally
 end 'thread'
 
 function main() returns ExitCode
+	if servedAsMember() then return 0
 	var serial = Tally.create()
 	for run in 0 upto SerialRuns 'serial'
 		runOnce(serial, name: "serial run {run}")

@@ -1,17 +1,21 @@
 // The library's Configuration.run, which ends its child's tree at the child's exit (endsTreeAtExit), over a child that exits while a
 // process it started that is outside that tree holds its output open, waits for that output to end until its deadline, which the
 // holder outlives, and there throws MxSubprocessError.outputHeld for stdout, with the child's status and its bytes whole: ending the
-// tree ends no process outside it, so the output is still held at the deadline. On macOS the tree is the process groups the run holds, and a process that
-// leaves its group (perl's setpgrp, which is setpgid(0, 0)) is outside it and holds the pipes it was given. The child is the system's
+// tree ends no process outside it, so the output is still held at the deadline. On macOS the tree is the process groups the run holds,
+// and a process that leaves its group (LeavesGroup) is outside it and holds the pipes it was given. The child is the system's
 // shell, which starts that process, running this program as the holder, in the background, with its input and error sent to the null
-// device and its output the shell's, and then this program as the child in the foreground; the holder and the child are this program
-// run again. Once the run has returned, the holder is released through a file and has ended within a bound.
+// device and its output the shell's, and then is this program as the child in the foreground, which exits once the holder is set; the
+// holder and the child are this program run again. Once the run has returned, the holder still runs, is let go and has ended within a
+// bound.
 //
 // Linux and Windows have no such process to start: their tree holds every process the child starts, at any depth, whatever became of
 // its parent (the run's reaper, the run's job), and a detached one too, so no process that holds a pipe of the run is outside it.
+// with: rendezvous
+// with: runs
+// with: holders
 // native-only: foreignProgram
 // unsupported-targets: x64-windows, x64-linux, arm64-linux
-//> held stdout at the deadline true, exited 7, stdout=[out:one|] stderr=[err:one|], holder released true
+//> held stdout at the deadline true, exited 7, stdout=[out:one|] stderr=[err:one|], holder outlived the run true, holder released true
 
 let ChildRole = "child"
 
@@ -23,180 +27,45 @@ let ChildStderr = "err:one\n"
 
 let ChildExitCode = 7
 
-let IdEnd = "\n"
-
-let ShellPath = "/bin/sh"
-
-let HolderLifeMs = 120000
-
-let HolderStartMs = 30000
-
 // RunDeadlineMs is the deadline at which the held run ends: far past the child's exit, and far short of the holder's life.
 let RunDeadlineMs = 3000
 
+// StepMs bounds the steps of the holder and of the child together, short of the runner's deadline, so that the test
+// names the one that fails.
+let StepMs = 8000
+
 let GraceMs = 3000
 
-let PollMs = 5
-
-function pathOf(spelling String) returns FilePath
-	return try FilePath.from(spelling) otherwise panic("{spelling} is not a path")
-end 'pathOf'
-
-function idFile(marker String) returns FilePath
-	return pathOf("{marker}.id")
-end 'idFile'
-
-function releaseFile(marker String) returns FilePath
-	return pathOf("{marker}.release")
-end 'releaseFile'
-
-// ownIdentity is the identity of this process, opened by its own id, which no other process has.
-function ownIdentity() returns ProcessIdentity
-	let own = try Process.open(Process.id()) otherwise panic("this process could not be opened")
-	let identity = own.identity()
-	own.close()
-	return identity
-end 'ownIdentity'
-
-function removeFile(path FilePath)
-	if File.exists(path) then try File.delete(path.clone()) otherwise panic("{path.path} cannot be deleted")
-end 'removeFile'
-
-// holder says its identity, ended by a line end so that a reader never takes part of it, and then holds the pipes it was given until
-// it is released.
-function holder(marker String) returns ExitCode
-	try File.writeText(idFile(marker), content: "{ownIdentity()}{IdEnd}") otherwise panic("the holder cannot write its identity")
-	let begun = Clock.nowMs()
-	while not File.exists(releaseFile(marker)) and Clock.elapsedMs(begun) < HolderLifeMs 'held'
-		sleep(PollMs)
-	end 'held'
-	return 0
-end 'holder'
-
-// child waits until the holder has said its identity, which it does once it has left the group that the end of the tree at the
-// child's exit ends, then writes both its streams and exits with its code.
-function child(marker String) returns ExitCode
-	let begun = Clock.nowMs()
-	while not File.exists(idFile(marker)) and Clock.elapsedMs(begun) < HolderStartMs 'waiting'
-		sleep(PollMs)
-	end 'waiting'
+// child writes both its streams and exits with its code once the holder is set, which has then left the group that the end of the tree
+// at the child's exit ends.
+function child(port String) returns ExitCode
 	print(ChildStdout)
 	printError(ChildStderr)
+	hasWrittenAll(port)
 	return ChildExitCode
 end 'child'
 
-// shellArguments are the arguments of the shell that start this program as the holder in the background, in a group of its own and
-// with the shell's output, and then this program as the child in the foreground.
-function shellArguments(me FilePath, marker String) returns StringArray
-	return ["-c".clone(), "/usr/bin/perl -e 'setpgrp(0, 0); exec @ARGV' \"$0\" {HolderRole} \"$1\" </dev/null 2>/dev/null & exec \"$0\" {ChildRole} \"$1\"", me.path.clone(), marker.clone()]
-end 'shellArguments'
-
-function statusText(status TerminationStatus) returns String
-	return match status 'status'
-		exited(code) gives "exited {code}"
-		signalled(signal) gives "signalled {signal}"
-	end 'status'
-end 'statusText'
-
-function shown(bytes String) returns String
-	return bytes.replace("\n", with: "|")
-end 'shown'
-
-function streamsText(streams HeldStreams) returns String
-	return match streams 'streams'
-		stdout gives "stdout"
-		stderr gives "stderr"
-		both gives "both"
-	end 'streams'
-end 'streamsText'
-
-function errorText(e MxSubprocessError, atDeadline bool) returns String
-	return match e 'error'
-		outputHeld(streams, status, kept, keptErrors, _) gives "held {streamsText(streams)} at the deadline {atDeadline}, {statusText(status)}, stdout=[{shown(kept)}] stderr=[{shown(keptErrors)}]"
-		timeout gives "timeout"
-		executableNotFound or
-		spawnFailed or
-		busy or
-		ioFailed or
-		treeNotEnded or
-		detachRefused or
-		inputTooLarge or
-		statusLost gives "failed: {e.displayReason()}"
-	end 'error'
-end 'errorText'
-
-// outcomeText runs the configuration to its end and says how it ended, and whether a run that failed lasted until its deadline.
-function outcomeText(configuration Configuration) returns String
-	let begun = Clock.nowMs()
-	let out = try configuration.run() otherwise (e) 'failed'
-		return errorText(e, atDeadline: Clock.elapsedMs(begun) >= RunDeadlineMs)
-	end 'failed'
-	return "ran {statusText(out.status)} stdout=[{shown(out.stdout)}] stderr=[{shown(out.stderr)}]"
-end 'outcomeText'
-
-function endedWithinGrace(handle ProcessHandle) returns bool
-	let found = try handle.waitExit(WaitDeadline.within(GraceMs)) otherwise panic("the holder was not waited for")
-	return match found 'found'
-		ended gives true
-		stillRunning gives false
-	end 'found'
-end 'endedWithinGrace'
-
-// endsWithinGrace says whether the holder of an identity has ended within the grace, and ends one that has not: an identity that no
-// process has is an ended one.
-function endsWithinGrace(identity ProcessIdentity) returns bool
-	let handle = try identity.open() otherwise (e) 'opened'
-		return match e 'error'
-			notFound gives true
-			notPermitted or
-			unsupported or
-			failed gives false
-		end 'error'
-	end 'opened'
-	let gone = endedWithinGrace(handle)
-	if not gone 'left'
-		try handle.kill() otherwise panic("the holder refused its kill")
-		_ = endedWithinGrace(handle)
-	end 'left'
-	handle.close()
-	return gone
-end 'endsWithinGrace'
-
-// released says whether the holder, once it has said who it is, ends within a bound after it is told to.
-function released(marker String) returns bool
-	let begun = Clock.nowMs()
-	var text = ""
-	while Clock.elapsedMs(begun) < HolderStartMs 'starting'
-		text = try File.readText(idFile(marker)) otherwise ""
-		if text.endsWith(IdEnd) then break
-		sleep(PollMs)
-	end 'starting'
-	try File.writeText(releaseFile(marker), content: "") otherwise panic("the release cannot be written")
-	if not text.endsWith(IdEnd) then return false
-	return endsWithinGrace(try ProcessIdentity.fromString(text.trim()) otherwise panic("the holder named no process identity: {text}"))
-end 'released'
-
 function heldLine(me FilePath) returns String
-	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
-	let marker = area.join("minimaxon-output-held-outside-{Process.id()}").path.clone()
-	removeFile(idFile(marker))
-	removeFile(releaseFile(marker))
-	var configuration = Configuration.create(Executable.path(pathOf(ShellPath)), deadline: RunDeadlineMs)
-	configuration.arguments = shellArguments(me, marker: marker)
+	let places = HolderPlaces.open(StepsBound.within(StepMs))
+	var configuration = Configuration.create(Executable.path(pathOf("/bin/sh")), deadline: RunDeadlineMs)
+	configuration.arguments = jobArguments(me, launcher: LeavesGroup, holderRole: HolderRole, redirects: "</dev/null 2>/dev/null", childRole: ChildRole, holderPort: places.holderPort(), childPort: places.childPort())
 	configuration.endsTreeAtExit = true
-	let outcome = outcomeText(configuration)
-	let ended = released(marker)
-	removeFile(idFile(marker))
-	removeFile(releaseFile(marker))
-	return "{outcome}, holder released {ended}"
+	let running = async heldRun(configuration, childCode: ChildExitCode)
+	let holder = holderSet(places, noisy: false)
+	let outcome = await running
+	let outlived = holder.runs()
+	return "held {outcome.streams} at the deadline {outcome.atDeadline}, {outcome.status}, stdout=[{shown(outcome.stdout)}] stderr=[{shown(outcome.stderr)}], holder outlived the run {outlived}, holder released {holder.endsOnceLetGo(GraceMs)}"
 end 'heldLine'
 
 function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let mode = (try CommandLine.args().get(1) otherwise "").clone()
-	let marker = (try CommandLine.args().get(2) otherwise "").clone()
-	if mode == ChildRole then return child(marker)
-	if mode == HolderRole then return holder(marker)
+	let port = (try CommandLine.args().get(2) otherwise "").clone()
+	if mode == ChildRole then return child(port)
+	if mode == HolderRole 'holder'
+		holdsPipes(port)
+		return 0
+	end 'holder'
 	print("{heldLine(me)}\n")
 	return 0
 end 'main'
