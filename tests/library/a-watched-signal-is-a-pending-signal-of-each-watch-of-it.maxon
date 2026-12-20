@@ -8,7 +8,8 @@
 // (defaultActions in the child of a clone); a watch armed with a message posts it when its signal comes, a rearm posts at once
 // where a signal is pending and again when one comes, a cancel takes back a message that its busy service has not started, and the
 // end of the service drops an armed one; a program whose only wait is a next is no deadlock, the signal coming from a
-// child after a while; and one that returns from main with watches ends at once. A signal whose default ignores it (SIGWINCH) is
+// child after a while; and one that returns from main with watches ends, though no signal ever comes: a child is waited for with no
+// deadline of its own, so one that waited for a signal would never end, which the test's own deadline says. A signal whose default ignores it (SIGWINCH) is
 // watched and cancelled again and again while a service sends it to the process as fast as it can, which the process lives through
 // (macOS ended it where the last cancel gave the signal SIG_DFL back as it came), and a watch after it still takes it.
 // native-only: hostProcesses
@@ -25,7 +26,7 @@
 //> a cancel takes back a message that its busy service has not started: true
 //> the end of the service drops an armed message, and the watch goes on: true
 //> a program that waits for nothing but a signal is no deadlock: true
-//> a program that returns from main with watches ends at once: true
+//> a program that returns from main with watches ends before a signal comes: true
 
 typealias Blob = Array with Byte
 
@@ -74,10 +75,8 @@ let shortDeadline = 20 as Count
 
 let rounds = 3 as Count
 
-// How long a sender waits before it signals its parent, and the most that a keeper may take to end, in milliseconds.
+// How long a sender waits before it signals its parent, in milliseconds.
 let senderMillis = 150 as Milliseconds
-
-let aliveLimitMillis = 1500 as Count
 
 // What a child exits with when it was not ended as it should have been, and the digits of a pid.
 let unexpectedExit = 3 as ExitCode
@@ -195,16 +194,22 @@ function spawnWith(words Words) returns FullRangeInt
 end 'spawnWith'
 
 // runChild starts this program as a child of a mode, waits for its end and gives its exit code (128 plus the signal that ended it,
-// where one did), or a negative number where it could not be started or did not end in time.
+// where one did), or a negative number where it could not be started or waited for, which a line of its own says with the error.
 function runChild(mode String) returns FullRangeInt
 	var words = Words.create(0)
 	words.push("child")
 	words.push(mode.clone())
 	let handle = spawnWith(words)
-	if handle == -1 then return -1
+	if handle == -1 'unstarted'
+		print("the child {mode} did not start: {String.init(__Builtins.subprocessLastErrorMessage())}\n")
+		return -1
+	end 'unstarted'
 	__Builtins.subprocessCloseStdin(handle)
-	let code = __Builtins.subprocessWaitExit(handle, aliveLimitMillis)
+	let started = Clock.nowMs()
+	let code = __Builtins.subprocessWaitExit(handle, noDeadline)
+	let took = try Clock.nowMs() - started otherwise 0
 	__Builtins.subprocessReleaseHandle(handle)
+	if code < 0 then print("the wait for the child {mode} answered {code} after {took} ms: {String.init(__Builtins.subprocessLastErrorMessage())}\n")
 	return code
 end 'runChild'
 
@@ -410,10 +415,12 @@ function keeper() returns ExitCode
 	return 0 if w > 0 and a > 0 else unexpectedExit
 end 'keeper'
 
-// notKeptAlive starts a keeper, which ends at once: its exit code is the leak report's where the corpus counts its boxes, since it
-// never cancels its watches, which the library's linear InterruptWatch would.
+// notKeptAlive starts a keeper, which ends though no signal comes, and is whether it watched and ended: its exit code is the leak
+// report's where the corpus counts its boxes, since it never cancels its watches, which the library's linear InterruptWatch would.
 function notKeptAlive() returns bool
-	return runChild("keeper") >= 0
+	let code = runChild("keeper")
+	if code == unexpectedExit as FullRangeInt then print("the keeper did not watch its signals\n")
+	return code >= 0 and code != unexpectedExit as FullRangeInt
 end 'notKeptAlive'
 
 // childMain runs the mode that a child was started with.
@@ -442,6 +449,6 @@ function main() returns ExitCode
 	print("a cancel takes back a message that its busy service has not started: {takenBack()}\n")
 	print("the end of the service drops an armed message, and the watch goes on: {serviceEnds()}\n")
 	print("a program that waits for nothing but a signal is no deadlock: {quiet()}\n")
-	print("a program that returns from main with watches ends at once: {notKeptAlive()}\n")
+	print("a program that returns from main with watches ends before a signal comes: {notKeptAlive()}\n")
 	return 0
 end 'main'

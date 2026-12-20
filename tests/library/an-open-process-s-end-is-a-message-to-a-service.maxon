@@ -10,8 +10,9 @@
 // takes back a message that is queued and has not started (one posted at once, and one that the end posted, behind a service that is
 // busy) and answers that it dropped it; the end of the service drops an armed notify, its helper ending; the program whose only
 // remaining wait is a notify of a process that runs is no deadlock; and one that returns from main with a notify armed
-// ends, nothing waiting for the process. The child of that one outlives it a moment, until its input ends, and this program ends it
-// before it returns (Process.endDescendants), so it leaves nothing running.
+// ends, nothing waiting for the process: that process is its own child, which ends only once it has ended and its input with it, so
+// this program waits for it with no deadline, and one that waited for its child would never end, which the test's own deadline says. The
+// child outlives it a moment, and this program ends it before it returns (Process.endDescendants), so it leaves nothing running.
 // native-only: streams
 //> a notify is posted when its child ends: true
 //> a notify armed on an ended process is posted at once: true
@@ -24,7 +25,7 @@
 //> a cancel takes back a message that its busy service has not started, in every round: true
 //> the end of the service drops its notify and the process runs on: true
 //> a program that waits for nothing but a notify is no deadlock: true
-//> a program that returns from main with a notify armed ends at once: true
+//> a program that returns from main with a notify armed ends before the notify's process does: true
 
 typealias Blob = Array with Byte
 
@@ -53,8 +54,8 @@ let noDeadline = 0 as Count
 
 let rounds = 3 as Count
 
-// How many words, the program's own among them, a reader child, a sleeper and an armer are started with (spawnWith), how long a
-// sleeper sleeps, and the most that an armer may take to end, in milliseconds.
+// How many words, the program's own among them, a reader child, a sleeper and an armer are started with (spawnWith), and how long a
+// sleeper sleeps, in milliseconds.
 let readerArguments = 2 as Count
 
 let sleeperArguments = 3 as Count
@@ -63,7 +64,10 @@ let armerArguments = 4 as Count
 
 let sleeperMillis = 250 as Milliseconds
 
-let aliveLimitMillis = 1500 as Count
+// What an armer exits with where its child did not start or the notify was not armed.
+let armerNoChild = 1 as ExitCode
+
+let armerNotArmed = 2 as ExitCode
 
 service Watcher
 	var told as Amount
@@ -132,12 +136,12 @@ end 'sleeper'
 function armer() returns ExitCode
 	let handle = spawnStreaming()
 	let word = opened(handle)
-	if handle == -1 or word < 0 then return 1
+	if handle == -1 or word < 0 then return armerNoChild
 	let w = spawn Watcher.create()
 	try w.handle.holdUntil(word) otherwise panic("a send to a service that runs")
 	let watch = arm(word, message: w.post(Watcher.Message.ended))
 	w.shutdown()
-	if watch < 0 then return 2
+	if watch < 0 then return armerNotArmed
 	return 0
 end 'armer'
 
@@ -425,14 +429,19 @@ function quiet() returns bool
 	return watch > 0 and answer == cancelPosted
 end 'quiet'
 
-// notKeptAlive starts a program that returns from main with a notify armed on its own child, which ends before the notify's process
-// does: an armed notify keeps nothing alive, as a timer does not.
-function notKeptAlive() returns bool
+// notKeptAlive starts a program that returns from main with a notify armed on its own child and waits for its end, and says whether it
+// armed the notify and ended, or else what went wrong: an armed notify keeps nothing alive, as a timer does not. The exit code is the
+// leak report's where the corpus counts its boxes, since the program never cancels its notify.
+function notKeptAlive() returns String
 	let handle = spawnWith(armerArguments)
-	if handle == -1 then return false
-	let code = __Builtins.subprocessWaitExit(handle, aliveLimitMillis)
+	if handle == -1 then return "false, it did not start: {String.init(__Builtins.subprocessLastErrorMessage())}"
+	let started = Clock.nowMs()
+	let code = __Builtins.subprocessWaitExit(handle, noDeadline)
+	let took = try Clock.nowMs() - started otherwise 0
 	__Builtins.subprocessReleaseHandle(handle)
-	return code >= 0
+	if code < 0 then return "false, the wait for it answered {code} after {took} ms: {String.init(__Builtins.subprocessLastErrorMessage())}"
+	if code == armerNoChild as FullRangeInt or code == armerNotArmed as FullRangeInt then return "false, it exited with {code} after {took} ms, its notify not armed"
+	return "true"
 end 'notKeptAlive'
 
 function main() returns ExitCode
@@ -450,7 +459,7 @@ function main() returns ExitCode
 	print("a cancel takes back a message that its busy service has not started, in every round: {takenBackLate()}\n")
 	print("the end of the service drops its notify and the process runs on: {serviceEnds()}\n")
 	print("a program that waits for nothing but a notify is no deadlock: {quiet()}\n")
-	print("a program that returns from main with a notify armed ends at once: {notKeptAlive()}\n")
+	print("a program that returns from main with a notify armed ends before the notify's process does: {notKeptAlive()}\n")
 	_ = try Process.endDescendants() otherwise (unended) 'unended1'
 		panic("the descendants did not end: {unended.text()}")
 	end 'unended1'
