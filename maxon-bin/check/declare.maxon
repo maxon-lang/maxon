@@ -138,11 +138,15 @@ end 'repeatsEarlier'
 
 // whereBounds resolves the bounds of a 'where' list into bounds, each over the parameter its constraint bounds, in the order
 // they are written. It stops at the first bound it refuses, which it has reported and bounds does not hold, and is false
-// then, so that no later bound of the list is reported.
+// then, so that no later bound of the list is reported. A bound that reaches an interface at other bindings than an earlier
+// bound of its parameter is refused (refusesBoundAtTwoBindings), where the interfaces are all declared: that of a generic
+// type, a union or an interface is judged once the module's parents are (refuseDeferredBoundReaches).
 // A region word (ast.regionWordOf) names no interface: only a generic type's own 'where' may write one, so site decides
 // whether it bounds its parameter or is refused.
 function whereBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, constraints ast.ConstraintList, site WhereSite, mutates bounds ast.ParamBoundList, mutates errs diag.ErrorList) returns bool
 	let mark = errs.count()
+	let deferred = site == WhereSite.genericType or site == WhereSite.interface
+	var held = BoundArrivals.create(0)
 	for i in 0 upto constraints.count() 'each'
 		let cs = constraints.get(i).clone()
 		let constrained = boundedParamOf(c, p: p, ms: ms, cs: cs)
@@ -156,11 +160,88 @@ function whereBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			end 'region'
 			let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: tr, isBound: true, selfTy: ast.noType, errs: errs)
 			if failedSince(errs, mark: mark) then return false
+			let off = offsetOf(c, p: p, ms: ms, node: tr)
+			var arriving = BoundArrivals.create(0)
+			arriving.push(BoundArrival.make(ast.ParamBound.make(constrained, ifaceTy: iface), givenBy: ast.noType, off: off))
+			arriving.append(impliedBounds(p, ms: ms, owner: constrained, iface: iface, off: off))
+			for arrival in arriving 'arriving'
+				if deferred 'later'
+					c.boundReaches.push(arrival.clone())
+					continue 'arriving'
+				end 'later'
+				var earlier = declaredArrivals(c, p: p, ms: ms, param: arrival.bound.paramTy)
+				earlier.append(held.clone())
+				if refusesBoundAtTwoBindings(c, p: p, ms: ms, arrival: arrival, earlier: earlier, errs: errs) then return false
+				held.push(arrival.clone())
+			end 'arriving'
 			bounds.push(ast.ParamBound.make(constrained, ifaceTy: iface))
 		end 'bounds'
 	end 'each'
 	return true
 end 'whereBounds'
+
+// A BoundArrival is a bound that a type parameter gets from a 'where': written at off, or implied by the 'where' of the interface
+// givenBy that another bound names (impliedBounds), noType where it is written.
+export type BoundArrival
+	export var bound as ast.ParamBound
+	export var givenBy as ast.TypeID
+	export var off as diag.U32
+
+	export static function make(consumes bound ast.ParamBound, givenBy ast.TypeID, off diag.U32) returns Self
+		return Self{bound: bound, givenBy: givenBy, off: off}
+	end 'make'
+end 'BoundArrival'
+
+export typealias BoundArrivals = Array with BoundArrival
+
+// declaredArrivals are the bounds that the type parameter param has been declared, which a 'where' read after them adds to
+// (a generic type's own, to which a method's adds), each given by the interface that the module's 'where' of the type says
+// implied it.
+function declaredArrivals(c Checker, p ast.Project, ms ast.ModuleState, param ast.TypeID) returns BoundArrivals
+	var out = BoundArrivals.create(0)
+	for bound in ast.typeEntry(ms.types, reads: p.types, t: param).bounds 'declared'
+		var givenBy = ast.noType
+		for reach in c.boundReaches 'reaches'
+			if reach.bound.paramTy == bound.paramTy and reach.bound.ifaceTy == bound.ifaceTy 'same'
+				givenBy = reach.givenBy
+				break 'reaches'
+			end 'same'
+		end 'reaches'
+		out.push(BoundArrival.make(bound.clone(), givenBy: givenBy, off: 0 as diag.U32))
+	end 'declared'
+	return out
+end 'declaredArrivals'
+
+// refusesBoundAtTwoBindings refuses the bound that arrival gives a type parameter where a bound that the parameter has, one of
+// earlier, reaches the interface at other bindings. It is true where it refused it.
+function refusesBoundAtTwoBindings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, arrival BoundArrival, earlier BoundArrivals, mutates errs diag.ErrorList) returns bool
+	var have = ast.TypeIDList.create(0)
+	var givenBy = ast.TypeIDList.create(0)
+	for before in earlier 'earlier'
+		if before.bound.paramTy == arrival.bound.paramTy 'same'
+			have.push(before.bound.ifaceTy)
+			givenBy.push(before.givenBy)
+		end 'same'
+	end 'earlier'
+	return refusesTwoBindings(c, p: p, ms: ms, clause: ReachClause.parameterBounds, subject: nameOfType(p, ms: ms, t: arrival.bound.paramTy), have: have, givenBy: givenBy, adding: arrival.bound.ifaceTy, addingGivenBy: arrival.givenBy, off: arrival.off, errs: errs)
+end 'refusesBoundAtTwoBindings'
+
+// refuseDeferredBoundReaches judges the bounds that the 'where' of the module's generic types, unions and interfaces gave their
+// parameters since it last did, each against those the parameter got before it: they are read before the module's parents are
+// declared, which a bound's chain of extended interfaces needs (whereBounds). A parameter is refused once.
+function refuseDeferredBoundReaches(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	let arrivals = c.boundReaches.clone()
+	var refused = ast.TypeIDList.create(0)
+	for at in c.reachesJudged upto arrivals.count() 'each'
+		var earlier = BoundArrivals.create(0)
+		for before in 0 upto at 'before'
+			earlier.push(arrivals.get(before).clone())
+		end 'before'
+		let arrival = arrivals.get(at).clone()
+		if not refused.contains(arrival.bound.paramTy) and refusesBoundAtTwoBindings(c, p: p, ms: ms, arrival: arrival, earlier: earlier, errs: errs) then refused.push(arrival.bound.paramTy)
+	end 'each'
+	c.reachesJudged = arrivals.count()
+end 'refuseDeferredBoundReaches'
 
 // WhereSite is the declaration whose 'where' is read.
 enum WhereSite
@@ -204,28 +285,48 @@ function declareParamBound(p ast.Project, mutates ms ast.ModuleState, param ast.
 end 'declareParamBound'
 
 // declareImpliedBounds gives each type parameter that a bound of owner binds to an associated type of the interface the
-// bounds that the interface's 'where' states for that associated type: 'S implements Iterable with (E, I)' gives I the bound
-// 'Iterator with E' of Iterable's 'where Iter implements Iterator with Element', which every conformance meets.
+// bounds that impliedBounds finds.
 function declareImpliedBounds(p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, iface ast.TypeID)
-	let orig = ast.originOf(ms.types, reads: p.types, t: iface)
-	if ast.typeKind(ms.types, reads: p.types, t: orig) != ast.TypeKind.interfaceTy then return
-	let associated = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: orig).typeParams)
-	let bound = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs)
-	if associated.count() != bound.count() then return
-	let params = ast.requirementParams(ms.types, reads: p.types, iface: orig)
-	let args = requirementArgs(p, ms: ms, iface: iface, own: owner)
+	for implied in impliedBounds(p, ms: ms, owner: owner, iface: iface, off: 0 as diag.U32) 'each'
+		ms.types.openEntry(implied.bound.paramTy).bounds.push(implied.bound.clone())
+	end 'each'
+end 'declareImpliedBounds'
+
+// impliedBounds are the bounds that the 'where' of the interface iface, and of each interface it extends, states for an
+// associated type, given to each type parameter that a bound of owner to iface binds to it, as an interface it extends binds it:
+// 'S implements Iterable with (E, I)' gives I the bound 'Iterator with E' of Iterable's 'where Iter implements Iterator with
+// Element', which every conformance meets. Each says the interface whose 'where' gave it, and is written at off.
+function impliedBounds(p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, iface ast.TypeID, off diag.U32) returns BoundArrivals
+	var out = BoundArrivals.create(0)
+	if ast.typeKind(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface)) != ast.TypeKind.interfaceTy then return out
+	for link in ast.interfaceLinks(ms.types, reads: p.types, iface: iface, bindings: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs)) 'links'
+		out.append(impliedByLink(p, ms: ms, owner: owner, link: link, off: off))
+	end 'links'
+	return out
+end 'impliedBounds'
+
+// impliedByLink is what impliedBounds finds in the 'where' of the interface that link is, at the types its associated types
+// stand for there.
+function impliedByLink(p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, link ast.InterfaceLink, off diag.U32) returns BoundArrivals
+	var out = BoundArrivals.create(0)
+	let associated = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: link.origin).typeParams)
+	if associated.count() != link.bindings.count() then return out
+	let params = ast.requirementParams(ms.types, reads: p.types, iface: link.origin)
+	var args = oneType(owner)
+	args.append(link.bindings.clone())
 	for k in 0 upto associated.count() 'each'
-		let held = bound.get(k)
+		let held = link.bindings.get(k)
 		if ast.typeKind(ms.types, reads: p.types, t: held) != ast.TypeKind.typeParam or held == owner 'notParam'
 			continue 'each'
 		end 'notParam'
 		let stated = ast.typeEntry(ms.types, reads: p.types, t: associated.get(k)).bounds.clone()
 		for b in 0 upto stated.count() 'bounds'
 			let implied = ast.substituteType(ms.types, reads: p.types, t: stated.get(b).ifaceTy, params: params, args: args)
-			ms.types.openEntry(held).bounds.push(ast.ParamBound.make(held, ifaceTy: implied))
+			out.push(BoundArrival.make(ast.ParamBound.make(held, ifaceTy: implied), givenBy: link.origin, off: off))
 		end 'bounds'
 	end 'each'
-end 'declareImpliedBounds'
+	return out
+end 'impliedByLink'
 
 // declareFunctionTypeParams gives a function its type parameters, and each parameter the bounds the function's
 // constraints name. The parameters of a type and of a union were made with its shell, and only get their bounds.
@@ -399,10 +500,64 @@ function conformedInterfaces(mutates c Checker, p ast.Project, mutates ms ast.Mo
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: tr), code: diag.errCapabilityMisuse, msg: "'{name}' is not implemented by saying so: every type has it unless it opts out or holds a part that lacks it; remove it from 'implements'{optOutAdvice(p, iface: iface)}", errs: errs)
 			continue 'each'
 		end 'capability'
+		if not capabilities and refusesTwoBindings(c, p: p, ms: ms, clause: ReachClause.typeImplements, subject: nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: selfTy)), have: named, givenBy: ast.TypeIDList.create(0), adding: iface, addingGivenBy: ast.noType, off: offsetOf(c, p: p, ms: ms, node: tr), errs: errs) then return named
 		named.push(iface)
 	end 'each'
 	return named
 end 'conformedInterfaces'
+
+// ReachClause is the clause whose entries reach one interface at two bindings of its associated types.
+enum ReachClause
+	interfaceExtends
+	typeImplements
+	parameterBounds
+end 'ReachClause'
+
+// refusesTwoBindings refuses the entry adding of a clause, which comes after the entries of have, where it reaches an interface
+// that they reach at other bindings of its associated types (ast.reachConflict): the interfaces an interface extends and
+// those a type implements are one clause each, as are the bounds of one type parameter. subject is the interface, the type or
+// the parameter whose clause it is. givenBy says, for the entry of have at the same place, the interface whose 'where' gave it as a
+// bound, and addingGivenBy the same for adding; an entry that the clause writes is given by noType (givenBy may be empty then).
+// It is true where it refused the entry, which it has reported at off. An interface's `extends` is judged over the entries the
+// interface holds (declareParentsOfInterface), which bind what the clause leaves to the interface's own associated types, and
+// so is no clause of conformedInterfaces.
+function refusesTwoBindings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, clause ReachClause, subject String, have ast.TypeIDList, givenBy ast.TypeIDList, adding ast.TypeID, addingGivenBy ast.TypeID, off diag.U32, mutates errs diag.ErrorList) returns bool
+	let found = ast.reachConflict(ms.types, reads: p.types, have: have, adding: adding)
+	if not found.isSome() then return false
+	let conflict = found.unwrap()
+	var firstGivenBy = ast.noType
+	for i in 0 upto have.count() 'roots'
+		if have.get(i) == conflict.firstRoot 'root'
+			if i < givenBy.count() then firstGivenBy = givenBy.get(i)
+			break 'roots'
+		end 'root'
+	end 'roots'
+	return failTwoBindings(c, p: p, ms: ms, clause: clause, subject: subject, conflict: conflict, firstGivenBy: firstGivenBy, secondGivenBy: addingGivenBy, off: off, errs: errs)
+end 'refusesTwoBindings'
+
+// failTwoBindings reports a conflict between two reaches of one interface; it is always true, as the refusal it makes.
+function failTwoBindings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, clause ReachClause, subject String, conflict ast.ReachConflict, firstGivenBy ast.TypeID, secondGivenBy ast.TypeID, off diag.U32, mutates errs diag.ErrorList) returns bool
+	let origin = qualifiedName(c, p: p, ms: ms, t: conflict.origin)
+	let first = spelled(c, p: p, ms: ms, iface: conflict.first)
+	let second = spelled(c, p: p, ms: ms, iface: conflict.second)
+	let via1 = reachVia(c, p: p, ms: ms, root: conflict.firstRoot, givenBy: firstGivenBy, origin: conflict.origin)
+	let via2 = reachVia(c, p: p, ms: ms, root: conflict.secondRoot, givenBy: secondGivenBy, origin: conflict.origin)
+	let text = match clause 'clause'
+		interfaceExtends gives "'{subject}' reaches '{origin}' twice, as '{first}' {via1} and as '{second}' {via2}, and whatever implements '{subject}' implements '{origin}' once, at one binding: bind it alike on both paths, or extend only one of them"
+		typeImplements gives "'{subject}' implements '{origin}' twice, as '{first}' {via1} and as '{second}' {via2}, and a type implements an interface once, at one binding: bind it alike in both, or implement only one of them"
+		parameterBounds gives "'{subject}' is bound by '{origin}' twice, as '{first}' {via1} and as '{second}' {via2}, which no type meets, since a type implements an interface once, at one binding: bind it alike in both, or drop one of the bounds"
+	end 'clause'
+	checkFail(c.modID, off: off, code: diag.errInterfaceAtTwoBindings, msg: text, errs: errs)
+	return true
+end 'failTwoBindings'
+
+// reachVia is how the entry root of a clause reaches the interface declaration origin: through the 'where' of the interface
+// givenBy where that gave it as a bound, directly where it is the entry, else through it.
+function reachVia(c Checker, p ast.Project, mutates ms ast.ModuleState, root ast.TypeID, givenBy ast.TypeID, origin ast.TypeID) returns String
+	if givenBy != ast.noType then return "through '{qualifiedName(c, p: p, ms: ms, t: givenBy)}'s where"
+	if ast.originOf(ms.types, reads: p.types, t: root) == origin then return "directly"
+	return "through '{spelled(c, p: p, ms: ms, iface: root)}'"
+end 'reachVia'
 
 // paramSpecs resolves a parameter list, which a function and an interface's method are both written with, into one spec per
 // parameter. Of its faults the first is reported, and of the rest only the hidden names (keepHidden); a parameter that met a
@@ -847,6 +1002,7 @@ function declareBoundsAfterAliases(mutates c Checker, p ast.Project, mutates ms 
 		end 'failed'
 	end 'params'
 	declareParentInterfaces(c, p: p, ms: ms, waiting: waiting, after: true, errs: errs)
+	refuseDeferredBoundReaches(c, p: p, ms: ms, errs: errs)
 end 'declareBoundsAfterAliases'
 
 // declareModule declares the module's members and signatures, and gives the functions whose bodies are to be checked.

@@ -154,16 +154,35 @@ end 'givesConformance'
 // written, over the parameters of t's declaration: its own declaration's, then those of the extensions of from and of the
 // modules from names that give it one.
 export function seenInterfaces(p Project, ms ModuleState, from diag.ModuleID, t TypeID) returns TypeIDList
-	var out = TypeIDList.create(0)
-	if typeKind(ms.types, reads: p.types, t: t) == TypeKind.interfaceTy or typeKind(ms.types, reads: p.types, t: t) == TypeKind.typeParam 'abstract'
-		return out
-	end 'abstract'
-	out.append(typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t)).conforms.clone())
+	var out = declaredInterfaces(p, ms: ms, t: t)
 	for seen in conformsSeen(p, ms: ms, from: from, t: t) 'extensions'
 		out.push(seen.conform.iface)
 	end 'extensions'
 	return out
 end 'seenInterfaces'
+
+// seenInterfacesBefore are the interfaces of seenInterfaces without the conformance that the extension of from at site says t
+// implements, iface, and the ones of from's own extensions after it: the declarations a check of that conformance reads, so that
+// two that disagree are judged at the later.
+export function seenInterfacesBefore(p Project, ms ModuleState, from diag.ModuleID, t TypeID, site NodeID, iface TypeID) returns TypeIDList
+	var out = declaredInterfaces(p, ms: ms, t: t)
+	var reached = false
+	for seen in conformsSeen(p, ms: ms, from: from, t: t) 'extensions'
+		if seen.module == from and seen.conform.site == site and seen.conform.iface == iface then reached = true
+		if not (reached and seen.module == from) then out.push(seen.conform.iface)
+	end 'extensions'
+	return out
+end 'seenInterfacesBefore'
+
+// declaredInterfaces are the interfaces that the declaration of t says it implements, none for an interface or a type parameter.
+function declaredInterfaces(p Project, ms ModuleState, t TypeID) returns TypeIDList
+	var out = TypeIDList.create(0)
+	if typeKind(ms.types, reads: p.types, t: t) == TypeKind.interfaceTy or typeKind(ms.types, reads: p.types, t: t) == TypeKind.typeParam 'abstract'
+		return out
+	end 'abstract'
+	out.append(typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t)).conforms.clone())
+	return out
+end 'declaredInterfaces'
 
 // A SeenConform is a conformance that an extension of module gives a type, where code sees it.
 type SeenConform
@@ -1034,10 +1053,8 @@ end 'requirementsOf'
 
 // requirementsBound are the requirements of iface where its associated types stand for bindings.
 function requirementsBound(tt TypeSlot, reads TypeTable, iface TypeID, bindings TypeIDList) returns RequirementList
-	var chain = InterfaceLinks.create(0)
-	chainFrom(tt, reads: reads, iface: iface, bindings: bindings, out: chain)
 	var out = RequirementList.create(0)
-	for link in chain 'links'
+	for link in interfaceLinks(tt, reads: reads, iface: iface, bindings: bindings) 'links'
 		for sig in typeEntry(tt, reads: reads, t: link.origin).sigs 'own'
 			out.push(Requirement.make(link.iface, sig: sig.func, bindings: cloneTypeArgs(link.bindings)))
 		end 'own'
@@ -1049,7 +1066,7 @@ end 'requirementsBound'
 // an interface declares again a requirement of one it extends.
 export function requirementsNamed(tt TypeSlot, reads TypeTable, iface TypeID, name String) returns RequirementList
 	var out = RequirementList.create(0)
-	for link in interfaceChain(tt, reads: reads, iface: iface) 'links'
+	for link in interfaceLinks(tt, reads: reads, iface: iface, bindings: typeArgsOf(tt, reads: reads, t: iface)) 'links'
 		let at = try typeEntry(tt, reads: reads, t: link.origin).findSig(name) otherwise continue 'links'
 		out.push(Requirement.make(link.iface, sig: typeEntry(tt, reads: reads, t: link.origin).sigAt(at).func, bindings: cloneTypeArgs(link.bindings)))
 	end 'links'
@@ -1059,7 +1076,7 @@ end 'requirementsNamed'
 // requirementCount is how many requirements iface has: the slots of the table of a value of it.
 export function requirementCount(tt TypeSlot, reads TypeTable, iface TypeID) returns Count
 	var count = 0 as Count
-	for link in interfaceChain(tt, reads: reads, iface: iface) 'links'
+	for link in interfaceLinks(tt, reads: reads, iface: iface, bindings: typeArgsOf(tt, reads: reads, t: iface)) 'links'
 		count = try count + typeEntry(tt, reads: reads, t: link.origin).sigs.count() otherwise panic("ast: an interface of more requirements than a count holds")
 	end 'links'
 	return count
@@ -1069,7 +1086,7 @@ end 'requirementCount'
 export function requirementSlot(ft FuncSlot, funcReads FuncTable, tt TypeSlot, reads TypeTable, iface TypeID, sig FuncID) returns Count
 	let name = funcEntry(ft, funcReads: funcReads, f: sig).name.clone()
 	var before = 0 as Count
-	for link in interfaceChain(tt, reads: reads, iface: iface) 'links'
+	for link in interfaceLinks(tt, reads: reads, iface: iface, bindings: typeArgsOf(tt, reads: reads, t: iface)) 'links'
 		let at = try typeEntry(tt, reads: reads, t: link.origin).placeOfSig(sig, sigName: name) otherwise 'later'
 			before = try before + typeEntry(tt, reads: reads, t: link.origin).sigs.count() otherwise panic("ast: a slot past a count")
 			continue 'links'
@@ -1081,31 +1098,32 @@ end 'requirementSlot'
 
 // InterfaceLink is an interface whose own requirements a table of an interface value holds: the interface as the chain reached
 // it, its declaration, and what its associated types stand for there.
-type InterfaceLink
-	var iface as TypeID
-	var origin as TypeID
-	var bindings as TypeIDList
+export type InterfaceLink
+	export var iface as TypeID
+	export var origin as TypeID
+	export var bindings as TypeIDList
 
-	static function make(iface TypeID, origin TypeID, consumes bindings TypeIDList) returns Self
+	export static function make(iface TypeID, origin TypeID, consumes bindings TypeIDList) returns Self
 		return Self{iface: iface, origin: origin, bindings: bindings}
 	end 'make'
 end 'InterfaceLink'
 
-typealias InterfaceLinks = Array with InterfaceLink
+export typealias InterfaceLinks = Array with InterfaceLink
 
-// interfaceChain is iface and the interfaces it extends, each declaration once, in the order of the table of a value of
-// iface: an interface, then each interface it extends, depth first. An instance of a generic interface reads them from its
-// declaration.
-function interfaceChain(tt TypeSlot, reads TypeTable, iface TypeID) returns InterfaceLinks
+// interfaceLinks are iface and the interfaces it extends where its associated types stand for bindings, each declaration once,
+// in the order of the table of a value of iface: an interface, then each interface it extends, depth first. An instance of a
+// generic interface reads them from its declaration.
+export function interfaceLinks(tt TypeSlot, reads TypeTable, iface TypeID, bindings TypeIDList) returns InterfaceLinks
 	var out = InterfaceLinks.create(0)
-	chainFrom(tt, reads: reads, iface: iface, bindings: typeArgsOf(tt, reads: reads, t: iface), out: out)
+	var unwatched = Option.none as Option with BindingClash
+	chainFrom(tt, reads: reads, iface: iface, bindings: bindings, out: out, clash: unwatched)
 	return out
-end 'interfaceChain'
+end 'interfaceLinks'
 
-// interfaceOrigins are the declarations of iface and of the interfaces it extends, each once, in the order of interfaceChain.
+// interfaceOrigins are the declarations of iface and of the interfaces it extends, each once, in the order of interfaceLinks.
 export function interfaceOrigins(tt TypeSlot, reads TypeTable, iface TypeID) returns TypeIDList
 	var out = TypeIDList.create(0)
-	for link in interfaceChain(tt, reads: reads, iface: iface) 'links'
+	for link in interfaceLinks(tt, reads: reads, iface: iface, bindings: typeArgsOf(tt, reads: reads, t: iface)) 'links'
 		out.push(link.origin)
 	end 'links'
 	return out
@@ -1129,18 +1147,99 @@ function writingRequirement(ft FuncSlot, funcReads FuncTable, tt TypeSlot, reads
 	return noFunc
 end 'writingRequirement'
 
-// chainFrom adds iface and the interfaces it extends to out, past those out holds: a declaration reached again, by two
-// interfaces that extend it, adds nothing, since its first reach added it and every interface it extends.
-function chainFrom(tt TypeSlot, reads TypeTable, iface TypeID, bindings TypeIDList, mutates out InterfaceLinks)
+// chainFrom adds iface and the interfaces it extends to out, past those out holds. An interface, a type's conformances and a type
+// parameter's bounds each reach a declaration at one binding (reachConflict is what refuses a clause that does not), so a
+// declaration reached again adds nothing, since its first reach added it and every interface it extends. A reach that binds
+// the associated types otherwise than the first is what clash is given, once, for the clause that made it to refuse.
+function chainFrom(tt TypeSlot, reads TypeTable, iface TypeID, bindings TypeIDList, mutates out InterfaceLinks, mutates clash Option with BindingClash)
 	let orig = originOf(tt, reads: reads, t: iface)
-	for link in out 'seen'
-		if link.origin == orig then return
+	for at in 0 upto out.count() 'seen'
+		if out.get(at).origin == orig 'again'
+			if not clash.isSome() and bindsOtherwise(tt, reads: reads, origin: orig, first: out.get(at).bindings, second: bindings) 'differs'
+				clash = Option.some(BindingClash.make(at, bindings: cloneTypeArgs(bindings)))
+			end 'differs'
+			return
+		end 'again'
 	end 'seen'
 	out.push(InterfaceLink.make(iface, origin: orig, bindings: cloneTypeArgs(bindings)))
 	for parent in typeEntry(tt, reads: reads, t: orig).conforms 'parents'
-		chainFrom(tt, reads: reads, iface: originOf(tt, reads: reads, t: parent), bindings: inheritedBindings(tt, reads: reads, child: orig, bindings: bindings, parent: parent), out: out)
+		chainFrom(tt, reads: reads, iface: originOf(tt, reads: reads, t: parent), bindings: inheritedBindings(tt, reads: reads, child: orig, bindings: bindings, parent: parent), out: out, clash: clash)
 	end 'parents'
 end 'chainFrom'
+
+// BindingClash is a reach that chainFrom met at other bindings than the first reach of the declaration: the place of that
+// first reach in out, and the bindings of this one.
+type BindingClash
+	var at as Count
+	var bindings as TypeIDList
+
+	static function make(at Count, consumes bindings TypeIDList) returns Self
+		return Self{at: at, bindings: bindings}
+	end 'make'
+end 'BindingClash'
+
+// bindsOtherwise is whether two reaches of the interface declaration origin bind its associated types to types that can
+// differ: each binds every one of them, and not alike. A reach that binds fewer (a bare generic, or an interface that does
+// not pass its own on) claims nothing of the rest. An associated type of the interface that reaches it is that type alone:
+// W and V differ, and so do W and Integer.
+function bindsOtherwise(tt TypeSlot, reads TypeTable, origin TypeID, first TypeIDList, second TypeIDList) returns bool
+	let count = typeEntry(tt, reads: reads, t: origin).typeParams.count()
+	if count == 0 or first.count() != count or second.count() != count then return false
+	for i in 0 upto count 'each'
+		if not sameType(tt, reads: reads, a: first.get(i), b: second.get(i)) then return true
+	end 'each'
+	return false
+end 'bindsOtherwise'
+
+typealias LinkCounts = Array with Count
+
+// ReachConflict is an interface declaration that one clause reaches at two bindings of its associated types: origin, as the
+// instance first, which the entry firstRoot of the clause reaches (it is firstRoot, or one it extends), and as the instance
+// second, which the entry secondRoot, added after the others, reaches.
+export type ReachConflict
+	export var origin as TypeID
+	export var first as TypeID
+	export var firstRoot as TypeID
+	export var second as TypeID
+	export var secondRoot as TypeID
+
+	export static function make(origin TypeID, first TypeID, firstRoot TypeID, second TypeID, secondRoot TypeID) returns Self
+		return Self{origin: origin, first: first, firstRoot: firstRoot, second: second, secondRoot: secondRoot}
+	end 'make'
+end 'ReachConflict'
+
+// reachConflict is the first interface declaration that adding reaches at other bindings of its associated types than an entry
+// of have does. An entry reaches the declaration it is and each one it extends, at the types its clause writes: have and
+// adding are the entries of one clause (an interface's `extends`, a type's `implements`, the declarations that a module sees
+// say a type implements, or the bounds of one type parameter), adding the one added after the rest. A type implements an
+// interface once, at one binding, so no walk of a chain has two bindings to choose between, and the clause is refused for
+// adding. The entries of have are not compared with one another.
+export function reachConflict(mutates tt TypeSlot, reads TypeTable, have TypeIDList, adding TypeID) returns Option with ReachConflict
+	var out = InterfaceLinks.create(0)
+	var ends = LinkCounts.create(0)
+	var ignored = Option.none as Option with BindingClash
+	for each in have 'have'
+		chainFrom(tt, reads: reads, iface: each, bindings: cloneTypeArgs(typeEntry(tt, reads: reads, t: each).typeArgs), out: out, clash: ignored)
+		ends.push(out.count())
+	end 'have'
+	var found = Option.none as Option with BindingClash
+	chainFrom(tt, reads: reads, iface: adding, bindings: cloneTypeArgs(typeEntry(tt, reads: reads, t: adding).typeArgs), out: out, clash: found)
+	if not found.isSome() then return Option.none
+	let clash = found.unwrap()
+	let link = try out.get(clash.at) otherwise panic("ast: a reach of no link")
+	let first = instantiateType(tt, reads: reads, origin: link.origin, args: cloneTypeArgs(link.bindings))
+	let second = instantiateType(tt, reads: reads, origin: link.origin, args: cloneTypeArgs(clash.bindings))
+	return Option.some(ReachConflict.make(link.origin, first: first, firstRoot: rootOfLink(have, ends: ends, link: clash.at, adding: adding), second: second, secondRoot: adding))
+end 'reachConflict'
+
+// rootOfLink is the entry of have whose walk added the link at link, adding where adding's own walk did: ends holds, for each
+// entry, how many links there were once it was walked.
+function rootOfLink(have TypeIDList, ends LinkCounts, link Count, adding TypeID) returns TypeID
+	for k in 0 upto ends.count() 'roots'
+		if link < ends.get(k) then return try have.get(k) otherwise panic("ast: a link past the entries that were walked")
+	end 'roots'
+	return adding
+end 'rootOfLink'
 
 // inheritedBindings are what the associated types of an interface that the interface child extends stand for where child's
 // own stand for bindings. parent is how child holds it (its conforms): at the types its 'extends' clause binds, each of

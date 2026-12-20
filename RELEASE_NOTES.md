@@ -717,6 +717,16 @@ release's version as its heading when the release is cut.
   it reports no breaking changes since the release the project was built with, and rebuilds an output whose build record it did not find
   (the old records are left to the cache's trim).
   Fix: `maxon breaking-changes --since=<the release you upgraded from>` lists what the first build did not report.
+- An interface's `extends`, the conformances of a type that a module sees (its declaration's `implements` and the extensions that
+  module sees) and the bounds of one type parameter reach each interface at one binding of its associated types: two reaches that
+  can differ, `extends Base with W, Right with V`, `implements Left with String, Right with Integer`, or
+  `where T implements Base with String, T implements Base with Integer`, are `E3995` at the second. A type implements an
+  interface once, and a program that wrote two reaches read through one of them (or met `E3016` at a method, where a requirement
+  named the associated type) and now fails at the declaration. The bounds that a parameter gets from the `where` of an interface
+  that its bound extends count too, and a type that implements an interface whose parent's `where` it breaks is `E3133` at its
+  `implements`, where it was refused at each use.
+  Fix: bind the interface alike on both paths, or reach it by one of them: extend or implement only one of the two, or drop one of
+  the bounds; bind the associated types a conformance gives as the parent's `where` says.
 
 ### Fixed
 

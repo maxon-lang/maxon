@@ -225,9 +225,15 @@ function checkInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if not conditionsGiveCapabilities(p, ms: ms, nt: nt, iface: iface, conditions: conditions) and not requireCapabilities(c, p: p, ms: ms, site: site, nt: nt, iface: iface, errs: errs) 'capability'
 		return
 	end 'capability'
-	// The interface's 'where' bounds the types a conformance binds to its associated types, which the verify stage checks
-	// here, at the conformance, rather than at each use of it.
-	queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), params: ast.requirementParams(ms.types, reads: p.types, iface: ifaceOrig), args: requirementArgs(p, ms: ms, iface: iface, own: own))
+	// The 'where' of the interface and of each interface it extends bounds the types a conformance binds to its associated
+	// types, which the verify stage checks here, at the conformance, rather than at each use of it. An interface that an
+	// 'extends' leaves bare binds none of its parent's, which that parent's 'where' then says nothing of.
+	for link in ast.interfaceLinks(ms.types, reads: p.types, iface: iface, bindings: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs)) 'links'
+		if link.bindings.count() != ast.typeEntry(ms.types, reads: p.types, t: link.origin).typeParams.count() then continue 'links'
+		var args = oneType(own)
+		args.append(link.bindings.clone())
+		queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), params: ast.requirementParams(ms.types, reads: p.types, iface: link.origin), args: args)
+	end 'links'
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
 	let declaredOnly = ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: iface, want: ast.LibraryInterface.anyInterface)
 	for req in reqs 'sigs'
@@ -460,17 +466,13 @@ function requirementText(p ast.Project, ms ast.ModuleState, req ast.Requirement)
 	return "{ast.typeEntry(ms.types, reads: p.types, t: req.iface).name}.{signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).isStatic, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params, ret: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retTy, err: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).errTy, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retBrand)}"
 end 'requirementText'
 
-// requirementArgs are what requirementParams stand for where the type own implements iface: own, then the types that iface
-// binds.
-function requirementArgs(p ast.Project, ms ast.ModuleState, iface ast.TypeID, own ast.TypeID) returns ast.TypeIDList
-	var args = oneType(own)
-	args.append(ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs.clone())
-	return args
-end 'requirementArgs'
-
 // conformanceTo is the instance of the interface origin that a declaration code in the module from sees says t implements
 // (its own, or an extension's: ast.seenInterfaces), at t's type arguments, or none: one it names, or one that an interface
-// it names extends, bound as that one binds it, where it binds each associated type.
+// it names extends, bound as that one binds it, where it binds each associated type. The first that reaches iface answers, in the order
+// ast.seenInterfaces gives them: the type's own, then the extensions of the module and of the modules it names. One module's
+// declarations reach each interface at one binding (ast.reachConflict), so within them the first is the only one; where two
+// modules give conformances that bind it otherwise, a bound that names a binding is met by the one that has it
+// (ast.conformanceSource), and a call that infers an associated type from the argument alone takes this order's first.
 function conformanceTo(p ast.Project, mutates ms ast.ModuleState, from diag.ModuleID, t ast.TypeID, iface ast.TypeID) returns ast.TypeID
 	let conforms = ast.seenInterfaces(p, ms: ms, from: from, t: t)
 	for i in 0 upto conforms.count() 'each'

@@ -691,7 +691,10 @@
   copied cannot be.
 - An `extends` clause may bind the associated types of the interface it names, `interface IntWalker extends Walker with
   Ints` (see "Generics" in SUBSET.md), which maxon's parser does not read: there an interface that extends one with associated types
-  can only redeclare them by name or leave them to a conformance to the parent beside it.
+  can only redeclare them by name or leave them to a conformance to the parent beside it. maxon bound each associated-type name
+  once, by name, so a second binding of one interface was caught by `E3016` at the method that named it, and passed where no
+  requirement did; here an interface's `extends`, a type's conformances that a module sees and a type parameter's bounds reach each
+  interface at one binding, and two reaches that can differ are `E3995` at the declaration.
 - `returns borrowed T` (see "Ownership" in SUBSET.md) is minimaxon's: maxon has no function that gives a place instead of a value,
   so a lookup through a function there gives a copy. It is Hylo's `subscript` with only a `let` accessor, written as a
   function and restricted so that it needs no coroutine: the place is returned, never yielded, so no code of the callee

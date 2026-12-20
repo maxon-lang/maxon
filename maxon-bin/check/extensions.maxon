@@ -259,14 +259,15 @@ end 'declareInterfaceExtension'
 // which are the type's own and those that extensions add, and refuses one that another declaration the module sees says
 // too: a type has one conformance to an interface wherever it is used.
 function checkExtensionConformances(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
-	var earlier = ast.ExtConformList.create(0)
+	var entries = ast.ExtConformList.create(0)
 	for k in 0 upto ms.tables.partCount() 'parts'
-		let conforms = ms.tables.extConformsAt(k).clone()
-		for entry in conforms 'each'
-			checkExtensionConformance(c, p: p, ms: ms, entry: entry, earlier: earlier, errs: errs)
-			earlier.push(entry.clone())
-		end 'each'
+		entries.append(ms.tables.extConformsAt(k).clone())
 	end 'parts'
+	var earlier = ast.ExtConformList.create(0)
+	for at in 0 upto entries.count() 'each'
+		checkExtensionConformance(c, p: p, ms: ms, entry: entries.get(at), earlier: earlier, errs: errs)
+		earlier.push(entries.get(at).clone())
+	end 'each'
 end 'checkExtensionConformances'
 
 // checkExtensionConformance checks the conformance entry that an extension of the module declares, after the ones earlier
@@ -280,10 +281,20 @@ function checkExtensionConformance(mutates c Checker, p ast.Project, mutates ms 
 	end 'source'
 	if failedSince(errs, mark: mark) then return
 	if not requireOnceInModule(c, p: p, ms: ms, entry: entry, earlier: earlier, errs: errs) then return
+	if refusesOtherBinding(c, p: p, ms: ms, entry: entry, errs: errs) then return
 	var lacks = Shortfall.new()
 	checkInterface(c, p: p, ms: ms, site: entry.site, nt: entry.owner, iface: entry.iface, conditions: entry.conditions, lacks: lacks, errs: errs)
 	failIncomplete(c, p: p, ms: ms, site: entry.site, owner: entry.owner, typeName: nameOfType(p, ms: ms, t: entry.owner), lacks: lacks, errs: errs)
 end 'checkExtensionConformance'
+
+// refusesOtherBinding refuses the conformance entry that an extension of the module declares where it reaches an interface at
+// other bindings than the declarations that the module sees say the type implements before it (ast.seenInterfacesBefore: the
+// type's own, the module's earlier extensions and those of the modules it names), so that a clash is reported once, at the later
+// of its two. A type has one binding of an interface wherever it is used. It is true where it refused the entry.
+function refusesOtherBinding(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, entry ast.ExtConform, mutates errs diag.ErrorList) returns bool
+	let before = ast.seenInterfacesBefore(p, ms: ms, from: c.modID, t: entry.owner, site: entry.site, iface: entry.iface)
+	return refusesTwoBindings(c, p: p, ms: ms, clause: ReachClause.typeImplements, subject: nameOfType(p, ms: ms, t: entry.owner), have: before, givenBy: ast.TypeIDList.create(0), adding: entry.iface, addingGivenBy: ast.noType, off: offsetOf(c, p: p, ms: ms, node: entry.site), errs: errs)
+end 'refusesOtherBinding'
 
 // requireOnceInModule refuses the conformance entry that an extension of the module declares where an earlier one of them
 // says the same: one of the type to the same interface, or to one that this one extends or that extends it, which would

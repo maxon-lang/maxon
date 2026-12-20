@@ -1147,7 +1147,11 @@ end 'wrap'
   clause, and else stays `Base`'s own. So `type K implements IntWalker` needs no `with`, and a bound of `T implements
   BiCursor` beside `T implements Cursor with E` types `Cursor`'s methods by `E`. The parents are declared after the
   interface's associated types (`check.declareParentInterfaces`). A bound or a conformance of `Derived` meets one of
-  `Base` at the types it binds there, and a call infers through it.
+  `Base` at the types it binds there, and a call infers through it. An interface, a type's conformances and a type
+  parameter's bounds reach each interface at one binding: two reaches that can differ (`extends Base with W, Right with V`, or
+  `implements Left with String, Right with Integer`) are `E3995` at the second, and a type implements an interface once. Reaches
+  that cannot differ (`Base with A` and `Right with A`, or `Integer` twice) are one reach, and an associated type of the interface
+  that reaches it is that type alone, so `W` and `V` differ, and so do `W` and `Integer`.
 - **`clone()` as a requirement.** `function clone() returns Self`, maxon's `Cloneable`, is met by the built-in `clone()`:
   the interface extends `Copyable` instead of requiring a method, so a type that implements it must be Copyable
   (`E3918`), and a parameter bounded by it, or by any interface that extends `Copyable`, may be cloned. Any other `clone`
@@ -1165,14 +1169,17 @@ end 'wrap'
   (`where S implements Cursor with E`, `E2056` otherwise), so a call through it is typed in the generic body once:
   `s.current()` is an `E`. A call infers a type parameter that a bound binds from what the argument's declaration binds
   (`first(IntCur.create(5))` with `where S implements Cursor with E` takes `E` as `Integer`), and an argument whose
-  declaration binds the interface otherwise than the bound says is `E3133`.
+  declaration binds the interface otherwise than the bound says is `E3133`. A type binds an interface's associated types once: its
+  declaration and the extensions that a module sees reach the interface at one binding, `E3995` otherwise (see "Inheritance").
 - **An interface's `where`** bounds its associated types: `interface Iterable uses Element, Iter where Iter implements
   Iterator with Element`, after the `uses` and any `extends`, naming only the interface's own associated types (`E3916`
   otherwise). Code over the interface knows the bound without being told it: in an extension of the interface a value of
   `Iter` has `Iterator`'s methods, typed by `Element`, and a generic bound `where S implements Iterable with (E, I)` gives
   `I` the bound `Iterator with E` as well. A conformance that binds an associated type to a type that breaks the bound
   is refused at the conformance (`E3017` where the type does not implement the bound's interface, `E3133` where it binds
-  it otherwise), so the bound holds wherever the conformance is used.
+  it otherwise), so the bound holds wherever the conformance is used. The `where` of an interface that it extends bounds the
+  types it binds there as well, and a generic bound of it gives the parameters those bounds too. A parameter that these bounds,
+  and the ones its own `where` writes, reach at two bindings of one interface is `E3995`.
 - **Instances.** A type names an instance with `with`: `Box with Count`, `Map with (String, Count)`, `lib.Option
   with Count`, and a `FixedArray` its count before the element, `FixedArray with 3 Int`, which only it takes (`E2056`). One argument is written bare, several in parentheses, and an argument that is an instance itself is
   parenthesized by convention: `Option with (Box with T)`. Their number is checked (`E2056`), except that inside the
@@ -1759,7 +1766,11 @@ interface of another module (an orphan) holds in the module that writes it alone
 to an interface where neither is its own. A built-in type and a built-in interface are declared by no module of the
 program, so a conformance of one to the other never leaves its module. Two bounds of one type parameter that both
 extend one interface, met by conformances of two modules, are `E3941` at the call that instantiates the generic, since
-each module sees its own methods for the interface they share. An instance is its generic, its type arguments and the module of each conformance
+each module sees its own methods for the interface they share. A type that two modules give conformances to interfaces that extend one
+interface at two bindings (`Left with String`, `Right with Integer`, both reaching `Base`) is no refusal where a third module sees
+both, since each conformance carries its own module's methods and a bound or a value that names one binding of `Base` is met by the
+conformance that has it; a module whose own extension meets the other, by naming its module, reaches `Base` at two bindings and is
+`E3995` at that extension. An instance is its generic, its type arguments and the module of each conformance
 it was given: two modules that instantiate one generic at one type with conformances of their own get an instance
 each, with a link name each (see "Link names" in COMPILER.md), and with one conformance they share it. A conformance of a
 generic type carries the conformances of its type arguments that its methods need, as Swift's witness tables and Go's

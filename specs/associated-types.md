@@ -4445,8 +4445,8 @@ error E3016: specs/associated-types/error.extends.wrong-signature-under-an-inher
 ### …and a clause that disagrees with itself about an inherited name is refused
 
 ⚖ `Child` redeclares `Parent`'s `uses Element`, and the clause binds the name twice: `Child with Whole`
-and `Parent with Real`. The clause entry is consulted before the declaring entry, so the two routes to
-`Parent`'s slot compare different requirements, and one `current()` cannot satisfy both.
+and `Parent with Real`. A type implements an interface once, at one binding, and the two routes to `Parent`
+bind it at `Whole` and at `Real`, so the clause is refused where it adds the second (E3995).
 
 <!-- test: error.extends.a-clause-binding-one-inherited-name-two-ways-is-refused -->
 ```maxon
@@ -4486,9 +4486,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/associated-types/error.extends.a-clause-binding-one-inherited-name-two-ways-is-refused.maxon:14:6: Partial interface implementation: type 'Walker' has 2 method(s) with wrong signature:
-  - retreat() does not declare 'mutates self' (expected retreat(mutates self), as Child declares it)
-  - current() returns Whole (expected current() returns Real)
+error E3995: specs/associated-types/error.extends.a-clause-binding-one-inherited-name-two-ways-is-refused.maxon:14:42: 'Walker' implements 'Parent' twice, as 'Parent with Whole' through 'Child with Whole' and as 'Parent with Real' directly, and a type implements an interface once, at one binding: bind it alike in both, or implement only one of them
 ```
 
 
