@@ -81,11 +81,13 @@ done
 [ -n "$release_python" ] || fail "no python3 to serve a release over HTTP"
 
 release_host=""
+ReleaseHostStopSeconds=20
 
 start_release_host() {
 	local name="$1" root="$2"
 
 	shift 2
+	release_url=""
 	release_log="$work/release-host-$name.log"
 	: > "$release_log"
 	"$release_python" -I tools/scripts/test-release-server.py "$root" "$work/release-host-$name.port" "$release_log" "$@" &
@@ -94,9 +96,11 @@ start_release_host() {
 	release_url="http://127.0.0.1:$(cat "$work/release-host-$name.port")"
 }
 
+# The host ends by itself, asked or not (test-release-server.py), so the wait is bounded.
 stop_release_host() {
-	[ -z "$release_host" ] || kill "$release_host" 2> /dev/null || true
-	[ -z "$release_host" ] || wait "$release_host" 2> /dev/null || true
+	[ -n "$release_host" ] || return 0
+	[ -z "$release_url" ] || curl -sS --max-time "$ReleaseHostStopSeconds" -o /dev/null -X POST "$release_url/" || true
+	wait "$release_host" || true
 	release_host=""
 }
 
