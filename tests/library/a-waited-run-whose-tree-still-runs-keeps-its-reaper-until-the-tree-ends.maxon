@@ -6,6 +6,7 @@
 // program finds the child gone once its wait returns, stops the reaper, starts the helper detached, releases the run, finds the
 // reaper and the grandchild running, kills the grandchild, and waits, within a bound, for the reaper to be gone. All but the
 // reaper are this program run again.
+// with: looks
 // deadline-ms: 60000
 // unsupported-targets: x64-windows, arm64-macos
 // native-only: streams
@@ -18,11 +19,9 @@
 
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
-// The wait that a phase that is to come is given, the pause between looks, how long the grandchild sleeps unless it is killed,
-// and how long the helper waits before it continues the reaper.
+// The wait that a state that is to come is given, how long the grandchild sleeps unless it is killed, and how long the helper waits
+// before it continues the reaper.
 let withinMs = 5000
-
-let lookMs = 1
 
 let lingerMs = 60000 as Milliseconds
 
@@ -118,16 +117,6 @@ function phaseOf(id Pid) returns Count
 	return phaseZombie if tail.startsWith("Z") else phaseLive
 end 'phaseOf'
 
-// stops says whether the process of an id comes to be stopped, the state `T`, within the bound: a stop applies once the process
-// next runs.
-function stops(id Pid) returns bool
-	let begun = Clock.nowMs()
-	while not statTail(id).startsWith("T") and Clock.elapsedMs(begun) < withinMs 'polls'
-		sleep(lookMs)
-	end 'polls'
-	return statTail(id).startsWith("T")
-end 'stops'
-
 // parentOf is the id of the parent of the process of an id, the field after the state.
 function parentOf(id Pid) returns Pid
 	let fields = statTail(id).split(" ")
@@ -135,15 +124,6 @@ function parentOf(id Pid) returns Pid
 	let number = try int.fromString(field) otherwise panic("a process's parent is no number")
 	return try number as Pid otherwise panic("a process's parent is no id")
 end 'parentOf'
-
-// reaches says whether the process of an id comes to a phase within the bound.
-function reaches(phase Count, id Pid) returns bool
-	let begun = Clock.nowMs()
-	while phaseOf(id) != phase and Clock.elapsedMs(begun) < withinMs 'polls'
-		sleep(lookMs)
-	end 'polls'
-	return phaseOf(id) == phase
-end 'reaches'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
@@ -155,7 +135,7 @@ function main() returns ExitCode
 	let status = try started.wait() otherwise return 1
 	print("the child's wait gives its status: {status}\n")
 	print("the child is reaped once its wait returns: {phaseOf(id) == phaseGone}\n")
-	print("the reaper is stopped: {stopProcess(reaper as DebuggeeProcessId) and stops(reaper)}\n")
+	print("the reaper is stopped: {stopProcess(reaper as DebuggeeProcessId) and lookUntil(UnsignalledState.stoppedNotOurs(reaper), withinMs: withinMs)}\n")
 	if not startResume(reaper) then return 1
 	started.release()
 	print("the reaper stays while the tree runs: {phaseOf(reaper) == phaseLive}\n")
@@ -166,6 +146,6 @@ function main() returns ExitCode
 		return 1
 	end 'unkilled'
 	handle.close()
-	print("the reaper leaves once the tree has ended: {reaches(phaseGone, id: reaper)}\n")
+	print("the reaper leaves once the tree has ended: {lookUntil(UnsignalledState.reapedByAnother(reaper), withinMs: withinMs)}\n")
 	return 0
 end 'main'

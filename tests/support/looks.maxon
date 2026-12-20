@@ -1,0 +1,85 @@
+// The states that a test can only look for again and again, since no system tells of them, and the one helper that does. Any other
+// state has an event, which a test waits for: the line of a member (rendezvous), a line or the end of a child's output, the end of an
+// open process (waitExit), the reply of a service. A state gets a member here only when its event was looked for on every host that the
+// test runs on. A test of the runtime has the twin, tests/support/runtime/looks.maxon.
+
+// How long a look waits for the next.
+let LookPauseMs = 5
+
+let StoppedLetter = "T"
+
+let UninterruptibleLetter = "D"
+
+export typealias LookedThread = int(1 to u32.max)
+
+export union UnsignalledState
+	// A process is stopped: a stop is told to the process's parent alone, and the library has no wait for it.
+	stoppedNotOurs(pid Pid)
+	// An ended process is waited for by its parent or by the runtime: an id that leaves the table of processes is told to nobody.
+	reapedByAnother(pid Pid)
+	// A thread of a process has come into an uninterruptible wait, where no stop reaches it.
+	threadUnreachable(pid Pid, thread LookedThread)
+end 'UnsignalledState'
+
+// lookUntil looks until the state has come, for at most withinMs, and is whether it has.
+export function lookUntil(state UnsignalledState, withinMs DurationMs) returns bool
+	let begun = Clock.nowMs()
+	while not hasCome(state) 'looks'
+		if Clock.elapsedMs(begun) >= withinMs then return false
+		sleep(LookPauseMs)
+	end 'looks'
+	return true
+end 'lookUntil'
+
+function hasCome(state UnsignalledState) returns bool
+	return match state 'state'
+		stoppedNotOurs(pid) gives stateOf(pid).startsWith(StoppedLetter)
+		reapedByAnother(pid) gives stateOf(pid).isEmpty()
+		threadUnreachable(pid, thread) gives stateOfThread(pid, thread: thread).startsWith(UninterruptibleLetter)
+	end 'state'
+end 'hasCome'
+
+#if os(Linux)
+	// stateIn is the state that a stat of /proc gives, the letter after the last `)`, which closes the name; empty where there is no
+	// such file.
+	function stateIn(path String) returns String
+		let stat = try FilePath.from(path) otherwise panic("{path} is no path")
+		let text = try File.readText(stat) otherwise return ""
+		return (try text.split(")").last() otherwise panic("{path} closes no name")).trim().clone()
+	end 'stateIn'
+
+	function stateOf(pid Pid) returns String
+		return stateIn("/proc/{pid}/stat")
+	end 'stateOf'
+
+	function stateOfThread(pid Pid, thread LookedThread) returns String
+		return stateIn("/proc/{pid}/task/{thread}/stat")
+	end 'stateOfThread'
+#endif
+
+#if os(macOS)
+	let PsDeadlineMs = 60000
+
+	// stateOf is what ps says of a process's state, empty where there is no such process.
+	function stateOf(pid Pid) returns String
+		let ps = try FilePath.from("/bin/ps") otherwise panic("/bin/ps is no path")
+		let said = try Subprocess.run(Executable.path(ps), arguments: ["-o", "stat=", "-p", "{pid}"], deadline: PsDeadlineMs) otherwise (e) 'unrun'
+			panic("ps did not run: {e}")
+		end 'unrun'
+		return said.stdout.trim().clone()
+	end 'stateOf'
+
+	function stateOfThread(pid Pid, thread LookedThread) returns String
+		panic("the state of thread {thread} of process {pid} is not told on macOS")
+	end 'stateOfThread'
+#endif
+
+#if os(Windows)
+	function stateOf(pid Pid) returns String
+		panic("process {pid} has no state on Windows, where none is stopped or reaped")
+	end 'stateOf'
+
+	function stateOfThread(pid Pid, thread LookedThread) returns String
+		panic("the state of thread {thread} of process {pid} is not told on Windows")
+	end 'stateOfThread'
+#endif

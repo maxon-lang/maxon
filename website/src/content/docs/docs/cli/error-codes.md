@@ -114,7 +114,7 @@ The compiler reports it as:
 
 ### E1910 — `libraryTierLine`
 
-A test of the library, a `.maxon` file below the `library` directory of a corpus of tests (`tests/library/`), has a `// tier:` line that names no tier of the library: its value is neither `stdlib`, the library's root, nor `stdlib/` and the directory of a module that `stdlib/files.txt` lists. The file is still checked, staged in the library's root; write `// tier: stdlib` or `// tier: stdlib/<module>` (`stdlib/net/tls`), or drop the line to stage it in the root.
+A test of the library, a `.maxon` file below the `library` directory of a corpus of tests (`tests/library/`), or a support file of one (below `tests/support/library/`) has a `// tier:` line that names no tier of the library: its value is neither `stdlib`, the library's root, nor `stdlib/` and the directory of a module that `stdlib/files.txt` lists. The file is still checked, staged in the library's root; write `// tier: stdlib` or `// tier: stdlib/<module>` (`stdlib/net/tls`), or drop the line to stage it in the root.
 
 The compiler reports it as:
 

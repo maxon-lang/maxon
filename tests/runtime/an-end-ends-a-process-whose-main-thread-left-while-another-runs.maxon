@@ -3,6 +3,8 @@
 // too, run again: the child's main green thread runs on the main thread until it parks (mainRun), and there it leaves by exit, which
 // ends the calling thread alone, while the monitor's thread, which never returns, runs on. The child is held so until the end
 // kills it. The handle opened at its start says it has not ended, the end answers it, and the handle says it has ended after the end.
+// with: runtime/members
+// with: runtime/looks
 // unsupported-targets: x64-windows, arm64-macos
 //> the child's main thread left while another of its threads runs: true
 //> the child is alive: true
@@ -11,25 +13,18 @@
 
 let leaverMode = "leaver"
 
-let zombieState = 0x5A as Byte
-
-let settleNanos = 1000000 as Count
-
-let settleWaitNanos = 5000 * nanosPerMilli
+let leavesWithinNanos = 5000 * nanosPerMilli
 
 let endedBoundMs = 5000 as Count
 
 let readRoom = 4096 as Count
 
 function main() returns ExitCode
-	let own = osArgs()
-	let mode = modeOf(own)
-	dropArguments(own)
-	if streq(mode, right: leaverMode) then leave()
-	let child = spawnDetached(leaverMode)
+	if streq(ownArgument(1), right: leaverMode) then leave()
+	let child = spawnSelf(leaverMode)
 	let open = osProcessOpen(child, start: 0, check: 0)
 	if failed(open) then panic("the child {child} did not open")
-	let left = awaitLeaderLeft(child)
+	let left = lookUntil(UnsignalledState.leaderThreadLeft(child), withinNanos: leavesWithinNanos)
 	print("the child's main thread left while another of its threads runs: {left}\n")
 	print("the child is alive: {not openHasEnded(open)}\n")
 	let name = commOf(child)
@@ -54,24 +49,6 @@ function leave()
 	panic("the main thread outlived its exit")
 end 'leave'
 
-// awaitLeaderLeft waits until the stat of the process of an id reads its leader a zombie with another thread of it left, and says
-// whether it came to.
-function awaitLeaderLeft(pid Count) returns bool
-	let scratch = alloc(statScratchBytes)
-	let numbers = fieldAt(scratch, offset: detailsStatBytes)
-	var left = false
-	let deadline = eventDeadline(settleWaitNanos)
-	while true 'looks'
-		let read = statRead(pid, scratch: scratch)
-		left = statState(numbers, read: read) == zombieState and statHas(read, wanted: statBitThreads) and __Raw.loadWord(numbers, offset: statThreadsOffset) >= 2
-		if left then break 'looks'
-		if monotonicNanos() >= deadline then break 'looks'
-		greenSleep(settleNanos)
-	end 'looks'
-	free(scratch)
-	return left
-end 'awaitLeaderLeft'
-
 // openHasEnded is whether the open process of a word has ended, as its details say now.
 function openHasEnded(open Count) returns bool
 	let record = bytesNew()
@@ -93,56 +70,3 @@ function commOf(pid Count) returns String
 	free(buffer)
 	return name
 end 'commOf'
-
-function dropBytes(array Count)
-	let data = __Raw.loadWord(array, offset: arrayDataOffset)
-	if data != 0 then free(data)
-	free(array)
-end 'dropBytes'
-
-// spawnDetached starts this program in a mode as a detached child, its streams discarded, which no run holds, and gives its id.
-function spawnDetached(mode String) returns Count
-	var unset = 0 as Count
-	let executable = osExecutablePath(__Raw.addressOf(unset))
-	if unset != 0 then panic("the program's own path is unknown")
-	let argv = bytesNew()
-	token(argv, text: executable)
-	token(argv, text: mode)
-	let env = bytesNew()
-	let word = subprocessSpawn(argv, argc: 2, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
-	dropBytes(env)
-	dropBytes(argv)
-	if word == noHandle then panic("the child did not start")
-	let pid = osProcessIdentityPid(word)
-	osProcessClose(word)
-	return pid
-end 'spawnDetached'
-
-function token(argv Count, text String)
-	bytesAppendStr(argv, text: text)
-	bytesInsert(argv, index: bytesLength(argv), value: 0 as Byte)
-end 'token'
-
-// modeOf is the mode that this program was started with, the text of its first argument, or empty for none.
-function modeOf(args Count) returns String
-	if collectionLength(args) < 2 then return ""
-	let offset = collectionBytes(1, elementBytes: __Raw.stringSize())
-	let data = __Raw.loadWord(args, offset: arrayDataOffset)
-	let length = __Raw.stringLengthAt(data, offset: offset)
-	let room = __Raw.stringRoom(length)
-	if length != 0 then copyBytes(__Raw.stringBytesAt(data, offset: offset), target: room, count: length)
-	return stringOfRoom(room, length: length)
-end 'modeOf'
-
-// dropArguments frees an array of strings that osArgs made: the room of each string that is not held inline, the buffer and the box.
-function dropArguments(args Count)
-	let data = __Raw.loadWord(args, offset: arrayDataOffset)
-	for index in 0 upto collectionLength(args) 'each'
-		let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
-		if not holdsInline(__Raw.stringLengthAt(data, offset: offset)) 'room'
-			__Raw.freeStringRoom(__Raw.stringBytesAt(data, offset: offset))
-		end 'room'
-	end 'each'
-	free(data)
-	free(args)
-end 'dropArguments'

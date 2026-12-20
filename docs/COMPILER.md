@@ -858,7 +858,9 @@ A program of the corpus may share code with others through support files, the `.
 `// with: <name>` names one, by its path there with `/` between its parts and without the extension (`// with: with_directive` is
 `tests/support/with_directive.maxon`), one line for each, and the program is compiled with each as a further file of its own module, in the
 program's tier: what a support file offers is `export`ed, and is named bare. A test of the runtime names files that go through the
-runtime's doors, which are below `tests/support/runtime/` (`// with: runtime/<name>`), so that each is in the runtime's tier by itself too.
+runtime's doors, which are below `tests/support/runtime/` (`// with: runtime/<name>`), so that each is in the runtime's tier by itself too, and a
+test of the library that shares what only the library tier may do names files below `tests/support/library/` (`// with: library/<name>`), each of
+which is staged by itself where its own `// tier:` line says, as a test of the library is.
 The line binds in a program of one file below the home's own `tests/`, as `// tier:` does, and in the file that is compiled alone: a
 support file's own `// with:` lines are not followed. Discovery decides it (`project.supportFilesOf`, from
 `project.discoverSingleFile`), so the corpus, `check`, `build`, `execute`, `fix`, `lint` and the language server compile the program with
@@ -872,6 +874,18 @@ A support file is no program: the corpus leaves `tests/support/` out of its walk
 itself, with no `main`, and only there is it linted: what it exports counts as used, since the programs that name it use it, and an
 unexported declaration that nothing live names is `E3219`. The lint of a program reports nothing in the support files it names, so a
 function of one that the program does not call is no finding of it.
+
+A test waits for an event: a line or the end of a child's output, the end of an open process (`waitExit`; opened before it is killed, so that its id is
+its own), the reply of a service. These support files bring the rest to one:
+
+| `// with:` | What it gives |
+|---|---|
+| `rendezvous` | A process that no pipe of the test reaches (a detached one, an orphan, one whose pipes are the subject) says a line to the test over a loopback connection and, where the test needs it there, is held until the test lets it go: `Rendezvous.open`, `met` and `told` in the test, `tellTest` and `heldByTest` in the process, and `servedAsMember`, by which a shell runs the program again for a step of its own (`"$0" await "$1" trapped`). The wait is bounded, and its failure names the step. |
+| `runtime/members` | The same for a test of the runtime, on the runtime's own sockets, with `spawnDetached`, `spawnMember` and `spawnSelf`, which start such a process, and `awaitHeld`, which waits in a blocking call until a hold of `testWatch`'s word has caught its thread. A state of the runtime itself is `watchUntil`'s (below). |
+| `looks`, `runtime/looks` | `lookUntil(<state>, ...)`, for a state that nothing reports. |
+
+Where the state a test needs has no event, it calls `lookUntil`, whose states are the members of `UnsignalledState`, and looks again nowhere else. A
+member's comment says why nothing reports it. A state gets a member only when its event was looked for on every host the test runs on.
 
 A `.fix` file under `tests/fix/` is a case of `maxon fix`: the program, fixed, must check clean in at most two rounds and be the text
 of the `.fixed` file beside it; a program of one file whose first line is `// expect-error: <code>` must be left with that error first

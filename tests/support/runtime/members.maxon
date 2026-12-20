@@ -1,0 +1,293 @@
+// The processes that a test of the runtime starts and ends, and the holds it stops the runtime at. A state of the runtime's own is
+// watchUntil's; this file is for what another process has come to. Such a process, a member, tells the test by a line on a loopback
+// connection and is held there while the test keeps the connection, so neither looks again and again. A member is this program run
+// again (spawnMember), or a shell that runs this program for the step (spawnDetached, "$0" its path and "$1" the port):
+//
+//	"$0" await "$1" trapped       says the line and goes on once it is let go
+//	exec "$0" await "$1" became   says it from the program that the shell has become, which keeps the shell's id
+//	"$0" say "$1" "job $!"        says the line and goes on
+//
+// The main of a test that has members begins with `if servedAsMember() then return 0`. The member of the first form is a process of its
+// own, the shell's child: memberLetEnd ends it before the test goes on to what it is about. One that only says its line may run a while
+// after the test has heard it, so it is not for a test that counts or ends the processes of a tree. A member that is never let go is
+// there until it is killed, or until the test has ended in any way, which ends the connection.
+
+let sayVerb = "say"
+
+let awaitVerb = "await"
+
+// The arguments of a member after the program: the verb, the port and the line.
+let verbArgument = 1 as Count
+
+let portArgument = 2 as Count
+
+let lineArgument = 3 as Count
+
+// A member comes to the test within this, a bound inside the runner's deadline.
+let memberWithinMs = 8000 as Count
+
+let lineMost = 4096 as Count
+
+// A member that has come, as the test holds it: its connection, its id and the byte array of what it said.
+let memberConnectionOffset = 0 as Count
+
+let memberPidOffset = 8 as Count
+
+let memberSaidOffset = 16 as Count
+
+let memberBytes = 24 as Count
+
+let firstDigit = 0x30 as Byte
+
+let lastDigit = 0x39 as Byte
+
+let decimalTen = 10 as Count
+
+// loopbackAddress is a new byte array of 127.0.0.1.
+function loopbackAddress() returns Count
+	let address = bytesNew()
+	for byte in [127 as Byte, 0, 0, 1] 'bytes'
+		bytesInsert(address, index: bytesLength(address), value: byte)
+	end 'bytes'
+	return address
+end 'loopbackAddress'
+
+// rendezvousOpen is a listener on the loopback, which the test opens before it starts a member.
+export function rendezvousOpen() returns Count
+	var refused = 0 as Count
+	let address = loopbackAddress()
+	let rendezvous = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(refused))
+	dropBytes(address)
+	if rendezvous == 0 then panic("the test cannot listen on the loopback")
+	return rendezvous
+end 'rendezvousOpen'
+
+// rendezvousClose ends the rendezvous: a member that has come and was not met goes on, and one that comes later fails.
+export function rendezvousClose(rendezvous Count)
+	disconnected(rendezvous)
+end 'rendezvousClose'
+
+// memberMet waits for the next member to come and say its line, and is the member, which memberLetGo or memberLetEnd gives back. The
+// step names what the test waits for, in the panic of a wait that ends without it.
+export function memberMet(rendezvous Count, step String) returns Count
+	var refused = 0 as Count
+	socketSetReadDeadline(rendezvous, ms: memberWithinMs)
+	let connection = socketAccept(rendezvous, errorAddress: __Raw.addressOf(refused))
+	if connection == 0 then panic("{step}: no member came within {memberWithinMs} ms")
+	let line = lineOf(connection, step: step)
+	let idLength = bytesStop(collectionData(line), from: 0, limit: bytesLength(line), sought: spaceByte)
+	let member = alloc(memberBytes)
+	__Raw.storeWord(member, offset: memberConnectionOffset, value: connection)
+	__Raw.storeWord(member, offset: memberPidOffset, value: decimalOf(bytesToStringSpan(line, at: 0, count: idLength)))
+	__Raw.storeWord(member, offset: memberSaidOffset, value: line)
+	return member
+end 'memberMet'
+
+// heldMember is memberMet of a member that is to say a line.
+export function heldMember(rendezvous Count, line String, step String) returns Count
+	let member = memberMet(rendezvous, step: step)
+	let said = memberSaid(member)
+	if not streq(said, right: line) then panic("{step}: the member that came said \"{said}\" and not \"{line}\"")
+	return member
+end 'heldMember'
+
+// memberPid is the id of a member, which is its own while the member is held.
+export function memberPid(member Count) returns Count
+	return __Raw.loadWord(member, offset: memberPidOffset)
+end 'memberPid'
+
+// memberSaid is what a member said, past its id.
+export function memberSaid(member Count) returns String
+	let line = __Raw.loadWord(member, offset: memberSaidOffset)
+	let start = __Raw.wrappingAdd(bytesStop(collectionData(line), from: 0, limit: bytesLength(line), sought: spaceByte), right: 1)
+	return bytesToStringSpan(line, at: start, count: __Raw.wrappingSub(__Raw.wrappingSub(bytesLength(line), right: 1), right: start))
+end 'memberSaid'
+
+// memberLetGo lets a member go on, or gives back one that has been killed.
+export function memberLetGo(member Count)
+	disconnected(__Raw.loadWord(member, offset: memberConnectionOffset))
+	dropBytes(__Raw.loadWord(member, offset: memberSaidOffset))
+	free(member)
+end 'memberLetGo'
+
+// memberLetEnd lets go a member that waits for it and has nothing else to do, and returns once its process has ended.
+export function memberLetEnd(member Count)
+	let pid = memberPid(member)
+	let open = osProcessOpen(pid, start: 0, check: 0)
+	if failed(open) then panic("the held member {pid} did not open")
+	memberLetGo(member)
+	if osProcessWait(open, ms: memberWithinMs) != processWaitEnded then panic("the member {pid} ran on for {memberWithinMs} ms after it was let go")
+	osProcessClose(open)
+end 'memberLetEnd'
+
+// lineOf is a new byte array of the line that a member says, its line feed included. One that ends before it has said it fails the
+// step.
+function lineOf(connection Count, step String) returns Count
+	var refused = 0 as Count
+	let line = bytesNew()
+	bytesReserve(line, count: lineMost)
+	socketSetReadDeadline(connection, ms: memberWithinMs)
+	while bytesLength(line) == 0 or bytesGet(line, index: __Raw.wrappingSub(bytesLength(line), right: 1)) != lineFeedByte 'untilTheLine'
+		let got = socketReadAppending(connection, buffer: line, most: __Raw.wrappingSub(lineMost, right: bytesLength(line)), errorAddress: __Raw.addressOf(refused))
+		if got == 0 then panic("{step}: the member that came ended before its line did")
+	end 'untilTheLine'
+	return line
+end 'lineOf'
+
+function disconnected(connection Count)
+	var refused = 0 as Count
+	socketClose(connection, errorAddress: __Raw.addressOf(refused))
+end 'disconnected'
+
+// connected is a connection to the test that listens on port, over which this process has said its id and the line.
+function connected(port String, line String) returns Count
+	var refused = 0 as Count
+	let address = loopbackAddress()
+	let connection = socketConnect(address, port: decimalOf(port), ms: memberWithinMs, datagram: false, errorAddress: __Raw.addressOf(refused))
+	dropBytes(address)
+	if connection == 0 then panic("no test is at the rendezvous to hear {line}")
+	let text = bytesNew()
+	bytesAppendStr(text, text: "{osProcessId()} {line}\n")
+	var sent = 0 as Count
+	while sent < bytesLength(text) 'sends'
+		sent = __Raw.wrappingAdd(sent, right: socketSendFrom(connection, buffer: text, at: sent, count: __Raw.wrappingSub(bytesLength(text), right: sent), errorAddress: __Raw.addressOf(refused)))
+		if refused != 0 then panic("the test left the rendezvous before it heard {line}")
+	end 'sends'
+	dropBytes(text)
+	return connection
+end 'connected'
+
+function decimalOf(text String) returns Count
+	var number = 0 as Count
+	for at in 0 upto __Raw.stringLength(text) 'digits'
+		let digit = __Raw.loadByte(__Raw.stringBytes(text), offset: at)
+		if digit < firstDigit or digit > lastDigit then panic("a port or an id of the rendezvous is no number: {text}")
+		number = try number * decimalTen + (digit - firstDigit) as Count otherwise panic("a port or an id of the rendezvous is past a word: {text}")
+	end 'digits'
+	return number
+end 'decimalOf'
+
+// tellTest says a line to the test that listens on port.
+export function tellTest(port String, line String)
+	disconnected(connected(port, line: line))
+end 'tellTest'
+
+// heldByTest says a line to the test that listens on port and returns once the test has let this process go, or has ended.
+export function heldByTest(port String, line String)
+	var refused = 0 as Count
+	let connection = connected(port, line: line)
+	let rest = bytesNew()
+	bytesReserve(rest, count: 1)
+	_ = socketReadAppending(connection, buffer: rest, most: 1, errorAddress: __Raw.addressOf(refused))
+	dropBytes(rest)
+	disconnected(connection)
+end 'heldByTest'
+
+// servedAsMember is whether this program was run as a member, whose step it has then done.
+export function servedAsMember() returns bool
+	let verb = ownArgument(verbArgument)
+	if streq(verb, right: sayVerb) 'say'
+		tellTest(ownArgument(portArgument), line: ownArgument(lineArgument))
+		return true
+	end 'say'
+	if streq(verb, right: awaitVerb) 'await'
+		heldByTest(ownArgument(portArgument), line: ownArgument(lineArgument))
+		return true
+	end 'await'
+	return false
+end 'servedAsMember'
+
+// ownArgument is the program's argument at an index, empty past the last.
+export function ownArgument(index Count) returns String
+	let bytes = osCommandLineArg(index)
+	let text = bytesToStringSpan(bytes, at: 0, count: bytesLength(bytes))
+	dropBytes(bytes)
+	return text
+end 'ownArgument'
+
+// spawnDetached starts /bin/sh with a script as a detached child that finds the test at a rendezvous, its streams discarded, which no
+// run holds, and gives its id.
+export function spawnDetached(script String, rendezvous Count) returns Count
+	let argv = bytesNew()
+	token(argv, text: "sh")
+	token(argv, text: "-c")
+	token(argv, text: script)
+	token(argv, text: ownPath())
+	token(argv, text: portOfRendezvous(rendezvous))
+	return detached(argv, argc: 5)
+end 'spawnDetached'
+
+// spawnMember starts this program as a detached child that says a line at a rendezvous and is held there, its streams discarded, which
+// no run holds, and gives its id.
+export function spawnMember(line String, rendezvous Count) returns Count
+	let argv = bytesNew()
+	token(argv, text: ownPath())
+	token(argv, text: awaitVerb)
+	token(argv, text: portOfRendezvous(rendezvous))
+	token(argv, text: line)
+	return detached(argv, argc: 4)
+end 'spawnMember'
+
+// spawnSelf starts this program in a mode, its first argument, as a detached child, its streams discarded, which no run holds, and
+// gives its id. The main of the test reads the mode with ownArgument.
+export function spawnSelf(mode String) returns Count
+	let argv = bytesNew()
+	token(argv, text: ownPath())
+	token(argv, text: mode)
+	return detached(argv, argc: 2)
+end 'spawnSelf'
+
+function portOfRendezvous(rendezvous Count) returns String
+	var refused = 0 as Count
+	let port = socketBoundPort(rendezvous, errorAddress: __Raw.addressOf(refused))
+	if port == 0 then panic("the rendezvous has no port")
+	return "{port}"
+end 'portOfRendezvous'
+
+function ownPath() returns String
+	var refused = 0 as Count
+	let path = osExecutablePath(__Raw.addressOf(refused))
+	if refused != 0 then panic("this program's own path is unknown")
+	return path
+end 'ownPath'
+
+// detached starts a program of argc tokens, whose blob it drops, as a detached child, and gives its id.
+function detached(argv Count, argc Count) returns Count
+	let env = bytesNew()
+	let word = subprocessSpawn(argv, argc: argc, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
+	dropBytes(env)
+	dropBytes(argv)
+	if word == noHandle then panic("the detached child did not start")
+	let pid = osProcessIdentityPid(word)
+	osProcessClose(word)
+	return pid
+end 'detached'
+
+// token adds a text and its NUL to a blob of tokens.
+export function token(argv Count, text String)
+	bytesAppendStr(argv, text: text)
+	bytesInsert(argv, index: bytesLength(argv), value: 0 as Byte)
+end 'token'
+
+// dropBytes frees a byte array and its buffer, where it has one.
+export function dropBytes(array Count)
+	let data = __Raw.loadWord(array, offset: arrayDataOffset)
+	if data != 0 then free(data)
+	free(array)
+end 'dropBytes'
+
+// awaitHeld sleeps until a thread of the runtime stands at a hold that the test has set (testEndHeld), and is whether one does: the hold
+// ends without one where the green thread under test clears it (everyHold) as it finishes. The sleep is in a blocking call, since that
+// green thread needs a processor and the program may have only this one.
+export function awaitHeld(hold Count) returns bool
+	let scheduler = schedulerOfThread()
+	enterBlocking()
+	holdUntil(scheduler, hold: hold, bits: testEndHeld, value: testEndHeld)
+	exitBlocking()
+	return (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) != 0
+end 'awaitHeld'
+
+// letHeldGo lets the thread that awaitHeld found go on to the next hold.
+export function letHeldGo()
+	testHoldsChange(schedulerOfThread(), clear: testEndHeld, add: 0)
+end 'letHeldGo'

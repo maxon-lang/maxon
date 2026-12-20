@@ -1,0 +1,122 @@
+// The states that a test of the runtime can only look for again and again, since neither the system nor a point of the runtime
+// tells of them, and the one helper that does. Any other state has an event, which a test waits for: the line of a member
+// (runtime/members), the end of an open process (osProcessWait), a state of the runtime (watchUntil). A state gets a member here only
+// when its event was looked for on every host that the test runs on. The twin of tests/support/looks.maxon, for tests that go
+// through the runtime's doors.
+
+// How long a look waits for the next.
+let lookPauseNanos = 1000000 as Count
+
+// A process whose leader has left has another thread.
+let threadsBesideLeader = 2 as Count
+
+export union UnsignalledState
+	// A process is stopped, and it is no child of this program's: a stop is told to the parent alone.
+	stoppedNotOurs(pid Count)
+	// The first thread of a process has left while another runs: a pidfd tells of the end of the last.
+	leaderThreadLeft(pid Count)
+	// An ended process is waited for by its parent or by the runtime: an id that leaves the table of processes is told to nobody.
+	reapedByAnother(pid Count)
+	// This program has no console any more: the host of one ends without a word to its programs, and GetConsoleCP is all that says.
+	consoleGone
+	// This many threads sleep on the runtime's lock at an address: a sleeper is linked through the word that a wait for the lock of a
+	// test's holds would take, so lock2 tells no test of it.
+	asleepOnRuntimeLock(lockAddress Count, sleepers Count)
+end 'UnsignalledState'
+
+// lookUntil looks until the state has come, for at most withinNanos, and is whether it has.
+export function lookUntil(state UnsignalledState, withinNanos Count) returns bool
+	let deadline = eventDeadline(withinNanos)
+	while not hasCome(state) 'looks'
+		if monotonicNanos() >= deadline then return false
+		greenSleep(lookPauseNanos)
+	end 'looks'
+	return true
+end 'lookUntil'
+
+function hasCome(state UnsignalledState) returns bool
+	return match state 'state'
+		stoppedNotOurs(pid) gives isStopped(pid)
+		leaderThreadLeft(pid) gives leaderLeft(pid)
+		reapedByAnother(pid) gives isReaped(pid)
+		consoleGone gives hasNoConsole()
+		asleepOnRuntimeLock(lockAddress, sleepers) gives lockSleepers(lockAddress) >= sleepers
+	end 'state'
+end 'hasCome'
+
+// lockSleepers counts the threads asleep on a lock, from the newest, which its word names, along their wait links.
+function lockSleepers(lockAddress Count) returns Count
+	var count = 0 as Count
+	var waiter = mutexWaitListHead(schedulerOfThread(), v: __Raw.loadAcquire(lockAddress, offset: 0))
+	while waiter != noThread 'walk'
+		count = __Raw.wrappingAdd(count, right: 1)
+		waiter = waitNext(waiter)
+	end 'walk'
+	return count
+end 'lockSleepers'
+
+#if os(Linux)
+	function isStopped(pid Count) returns bool
+		let scratch = alloc(statScratchBytes)
+		let state = statState(fieldAt(scratch, offset: detailsStatBytes), read: statRead(pid, scratch: scratch))
+		free(scratch)
+		return state == stateStopped
+	end 'isStopped'
+
+	// leaderLeft is whether the stat of a process, which is its leader's, reads a zombie with another thread of the process left.
+	function leaderLeft(pid Count) returns bool
+		let scratch = alloc(statScratchBytes)
+		let numbers = fieldAt(scratch, offset: detailsStatBytes)
+		let read = statRead(pid, scratch: scratch)
+		let left = statState(numbers, read: read) == stateZombie and statHas(read, wanted: statBitThreads) and __Raw.loadWord(numbers, offset: statThreadsOffset) >= threadsBesideLeader
+		free(scratch)
+		return left
+	end 'leaderLeft'
+
+	function isReaped(pid Count) returns bool
+		let scratch = alloc(statScratchBytes)
+		let gone = failed(statRead(pid, scratch: scratch))
+		free(scratch)
+		return gone
+	end 'isReaped'
+#endif
+
+#if os(macOS)
+	let noState = 0 as Byte
+
+	function isStopped(pid Count) returns bool
+		return stateOf(pid) == stateStopped
+	end 'isStopped'
+
+	function leaderLeft(pid Count) returns bool
+		panic("the threads of process {pid} are not told of on macOS")
+	end 'leaderLeft'
+
+	function isReaped(pid Count) returns bool
+		return stateOf(pid) == noState
+	end 'isReaped'
+#endif
+
+#if os(Windows)
+	function isStopped(pid Count) returns bool
+		panic("process {pid} has no state on Windows, where none is stopped")
+	end 'isStopped'
+
+	function leaderLeft(pid Count) returns bool
+		panic("process {pid} has no leader on Windows, whose threads are alike")
+	end 'leaderLeft'
+
+	function isReaped(pid Count) returns bool
+		panic("process {pid} is reaped by nobody on Windows")
+	end 'isReaped'
+#endif
+
+#if os(Windows)
+	function hasNoConsole() returns bool
+		return dword(__Raw.callImport0("GetConsoleCP")) == 0
+	end 'hasNoConsole'
+#else
+	function hasNoConsole() returns bool
+		panic("a console is Windows's alone")
+	end 'hasNoConsole'
+#endif

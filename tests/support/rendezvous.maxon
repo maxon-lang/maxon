@@ -1,0 +1,177 @@
+// A process that a test starts and that no pipe of the test reaches (a detached one, an orphan, one whose pipes are the subject)
+// tells the test where it has come to by a line on a loopback connection, and is held there while the test keeps the connection: the
+// test waits for the line and the process for the connection's end, and neither looks again and again. The test hands its port to the
+// process as an argument. A process that is this program calls tellTest or heldByTest itself; a shell runs this program again for the
+// step, as a member:
+//
+//	"$0" await "$1" trapped       says the line and goes on once it is let go
+//	exec "$0" await "$1" became   says it from the program that the shell has become, which keeps the shell's id
+//	"$0" say "$1" "job $!"        says the line and goes on
+//
+// where $0 is this program's path and $1 the port, and main begins with `if servedAsMember() then return 0`. The member of the first
+// form is a process of its own, the shell's child: letEnd ends it before the test goes on to what it is about. One that only says its
+// line may run a while after the test has heard it, so it is not for a test that counts or ends the processes of a tree.
+
+let SayVerb = "say"
+
+let AwaitVerb = "await"
+
+// The arguments of a member: the program, the verb, the port and the line.
+let MemberArgumentCount = 4
+
+let LoopbackHost = "127.0.0.1"
+
+// A member that finds no test fails: the test listens before it starts the process, so nobody there means that the test has ended.
+let MemberConnectMs = 10000
+
+let LineMost = 4096
+
+let LineFeedByte = 10
+
+// Rendezvous is where the processes of one test come to.
+export type Rendezvous
+	var listener as TcpListener
+	let withinMs as SocketDeadlineMs
+
+	// open listens for processes that each come within withinMs of the wait for it, a bound inside the test's own deadline.
+	export static function open(withinMs SocketDeadlineMs) returns Rendezvous
+		let listener = try TcpListener.bind(LoopbackHost, port: 0) otherwise (e) 'unbound'
+			panic("the test cannot listen on the loopback: {e}")
+		end 'unbound'
+		return Self{listener: listener, withinMs: withinMs}
+	end 'open'
+
+	// port is the argument that a process finds the test by.
+	export function port() returns String
+		return "{self.listener.port()}"
+	end 'port'
+
+	// met waits for the next process to come. The step names what the test waits for, in the panic of a wait that ends without it.
+	export function met(mutates self, step String) returns HeldMember
+		try self.listener.setAcceptDeadline(self.withinMs) otherwise (e) 'unbounded'
+			panic("{step}: the wait for it has no bound: {e}")
+		end 'unbounded'
+		var connection = try self.listener.accept() otherwise (e) 'nobody'
+			panic("{step}: no process came within {self.withinMs} ms: {e}")
+		end 'nobody'
+		let line = lineOf(connection, withinMs: self.withinMs, step: step)
+		return HeldMember.of(connection, line: line)
+	end 'met'
+
+	// told waits for the next process to come and lets it go, and is what it said.
+	export function told(mutates self, step String) returns String
+		let member = self.met(step)
+		let said = member.said.clone()
+		member.letGo()
+		return said
+	end 'told'
+
+	// close ends the rendezvous: a process that has come and was not met goes on, and one that comes later fails.
+	export function close(destructs self)
+		try self.listener.close() otherwise (e) 'unclosed'
+			panic("the rendezvous could not be closed: {e}")
+		end 'unclosed'
+	end 'close'
+end 'Rendezvous'
+
+// HeldMember is a process that has come, with its id and what it said. One that waits to be let go (heldByTest, `await`) runs until
+// then, so that its id is its own.
+export type HeldMember
+	var connection as TcpClient
+	export let pid as Pid
+	export let said as String
+
+	// of reads the line of a member, its id and what it says (connected).
+	static function of(consumes connection TcpClient, line String) returns Self
+		let id = (try line.split(" ").first() otherwise panic("a member said nothing")).clone()
+		let number = try int.fromString(id) otherwise panic("a member said no id: {line}")
+		let pid = try number as Pid otherwise panic("a member said an id that is none: {line}")
+		return Self{connection: connection, pid: pid, said: line.sliceBytes(id.byteLength(), endPos: line.byteLength()).trim().clone()}
+	end 'of'
+
+	// process is the open process of a member that waits to be let go.
+	export function process() returns ProcessHandle
+		return try Process.open(self.pid) otherwise (e) 'unopened'
+			panic("the held member {self.pid} ({self.said}) did not open: {e}")
+		end 'unopened'
+	end 'process'
+
+	export function letGo(destructs self)
+		// The test may have ended the member while it was held.
+		try self.connection.close() otherwise ignore
+	end 'letGo'
+
+	// letEnd lets go a member that waits for it and has nothing else to do, and returns once its process has ended.
+	export function letEnd(destructs self, withinMs WaitDeadlineMs)
+		let process = self.process()
+		let name = "{self.pid} ({self.said})"
+		try self.connection.close() otherwise ignore
+		let found = try process.waitExit(WaitDeadline.within(withinMs)) otherwise (e) 'unwaited'
+			panic("the end of the member {name} cannot be waited for: {e}")
+		end 'unwaited'
+		process.close()
+		match found 'found'
+			ended then return
+			stillRunning then panic("the member {name} ran on for {withinMs} ms after it was let go")
+		end 'found'
+	end 'letEnd'
+end 'HeldMember'
+
+// lineOf is the line that a process says, without its line feed. One that ends before it has said it fails the step.
+function lineOf(mutates connection TcpClient, withinMs SocketDeadlineMs, step String) returns String
+	try connection.setReadDeadline(withinMs) otherwise (e) 'unbounded'
+		panic("{step}: the wait for its line has no bound: {e}")
+	end 'unbounded'
+	var said = ByteArray.create(0)
+	while said.isEmpty() or said.get(said.count() - 1) != LineFeedByte 'untilTheLine'
+		let more = try connection.readSome(LineMost) otherwise (e) 'unread'
+			panic("{step}: the process that came said no line: {e.displayReason()}")
+		end 'unread'
+		if more.isEmpty() then panic("{step}: the process that came ended before its line did: {String.from(said)}")
+		said.append(more)
+	end 'untilTheLine'
+	return String.from(said).trim().clone()
+end 'lineOf'
+
+// connected is a connection to the test that listens on port, over which this process has said its id and the line.
+function connected(port String, line String) returns TcpClient
+	let number = try int.fromString(port) otherwise panic("the port of the rendezvous is no number: {port}")
+	let place = try number as NetworkPort otherwise panic("the port of the rendezvous is none: {port}")
+	var connection = try TcpClient.connect(LoopbackHost, port: place, deadlineMs: MemberConnectMs) otherwise (e) 'nobody'
+		panic("no test is at the rendezvous to hear \"{line}\": {e}")
+	end 'nobody'
+	_ = try connection.send("{Process.id()} {line}\n") otherwise (e) 'unsaid'
+		panic("the test left the rendezvous before it heard \"{line}\": {e}")
+	end 'unsaid'
+	return connection
+end 'connected'
+
+// tellTest says a line to the test that listens on port.
+export function tellTest(port String, line String)
+	let connection = connected(port, line: line)
+	try connection.close() otherwise ignore
+end 'tellTest'
+
+// heldByTest says a line to the test that listens on port and returns once the test has let this process go. The wait has no bound: a
+// test that ends in any way ends the connection.
+export function heldByTest(port String, line String)
+	var connection = connected(port, line: line)
+	_ = try connection.readSome(1) otherwise ByteArray.create(0)
+	try connection.close() otherwise ignore
+end 'heldByTest'
+
+// servedAsMember is whether this program was run as a member, whose step it has then done.
+export function servedAsMember() returns bool
+	let args = CommandLine.args()
+	if args.count() != MemberArgumentCount then return false
+	let verb = args.get(1)
+	if verb == SayVerb 'say'
+		tellTest(args.get(2), line: args.get(3))
+		return true
+	end 'say'
+	if verb == AwaitVerb 'await'
+		heldByTest(args.get(2), line: args.get(3))
+		return true
+	end 'await'
+	return false
+end 'servedAsMember'

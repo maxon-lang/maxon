@@ -2,19 +2,26 @@
 export let libraryTestsDirName = "library"
 
 // supportDirName is the directory of a corpus of tests whose files are no programs: the support files that programs name
-// (supportFilesOf). Those below its directory of the runtime's name are in the runtime's tier, as the tests that name them are.
+// (supportFilesOf). Those below its directories of the runtime's and the library's names are in the tier of the tests that name them.
 export let supportDirName = "support"
+
+// SupportTier is the tier that a support file given to a command by itself is compiled in.
+export enum SupportTier
+	program
+	runtime
+	library
+end 'SupportTier'
 
 // FileTier is the tier of a path (tierOf). A tier of the home's own source says whether the path is the tier's directory, the
 // root of the project a load of it makes; a path of the scriptlib names its package, none for the scriptlib itself. A test of
 // the runtime is a module of its own in the runtime's tier, and a test of the library a file of the library, in the module its
-// tier line names. A support file is a module of its own where a command is given it, in the runtime's tier or a program's.
+// tier line names. A support file is a module of its own where a command is given it, in the tier of the tests that name it.
 export union FileTier
 	runtime(atRoot bool)
 	runtimeTest
 	library(atRoot bool)
 	libraryTest
-	support(inRuntime bool)
+	support(of SupportTier)
 	compiler(atRoot bool)
 	scriptlib(package Option with String)
 	ordinary
@@ -41,7 +48,7 @@ export union FileTier
 			library(_) gives false
 			compiler(_) gives false
 			scriptlib(_) gives false
-			support(inRuntime) gives inRuntime
+			support(of) gives of == SupportTier.runtime
 			runtimeTest gives true
 			libraryTest or
 			ordinary gives false
@@ -62,19 +69,20 @@ export union FileTier
 		end 'file'
 	end 'isRuntimeTest'
 
-	// isLibraryTest is whether the path is a test of the library.
-	export function isLibraryTest() returns bool
+	// isStagedInLibrary is whether a file at the path is staged in the library, in the module its tier line names (libraryStagingOf): a
+	// test of the library or a support file of one.
+	export function isStagedInLibrary() returns bool
 		return match self 'file'
 			libraryTest gives true
 			runtime(_) gives false
 			library(_) gives false
 			compiler(_) gives false
 			scriptlib(_) gives false
-			support(_) gives false
+			support(of) gives of == SupportTier.library
 			runtimeTest or
 			ordinary gives false
 		end 'file'
-	end 'isLibraryTest'
+	end 'isStagedInLibrary'
 
 	// isSupportFile is whether the path is a support file of the corpus.
 	function isSupportFile() returns bool
@@ -98,14 +106,14 @@ export union FileTier
 
 	// parsesInLibrary is whether a file at the path is parsed in the library tier, where a declaration may take the names
 	// reserved for it: a file of the home's runtime, library or compiler, a test of the runtime or the library, or a support file of
-	// the runtime's tests.
+	// one.
 	export function parsesInLibrary() returns bool
 		return match self 'file'
 			runtime(_) gives true
 			library(_) gives true
 			compiler(_) gives true
 			scriptlib(_) gives false
-			support(inRuntime) gives inRuntime
+			support(of) gives of != SupportTier.program
 			runtimeTest or
 			libraryTest gives true
 			ordinary gives false
@@ -126,7 +134,7 @@ export union FileTier
 			library(atRoot) gives not atRoot
 			compiler(_) gives true
 			scriptlib(_) gives false
-			support(inRuntime) gives not inRuntime
+			support(of) gives of == SupportTier.program
 			runtimeTest or
 			libraryTest gives false
 			ordinary gives true
@@ -188,8 +196,9 @@ function corpusTierOf(mutates places Places, tests String, physical String) retu
 	if belowAbsolute(physical, base: FilePath.joinedSpelling(corpus, name: runtimeDirName)).isSome() then return FileTier.runtimeTest
 	if belowAbsolute(physical, base: FilePath.joinedSpelling(corpus, name: libraryTestsDirName)).isSome() then return FileTier.libraryTest
 	let support = FilePath.joinedSpelling(corpus, name: supportDirName)
-	if belowAbsolute(physical, base: FilePath.joinedSpelling(support, name: runtimeDirName)).isSome() then return FileTier.support(true)
-	if belowAbsolute(physical, base: support).isSome() then return FileTier.support(false)
+	if belowAbsolute(physical, base: FilePath.joinedSpelling(support, name: runtimeDirName)).isSome() then return FileTier.support(SupportTier.runtime)
+	if belowAbsolute(physical, base: FilePath.joinedSpelling(support, name: libraryTestsDirName)).isSome() then return FileTier.support(SupportTier.library)
+	if belowAbsolute(physical, base: support).isSome() then return FileTier.support(SupportTier.program)
 	return FileTier.ordinary
 end 'corpusTierOf'
 
@@ -387,8 +396,8 @@ export function libraryStagingOf(text String) returns LibraryStaging
 	return LibraryStaging.inModule("")
 end 'libraryStagingOf'
 
-// stageLibraryTest stages the modules of p from first on, the test of the library at path whose text is text, where its tier
-// line says (libraryStagingOf), and reports a tier line that names no tier, staging the test in the library's root.
+// stageLibraryTest stages the modules of p from first on, the file at path whose text is text (isStagedInLibrary), where its tier
+// line says (libraryStagingOf), and reports a tier line that names no tier, staging the file in the library's root.
 function stageLibraryTest(mutates p ast.Project, first Count, path String, text String, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList)
 	let staging = libraryStagingOf(text)
 	match staging.refused 'refused'
