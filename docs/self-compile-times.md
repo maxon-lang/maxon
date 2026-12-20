@@ -1078,6 +1078,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-20 | 55e850a3 | Enforce promoted split-piece invariant in Ssa and name SplitDebug scratch arrays | 301487 | 5163 | 5571 | 5470 | 13610916 | 1239.1 | 1288.7 | eric-pc x64-windows |  | 3186 | 86574 | 1.7 | 2.0 | 0.5 | 11537 | 1.0 |
 | 2026-12-20 | d61243f3 | A thread that idles its processor after main has returned looks at the run queue first, as any other does | 301487 | 4662 | 4973 | 4856 | 13611172 | 1236.8 | 1289.0 | desky x64-windows |  | 2748 | 86588 | 6.3 | 7.1 | 0.7 | 10934 | 7.9 |
 | 2026-12-20 | e0a4bb10 | Close remaining old test corpora gaps, delete stale plan, and record final #421 accounting | 301487 | 5301 | 5475 | 5444 | 13611172 | 1238.0 | 1289.0 | eric-pc x64-windows |  | 3183 | 86588 | 2.9 | 4.0 | 1.2 | 11593 | 0.9 |
+| 2026-12-20 | 0afa9bd9 | The monitor's held-pipe test holds its grandchild past the program's end, and a rendezvous names a line that never came | 301487 | 4696 | 5121 | 4947 | 13612900 | 1243.5 | 1296.1 | desky x64-windows |  | 2597 | 86781 | 6.2 | 7.7 | 0.9 | 11004 | 4.0 |
 
 ## Growth with the size of a program
 
@@ -1314,6 +1315,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-20 | 55e850a3 | eric-pc x64-windows | 6 | 69046638 | 10630.7 | 10984 | 1129.2 | 2.025 | 2.14 | 1.86 | — | 49935745 | 2.032 |
 | 2026-12-20 | d61243f3 | desky x64-windows | 6 | 69062348 | 10641.7 | 9171 | 1127.4 | 2.025 | 1.55 | 1.73 | — | 49939012 | 2.032 |
 | 2026-12-20 | e0a4bb10 | eric-pc x64-windows | 6 | 69049315 | 10630.6 | 11093 | 1137.9 | 2.025 | 2.07 | 1.85 | — | 49935745 | 2.032 |
+| 2026-12-20 | 0afa9bd9 | desky x64-windows | 6 | 69097679 | 10651.7 | 8984 | 1134.4 | 2.025 | 2.31 | 1.90 | — | 49939012 | 2.032 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
