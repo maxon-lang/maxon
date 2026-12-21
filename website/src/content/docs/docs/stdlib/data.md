@@ -444,6 +444,7 @@ every way of splitting a message gives its one-call digest.
 |--------|---------|-------------|
 | `Digest.create(algorithm HashAlgorithm)` | `Digest` | A new hash of the empty message, sharing nothing with any other. |
 | `Digest.createSha1()` | `Digest` | A new SHA-1 hash of the empty message; see `sha1` for why SHA-1 is only for work that names things by it. |
+| `usesHardware()` | `bool` | Whether this digest uses the processor's SHA instructions for compression. The choice is made when the digest is created and depends on the algorithm and processor. |
 | `update(data ArrayView with Byte)` | — | Feed `data` into the hash. An empty `data` leaves it unchanged. |
 | `finalize()` | `ByteArray` | The digest of every byte passed to `update`, in order. |
 

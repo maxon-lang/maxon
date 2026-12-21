@@ -425,7 +425,6 @@ boundary disagreements=0
 ```
 
 <!-- test: sha2.the-hardware-and-software-compressions-agree -->
-<!-- skip: waits for: Digest.usesHardware() is not provided (maxon-lang/maxon#812) -->
 <!-- tier: stdlib -->
 A SHA-256 `Digest` says whether it compresses on the SHA instructions: `Digest.create` does where the CPU has them, and `Digest.build(algorithm, software: true)` never does.
 ```maxon
