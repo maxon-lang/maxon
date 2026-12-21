@@ -27,19 +27,28 @@
 		// A job of the runtime lists an ending member no more: its handle is signalled only later, and the job's port, which hears of the
 		// member's exit, is the runtime's own.
 		unlistedByJob(job Count, pid Count)
+		// Every processor of the scheduler is idle: the thread that puts the last one on the idle list tells nobody a test could wait on.
+		everyProcessorIdle
 	end 'UnsignalledState'
 
 	// lookUntil looks until the state has come, for at most withinNanos, and is whether it has. A look whose thread holds a lock of the
-	// runtime's may neither park nor block (switchToScheduler, enterBlocking), so it yields its thread between looks instead of sleeping.
+	// runtime's may neither park nor block (switchToScheduler, enterBlocking), so it yields its thread between looks instead of sleeping;
+	// one whose thread is no green thread (a test's thread, startTestThread) has none to park, so it sleeps its thread.
 	export function lookUntil(state UnsignalledState, withinNanos Count) returns bool
 		let deadline = eventDeadline(withinNanos)
-		let holdsLock = __Raw.loadWord(__Raw.threadContext(), offset: contextLocksOffset) != 0
+		let context = __Raw.threadContext()
+		let holdsLock = __Raw.loadWord(context, offset: contextLocksOffset) != 0
+		let isGreen = __Raw.loadWord(context, offset: contextGreenOffset) != noGreen
 		while not hasCome(state) 'looks'
 			if monotonicNanos() >= deadline then return false
 			if holdsLock 'yields'
 				osyield()
 			end 'yields' else 'sleeps'
-				greenSleep(lookPauseNanos)
+				if isGreen 'park'
+					greenSleep(lookPauseNanos)
+				end 'park' else 'thread'
+					sleepMicros(context, micros: lookPauseNanos / nanosPerMicro)
+				end 'thread'
 			end 'sleeps'
 		end 'looks'
 		return true
@@ -53,6 +62,7 @@
 			consoleGone gives hasNoConsole()
 			asleepOnRuntimeLock(lockAddress, sleepers) gives lockSleepers(lockAddress) >= sleepers
 			unlistedByJob(job, pid) gives not jobLists(job, pid: pid)
+			everyProcessorIdle gives allProcsIdle(schedulerOfThread())
 		end 'state'
 	end 'hasCome'
 

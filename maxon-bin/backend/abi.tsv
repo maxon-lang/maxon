@@ -699,18 +699,20 @@ const	schedSpinOffset	119	words	runtime	-	where the scheduler's record holds how
 # of their own: the monitor steps its counts each round, which the processors' addresses after them would share.
 const	schedMonitorNoteOffset	120	words	runtime	-	where the scheduler's record holds the note the monitor sleeps on while every processor is idle (Go's sched.sysmonnote), which the thread that takes an idle processor wakes (idleProcGet).
 const	schedMonitorWaitingOffset	121	words	runtime	-	where the scheduler's record holds 1 while the monitor sleeps on its note (Go's sched.sysmonwait), written under the lock.
-const	schedMonitorIdleLapsOffset	122	words	runtime	-	where the scheduler's record holds how many of the monitor's rounds found every processor idle, which only the monitor writes and the tests of its sleep read.
+const	schedMonitorIdleLapsOffset	122	words	runtime	-	where the scheduler's record holds how many of the monitor's rounds found nothing left to watch (mayRestDeeply: every processor idle and no green thread held), which only the monitor writes and the tests of its sleep read.
 const	schedMonitorNoteWakesOffset	123	words	runtime	-	where the scheduler's record holds how many of the monitor's sleeps while every processor was idle a thread that took a processor ended, which only the monitor writes and the tests of its sleep read.
 const	schedDumpCodeOffset	124	words	runtime backend model	-	where the scheduler's record holds the address of the runtime's code that rt.dumpHandler, SIGQUIT's action on Linux and macOS, calls with the signal's context (dumpSignalled), written by initDump before it makes the handler the action, and read by the handler through rt.mainContext.
 const	schedFatalCodeOffset	125	words	runtime	-	where the scheduler's record holds the address of the fatal door's listing of the stack of every green thread (fatalTraceback), which the door calls through it, stored as the scheduler is made.
 const	schedFatalHoldCodeOffset	126	words	runtime	-	where the scheduler's record holds the address of the fatal door's test hold (fatalHold), which the door calls through it once it has the exit claim, stored as the scheduler is made.
 const	schedHeldGreensOffset	127	words	runtime	-	where the scheduler's record holds the newest green thread that execute found held (greenHeld) and took off the run queues, linked through the global run queue's link (entryLink), under the lock, 0 for none; the monitor puts the ones whose hold a debugger has lifted back on the global run queue (releaseHeldGreens), and each one listed counts as a party that runs in the scheduler's count of locked threads, so that a program whose threads are all idle but for held green threads is no deadlock.
 # The ask for a spinning thread and the counts of the hands that hold events, of the completions owed and of the blocking calls without a processor, on a line of their own: every wake that finds no
-# processor idle writes the first, which the processors' addresses after it would share.
+# processor idle writes the first, which the processors' addresses after it would share. The monitor's longest sleep shares it, written
+# only as it grows, a few times a process.
 const	schedNeedSpinningOffset	128	words	runtime	-	where the scheduler's record holds 1 while a wake that found no processor idle, or a last look that found work with none idle to run it, asks for a spinning thread (Go's sched.needspinning), written under the lock by either (idleProcGetSpinning) and cleared as a thread starts spinning (countSpinning, startSpinning); the hold of the lock that idles a processor reads it, and the thread, where it is not spinning, spins instead (idleProc), or a spinning thread is started on the processor handed off (handOffProc).
 const	schedHandsOffset	129	words	runtime	-	where the scheduler's record holds how many parties with no processor take events without waiting, or have taken them and not queued what they readied (takeInHand): raised, stepped atomically, before the take and lowered in the hold of the scheduler's lock that queues it (letHandGo); the drain's end is not decided while it is not 0.
 const	schedOwedOffset	130	words	runtime	-	where the scheduler's record holds, on Windows, how many cancelled operations have a completion to come that a green thread's wait may need: a socket's poll (pollSettle) and a handle's operation that a wait gave up (cancelPending), raised before the cancel and lowered by the party that acts on the completion; a party that would decide the drain's end waits while it is not 0 (takeInHand).
 const	schedSyscallNoProcOffset	131	words	runtime	-	where the scheduler's record holds how many green threads are in a blocking call that the monitor has taken the processor of (Go's nGsyscallNoP), stepped atomically: raised by the monitor once it has taken one (retake) and lowered in the hold of the scheduler's lock that gives the green thread another processor or queues it (callEnded); the drain's end is not decided while it is not 0.
+const	schedMonitorLongestSleepOffset	134	words	runtime	-	where the scheduler's record holds the longest sleep in microseconds that the monitor has asked for between two rounds (monitorMain's sleepMicros, not its deep sleep, monitorRest), which only the monitor writes, as it grows, and the tests of its rounds read: one past monitorLongestMicros is a round a debugger's lift waits longer for than the monitor's bound.
 # The run log (runtime/runlog.maxon), on a line of its own: every switch of a green thread reads its first word, which only the
 # turn on writes, and only the flush of a full buffer and a drain write the list. Whether main has returned is beside it: every slice and
 # every message reads it, and it is written twice, so it shares no line with a word that the takes of events write.
@@ -1603,6 +1605,12 @@ const	macosBsdInfoStartSecondsOffset	120	plain	runtime	-	where a struct proc_bsd
 const	macosBsdInfoStartMicrosOffset	128	plain	runtime	-	where a struct proc_bsdinfo holds pbi_start_tvusec, the microseconds after the seconds.
 const	macosProcPidPathInfo	11	plain	runtime	-	PROC_PIDPATHINFO: the flavor of proc_pidinfo that gives the path of the process's executable.
 const	macosProcPidPathInfoMaxBytes	4096	plain	runtime	-	PROC_PIDPATHINFO_MAXSIZE: the most bytes of a path that the flavor takes.
+
+# proc_pid_rusage's RUSAGE_INFO_V4 (<sys/resource.h>: struct rusage_info_v4) of a process, which a test of the runtime's timers reads
+# for the time its threads waited for a processor, so that a wait judged late is judged by its timer and not by the load of the host.
+const	macosRusageInfoV4	4	plain	runtime	-	RUSAGE_INFO_V4: the flavor of proc_pid_rusage that gives a struct rusage_info_v4.
+const	macosRusageInfoV4Bytes	296	plain	runtime	-	the size of a struct rusage_info_v4, which proc_pid_rusage of the flavor fills.
+const	macosRusageRunnableOffset	288	plain	runtime	-	where a struct rusage_info_v4 holds ri_runnable_time: how long the process's threads have been runnable and waiting for a processor, summed over them, in mach absolute time units.
 const	macosEbusy	16	plain	runtime	-	EBUSY.
 const	macosEexist	17	plain	runtime	-	EEXIST.
 const	macosEnotdir	20	plain	runtime	-	ENOTDIR.
@@ -1909,6 +1917,7 @@ import	macos	setrlimit	-	-
 import	macos	sysctl	-	-
 import	macos	proc_listallpids	-	-
 import	macos	proc_pidinfo	-	-
+import	macos	proc_pid_rusage	-	-
 import	macos	sysctlbyname	-	-
 import	macos	gethostuuid	-	-
 import	macos	shm_open	2	-

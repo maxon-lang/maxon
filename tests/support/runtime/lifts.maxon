@@ -1,0 +1,45 @@
+// A worker held as a debugger holds it, and a thread that is no part of the scheduler that lifts the hold as a debugger does: main
+// runs the worker held (runHeld), and the lifter, once it has done what its test is for, lifts the hold and judges the monitor's next
+// round by the runtime's state (liftJudged).
+// with: runtime/threads
+// with: runtime/watches
+
+// wasm32-wasi has none of the facilities this file reaches (sockets, processes, threads): what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	// The words of a hold's record, which a test's own words follow from heldRecordBytes: the worker held, and the lifter's count of
+	// its verdicts, which runHeld waits for.
+	export let heldWorkerOffset = 0 as Count
+
+	export let heldJudgedOffset = 8 as Count
+
+	export let heldRecordBytes = 16 as Count
+
+	// runHeld spawns a worker that runs code, the record its first argument, holds it, readies it so that it is parked on the list of
+	// held ones, starts a thread that runs lifter with the record, and sleeps until the worker has run and the lifter has told its
+	// verdict, with no deadline.
+	export function runHeld(scheduler Count, record Count, code Count, lifter Count)
+		__Raw.storeWord(record, offset: heldJudgedOffset, value: 0)
+		let worker = greenSpawn(code)
+		greenSetArgument(worker, index: 0, value: record)
+		__Raw.storeWord(record, offset: heldWorkerOffset, value: worker)
+		holdGreen(scheduler, g: worker, held: true)
+		greenReady(worker)
+		awaitGreenHeld(worker)
+		_ = startTestThread(scheduler, code: lifter, argument: record)
+		_ = greenAwait(worker)
+		awaitCount(record, offset: heldJudgedOffset, count: 1)
+	end 'runHeld'
+
+	// liftJudged lifts the hold of the record's worker, fails, naming where the hold was lifted, if a whole round of the monitor that
+	// began after the lift left the worker held or the monitor has asked a sleep past its bound (monitorSleptWithin), tells runHeld its
+	// verdict, and ends the lifter's thread.
+	export function liftJudged(context Count, record Count, where String)
+		let scheduler = schedulerOf(context)
+		let worker = __Raw.loadWord(record, offset: heldWorkerOffset)
+		holdGreen(scheduler, g: worker, held: false)
+		if listedAfterMonitorRound(scheduler, g: worker) then panic("a hold lifted {where} was still held after a whole round of the monitor that began after the lift: the round lost it")
+		monitorSleptWithin(scheduler, where: where)
+		countTold(record, offset: heldJudgedOffset)
+		endTestThread(context)
+	end 'liftJudged'
+#endif

@@ -1,14 +1,24 @@
 // xnu gives a nanosleep of a process in the background tier leeway in proportion to its length, up to ~100 ms, so the waits whose
 // end the scheduler keeps to are armed on critical timers, which have none (monitorTimerSleep, eventTimerArm). main puts the
 // process in that tier, then sleeps sleepLaps times, which the thread in the event queue waits out on its wait timer; then it
-// holds a worker liftLaps times, and each time a thread that is no part of the scheduler lifts the hold, as the hold test of the
-// monitor's short bound does, and the worker runs once the monitor's next round sees the lift.
-// Each bound is a median: a background thread waits for a processor behind every thread of a higher tier, and a virtual
-// machine's host takes its processors at times, so a few laps end later than any bound of the runtime's, and the median leaves
-// them out. A virtual processor that is idle at a deadline is woken up to half the wait late, since its host gives its own wait
-// for the guest's timer that leeway, though the guest's xnu arms a critical timer with none: the median of the sleeps is held
-// to lateNanos, half a sleep, and that of the releases to releaseNanos, the monitor's longest round and half of it.
+// runs a held worker liftLaps times (runHeld), and each time a thread that is no part of the scheduler lifts the hold, as the hold
+// test of the monitor's short bound does, and the worker runs once the monitor's next round sees the lift.
+// Two medians are of elapsed time on the monotonic clock: that of how late each sleep ended past sleepNanos is held to lateNanos,
+// and that of how long after each lift the worker ran to releaseNanos. Each lap's figure is less the process's runnable time over
+// the lap (proc_pid_rusage's ri_runnable_time), since a background thread waits for a processor behind every thread of a higher tier
+// for as long as they keep the processors busy. That time is summed over every thread of the process, as macOS counts it for no
+// thread alone (thread_info counts none), so under load it takes in waits off the lap's path and the check is lenient; time blocked
+// in the kernel, a virtual machine's stolen time and a slowed core are not subtracted. The medians are meaningful on an unloaded host,
+// so the test is manual. A virtual machine's host takes its processors at times, which the guest does not count as a wait for one,
+// so a few laps end later than any bound of the runtime's, and the median leaves them out; a virtual processor that is idle at a
+// deadline is woken up to half the wait late, since its host gives its own wait for the guest's timer that leeway, though the guest's
+// xnu arms a critical timer with none: lateNanos is half a sleep, and releaseNanos the monitor's longest round and half of it.
+// A lost round and a sleep the monitor asked past its bound are judged by state (liftJudged), never by elapsed time, and main waits
+// for the worker with no deadline. The holds' lock that the lifter and the monitor's round both take orders the lift before the
+// round, so this test does not cover when a debugger's plain store of the lift becomes visible to the monitor.
 // with: runtime/threads
+// with: runtime/watches
+// with: runtime/lifts
 // unsupported-targets: x64-windows, x64-linux, arm64-linux
 // runs: manual
 //> the sleeps and the releases ended on time in the background tier
@@ -29,65 +39,86 @@ let liftLaps = 5 as Count
 
 let releaseNanos = (monitorLongestMicros * nanosPerMicro * 3 / 2) as Count
 
-// The record's words: the worker's run, written once it runs, the time of the lift, and the worker the lifter lifts.
-let ranOffset = 0 as Count
+// The record's words after the hold's (heldRecordBytes): the worker's run and the process's wait for a processor then, and the
+// lift and that wait then.
+let ranOffset = heldRecordBytes
 
-let liftedOffset = 8 as Count
+let ranWaitedOffset = heldRecordBytes + 8
 
-let workerOffset = 16 as Count
+let liftedOffset = heldRecordBytes + 16
 
-let recordBytes = 24 as Count
+let liftedWaitedOffset = heldRecordBytes + 24
+
+let recordBytes = heldRecordBytes + 32
 
 // liftAfterMicros is how long the lifter waits before it lifts, for main to have parked and the monitor's rounds to have grown to
-// their longest; mainSleepNanos is how long main sleeps meanwhile.
+// their longest.
 let liftAfterMicros = 100000 as Count
-
-let mainSleepNanos = 400000000 as Count
 
 function main() returns ExitCode
 	if intResult(__Raw.callImport3("setpriority", arg1: prioDarwinProcess, arg2: 0, arg3: prioDarwinBackground)) != 0 then panic("the process was not put in the background tier")
 	let context = __Raw.threadContext()
+	let frequency = machTickFrequency()
 	let lates = alloc(sleepLaps * wordBytes)
 	for lap in 0 upto sleepLaps 'laps'
+		let waitedBefore = runnableTicks()
 		let before = nanotime(context)
 		greenSleep(sleepNanos)
-		__Raw.storeWord(lates, offset: lap * wordBytes, value: __Raw.wrappingSub(__Raw.wrappingSub(nanotime(context), right: before), right: sleepNanos))
+		let late = __Raw.wrappingSub(__Raw.wrappingSub(nanotime(context), right: before), right: sleepNanos)
+		let waited = __Raw.wrappingSub(runnableTicks(), right: waitedBefore)
+		__Raw.storeWord(lates, offset: slot(lap), value: timerLate(late, waitedTicks: waited, frequency: frequency))
 	end 'laps'
 	let late = medianOf(lates, count: sleepLaps)
-	if late > lateNanos then panic("the median of {sleepLaps} sleeps of {sleepNanos} ns in the background tier ended {late} ns late, past {lateNanos}")
+	if late > lateNanos then panic("the median of {sleepLaps} sleeps of {sleepNanos} ns in the background tier ended {late} ns past their timers, past {lateNanos}")
 	free(lates)
+	let scheduler = schedulerOf(context)
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	let delays = alloc(liftLaps * wordBytes)
 	for lap in 0 upto liftLaps 'lifts'
-		__Raw.storeWord(delays, offset: lap * wordBytes, value: heldRelease(context))
+		__Raw.storeWord(delays, offset: slot(lap), value: heldRelease(scheduler, frequency: frequency))
 	end 'lifts'
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	let delay = medianOf(delays, count: liftLaps)
-	if delay > releaseNanos then panic("the median of {liftLaps} holds lifted in the background tier was seen {delay} ns later, past {releaseNanos}")
+	if delay > releaseNanos then panic("the median of {liftLaps} holds lifted in the background tier was seen {delay} ns past the monitor's timers, past {releaseNanos}")
 	free(delays)
 	write(standardOutputStream, text: "the sleeps and the releases ended on time in the background tier\n")
 	return 0
 end 'main'
 
-// heldRelease holds a worker, has a lifter lift the hold while main sleeps, and gives how long after the lift the worker ran.
-function heldRelease(context Count) returns Count
-	let scheduler = schedulerOf(context)
+// heldRelease runs a held worker that a lifter lifts, and gives how long after the lift the worker ran, less the process's wait for
+// a processor meanwhile (timerLate).
+function heldRelease(scheduler Count, frequency Count) returns Count
 	let record = alloc(recordBytes)
 	__Raw.storeWord(record, offset: ranOffset, value: unset)
 	__Raw.storeWord(record, offset: liftedOffset, value: unset)
-	let worker = greenSpawn(__Raw.codeAddress("heldWorker"))
-	greenSetArgument(worker, index: 0, value: record)
-	__Raw.storeWord(record, offset: workerOffset, value: worker)
-	__Raw.storeWord(worker, offset: greenHoldOffset, value: greenHeld)
-	_ = __Raw.atomicExchange(scheduler, offset: schedHoldsOffset, value: 1)
-	greenReady(worker)
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("lifter"), argument: record)
-	greenSleep(mainSleepNanos)
-	let ran = __Raw.loadAcquire(record, offset: ranOffset)
-	if ran == unset then panic("a hold lifted in the background tier was not seen within {mainSleepNanos} ns")
-	let delay = __Raw.wrappingSub(ran, right: __Raw.loadAcquire(record, offset: liftedOffset))
-	_ = greenAwait(worker)
+	runHeld(scheduler, record: record, code: __Raw.codeAddress("heldWorker"), lifter: __Raw.codeAddress("lifter"))
+	let delay = __Raw.wrappingSub(__Raw.loadAcquire(record, offset: ranOffset), right: __Raw.loadAcquire(record, offset: liftedOffset))
+	let waited = __Raw.wrappingSub(__Raw.loadAcquire(record, offset: ranWaitedOffset), right: __Raw.loadAcquire(record, offset: liftedWaitedOffset))
 	free(record)
-	return delay
+	return timerLate(delay, waitedTicks: waited, frequency: frequency)
 end 'heldRelease'
+
+// timerLate is late less the process's wait for a processor over it, waitedTicks mach ticks at frequency ticks a second.
+function timerLate(late Count, waitedTicks Count, frequency Count) returns Count
+	var waited = 0 as Count
+	if not ticksNanos(waitedTicks, frequency: frequency, address: __Raw.addressOf(waited)) then panic("a wait for a processor of {waitedTicks} mach ticks at {frequency} a second is past what a system gives")
+	return late - waited if late > waited else 0
+end 'timerLate'
+
+// machTickFrequency is how many mach ticks a second ri_runnable_time counts, as hw.tbfrequency says.
+function machTickFrequency() returns Count
+	let frequency = tickFrequency(__Raw.frameBuffer(wordBytes))
+	if frequency == 0 then panic("hw.tbfrequency gave no frequency of the mach ticks")
+	return frequency
+end 'machTickFrequency'
+
+// runnableTicks is how long the process's threads have waited for a processor, summed over them, in mach ticks: ri_runnable_time of
+// proc_pid_rusage's RUSAGE_INFO_V4.
+function runnableTicks() returns Count
+	let info = __Raw.frameBuffer(macosRusageInfoV4Bytes)
+	if intResult(__Raw.callImport3("proc_pid_rusage", arg1: __Raw.callImport0("getpid"), arg2: macosRusageInfoV4, arg3: info)) != 0 then panic("proc_pid_rusage refused the process's own usage")
+	return __Raw.loadWord(info, offset: macosRusageRunnableOffset)
+end 'runnableTicks'
 
 // medianOf sorts count words at values in place and gives the middle one.
 function medianOf(values Count, count Count) returns Count
@@ -108,23 +139,22 @@ function slot(index Count) returns Count
 	return try index * wordBytes otherwise panic("an index past memory")
 end 'slot'
 
-// lifter lifts the worker's hold as a debugger does, after liftAfterMicros, from a thread that holds no processor, then stops on
-// the idle list as a worker thread does, which the leak check waits for.
+// lifter, after liftAfterMicros, records the lift and the process's wait for a processor then, and lifts the worker's hold and
+// judges the monitor's next round (liftJudged).
 function lifter(context Count) returns Count
 	setThreadIdentity(context)
 	let record = testThreadArgument(context)
-	let scheduler = schedulerOf(context)
 	sleepMicros(context, micros: liftAfterMicros)
-	if __Raw.loadAcquire(scheduler, offset: schedHeldGreensOffset) == noGreen then panic("the worker was not parked as held when its hold was lifted")
+	__Raw.storeRelease(record, offset: liftedWaitedOffset, value: runnableTicks())
 	__Raw.storeRelease(record, offset: liftedOffset, value: nanotime(context))
-	__Raw.storeWord(__Raw.loadWord(record, offset: workerOffset), offset: greenHoldOffset, value: greenNotHeld)
-	_ = __Raw.atomicExchange(scheduler, offset: schedHoldsOffset, value: 0)
-	endTestThread(context)
+	liftJudged(context, record: record, where: "in the background tier")
 	return 0
 end 'lifter'
 
-// heldWorker records when it runs.
+// heldWorker records when it runs and the process's wait for a processor then.
 function heldWorker(g Count) returns Count
-	__Raw.storeRelease(greenArgument(g, index: 0), offset: ranOffset, value: nanotime(__Raw.threadContext()))
+	let record = greenArgument(g, index: 0)
+	__Raw.storeRelease(record, offset: ranOffset, value: nanotime(__Raw.threadContext()))
+	__Raw.storeRelease(record, offset: ranWaitedOffset, value: runnableTicks())
 	return 0
 end 'heldWorker'

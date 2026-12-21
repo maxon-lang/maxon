@@ -708,6 +708,24 @@ let nanosPerSecond = 1000000000 as Count
 
 let microsPerSecond = 1000000 as Count
 
+// The most a counter's rate and its whole seconds may be for ticksNanos to fit a word: the rate bounds the part of a second after
+// the whole ones (under the rate, times nanosPerSecond), and the whole seconds, times nanosPerSecond and with the part of a second
+// added (under nanosPerSecond), stay under 2^63. A rate of 10 MHz or of a processor's 3 GHz and a counter of centuries are far inside.
+let ticksRateMost = 9223372036 as Count
+
+let ticksSecondsMost = 9223372035 as Count
+
+// ticksNanos converts ticks of a counter that runs at frequency ticks a second to nanoseconds, into the word at an address, and says
+// whether they fit (a frequency of no ticks or past ticksRateMost, or seconds past ticksSecondsMost, are absent). The whole seconds
+// are scaled apart from the remainder of a second, so that neither product passes a word whatever the counter's rate.
+function ticksNanos(ticks Count, frequency Count, address Count) returns bool
+	if frequency < 1 or frequency > ticksRateMost then return false
+	let wholeSeconds = ticks / frequency
+	if wholeSeconds > ticksSecondsMost then return false
+	__Raw.storeWord(address, offset: 0, value: wholeSeconds * nanosPerSecond + ticks mod frequency * nanosPerSecond / frequency)
+	return true
+end 'ticksNanos'
+
 // osClockMillis is the monotonic clock in whole milliseconds.
 function osClockMillis() returns Count
 	return osClockNanos() / nanosPerMilli
@@ -908,19 +926,15 @@ let nanosPerFileTimeStep = 100 as Count
 	end 'osClockNanos'
 
 	// monotonicNanos is the monotonic clock in nanoseconds as the runtime's own code reads it, outside any bracket, from the
-	// performance counter. The seconds and the remainder of a second are scaled apart so that neither product passes a word
-	// whatever the counter's rate is.
+	// performance counter.
 	function monotonicNanos() returns Count
 		var ticks = 0 as Count
 		var frequency = 0 as Count
+		var nanos = 0 as Count
 		_ = __Raw.callImport1("QueryPerformanceFrequency", arg1: __Raw.addressOf(frequency))
 		_ = __Raw.callImport1("QueryPerformanceCounter", arg1: __Raw.addressOf(ticks))
-		if frequency <= 0 then panic("the performance counter has no frequency")
-		let wholeSeconds = ticks / frequency
-		let remainder = ticks mod frequency
-		let wholeNanos = try wholeSeconds * nanosPerSecond otherwise panic("the monotonic clock is past a word of nanoseconds")
-		let partNanos = try remainder * nanosPerSecond otherwise panic("the performance counter's rate is past a word of nanoseconds")
-		return try wholeNanos + partNanos / frequency otherwise panic("the monotonic clock is past a word of nanoseconds")
+		if not ticksNanos(ticks, frequency: frequency, address: __Raw.addressOf(nanos)) then panic("the performance counter, {ticks} ticks at {frequency} a second, is not a monotonic clock a word of nanoseconds holds")
+		return nanos
 	end 'monotonicNanos'
 
 	// osTickMillis is the milliseconds since the machine booted.

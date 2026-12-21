@@ -3995,16 +3995,8 @@ end 'endHold'
 		// frequency is read by sysctlbyname, a function the macOS imports have, so that the listing needs no import of its own.
 		let tickFrequencyName = "hw.tbfrequency"
 
-		// What a figure may be for its conversion to fit a word: a start of at most listSecondsMost seconds, as microseconds; mach ticks
-		// of at most listMachTicksMost at a frequency of at least listFrequencyLeast and at most listFrequencyMost are under 2^63
-		// nanoseconds, as seconds first and the part of a second after.
+		// What a start may be for its conversion to fit a word: at most listSecondsMost seconds, as microseconds.
 		let listSecondsMost = 9223372036853 as Count
-
-		let listMachTicksMost = 9007199254740991 as Count
-
-		let listFrequencyLeast = 1000000 as Count
-
-		let listFrequencyMost = 8000000000 as Count
 
 		// tickFrequency is the mach ticks in a second, as hw.tbfrequency says, read into the word at an address, or 0 where it did not.
 		function tickFrequency(word Count) returns Count
@@ -4030,12 +4022,8 @@ end 'endHold'
 		// taskTimes converts the two CPU times of a struct proc_taskinfo from mach ticks to nanoseconds, into the words at the addresses,
 		// at a frequency of ticks a second, and says whether both fit (a frequency or a figure outside what a system gives is absent).
 		function taskTimes(taskInfo Count, frequency Count, userAddress Count, systemAddress Count) returns bool
-			let userTicks = __Raw.loadWord(taskInfo, offset: macosTaskInfoUserOffset)
-			let systemTicks = __Raw.loadWord(taskInfo, offset: macosTaskInfoSystemOffset)
-			if frequency < listFrequencyLeast or frequency > listFrequencyMost or userTicks < 0 or userTicks > listMachTicksMost or systemTicks < 0 or systemTicks > listMachTicksMost then return false
-			__Raw.storeWord(userAddress, offset: 0, value: userTicks / frequency * nanosPerSecond + userTicks mod frequency * nanosPerSecond / frequency)
-			__Raw.storeWord(systemAddress, offset: 0, value: systemTicks / frequency * nanosPerSecond + systemTicks mod frequency * nanosPerSecond / frequency)
-			return true
+			if not ticksNanos(__Raw.loadWord(taskInfo, offset: macosTaskInfoUserOffset), frequency: frequency, address: userAddress) then return false
+			return ticksNanos(__Raw.loadWord(taskInfo, offset: macosTaskInfoSystemOffset), frequency: frequency, address: systemAddress)
 		end 'taskTimes'
 
 		// hostStartTickNanos is the nanoseconds of the tick that the start times of a listing count in: p_starttime's microsecond.

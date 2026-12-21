@@ -40,6 +40,50 @@
 		return set if __Raw.loadAcquire(schedulerOfThread(), offset: schedHeldGreensOffset) == g else unset
 	end 'heldListed'
 
+	// holdMonitor sleeps until the monitor is held at the start of a round (testHoldMonitor), where it holds no lock and has
+	// begun no round since the call. It is called by a thread that holds no processor.
+	export function holdMonitor(scheduler Count)
+		testHoldsChange(scheduler, clear: testEndHeld, add: testHoldMonitor)
+		holdUntil(scheduler, hold: testHoldMonitor, bits: testEndHeld, value: testEndHeld)
+	end 'holdMonitor'
+
+	// monitorRound lets the monitor that holdMonitor holds run one whole round, and sleeps until it is held at the start of the next.
+	export function monitorRound(scheduler Count)
+		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+		holdUntil(scheduler, hold: testHoldMonitor, bits: testEndHeld, value: testEndHeld)
+	end 'monitorRound'
+
+	// releaseMonitor ends the monitor's hold.
+	export function releaseMonitor(scheduler Count)
+		testHoldsChange(scheduler, clear: testHoldMonitor, add: 0)
+		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+	end 'releaseMonitor'
+
+	// listedAfterMonitorRound is whether a green thread is still on the scheduler's list of held ones once the monitor has run a whole
+	// round that began after the call: that round readies every green thread whose hold was lifted before it (releaseHeldGreens), so
+	// a lift made before the call and still listed then is a lift the monitor lost, however late the host ran it. It is called by a
+	// thread that holds no processor.
+	export function listedAfterMonitorRound(scheduler Count, g Count) returns bool
+		holdMonitor(scheduler)
+		monitorRound(scheduler)
+		lock(scheduler, offset: schedLockOffset)
+		var listed = __Raw.loadWord(scheduler, offset: schedHeldGreensOffset)
+		while listed != noGreen and listed != g 'walk'
+			listed = entryLink(listed)
+		end 'walk'
+		unlock(scheduler, offset: schedLockOffset)
+		releaseMonitor(scheduler)
+		return listed == g
+	end 'listedAfterMonitorRound'
+
+	// monitorSleptWithin fails, naming where the test held a green thread, if the monitor has asked a sleep between two rounds past
+	// monitorLongestMicros (schedMonitorLongestSleepOffset): a debugger's lift would then wait for the monitor longer than its bound,
+	// however soon the host runs it.
+	export function monitorSleptWithin(scheduler Count, where String)
+		let longest = __Raw.loadAcquire(scheduler, offset: schedMonitorLongestSleepOffset)
+		if longest > monitorLongestMicros then panic("the monitor asked a sleep of {longest} us between two rounds {where}, past its bound of {monitorLongestMicros} us")
+	end 'monitorSleptWithin'
+
 	// readWaits is whether a green thread that has published itself in an event entry's read word waits there in its park.
 	export function readWaits(entry Count) returns bool
 		let waiter = __Raw.loadAcquire(entry, offset: eventRead)

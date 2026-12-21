@@ -398,7 +398,9 @@ goroutine's is. Where it differs from Go, and why:
   carved (`carveGreen`), as the list of every thread is (Go's `allm`), never unlinked since records are never freed; ids come
   from a batch per processor (Go's `goidcache`), and a reused record gets a new one. Go has no hold; maxon's had one at each
   hand-off, and this has one door: `execute` is the only place a green thread is switched onto, so a held green thread
-  (`heldBack`) goes back to the global run queue there and never leaves the queues, and a release needs no wake.
+  (`heldBack`) is parked there on the scheduler's list of held ones (`schedHeldGreensOffset`), Go's `gopark` on a list that
+  `goready` empties, and wakes no thread; a debugger's lift wakes none either, so the monitor looks at the list each round
+  (`releaseHeldGreens`) and puts the green threads whose hold is lifted on the global run queue.
 - **The monitor sleeps on a high-resolution waitable timer on Windows** (`sleepMicros`, Go's `usleep2HighRes`), where the
   system makes one (Windows 10 1803 on), and otherwise by `Sleep`, whose resolution is the system timer's (often 15.6 ms): there
   a green thread runs 10 ms to about 30 ms before it is stopped. Any other thread that sleeps does so on a timer made for the
