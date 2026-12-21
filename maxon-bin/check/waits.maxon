@@ -22,7 +22,8 @@
 // another party (waitingOf), and the sends of kinds with no policy it reaches, collected in full (sendsReached). It judges
 // each instance at its own type arguments, two instances of one generic apart, and stops at a call whose type arguments
 // would nest too deep, which the verify refuses where the walk starts at a held root the instance finder builds (E3906,
-// verifyTooDeep, WalkFrom), as the instance finder would.
+// verifyTooDeep, WalkFrom), as the instance finder would. Both take an instance's type arguments as ast.instanceArgs gives
+// them, which leaves out the positions its function does not read.
 //
 // A call through a function value that is a parameter is judged at each call of the function, by the argument it passes
 // there, in the same way: the function's facts keep its calls of its function-valued parameters apart (WaitFact.params,
@@ -945,16 +946,17 @@ function reach(c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.Func
 		return reach(c, p: p, ms: ms, fn: origin, args: own, at: at, walk: walk)
 	end 'instance'
 	if origin != ast.noFunc then return reach(c, p: p, ms: ms, fn: origin, args: args, at: at, walk: walk)
-	let nesting = ast.argsNesting(ms.types, reads: p.types, args: args)
+	let keyed = ast.instanceArgs(p, ms: ms, ownModule: c.modID, own: c.typing.facts, origin: fn, args: args)
+	let nesting = ast.argsNesting(ms.types, reads: p.types, args: keyed)
 	if ast.nestsTooDeep(nesting) 'deep'
 		walk.noteTooDeep(TooDeep.make(fn, at: at))
 		return ast.Waiting.waitsNever
 	end 'deep'
 	walk.noteNesting(nesting)
 	match walk.goal 'goal'
-		verdict then return waitingOf(c, p: p, ms: ms, f: fn, args: args, nesting: nesting, entered: at, walk: walk)
+		verdict then return waitingOf(c, p: p, ms: ms, f: fn, args: keyed, nesting: nesting, entered: at, walk: walk)
 		sends or
-		firstSend then sendsReached(c, p: p, ms: ms, f: fn, args: args, nesting: nesting, entered: at, walk: walk)
+		firstSend then sendsReached(c, p: p, ms: ms, f: fn, args: keyed, nesting: nesting, entered: at, walk: walk)
 	end 'goal'
 	return ast.Waiting.waitsNever
 end 'reach'

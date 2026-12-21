@@ -39,13 +39,45 @@ function declareTupleBrand(p ast.Project, mutates ms ast.ModuleState, tr ast.Nod
 end 'declareTupleBrand'
 
 function brandOfWrittenType(p ast.Project, ms ast.ModuleState, tr ast.NodeID, t ast.TypeID, nested bool) returns ast.Brand
-	if tr == 0 or not ast.mayCarryBrand(p.types, t: t) or ast.typeRefIsTuple(ms.tree(), id: tr) then return ast.noBrand
+	if tr == 0 or not ast.mayCarryBrand(ms.types, reads: p.types, t: t) or ast.typeRefIsTuple(ms.tree(), id: tr) then return ast.noBrand
 	if ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: tr)) > 0 then return ast.noBrand
+	if ast.isInstanceMember(ms.types, reads: p.types, t: t) then return writtenMemberBrand(p, ms: ms, tr: tr, t: t)
 	match ast.nodeDecl(p, ms: ms, node: tr as Count) 'decl'
 		some(ref) then return brandOfAlias(p, ms: ms, ref: ref, nested: nested)
 		none then return ast.noBrand
 	end 'decl'
 end 'brandOfWrittenType'
+
+// writtenMemberBrand is the brand of the type t, a typealias that each instance of a generic type has, written at tr: the brand
+// of that member of the instance that the typealias before it names (`IntWrapper.Idx`), and none for a type written bare or
+// through the generic type (`Wrapper.Idx`), which every instance meets.
+function writtenMemberBrand(p ast.Project, ms ast.ModuleState, tr ast.NodeID, t ast.TypeID) returns ast.Brand
+	let slot = ast.resolutionOf(p, ms: ms).memberSlotOf(tr)
+	if not slot.isSome() then return ast.noBrand
+	return instanceMemberBrand(p, ms: ms, owner: brandOfAlias(p, ms: ms, ref: ast.resolutionOf(p, ms: ms).memberRefAt(slot.unwrap()).owner, nested: false), t: t)
+end 'writtenMemberBrand'
+
+// instanceMemberBrand is the brand of a value of the type t that came through a value or a typealias of the brand owner: where t
+// is a typealias that each instance of a generic type has, and owner a typealias of an instance of that generic type, the brand
+// of that member of that instance (ast.memberBrandOf), and none otherwise, as a value of no brand fits every instance.
+function instanceMemberBrand(p ast.Project, ms ast.ModuleState, owner ast.Brand, t ast.TypeID) returns ast.Brand
+	if not ast.isDeclBrand(owner) or not ast.isInstanceMember(ms.types, reads: p.types, t: t) then return ast.noBrand
+	let target = brandTarget(p, ms: ms, b: owner)
+	if target == ast.noType or ast.originOf(ms.types, reads: p.types, t: target) != ast.typeEntry(ms.types, reads: p.types, t: t).instanceMemberOf then return ast.noBrand
+	return ast.memberBrandOf(owner)
+end 'instanceMemberBrand'
+
+// calleeMemberBrand is the brand of a value of the type t, a typealias that each instance of a generic type has, that a call
+// gives or takes: the member of the instance the call is made through (the typealias of a static call, the value a method is
+// called on).
+function calleeMemberBrand(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, t ast.TypeID) returns ast.Brand
+	let found = calleeObject(ms, call: call)
+	if not found.isSome() then return ast.noBrand
+	let object = found.unwrap()
+	let named = typeNameBrand(p, ms: ms, node: object)
+	if named != ast.noBrand then return instanceMemberBrand(p, ms: ms, owner: named, t: t)
+	return instanceMemberBrand(p, ms: ms, owner: brandOf(c, p: p, ms: ms, e: object), t: t)
+end 'calleeMemberBrand'
 
 // brandOfAlias is the brand of the declaration ref where it is a typealias of an instance of a generic type or of a tuple
 // at the top of a module, or where nested, in a type's body, and noBrand otherwise.
@@ -171,7 +203,7 @@ typealias BrandColumn = Array with ast.Brand
 // receiver's, and the target of a cast to a typealias. A literal, an instance written out and a merge of values that carry
 // none carry noBrand.
 function brandOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.Brand
-	if e == 0 or not ast.mayCarryBrand(p.types, t: ast.nodeType(c.typing, node: e)) then return ast.noBrand
+	if e == 0 or not ast.mayCarryBrand(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: e)) then return ast.noBrand
 	let k = ms.tree().kindOf(e)
 	if k == ast.NodeKind.nameExpr then return nameBrand(c, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.castExpr 'cast'
@@ -191,7 +223,7 @@ end 'brandOf'
 // elemBrand is the brand of the elements of the value of collection, whose elements are of type elem: the brand its
 // typealias records for them (ast.elemBrandOf).
 function elemBrand(c Checker, p ast.Project, ms ast.ModuleState, collection ast.NodeID, elem ast.TypeID) returns ast.Brand
-	if not ast.mayCarryBrand(p.types, t: elem) then return ast.noBrand
+	if not ast.mayCarryBrand(ms.types, reads: p.types, t: elem) then return ast.noBrand
 	return ast.elemBrandOf(p, ms: ms, b: brandOf(c, p: p, ms: ms, e: collection))
 end 'elemBrand'
 
@@ -254,6 +286,8 @@ function callBrand(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID
 		return ast.elemBrandOf(p, ms: ms, b: receiverBrand(c, p: p, ms: ms, call: call))
 	end 'element'
 	if fn.retBrand != ast.noBrand or kind == ast.CallKind.callFunction then return fn.retBrand
+	// A typealias that each instance has, which a method gives or a static call makes, is that of the instance it was called through.
+	if ast.isInstanceMember(ms.types, reads: p.types, t: fn.retTy) then return calleeMemberBrand(c, p: p, ms: ms, call: call, t: fn.retTy)
 	// A view an array's method gives (slice) carries the array's brand, as maxon's slice, which copies, returns Self.
 	if kind == ast.CallKind.callMethod and viewOfArray(p, ms: ms, owner: fn.ownerTy, result: fn.retTy) then return receiverBrand(c, p: p, ms: ms, call: call)
 	if fn.ownerTy == ast.noType or fn.retTy == ast.noType or ast.originOf(ms.types, reads: p.types, t: fn.retTy) != ast.originOf(ms.types, reads: p.types, t: fn.ownerTy) 'notSelf'
@@ -278,18 +312,27 @@ function viewOfArray(p ast.Project, ms ast.ModuleState, owner ast.TypeID, result
 	return ast.originOf(ms.types, reads: p.types, t: owner) == p.builtins.arrayOrigin and ast.originOf(ms.types, reads: p.types, t: result) == p.builtins.arrayViewOrigin
 end 'viewOfArray'
 
+// calleeObject is the value a method is called on, or the type a static call is made through, and none where the callee is no
+// member.
+function calleeObject(ms ast.ModuleState, call ast.NodeID) returns Option with ast.NodeID
+	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then return Option.none
+	let callee = ast.memberCallee(ms.tree(), call: call)
+	if not callee.isSome() then return Option.none
+	return Option.some(ast.memberExprObj(ms.tree(), id: callee.unwrap()))
+end 'calleeObject'
+
 // receiverBrand is the brand of the value a method is called on, which its `Self` result carries.
 function receiverBrand(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns ast.Brand
-	let callee = ast.memberCallee(ms.tree(), call: call)
-	if not callee.isSome() then return ast.noBrand
-	return brandOf(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee.unwrap()))
+	let object = calleeObject(ms, call: call)
+	if not object.isSome() then return ast.noBrand
+	return brandOf(c, p: p, ms: ms, e: object.unwrap())
 end 'receiverBrand'
 
 // staticBaseBrand is the brand of the typealias that a static call is made through, which its `Self` result carries.
 function staticBaseBrand(p ast.Project, ms ast.ModuleState, call ast.NodeID) returns ast.Brand
-	let callee = ast.memberCallee(ms.tree(), call: call)
-	if not callee.isSome() then return ast.noBrand
-	return typeNameBrand(p, ms: ms, node: ast.memberExprObj(ms.tree(), id: callee.unwrap()))
+	let object = calleeObject(ms, call: call)
+	if not object.isSome() then return ast.noBrand
+	return typeNameBrand(p, ms: ms, node: object.unwrap())
 end 'staticBaseBrand'
 
 // memberBrand is the brand of a read of a field, as the field is declared, and of a view, the view of its value's brand.
@@ -304,13 +347,17 @@ function memberBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID)
 	let index = c.typing.members.valueAt(slot).fieldIndex
 	if ast.isTupleType(ms.types, reads: p.types, t: c.typing.members.valueAt(slot).ownerTy) then return itemBrandOf(c, p: p, ms: ms, b: brandOf(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e)), index: index)
 	if index >= ast.typeEntry(ms.types, reads: p.types, t: owner).fields.count() then return ast.noBrand
-	return ast.typeEntry(ms.types, reads: p.types, t: owner).fieldAt(index).brand
+	let declared = ast.typeEntry(ms.types, reads: p.types, t: owner).fieldAt(index).brand
+	let fieldTy = ast.typeEntry(ms.types, reads: p.types, t: owner).fieldAt(index).ty
+	if declared != ast.noBrand or not ast.isInstanceMember(ms.types, reads: p.types, t: fieldTy) then return declared
+	return instanceMemberBrand(p, ms: ms, owner: brandOf(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e)), t: fieldTy)
 end 'memberBrand'
 
 // brandsConflict is whether a value of brand got may not go where brand expected is declared, as maxon's: only where both
-// carry a brand and they are two typealiases of one instance. A value that carries none fits any brand, and any value fits a place of none.
+// carry a brand and they are two typealiases of one instance, or two members of different typealiases of instances. A value that carries none fits any brand, and any value fits a place of none.
 function brandsConflict(c Checker, p ast.Project, ms ast.ModuleState, expected ast.Brand, got ast.Brand) returns bool
 	if expected == ast.noBrand or got == ast.noBrand or expected == got then return false
+	if ast.isMemberBrand(expected) or ast.isMemberBrand(got) then return ast.isMemberBrand(expected) and ast.isMemberBrand(got)
 	if isTupleKind(p, ms: ms, b: expected) or isTupleKind(p, ms: ms, b: got) 'tuple'
 		if not isTupleKind(p, ms: ms, b: expected) or not isTupleKind(p, ms: ms, b: got) then return false
 		for i in 0 upto tupleKindItems(p, ms: ms, b: expected) 'items'
@@ -401,7 +448,7 @@ end 'tupleItemType'
 // brandedTypeName is how nameOfType names the type t of a value or place of brand b: by the typealias the brand names, and
 // a tuple written out by its items, each by the brand its declaration records.
 function brandedTypeName(p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Brand) returns String
-	if not ast.isTupleBrand(b) then return brandName(p, b: b)
+	if not ast.isTupleBrand(b) then return brandName(p, ms: ms, b: b, t: t)
 	var names = ast.StringList.create(0)
 	for i in 0 upto tupleItemCount(p, ms: ms, t: t) 'items'
 		names.push(nameOfType(p, ms: ms, t: tupleItemType(p, ms: ms, t: t, index: i), b: declaredItemBrand(p, ms: ms, b: b, index: i)))
@@ -442,9 +489,17 @@ function brandTarget(p ast.Project, ms ast.ModuleState, b ast.Brand) returns ast
 	end 'target'
 end 'brandTarget'
 
+// memberNamed is how a message names the typealias t, which each instance of a generic type has, through owner, the name of
+// that instance's typealias: `IntWrapper.Idx`.
+function memberNamed(p ast.Project, ms ast.ModuleState, owner String, t ast.TypeID) returns String
+	return "{owner}.{ast.nestedAliasMember(ast.typeEntry(ms.types, reads: p.types, t: t).name)}"
+end 'memberNamed'
+
 // brandName is how a message names the typealias of brand b, by its declared name (`Holder.Items` for one a type's body
-// declares), and a view by its type and the typealias it views.
-function brandName(p ast.Project, b ast.Brand) returns String
+// declares), a view by its type and the typealias it views, and a member t that the typealias of an instance gives by that
+// typealias and the member's name (`IntWrapper.Idx`).
+function brandName(p ast.Project, ms ast.ModuleState, b ast.Brand, t ast.TypeID) returns String
+	if ast.isMemberBrand(b) then return memberNamed(p, ms: ms, owner: brandName(p, ms: ms, b: ast.memberOwnerBrand(b), t: t), t: t)
 	if ast.isViewBrand(b) then return "{viewTypeName} (the view of {ast.declName(p, ref: ast.brandDecl(b))})"
 	return ast.declName(p, ref: ast.brandDecl(b))
 end 'brandName'
@@ -454,10 +509,14 @@ let viewTypeName = "__ManagedMemory"
 // brandNameBeside is how a message names the typealias of brand b beside that of other: by its name, unless the two
 // would print alike, as two declarations of one name in two modules do (a program's own StringArray and the library's),
 // where each is named as maxon names it, with its module before it (`stdlib.StringArray`, `convert.StringArray`) and the
-// root's bare.
-function brandNameBeside(p ast.Project, b ast.Brand, other ast.Brand) returns String
-	let name = brandName(p, b: b)
-	if ast.isViewBrand(b) or name != brandName(p, b: other) then return name
+// root's bare. A member is named through the instance's typealias so.
+function brandNameBeside(p ast.Project, ms ast.ModuleState, b ast.Brand, other ast.Brand, t ast.TypeID) returns String
+	if ast.isMemberBrand(b) 'member'
+		let beside = ast.memberOwnerBrand(other) if ast.isMemberBrand(other) else other
+		return memberNamed(p, ms: ms, owner: brandNameBeside(p, ms: ms, b: ast.memberOwnerBrand(b), other: beside, t: t), t: t)
+	end 'member'
+	let name = brandName(p, ms: ms, b: b, t: t)
+	if ast.isViewBrand(b) or name != brandName(p, ms: ms, b: other, t: t) then return name
 	let ref = ast.brandDecl(b)
 	if ref.module == diag.stdlibID then return "{ast.stdlibQualifier}.{name}"
 	if p.moduleAt(ast.modIndex(ref.module)).isQualifierRoot() then return name
@@ -465,8 +524,9 @@ function brandNameBeside(p ast.Project, b ast.Brand, other ast.Brand) returns St
 end 'brandNameBeside'
 
 // brandSpelling is how the code of the module being checked writes the typealias of brand b: bare where the module or the
-// library declares it, and with its module otherwise.
-function brandSpelling(c Checker, p ast.Project, b ast.Brand) returns String
+// library declares it, and with its module otherwise. A member is written through the typealias of its instance.
+function brandSpelling(c Checker, p ast.Project, ms ast.ModuleState, b ast.Brand, t ast.TypeID) returns String
+	if ast.isMemberBrand(b) then return memberNamed(p, ms: ms, owner: brandSpelling(c, p: p, ms: ms, b: ast.memberOwnerBrand(b), t: t), t: t)
 	let ref = ast.brandDecl(b)
 	let name = ast.nestedAliasMember(ast.declName(p, ref: ref)).clone()
 	if ref.module == c.modID or ref.module == diag.stdlibID or p.moduleAt(ast.modIndex(ref.module)).tier.isLibrary 'bare'
@@ -475,11 +535,12 @@ function brandSpelling(c Checker, p ast.Project, b ast.Brand) returns String
 	return "{ast.qualifierOf(p, m: p.moduleAt(ast.modIndex(ref.module)))}.{name}"
 end 'brandSpelling'
 
-// refusesBrand refuses the value e at a place of brand expected that carries another brand (brandsConflict), which a cast
-// to the place's typealias re-brands at no cost, and is what fix writes. wrong says where the value goes, reported at at.
-function refusesBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, expected ast.Brand, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList) returns bool
+// refusesBrand refuses the value e at a place of brand expected and type place that carries another brand (brandsConflict),
+// which a cast to the place's typealias re-brands at no cost, and is what fix writes. wrong says where the value goes,
+// reported at at.
+function refusesBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, expected ast.Brand, place ast.TypeID, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList) returns bool
 	if expected == ast.noBrand then return false
-	if e != 0 and ms.tree().kindOf(e) == ast.NodeKind.collectionLitExpr then return refusesElementBrands(c, p: p, ms: ms, literal: e, expected: ast.elemBrandOf(p, ms: ms, b: expected), errs: errs)
+	if e != 0 and ms.tree().kindOf(e) == ast.NodeKind.collectionLitExpr then return refusesElementBrands(c, p: p, ms: ms, literal: e, expected: ast.elemBrandOf(p, ms: ms, b: expected), place: place, errs: errs)
 	if e != 0 and ms.tree().kindOf(e) == ast.NodeKind.tupleExpr and isTupleKind(p, ms: ms, b: expected) 'tupleLiteral'
 		return refusesTupleLiteralBrands(c, p: p, ms: ms, literal: e, expected: expected, wrong: wrong, at: at, errs: errs)
 	end 'tupleLiteral'
@@ -489,16 +550,20 @@ function refusesBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID
 		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: tupleClashWords(c, p: p, ms: ms, e: e, expected: expected, got: got, wrong: wrong), errs: errs)
 		return true
 	end 'tuple'
-	let want = brandNameBeside(p, b: expected, other: got)
+	let t = ast.nodeType(c.typing, node: e)
+	// A member brand names the owner alone: its member is the place's, and where a variable took the brand from a value the
+	// place is not one (it holds a wider type), that value's.
+	let expectedTy = place if ast.isInstanceMember(ms.types, reads: p.types, t: place) else t
+	let want = brandNameBeside(p, ms: ms, b: expected, other: got, t: expectedTy)
 	var fix = diag.Fix.none()
 	// Where the two print alike the bare name in this module may be the other declaration, so no cast is offered.
-	if not ast.isViewBrand(expected) and want == brandName(p, b: expected) 'cast'
+	if not ast.isViewBrand(expected) and want == brandName(p, ms: ms, b: expected, t: expectedTy) 'cast'
 		// A view is re-branded through its array, `(bytes as ByteArray).slice(...)`, a view held in a local not at all.
 		let site = viewArray(c, p: p, ms: ms, e: e) if isViewValue(c, p: p, ms: ms, e: e) else e
 		// A re-brand converts nothing, so it keeps every value.
-		if site != 0 then fix = castFix(ms.tree(), e: site, target: brandSpelling(c, p: p, b: expected), keepsValue: true)
+		if site != 0 then fix = castFix(ms.tree(), e: site, target: brandSpelling(c, p: p, ms: ms, b: expected, t: expectedTy), keepsValue: true)
 	end 'cast'
-	checkFailFixed(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.words(want, got: brandNameBeside(p, b: got, other: expected), advice: MismatchAdvice.none), fix: fix, errs: errs)
+	checkFailFixed(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.words(want, got: brandNameBeside(p, ms: ms, b: got, other: expected, t: t), advice: MismatchAdvice.none), fix: fix, errs: errs)
 	return true
 end 'refusesBrand'
 
@@ -585,13 +650,14 @@ end 'refusesTupleLiteralBrands'
 // elements of the place the literal goes to: a literal carries no brand of its own, and maxon judges each element as `push`
 // judges the value it stores. An element that is itself written from a literal (`B from [1]`) is a literal there too, and
 // carries none, as in maxon.
-function refusesElementBrands(c Checker, p ast.Project, ms ast.ModuleState, literal ast.NodeID, expected ast.Brand, mutates errs diag.ErrorList) returns bool
+function refusesElementBrands(c Checker, p ast.Project, ms ast.ModuleState, literal ast.NodeID, expected ast.Brand, place ast.TypeID, mutates errs diag.ErrorList) returns bool
 	if expected == ast.noBrand then return false
+	let elementPlace = ast.typeArgAt(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: place), index: 0)
 	let elems = ast.collectionLitExprElemsRef(ms.tree(), id: literal)
 	for i in 0 upto ms.tree().listLen(elems) 'each'
 		let el = ms.tree().listAt(elems, index: i) as ast.NodeID
 		if ms.tree().kindOf(el) == ast.NodeKind.fromExpr then continue 'each'
-		if refusesBrand(c, p: p, ms: ms, e: el, expected: expected, wrong: Mismatch.argument(argumentLabel(elementParamName), element: true), at: offsetOf(c, p: p, ms: ms, node: el), errs: errs) then return true
+		if refusesBrand(c, p: p, ms: ms, e: el, expected: expected, place: elementPlace, wrong: Mismatch.argument(argumentLabel(elementParamName), element: true), at: offsetOf(c, p: p, ms: ms, node: el), errs: errs) then return true
 	end 'each'
 	return false
 end 'refusesElementBrands'
@@ -604,10 +670,10 @@ let elementParamName = "value"
 // source, as maxon's does, and keeps it. Where that first store is of another var of no brand yet, the brand is the one
 // that var settles on, which is known at the end of the function (resolveBrandLinks).
 function refusesAssignedBrand(mutates c Checker, p ast.Project, ms ast.ModuleState, target ast.NodeID, value ast.NodeID, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList) returns bool
-	if not ast.mayCarryBrand(p.types, t: ast.nodeType(c.typing, node: value)) then return false
+	if not ast.mayCarryBrand(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: value)) then return false
 	let k = ms.tree().kindOf(target)
 	if k == ast.NodeKind.memberExpr 'field'
-		return refusesBrand(c, p: p, ms: ms, e: value, expected: memberBrand(c, p: p, ms: ms, e: target), wrong: wrong, at: at, errs: errs)
+		return refusesBrand(c, p: p, ms: ms, e: value, expected: memberBrand(c, p: p, ms: ms, e: target), place: ast.nodeType(c.typing, node: target), wrong: wrong, at: at, errs: errs)
 	end 'field'
 	if k != ast.NodeKind.nameExpr or not c.typing.names.has(target as Count) then return false
 	if nameInfoOf(c.typing, node: target).kind != ast.NameKind.nameLocal or nameInfoOf(c.typing, node: target).local == ast.noLocal 'notLocal'
@@ -617,7 +683,7 @@ function refusesAssignedBrand(mutates c Checker, p ast.Project, ms ast.ModuleSta
 	if isInertBrand(c, p: p, ms: ms, b: c.typing.localAt(local).brand) 'adopts'
 		var slot as Count
 		if findLink(c, target: local as ast.LocalID, slot: slot) 'linked'
-			c.brandStores.push(BrandStore.make(local as ast.LocalID, value: value, wrong: wrong.clone(), at: at))
+			c.brandStores.push(BrandStore.make(local as ast.LocalID, value: value, place: ast.nodeType(c.typing, node: target), wrong: wrong.clone(), at: at))
 			return false
 		end 'linked'
 		let source = unbrandedVar(c, p: p, ms: ms, e: value)
@@ -629,7 +695,7 @@ function refusesAssignedBrand(mutates c Checker, p ast.Project, ms ast.ModuleSta
 		c.typing.localAt(local).brand = adopted
 		return false
 	end 'adopts'
-	return refusesBrand(c, p: p, ms: ms, e: value, expected: c.typing.localAt(local).brand, wrong: wrong, at: at, errs: errs)
+	return refusesBrand(c, p: p, ms: ms, e: value, expected: c.typing.localAt(local).brand, place: ast.nodeType(c.typing, node: target), wrong: wrong, at: at, errs: errs)
 end 'refusesAssignedBrand'
 
 // refusesJoinedBrand refuses the value of a branch, an arm or a fallback that carries another brand than the values it is
@@ -660,25 +726,39 @@ function writesSelf(t ast.Tree, tr ast.NodeID) returns bool
 end 'writesSelf'
 
 // paramBrand is the brand that the parameter spec of the function call calls takes: its own, for a `Self` parameter the
-// brand of the value the method is called on, the left operand of a comparison, and for the element an array's built-in
-// takes, the brand of the receiver's elements.
+// brand of the value the method is called on, the left operand of a comparison, for the element an array's built-in
+// takes, the brand of the receiver's elements, and for a typealias that each instance has, that of the instance called on.
 function paramBrand(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, spec ast.ParamSpec) returns ast.Brand
 	if spec.brand != ast.noBrand then return spec.brand
-	if not spec.has(ast.ParamFlag.takesSelf) then return elementParamBrand(c, p: p, ms: ms, call: call, spec: spec)
-	if ms.tree().kindOf(call) == ast.NodeKind.binaryExpr 'operator'
+	let member = ast.isInstanceMember(ms.types, reads: p.types, t: spec.ty)
+	if ms.tree().kindOf(call) == ast.NodeKind.binaryExpr and (member or spec.has(ast.ParamFlag.takesSelf)) 'operator'
 		return brandOf(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: call))
 	end 'operator'
+	if member then return calleeMemberBrand(c, p: p, ms: ms, call: call, t: spec.ty)
+	if not spec.has(ast.ParamFlag.takesSelf) then return elementParamBrand(c, p: p, ms: ms, call: call, spec: spec)
 	if ms.tree().kindOf(call) == ast.NodeKind.callExpr then return receiverBrand(c, p: p, ms: ms, call: call)
 	return ast.noBrand
 end 'paramBrand'
 
+// refusesOperandBrands refuses the operator e of the numbers of the types l and r whose operands carry brands that conflict
+// (brandsConflict): a number's brand is the instance its typealias came through, and the two instances' typealiases are one
+// type, so the types do not tell them apart (requireOneAlias does for the typealiases of no instance).
+function refusesOperandBrands(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, op String, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if not isNumberType(p, ms: ms, t: l) or not isNumberType(p, ms: ms, t: r) then return false
+	let left = operandBrand(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l)
+	let right = operandBrand(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e), t: r)
+	if not brandsConflict(c, p: p, ms: ms, expected: left, got: right) then return false
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errTypeMismatch, msg: diag.operandAliasMismatch(op, left: brandNameBeside(p, ms: ms, b: left, other: right, t: l), right: brandNameBeside(p, ms: ms, b: right, other: left, t: r)), errs: errs)
+	return true
+end 'refusesOperandBrands'
+
 // elementParamBrand is the brand of the elements of the array that the built-in call is made on, where spec is the element
 // it takes (`push`, `set`).
 function elementParamBrand(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, spec ast.ParamSpec) returns ast.Brand
-	if not ast.mayCarryBrand(p.types, t: spec.ty) or ms.tree().kindOf(call) != ast.NodeKind.callExpr or not takesElement(c, p: p, ms: ms, call: call, spec: spec) then return ast.noBrand
-	let callee = ast.memberCallee(ms.tree(), call: call)
-	if not callee.isSome() then return ast.noBrand
-	let receiver = ast.memberExprObj(ms.tree(), id: callee.unwrap())
+	if not ast.mayCarryBrand(ms.types, reads: p.types, t: spec.ty) or ms.tree().kindOf(call) != ast.NodeKind.callExpr or not takesElement(c, p: p, ms: ms, call: call, spec: spec) then return ast.noBrand
+	let object = calleeObject(ms, call: call)
+	if not object.isSome() then return ast.noBrand
+	let receiver = object.unwrap()
 	if ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: receiver))) != p.builtins.arrayOrigin then return ast.noBrand
 	return ast.elemBrandOf(p, ms: ms, b: brandOf(c, p: p, ms: ms, e: receiver))
 end 'elementParamBrand'
@@ -720,16 +800,17 @@ end 'BrandLink'
 
 typealias BrandLinkList = Array with BrandLink
 
-// BrandStore is a store of value into the linked var target after its first, checked at the end of the function against
-// the brand the var settles on.
+// BrandStore is a store of value into the linked var target, of the type place, after its first, checked at the end of the
+// function against the brand the var settles on.
 type BrandStore
 	var target as ast.LocalID
 	var value as ast.NodeID
+	var place as ast.TypeID
 	var wrong as Mismatch
 	var at as diag.U32
 
-	static function make(target ast.LocalID, value ast.NodeID, consumes wrong Mismatch, at diag.U32) returns Self
-		return Self{target: target, value: value, wrong: wrong, at: at}
+	static function make(target ast.LocalID, value ast.NodeID, place ast.TypeID, consumes wrong Mismatch, at diag.U32) returns Self
+		return Self{target: target, value: value, place: place, wrong: wrong, at: at}
 	end 'make'
 end 'BrandStore'
 
@@ -767,7 +848,7 @@ function resolveBrandLinks(mutates c Checker, p ast.Project, ms ast.ModuleState,
 	end 'links'
 	let stores = exchange(c.brandStores, value: BrandStoreList.create(0))
 	for store in stores 'stores'
-		_ = refusesBrand(c, p: p, ms: ms, e: store.value, expected: c.typing.localAt(store.target as Count).brand, wrong: store.wrong, at: store.at, errs: errs)
+		_ = refusesBrand(c, p: p, ms: ms, e: store.value, expected: c.typing.localAt(store.target as Count).brand, place: store.place, wrong: store.wrong, at: store.at, errs: errs)
 	end 'stores'
 	c.brandLinks = BrandLinkList.create(0)
 end 'resolveBrandLinks'

@@ -88,9 +88,18 @@ function namedAliases(p ast.Project, ms ast.ModuleState, tr ast.NodeID, mutates 
 		some(ref) then namedThroughConformer(p, ms: ms, tr: tr, ref: ref, out: out, offs: offs)
 		none then break
 	end 'bound'
+	namedMemberOwner(p, ms: ms, tr: tr, out: out, offs: offs)
 	namedAliasesOfList(p, ms: ms, ref: ast.typeRefTypeArgsRef(ms.tree(), id: tr), out: out, offs: offs)
 	namedAliasesOfList(p, ms: ms, ref: ast.typeRefElemsRef(ms.tree(), id: tr), out: out, offs: offs)
 end 'namedAliases'
+
+// namedMemberOwner appends the typealias of an instance that the type tr is written a member of (`IntWrapper.Idx`), whose
+// brand the member's values carry.
+function namedMemberOwner(p ast.Project, ms ast.ModuleState, tr ast.NodeID, mutates out DeclRefList, mutates offs ast.U32List)
+	let slot = ast.resolutionOf(p, ms: ms).memberSlotOf(tr)
+	if not slot.isSome() then return
+	pushIfInstanceAlias(p, ref: ast.resolutionOf(p, ms: ms).memberRefAt(slot.unwrap()).owner.clone(), off: ms.tree().startOf(tr), out: out, offs: offs)
+end 'namedMemberOwner'
 
 // namedThroughConformer appends the typealias ref that tr names, and, where tr names it through the conformance of a type the
 // module declares (conformerAliasAt), the typealiases that the conformance's clause names, which bind the interface's
@@ -285,14 +294,71 @@ function declareVisitedAlias(mutates w AliasWalk, mutates c Checker, p ast.Proje
 	declareElemBrand(p, ms: ms, ad: a, ref: ref)
 end 'declareVisitedAlias'
 
+// declareInstanceMembers marks each scalar typealias that the module declares in the body of a generic type, or in an extension of
+// one, as a type that every instance has (TypeEntry.instanceMemberOf), which the types written Owner.member are bound by.
+function declareInstanceMembers(c Checker, p ast.Project, mutates ms ast.ModuleState)
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'each'
+		match p.moduleAt(c.modIdx).declAt(i).clone() 'k'
+			aliasDecl(ad) then markInstanceMember(c, p: p, ms: ms, ad: ad, ref: ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations")))
+			funcDecl(_) then break
+			constDecl(_) then break
+			typeDecl(_) then break
+			enumDecl(_) then break
+			unionDecl(_) then break
+			interfaceDecl(_) then break
+			extensionDecl(_) then break
+		end 'k'
+	end 'each'
+end 'declareInstanceMembers'
+
+function markInstanceMember(c Checker, p ast.Project, mutates ms ast.ModuleState, ad ast.AliasDecl, ref ast.DeclRef)
+	if not ast.isNestedAlias(ad.name) or ast.aliasNamesInstance(ad) then return
+	let generic = genericOwnerOf(c, p: p, ms: ms, ad: ad, ref: ref)
+	if generic == ast.noType then return
+	match consumes ast.declType(p, ms: ms, ref: ref) 'declared'
+		some(t) then ms.types.openEntry(t).instanceMemberOf = generic
+		none then break
+	end 'declared'
+end 'markInstanceMember'
+
+// genericOwnerOf is the generic type whose body, or an extension of which, declares the typealias ad at ref, or none where its
+// owner has no type parameters or an extension of it was refused.
+function genericOwnerOf(c Checker, p ast.Project, mutates ms ast.ModuleState, ad ast.AliasDecl, ref ast.DeclRef) returns ast.TypeID
+	let owner = extensionOwnerOf(p, ms: ms, ref: ref) if ast.isExtensionAlias(ms.tables, ordinal: ref.ordinal) else bodyOwnerOf(c, p: p, ms: ms, ad: ad)
+	if owner == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: owner).typeParams.count() == 0 then return ast.noType
+	return owner
+end 'genericOwnerOf'
+
+function extensionOwnerOf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID
+	let extended = ast.extendedBy(p, ms: ms, ref: ref)
+	if extended == ast.noType then return ast.noType
+	return ast.originOf(ms.types, reads: p.types, t: extended)
+end 'extensionOwnerOf'
+
+function bodyOwnerOf(c Checker, p ast.Project, mutates ms ast.ModuleState, ad ast.AliasDecl) returns ast.TypeID
+	match consumes ast.nestedAliasOwner(ad.name) 'owner'
+		some(ownerName) then return declaredOwnerType(c, p: p, ms: ms, ownerName: ownerName)
+		none then panic("the nested typealias '{ad.name}' names no owner")
+	end 'owner'
+end 'bodyOwnerOf'
+
+function declaredOwnerType(c Checker, p ast.Project, mutates ms ast.ModuleState, ownerName String) returns ast.TypeID
+	let ord = try p.moduleAt(c.modIdx).names.get(ownerName) otherwise panic("the owner '{ownerName}' of a nested typealias is not declared")
+	match consumes ast.declType(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord)) 'declared'
+		some(t) then return t
+		none then return ast.noType
+	end 'declared'
+end 'declaredOwnerType'
+
 // declareAliases gives each typealias of an instance that the module declares its type, and the brand of its elements, after
 // the typealiases it names: all that a module that names it reads of it (ast.stageReads).
 // A typealias of another module that it names is done already: the module graph has no cycle, and the module's aliases
 // stage waits for those of the modules it names. The module's own go in source order, each after the ones it names, and
-// a typealias that names itself through others is refused. Before them, the extensions' typealiases are filed and the types
-// written Owner.member bound.
+// a typealias that names itself through others is refused. Before them, the extensions' typealiases are filed, the scalar
+// typealiases of generic types marked and the types written Owner.member bound, which read that mark.
 function declareAliases(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, waiting ByteArray, mutates errs diag.ErrorList)
 	declareExtensionAliases(c, p: p, ms: ms, memberTargets: false, errs: errs)
+	declareInstanceMembers(c, p: p, ms: ms)
 	bindMemberRefs(c, p: p, ms: ms, errs: errs)
 	declareExtensionAliases(c, p: p, ms: ms, memberTargets: true, errs: errs)
 	var w = AliasWalk.make(p.moduleAt(c.modIdx).decls.count())

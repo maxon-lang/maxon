@@ -1630,7 +1630,6 @@ true false 98
 ```
 
 <!-- test: stdlib-user-shadows.a-library-extension-reads-the-librarys-alias-past-an-authors-member-alias-of-that-name -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 A program extends `Array` with a member typealias named `ElementIndex`, the name of an alias the library's own `Array`
 extensions spell bare. A library file never sees an author's declaration, so the library's sort keeps indexing with
 the library's `ElementIndex` and sorts an array longer than the program's alias could index.
@@ -1640,12 +1639,11 @@ typealias Tally = int(0 to 1000)
 typealias TallyArray = Array with Tally
 
 extension Array
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	public typealias ElementIndex = int(0 to 5)
 end 'Array'
 
 function main() returns ExitCode
-	let items = TallyArray from [3, 1, 2, 9, 4, 7, 5, 8, 6, 0, 11, 15, 12, 14, 13, 10]
+	var items = TallyArray from [3, 1, 2, 9, 4, 7, 5, 8, 6, 0, 11, 15, 12, 14, 13, 10]
 	items.sort()
 	let first = try items.get(0) otherwise 99
 	let last = try items.get(15) otherwise 99

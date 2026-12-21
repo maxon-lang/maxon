@@ -644,7 +644,7 @@ error E3010: <fragment>:9:12: unneeded cast: the literal 5 already fits in 'Real
 ```
 
 <!-- test: error.unneeded.literal-cast-to-nested-alias -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
+<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 The destination's type may be an alias declared inside an extension body.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -652,7 +652,6 @@ typealias Integer = int(i64.min to i64.max)
 typealias IntegerArray = Array with Integer
 
 extension Array
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	typealias Level = int(0 to 64)
 
 	function topLevel() returns Level
@@ -844,7 +843,6 @@ end 'main'
 ```
 
 <!-- test: distinct-nested-aliases-with-one-member-name-are-not-unneeded -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 Two inner aliases that share a member name are still two aliases, so a cast from one to the other is real work.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -867,12 +865,11 @@ extension Meter
 	typealias Level = int(0 to 10)
 
 	function level() returns Level
-		return self.raw() as Level
+		return try self.raw() as Level otherwise panic("out of range")
 	end 'level'
 end 'Meter'
 
 extension Array
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	typealias Level = int(0 to 64)
 
 	function levelOf(meter Meter) returns Level

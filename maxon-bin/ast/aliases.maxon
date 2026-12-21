@@ -65,50 +65,14 @@ export function aliasNamesInstance(ad AliasDecl) returns bool
 	return ad.instance != 0 or ad.fn != 0
 end 'aliasNamesInstance'
 
-// isGenericOwned is whether the typealias of the name is declared in the body of a generic type, where a range would be a
-// distinct type for each instance.
-function isGenericOwned(m ParsedModule, name String) returns bool
-	match consumes nestedAliasOwner(name) 'owner'
-		some(ownerName) then return typeParamCountOf(m, name: ownerName) > 0
-		none then return false
-	end 'owner'
-end 'isGenericOwned'
-
-function typeParamCountOf(m ParsedModule, name String) returns Count
-	let ord = try m.names.get(name) otherwise return 0
-	return typeParamCountOfDecl(m.declAt(ord as Count))
-end 'typeParamCountOf'
-
-function typeParamCountOfDecl(d Decl) returns Count
-	return match d 'k'
-		typeDecl(td) gives td.typeParams.count()
-		unionDecl(ud) gives ud.typeParams.count()
-		funcDecl(_) gives 0
-		constDecl(_) gives 0
-		enumDecl(_) gives 0
-		aliasDecl(_) gives 0
-		interfaceDecl(ifd) gives ifd.typeParams.count()
-		extensionDecl(_) gives 0
-	end 'k'
-end 'typeParamCountOfDecl'
-
-// perInstanceRangeRefusal is why a ranged typealias may not be declared in a generic type, or in an extension of one.
-export function perInstanceRangeRefusal(name String) returns String
-	return "the ranged typealias '{name}' is declared in a generic type, where each instance would have a type of its own, which this compiler does not implement: declare it outside the type"
-end 'perInstanceRangeRefusal'
-
 // declareRangeAlias gives a typealias of a range its integer type, which is its own even where another alias has the
-// same range. A typealias of an instance has none yet: its type is the instance, which the checker's aliases stage
-// finds once the types it names are known.
+// same range, and in a generic type is one type for every instance (the aliases stage marks it, TypeEntry.instanceMemberOf).
+// A typealias of an instance has none yet: its type is the instance, which the checker's aliases stage finds once the types
+// it names are known.
 export function declareRangeAlias(mutates ms ModuleState, p Project, ref DeclRef, ad AliasDecl, mutates errs diag.ErrorList)
 	if aliasNamesInstance(ad) then return
-	let off = ms.parsed.tree.startOf(ad.id)
 	// A fault of the range is reported at the range, where maxon points.
 	let rangeOff = ms.parsed.tree.aliasTypeStart(ad.id)
-	if isGenericOwned(ms.parsed, name: ad.name) 'perInstance'
-		diag.pushSiteError(errs, code: diag.errUnsupportedFeature, message: perInstanceRangeRefusal(ad.name), module: ref.module, offset: off)
-		return
-	end 'perInstance'
 	if ad.high.id == (0 as NodeID) 'noHigh'
 		declareBitsAlias(ms, p: p, ref: ref, ad: ad, errs: errs)
 		return
@@ -497,19 +461,54 @@ function limitOf(r IntBounds, member String) returns Option with I128
 	return Option.none
 end 'limitOf'
 
-// isInstanceAlias is whether the declaration is a typealias of an instance.
+// aliasInstanceNode is the node of the type that the typealias ref is of: an instance of a generic type, or a tuple. It is none
+// for a typealias of a function, of a range, and for any declaration that is no typealias.
+export function aliasInstanceNode(p Project, ref DeclRef) returns Option with NodeID
+	match aliasTargetOf(p, ref: ref) 'target'
+		instance(node) then return Option.some(node)
+		functionType then return Option.none
+		range then return Option.none
+		notAlias then return Option.none
+	end 'target'
+end 'aliasInstanceNode'
+
+// isInstanceAlias is whether the declaration is a typealias of an instance, a tuple or a function type: one whose type the
+// aliases stage gives, not a range's.
 export function isInstanceAlias(p Project, ref DeclRef) returns bool
-	return match moduleDecl(p, ref: ref) 'd'
-		aliasDecl(a) gives aliasNamesInstance(a)
-		funcDecl(_) gives false
-		constDecl(_) gives false
-		typeDecl(_) gives false
-		enumDecl(_) gives false
-		unionDecl(_) gives false
-		interfaceDecl(_) gives false
-		extensionDecl(_) gives false
-	end 'd'
+	match aliasTargetOf(p, ref: ref) 'target'
+		instance(_) then return true
+		functionType then return true
+		range then return false
+		notAlias then return false
+	end 'target'
 end 'isInstanceAlias'
+
+// An AliasTarget is what a declaration names as a typealias.
+union AliasTarget
+	notAlias
+	range
+	functionType
+	instance(node NodeID)
+end 'AliasTarget'
+
+function aliasTargetOf(p Project, ref DeclRef) returns AliasTarget
+	return match moduleDecl(p, ref: ref) 'd'
+		aliasDecl(a) gives aliasDeclTarget(a)
+		funcDecl(_) gives AliasTarget.notAlias
+		constDecl(_) gives AliasTarget.notAlias
+		typeDecl(_) gives AliasTarget.notAlias
+		enumDecl(_) gives AliasTarget.notAlias
+		unionDecl(_) gives AliasTarget.notAlias
+		interfaceDecl(_) gives AliasTarget.notAlias
+		extensionDecl(_) gives AliasTarget.notAlias
+	end 'd'
+end 'aliasTargetOf'
+
+function aliasDeclTarget(ad AliasDecl) returns AliasTarget
+	if ad.fn != 0 then return AliasTarget.functionType
+	if ad.instance != 0 then return AliasTarget.instance(ad.instance)
+	return AliasTarget.range
+end 'aliasDeclTarget'
 
 // isModuleInstanceAlias is whether the declaration is a typealias of an instance at the top of its module, not in a type's body
 // or an extension: one whose type the aliases stage of its module gives.

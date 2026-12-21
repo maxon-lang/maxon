@@ -759,6 +759,12 @@ end 'withOwnedLet'
 // write.
 export let countParamName = "countof(Self)"
 
+// ReadPositions are the positions among the type parameters of a generic function (FuncEntry.generics) that its instances are
+// keyed by, ascending: those its body reads (check/reads.maxon).
+export typealias ReadPositions = Array with Count
+
+export typealias FuncReadsMap = table.IntMap with ReadPositions
+
 // CallFacts are what the check of a module infers of its functions from their bodies that the check of a module that calls
 // them reads, by the function. lendsPlace is proven after the declare sealed the entry's segment, so it is kept here and not
 // in FuncFacts.
@@ -792,11 +798,54 @@ export type CallFacts
 	export var storedBoundCalls as StoredBoundCallsMap
 	export var storedUnseen as StoredFlagMap
 	export var storedUnpoliced as StoredKindMap
+	// readPositions are, for each generic function whose body the module checked, the positions of its type parameters that it
+	// reads: the finder and the walks of waiting key an instance of it by its type arguments there alone (instanceArgs). A
+	// function with no entry reads every position.
+	export var readPositions as FuncReadsMap
 
 	export static function none() returns CallFacts
-		return CallFacts{lendsPlace: FuncFlagMap.new(), waiting: FuncWaitingMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), unseen: FuncFlagMap.new(), unpoliced: FuncKindMap.new(), storedWaiting: StoredWaitingMap.new(), storedBoundCalls: StoredBoundCallsMap.new(), storedUnseen: StoredFlagMap.new(), storedUnpoliced: StoredKindMap.new()}
+		return CallFacts{lendsPlace: FuncFlagMap.new(), waiting: FuncWaitingMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), unseen: FuncFlagMap.new(), unpoliced: FuncKindMap.new(), storedWaiting: StoredWaitingMap.new(), storedBoundCalls: StoredBoundCallsMap.new(), storedUnseen: StoredFlagMap.new(), storedUnpoliced: StoredKindMap.new(), readPositions: FuncReadsMap.new()}
 	end 'none'
 end 'CallFacts'
+
+// instanceArgs are the type arguments of a call of the generic function origin that an instance of it is keyed by: args, with
+// each position that origin does not read erased (Builtins.erasedTy); an argument past its type parameters, the count that
+// the type of a fixed array states, is kept. Calls that differ only at an unread position are one
+// instance, so a chain that grows only such a parameter ends; growth through a read position is what the depth bound refuses
+// (argsNesting). The instance finder and the walks of waiting both nest what this gives, so they refuse the same programs. No
+// conformance is made for an erased position (ir.meetBound). own are the facts of ownModule, whose check has not published
+// them yet while the walks of waiting run; those of every other module are read as published.
+export function instanceArgs(p Project, ms ModuleState, ownModule diag.ModuleID, own CallFacts, origin FuncID, args TypeIDList) returns TypeIDList
+	var keyed = cloneTypeArgs(args)
+	let parameters = funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics.count()
+	for i in 0 upto keyed.count() 'positions'
+		if i >= parameters then break 'positions'
+		if not readsPosition(p, ms: ms, ownModule: ownModule, own: own, origin: origin, position: i) then keyed.set(i, value: p.builtins.erasedTy)
+	end 'positions'
+	return keyed
+end 'instanceArgs'
+
+// tracksReads is whether the check of a module settles which type parameters of the function f it reads (check/reads.maxon):
+// one with a body that is no intrinsic and is not the standard library's. Any other reads every position.
+export function tracksReads(p Project, ms ModuleState, f FuncID) returns bool
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	return entry.module != diag.stdlibID and entry.endNode != 0 and entry.intrinsic == Intrinsic.intrNone
+end 'tracksReads'
+
+// readsPosition is whether the generic function origin reads its type parameter at position (CallFacts.readPositions): what its
+// module published, or own where ownModule declares it; every position of one that tracksReads not, and of one that published
+// none.
+export function readsPosition(p Project, ms ModuleState, ownModule diag.ModuleID, own CallFacts, origin FuncID, position Count) returns bool
+	if not tracksReads(p, ms: ms, f: origin) then return true
+	let module = funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
+	var slot as Count
+	if module == ownModule 'own'
+		if not own.readPositions.find(origin as Count, slot: slot) then return true
+		return own.readPositions.valueAt(slot).contains(position)
+	end 'own'
+	if not p.typingAt(modIndex(module)).facts.readPositions.find(origin as Count, slot: slot) then return true
+	return p.typingAt(modIndex(module)).facts.readPositions.valueAt(slot).contains(position)
+end 'readsPosition'
 
 export typealias StoredWaitingMap = table.IntMap with Waiting
 

@@ -724,7 +724,6 @@ Stack trace:
 ```
 
 <!-- test: range-check-panic.error.literal-cast-to-inner-alias -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 A literal cast to an alias declared inside an extension body is checked against that alias's range.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -732,7 +731,6 @@ typealias Integer = int(i64.min to i64.max)
 typealias IntegerArray = Array with Integer
 
 extension Array
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	typealias Level = int(0 to 64)
 
 	function topLevel() returns Level
@@ -747,7 +745,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:19: Value 100 is outside the range of 'Level' (int(0 to 64))
+error E3005: <fragment>:10:17: Value 100 is outside the range of 'Array.Level' (int(0 to 64))
 ```
 
 <!-- test: range-check-panic.a-nested-full-unsigned-alias-parameter-admits-its-top-value -->
@@ -835,7 +833,7 @@ end 'main'
 ```
 
 <!-- test: range-check-panic.error.a-nested-alias-index-on-an-array-conformer-is-checked -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
+<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 An `Array` conformer declares its `get` index as an alias nested in its body, and an out-of-range literal index is refused against that alias. The conformer stores its elements in a `__ManagedMemory`, which only a source file under `stdlib/` or `runtime/` may name (E3185), so the case compiles in the library tier.
 ```maxon
@@ -843,7 +841,6 @@ typealias Num = int(0 to 1000)
 
 type Array uses Element implements BuiltinArrayLiteral
 	export typealias ElementMemory = __ManagedMemory with Element
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	typealias Idx = int(0 to 9)
 	export var managed as ElementMemory
 

@@ -393,16 +393,55 @@ end 'main'
 
 ## Typealiases in Generic Types
 
-A ranged alias declared inside the body of a generic type, or of an extension of one, is **E2015**: each
-instantiation would have a type of its own, which this compiler does not implement. Declare the alias outside
-the type, where every instance shares it:
+A scalar alias (an `int` or `float` range, or `bits(n)`) declared inside the body of a generic type, or of an
+extension of one, is a type that every instance has, and its values carry the instance they came through: a
+value of `IntPool.Idx` does not fit a place of `NamePool.Idx`, **E3005**, until `as NamePool.Idx` casts it. A
+value that came through no instance (a literal, or a cast to the bare `Pool.Idx`) fits every instance:
+
+```maxon
+typealias Small = int(0 to 100)
+
+type Pool uses T
+	export typealias Idx = int(0 to 15)
+	export var item as T
+	export var slot as Idx
+
+	static function create(consumes item T, slot Idx) returns Self
+		return Self{item: item, slot: slot}
+	end 'create'
+
+	function slotOf() returns Idx
+		return self.slot
+	end 'slotOf'
+
+	function moveTo(mutates self, next Idx)
+		self.slot = next
+	end 'moveTo'
+end 'Pool'
+
+typealias IntPool = Pool with Small
+
+typealias NamePool = Pool with String
+
+function main() returns ExitCode
+	let ints = IntPool.create(7, slot: 3)
+	var names = NamePool.create("a", slot: 0)
+	names.moveTo(2 as Pool.Idx)
+	names.moveTo(ints.slotOf() as NamePool.Idx)
+	return 0
+end 'main'
+```
 
 ```maxon error
-type Pool uses T
-	export typealias Idx = int(0 to u64.max) // error E2015: declare it outside the type
-	var items as T
-end 'Pool'
+function main() returns ExitCode
+	let ints = IntPool.create(7, slot: 3)
+	var names = NamePool.create("a", slot: 0)
+	names.moveTo(ints.slotOf()) // error E3005: expected 'NamePool.Idx', got 'IntPool.Idx'
+	return 0
+end 'main'
 ```
+
+A member that is not scalar is named through the type that declares it alone: `Pool.Items` is **E2015** and `IntPool.Items` **E3011**.
 
 A ranged alias declared in a type or extension body is a nominal type by the same rule as a file-scope
 one: a value of any other alias, over the same range or not, crosses into it with a cast.

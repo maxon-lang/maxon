@@ -919,19 +919,17 @@ error E3008: app/specs/signature-type-visibility/error.a-qualified-file-private-
 ```
 
 <!-- test: error.a-per-instance-spelling-of-a-file-private-inner-alias-is-refused -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 An instance alias reaches the same member. `Pools` names `Pool with ExitCode`, so `Pools.Idx` is that
 instance's copy of `Pool`'s unmarked inner alias, unmarked to `api/lib.maxon`, and naming it from
 `app/main.maxon` is refused as the generic's own spelling is.
 ```maxon
 // --- file: api/lib.maxon
 export type Pool uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	typealias Idx = int(0 to 9)
 	var item as T
 
-	export static function create(item T) returns Self
-		return Self{item: item}
+	export static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
 	export function code() returns ExitCode
@@ -940,7 +938,7 @@ export type Pool uses T
 end 'Pool'
 
 // --- file: app/main.maxon
-typealias Pools = Pool with ExitCode
+typealias Pools = api.Pool with ExitCode
 
 function g(i Pools.Idx) returns ExitCode
 	return i as ExitCode
@@ -951,7 +949,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/<fragment>:19:14: typealias 'Pools.Idx' is not exported
+error E3008: app/specs/signature-type-visibility/error.a-per-instance-spelling-of-a-file-private-inner-alias-is-refused.maxon:19:14: 'Pool.Idx' is not exported from module api: mark it 'export' to use it from module app
 ```
 
 <!-- test: equal-tiers-are-legal -->

@@ -986,6 +986,19 @@ function's parameters' brands, and a method meets an interface's requirement onl
 (`E3016`). Only the check knows brands (`ast.Brand`, the handle of the typealias's declaration): the type table, the IR, the
 instance table and the code see the instance. A typealias nested in the body of a type brands only a field declared with it, as in maxon: reading the field gives its brand and storing a value of another brand into it is refused, while a local, a parameter or a result written through it carries no brand.
 
+**Brands of the typealiases of a generic type.** A scalar typealias (an `int` or a `float` range, or `bits(n)`) that the body of a
+generic type, or an extension of one, declares is one type, the declaration's, and every instance has it: its values carry the brand
+of the instance typealias they came through, `IntWrapper` for `typealias IntWrapper = Wrapper with Integer`, written
+`IntWrapper.Idx` in messages. A value of `IntWrapper.Idx` does not reach a place of `OtherWrapper.Idx`, though the two
+instances are one type (`E3005`, `expected 'OtherWrapper.Idx', got 'IntWrapper.Idx'`, at an argument, a store, a field and a
+join as any brand is), until `as OtherWrapper.Idx` re-brands it, which a cast of one instance's value to another's does. What carries the brand is what carries the brand of a typealias of an
+instance (a parameter, a field, a result as declared, a local as its value, a cast as its target), the instance being the
+receiver of the call, or of the field read, that the member typealias is declared through (`w.getTag()`, `w.tag`), or the typealias
+the member is written through (`IntWrapper.Idx`). A value that came through no instance typealias has no brand and fits every
+instance: a literal, `3 as Wrapper.Idx` (the bare generic name, which spells the member and brands nothing), and the result of a
+call that declares `Wrapper.Idx`. A typealias of the member that is not scalar is named through the type that declares it alone: `Wrapper.Items` is `E2015` and
+`IntWrapper.Items` `E3011`.
+
 **What a closure captures.** A closure's body is a function of its own that sees the variables around it by capturing them when the closure is made. A closure
 never copies what it captures on its own:
 
@@ -1197,7 +1210,8 @@ end 'wrap'
   them the same way, over its own parameters, and a requirement spells one by its bare name; the interface's typealias is no member that
   `Holder.Items` names (`E3011`), nor is it one that another typealias of the interface names (`typealias Nested = Array with Items` in it is
   `E3011`, `Unknown type 'Holder.Items'`), and a type that implements the interface declares its own. Not supported: a typealias in an `enum`
-  or a `union` (the parser's generic `E2010`, as in Maxon), and a ranged one in a generic type (a type for each instance, `E2015`).
+  or a `union` (the parser's generic `E2010`, as in Maxon). A scalar one in a generic type is a type each instance has, which its
+  values carry the brand of the instance through (the brands of the typealiases of a generic type, above).
 - **Typealiases of an extension.** An `extension` body may declare typealiases as a `type`'s does, `typealias Level = int(0 to 64)` or
   `typealias Pairs = Array with T`, over the type parameters of the type it extends, with `Self` the type. The bodies of
   the extensions of the type that its module writes, and the type's own body where its module declares the type (as in maxon), spell one by its bare name, and those of any module's extensions spell the typealiases that
@@ -1209,9 +1223,9 @@ end 'wrap'
   One the module cannot name (its visibility does not reach the module) is no candidate beside one it can, and is refused as
   hidden, `E3008`, only where it alone has the name.
   The same name twice in the extensions of one module, or in an extension and in the body of its type, is `E3061` at
-  the extension's declaration. An extension of an `enum` or a `union` declares none (`E2010`), and a ranged typealias of an
-  extension of a generic type is `E2015`, as in the body of one. `Type.Level` does not name a typealias of a generic type
-  (`E2015`: write it inside the type or an extension of it).
+  the extension's declaration. An extension of an `enum` or a `union` declares none (`E2010`). A scalar typealias of an
+  extension of a generic type is a type each instance has, as in the body of one. `Type.Level` names a scalar typealias of a
+  generic type, with no brand, and any other typealias of one is `E2015` (write it inside the type or an extension of it).
 - **Calls infer.** An expression writes no type arguments. A call takes them from
   its arguments' types (`swap(a, b: c)`, `Option.some(x)`, `Box.make(x)`), and the ones the arguments leave open from
   the type the call's result must have where it is used: a return value, an argument of a function that is not
@@ -1235,9 +1249,10 @@ end 'wrap'
   a parameter of its type open where its signature never names it: the parameter is erased (`Builtins.erasedTy`), its
   bounds are not asked, and the one instance made at it is linked once as any instance is. Where the instance is found
   (`ir.requireErasable`) the body is judged, as maxon judges a static that needs a layout descriptor the bare base cannot
-  hand it: a node of the static's declaration, its closures included, typed with a type a type parameter builds
-  (`sizeof(T)`, `Self{...}`), a call through a bound, or a call of code over the parameters that reads one in turn
-  (`Self.width()`), is `E3162` at the call. A type parameter of a function that no parameter's type names is `E3179` at its declaration,
+  hand it: a static that reads the erased parameter (see "Limits": a parameter is read by a node of the static's declaration,
+  its closures included, typed with a type that parameter builds (`sizeof(T)`, `Self{...}`), a call through a bound on it, or a
+  call of code that reads it in turn (`Self.width()`)) is `E3162` at the call. A static that reads only the parameters the
+  call binds compiles, whichever others the bare name leaves open. A type parameter of a function that no parameter's type names is `E3179` at its declaration,
   since no call could infer it; one that only the return type names stays allowed, a call taking it from where the result goes.
 - **Checked once.** A generic body is typed and checked for ownership once, where it is declared, whether or not
   anything instantiates it, and its errors are reported there and only there. Inside it a value of a type parameter
@@ -1285,7 +1300,8 @@ end 'wrap'
 - **Lowering.** An instance is lowered by monomorphization: the checked body is lowered again for each list of
   type arguments with the parameters bound, so a slot is `scalar` or `managed` for the instance's type, `clone()`
   copies that type, and a call through a bound calls the method of the type that stands in. The IR names an
-  instance `swap[Count]` (source has no spelling for an instance of a function) or `(Box with String).make`, and emits it in the unit of each module that needs it, not in the module that declares the generic, so a module's output
+  instance `swap[Count]` (source has no spelling for an instance of a function) or `(Box with String).make`, with `erased` for
+  a type argument at a position its function never reads (`(Probe with erased).f`, see "Limits"), and emits it in the unit of each module that needs it, not in the module that declares the generic, so a module's output
   depends only on the module and the declarations of what it imports; calls to the types of other modules are symbolic.
   A module finds its instances itself, from its own functions and through the generics it reaches (`findInstances` in `ir`),
   so a module that needs an instance another one needs lowers and emits it too, and the link keeps the first unit's copy.
@@ -1306,7 +1322,18 @@ end 'wrap'
 - **Limits.** A generic type may not contain itself, even with a larger type argument each time (`E4014`), and a
   generic function may not call itself with ever larger type arguments (`E3906`, past a nesting depth of 16); a generic type
   whose methods reach an instance of itself through such a growing argument is maxon's `E2015`, at the start of the call that
-  asks for the too deep instance, as maxon refuses it (its instances are as unbounded here as there). Each module that
+  asks for the too deep instance, as maxon refuses it (its instances are as unbounded here as there). An instance of a generic
+  function is keyed by its type arguments at the positions its function reads, and a position it does not read is erased
+  (`Builtins.erasedTy`) before the instance is interned, so a chain that grows only a parameter nothing reads is one
+  instance and compiles; only growth through a read position has no finite set of instances. The check of the declaring
+  module settles which positions a function reads (`check/reads.maxon`, published as `CallFacts.readPositions`), and
+  `ast.instanceArgs` is the one place that erases the others, for the instance finder and for the check's walk of waiting alike.
+  Position `k` of a function is read when (a) its parameters, result, error or, for a method, receiver mention that type
+  parameter; (b) a value of its body, the bodies of its closures included, has a type that mentions it (a node that only names
+  a type, the head of a static call, a cast's target, is no value, but the type a `sizeof` or `countof` asks for is read); (c) it calls through a bound on a type that mentions it;
+  (d) it calls a built-in, or a function with no body, at type arguments that mention it; or (e) it calls a generic function at
+  type arguments that mention it at a position that function reads. The reads are the least fixpoint of (e), so a cycle of
+  calls with no direct read reads nothing; a function with no body, and one of the standard library, reads every position. Each module that
   reaches such a function finds the runaway for itself, and the program gets one error: the one of the first module in module
   order that has it, at the first call in its walk that asks for the too deep instance. That is
   the recursive call inside the generic whenever the growth is in one call, the case that one error covers however many modules use it.

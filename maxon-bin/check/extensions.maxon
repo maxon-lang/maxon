@@ -462,13 +462,9 @@ function fileExtensionAlias(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	ms.tables.pushExtAlias(ast.ExtAlias.make(key, name: a.name.clone(), ordinal: ord, extended: nt, isStatic: false))
 end 'fileExtensionAlias'
 
-// refuseExtensionAlias reports why an extension of the type nt may not declare the typealias a, and tells whether it did: a
-// ranged one would be a type for each instance of a generic type, and the body of the type may declare the name.
+// refuseExtensionAlias reports why an extension of the type nt may not declare the typealias a, and tells whether it did: the
+// body of the type may declare the name.
 function refuseExtensionAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, a ast.AliasDecl, key ast.TypeID, nt ast.TypeID, mutates errs diag.ErrorList) returns bool
-	if ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams.count() > 0 and not ast.aliasNamesInstance(a) 'perInstance'
-		checkFail(c.modID, off: ms.tree().startOf(a.id), code: diag.errUnsupportedFeature, msg: ast.perInstanceRangeRefusal(a.name), errs: errs)
-		return true
-	end 'perInstance'
 	if ast.bodyAlias(p, ms: ms, t: nt, member: a.name).isSome() 'declared'
 		let owner = nameOfType(p, ms: ms, t: key)
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: a.id), code: diag.errDuplicateTypeAlias, msg: diag.duplicateTypeAlias(a.name, qualified: ast.nestedAliasName(owner, name: a.name), declaredBy: "in the body of `{owner}`"), errs: errs)
@@ -503,11 +499,71 @@ function bindMemberRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType("{ownerName}.{word}"), errs: errs)
 		return
 	end 'interface'
-	match consumes memberOwnerType(p, ms: ms, owner: owner) 'owner'
-		some(ot) then bindMemberOf(c, p: p, ms: ms, node: node, owner: owner, word: word, ownerTy: ot, off: off, errs: errs)
-		none then checkFail(c.modID, off: off, code: diag.errUnknownType, msg: "{diag.unknownType("{ownerName}.{word}")}: '{ownerName}' is not a type, an enum or a union, so it declares no typealias; name it through the type that declares it", errs: errs)
-	end 'owner'
+	let instance = instanceOwner(p, ms: ms, alias: owner)
+	if instance.isSome() 'instance'
+		bindMemberThrough(c, p: p, ms: ms, node: node, owner: instance.unwrap(), word: word, spelling: MemberSpelling.instanceAlias(owner.clone()), off: off, errs: errs)
+		return
+	end 'instance'
+	bindMemberThrough(c, p: p, ms: ms, node: node, owner: owner, word: word, spelling: MemberSpelling.declaration, off: off, errs: errs)
 end 'bindMemberRef'
+
+// bindMemberThrough binds the type written spelling.word at node, owner being the declaration whose type declares the member.
+function bindMemberThrough(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, owner ast.DeclRef, word String, spelling MemberSpelling, off diag.U32, mutates errs diag.ErrorList)
+	match consumes memberOwnerType(p, ms: ms, owner: owner) 'owner'
+		some(ot) then bindMemberOf(c, p: p, ms: ms, node: node, owner: owner, word: word, ownerTy: ot, spelling: spelling, off: off, errs: errs)
+		none then refuseNonTypeOwner(c, p: p, ms: ms, owner: spelling.written(owner), word: word, off: off, errs: errs)
+	end 'owner'
+end 'bindMemberThrough'
+
+// refuseNonTypeOwner refuses a type written Owner.word where owner is no type, enum or union whose body declares typealiases.
+function refuseNonTypeOwner(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.DeclRef, word String, off diag.U32, mutates errs diag.ErrorList)
+	let ownerName = ast.declName(p, ref: owner)
+	checkFail(c.modID, off: off, code: diag.errUnknownType, msg: "{diag.unknownType("{ownerName}.{word}")}: '{ownerName}' is not a type, an enum or a union, so it declares no typealias; name it through the type that declares it", errs: errs)
+end 'refuseNonTypeOwner'
+
+// instanceOwner is the declaration that the typealias alias names an instance of, which the typealiases that each instance has
+// are named through (`IntWrapper.Idx`), or none where alias names no instance.
+function instanceOwner(p ast.Project, ms ast.ModuleState, alias ast.DeclRef) returns Option with ast.DeclRef
+	if alias.module == diag.stdlibID then return Option.none
+	let named = ast.aliasInstanceNode(p, ref: alias)
+	if not named.isSome() then return Option.none
+	let node = named.unwrap()
+	if ast.typeRefIsTuple(ast.treeOf(p, ms: ms, module: alias.module), id: node) then return Option.none
+	return ast.resolutionIn(p, ms: ms, module: alias.module).decls.copied(node as Count)
+end 'instanceOwner'
+
+// A MemberSpelling is how a typealias is written after the type that declares it.
+union MemberSpelling
+	// declaration is `Owner.member`, through the declaration that owns the member.
+	declaration
+	// instanceAlias is `Alias.member`, through a typealias of an instance of the owner: it names the typealiases that each
+	// instance has, and the instance's gives the value its brand. Any other member is named through the type itself, which an
+	// alias is not.
+	instanceAlias(alias ast.DeclRef)
+
+	function isDeclaration() returns bool
+		match self 'k'
+			declaration then return true
+			instanceAlias(_) then return false
+		end 'k'
+	end 'isDeclaration'
+
+	// written is the declaration that the spelling writes before the member, owner being the one that declares it.
+	function written(owner ast.DeclRef) returns ast.DeclRef
+		match self 'k'
+			declaration then return owner.clone()
+			instanceAlias(alias) then return alias.clone()
+		end 'k'
+	end 'written'
+end 'MemberSpelling'
+
+// isInstanceScalar is whether the typealias decl is a scalar that each instance of the generic type that declares it has.
+function isInstanceScalar(p ast.Project, ms ast.ModuleState, decl ast.DeclRef) returns bool
+	match consumes ast.declType(p, ms: ms, ref: decl) 'declared'
+		some(t) then return ast.isInstanceMember(ms.types, reads: p.types, t: t)
+		none then return false
+	end 'declared'
+end 'isInstanceScalar'
 
 // memberOwnerType is the type that Owner names in Owner.member, or none where it names something that declares no typealiases.
 function memberOwnerType(p ast.Project, ms ast.ModuleState, owner ast.DeclRef) returns Option with ast.TypeID
@@ -530,13 +586,22 @@ function typeOfDecl(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns 
 	end 'declared'
 end 'typeOfDecl'
 
-function bindMemberOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, owner ast.DeclRef, word String, ownerTy ast.TypeID, off diag.U32, mutates errs diag.ErrorList)
-	match consumes memberAlias(c, p: p, ms: ms, owner: owner, ownerTy: ownerTy, member: word, off: off, errs: errs) 'alias'
+function bindMemberOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, owner ast.DeclRef, word String, ownerTy ast.TypeID, spelling MemberSpelling, off diag.U32, mutates errs diag.ErrorList)
+	match consumes memberAlias(c, p: p, ms: ms, owner: owner, ownerTy: ownerTy, member: word, spelling: spelling, off: off, errs: errs) 'alias'
 		found(decl) then ms.tables.bindMemberDecl(node, d: decl)
 		refused then return
-		absent then refuseAbsentMember(c, p: p, ms: ms, ownerTy: ownerTy, member: word, off: off, errs: errs)
+		absent then refuseAbsentThrough(c, p: p, ms: ms, owner: owner, ownerTy: ownerTy, member: word, spelling: spelling, off: off, errs: errs)
 	end 'alias'
 end 'bindMemberOf'
+
+// refuseAbsentThrough refuses a type written spelling.member that names no typealias of the type ownerTy.
+function refuseAbsentThrough(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, spelling MemberSpelling, off diag.U32, mutates errs diag.ErrorList)
+	if spelling.isDeclaration() 'declaration'
+		refuseAbsentMember(c, p: p, ms: ms, ownerTy: ownerTy, member: member, off: off, errs: errs)
+		return
+	end 'declaration'
+	refuseNonTypeOwner(c, p: p, ms: ms, owner: spelling.written(owner), word: member, off: off, errs: errs)
+end 'refuseAbsentThrough'
 
 // refuseAbsentMember refuses a type written Owner.member that names no typealias of the type ownerTy.
 function refuseAbsentMember(mutates c Checker, p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList)
@@ -564,20 +629,30 @@ end 'MemberAlias'
 // owner declares, one that an extension the module sees adds, or one that an extension of an interface declares for each
 // conformer. A type written Owner.member and an expression head (a static call, `from`, a static let) both name it here, so
 // the two positions cannot disagree.
-function memberAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
+function memberAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, spelling MemberSpelling, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
 	match consumes declaredMemberAlias(c, p: p, ms: ms, owner: owner, ownerTy: ownerTy, member: member, off: off, errs: errs) 'declared'
-		found(decl) then return admittedMemberAlias(c, p: p, ms: ms, decl: decl, ownerTy: ownerTy, member: member, off: off, errs: errs)
+		found(decl) then return admittedMemberAlias(c, p: p, ms: ms, decl: decl, owner: owner, ownerTy: ownerTy, member: member, spelling: spelling, off: off, errs: errs)
 		refused then return MemberAlias.refused
 		absent then return MemberAlias.absent
 	end 'declared'
 end 'memberAlias'
 
-// admittedMemberAlias is the typealias decl found as Owner.member, unless Owner is generic or the module may not name decl.
-function admittedMemberAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, consumes decl ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
-	if refusesGenericMemberOwner(c, p: p, ms: ms, ownerTy: ownerTy, member: member, off: off, errs: errs) then return MemberAlias.refused
+// admittedMemberAlias is the typealias decl found as spelling.member, unless it is no scalar that each instance has and the
+// spelling refuses it (refusesUnnamedMember), or the module may not name it: one admission for both spellings, which differ
+// only in how they word a refusal.
+function admittedMemberAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, consumes decl ast.DeclRef, owner ast.DeclRef, ownerTy ast.TypeID, member String, spelling MemberSpelling, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
+	if not isInstanceScalar(p, ms: ms, decl: decl) and refusesUnnamedMember(c, p: p, ms: ms, owner: owner, ownerTy: ownerTy, member: member, spelling: spelling, off: off, errs: errs) then return MemberAlias.refused
 	if refusesHiddenDecl(c, p: p, ref: decl, off: off, errs: errs) then return MemberAlias.refused
 	return MemberAlias.found(decl)
 end 'admittedMemberAlias'
+
+// refusesUnnamedMember refuses the typealias that is no scalar of each instance, written spelling.member, and is whether it
+// did: a typealias of an instance names no other, and the declaration of a generic type names no other at its own parameters.
+function refusesUnnamedMember(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, spelling MemberSpelling, off diag.U32, mutates errs diag.ErrorList) returns bool
+	if spelling.isDeclaration() then return refusesGenericMemberOwner(c, p: p, ms: ms, ownerTy: ownerTy, member: member, off: off, errs: errs)
+	refuseNonTypeOwner(c, p: p, ms: ms, owner: spelling.written(owner), word: member, off: off, errs: errs)
+	return true
+end 'refusesUnnamedMember'
 
 function declaredMemberAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
 	match consumes ast.bodyAlias(p, ms: ms, t: ownerTy, member: member) 'body'
@@ -659,7 +734,7 @@ function memberAliasType(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: owner).decl.clone()
 	if not memberOwnerType(p, ms: ms, owner: decl).isSome() then return ast.noType
 	let off = exprOffset(c, p: p, ms: ms, node: e)
-	match consumes memberAlias(c, p: p, ms: ms, owner: decl, ownerTy: owner, member: member, off: off, errs: errs) 'alias'
+	match consumes memberAlias(c, p: p, ms: ms, owner: decl, ownerTy: owner, member: member, spelling: MemberSpelling.declaration, off: off, errs: errs) 'alias'
 		found(ref) then return boundMemberAliasType(c, p: p, ms: ms, e: e, owner: decl, member: member, off: off, ref: ref, errs: errs)
 		refused then return ast.noType
 		absent then return ast.noType

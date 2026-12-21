@@ -2757,7 +2757,6 @@ refused
 ```
 
 <!-- test: per-instance-alias-decays-at-a-type-parameter-argument -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ⭐ **A PER-INSTANCE alias argument DECAYS at a bare `T` parameter, exactly as it does everywhere else.**
 `WA.Idx` is a nominal identity only against another per-instance alias; met by a target that is
 not one — here `T` bound to the ranged alias `Integer`, whose type-argument identity is deliberately
@@ -2772,13 +2771,12 @@ pinned here so the two cannot answer differently.
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
 	export var value as T
 	export var tag as Idx
 
-	static function create(value T, tag Idx) returns Self
-		return Self{value: value, tag: tag}
+	static function create(value T, tag Idx) returns Self where T implements Copyable
+		return Self{value: value.clone(), tag: tag}
 	end 'create'
 
 	function getTag() returns Idx
@@ -2789,8 +2787,8 @@ end 'Wrapper'
 type Box uses T
 	export var value as T
 
-	static function create(v T) returns Self
-		return Self{value: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
 
@@ -2805,9 +2803,9 @@ end 'takesPlain'
 function main() returns ExitCode
 	let a = WA.create(1, tag: 5)
 	let t = a.getTag()
-	let b = IntBox.create(t as Integer)
+	let b = IntBox.create(try t as Integer otherwise panic("out of range"))
 	print("{b.value}")
-	return takesPlain(a.getTag() as Integer)
+	return takesPlain(try a.getTag() as Integer otherwise panic("out of range"))
 end 'main'
 ```
 ```exitcode
@@ -3684,7 +3682,6 @@ end 'main'
 ```
 
 <!-- test: error.per-instance-alias-actual-at-opaque-formal -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 The OTHER value door out of the same check, and the one the two float tests above do not reach: a
 per-instance alias actual (`IntWrapper.Idx` — a nominal wrapper over a plain `int`) meeting a
 `T`-typed formal whose instance substitutes a STRUCT. The scalar half of the argument rule does not
@@ -3708,13 +3705,12 @@ type Leaf
 end 'Leaf'
 
 type Wrapper uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
 	export var value as T
 	export var tag as Idx
 
-	static function create(v T, tag Idx) returns Self
-		return Self{value: v, tag: tag}
+	static function create(v T, tag Idx) returns Self where T implements Copyable
+		return Self{value: v.clone(), tag: tag}
 	end 'create'
 
 	function getTag() returns Idx
@@ -3725,8 +3721,8 @@ end 'Wrapper'
 type Box uses T
 	export var item as T
 
-	static function create(v T) returns Self
-		return Self{item: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{item: v.clone()}
 	end 'create'
 end 'Box'
 
@@ -3741,7 +3737,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:27:18: argument type mismatch for 'v': expected 'Leaf', got 'IntWrapper.Idx'
+error E3005: specs/generic-types/error.per-instance-alias-actual-at-opaque-formal.maxon:36:18: argument type mismatch for 'v': expected 'Leaf', got 'IntWrapper.Idx'
 ```
 
 <!-- test: opaque-field-read-of-a-struct-argument-is-that-struct -->

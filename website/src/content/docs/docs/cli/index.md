@@ -111,7 +111,8 @@ harvest computed. The code is the same as without it; the build uses no build ca
 `--emit-ir-function=<symbol>` (on `build` and `run`, repeatable, one symbol each) narrows the `<out>.ir` that `--emit-ir` writes to the
 functions named, and implies `--emit-ir`, so that it is written with it or without. A symbol is the one a function's header line of the IR
 names it by, `function <symbol> params <n>`: `add` for a plain function, and the whole symbol of an instance of a generic, as `pick[Count, String] using stdlib.core`,
-which is why each flag names one function and no flag is a comma-separated list. The search covers everything `--emit-ir` writes, the runtime's,
+which is why each flag names one function and no flag is a comma-separated list. A type argument at a position that the generic's function never reads is spelled `erased` in
+the symbol (`(Probe with erased).f` for a method `f` of `Probe with T` that does not read `T`: calls that differ only there are one instance; see "Limits" in SUBSET.md). The search covers everything `--emit-ir` writes, the runtime's,
 the library's and the program's functions and the bodies of their behaviours and closures, and prints each function a symbol names once, in the order of the IR,
 with its nested bodies. A symbol that no function of the compile's IR has (a function the compile did not lower, that nothing reaches, or that inlining replaced at every
 call has no IR) is refused, one line on standard error for each such symbol, sorted by symbol,

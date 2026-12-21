@@ -65,26 +65,24 @@ let idx = 0 as FooContainer.Idx
 ### Basic per-instance typealias: return type is tracked
 
 <!-- test: basic-return-type -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
 	export var value as T
 	export var tag as Idx
 
-	static function create(value T) returns Self
-		return Self{value: value, tag: 0}
+	static function create(value T) returns Self where T implements Copyable
+		return Self{value: value.clone(), tag: 0}
 	end 'create'
 
 	function getTag() returns Idx
 		return self.tag
 	end 'getTag'
 
-	function withTag(t Idx) returns Self
-		return Self{value: self.value, tag: t}
+	function withTag(t Idx) returns Self where T implements Copyable
+		return Self{value: self.value.clone(), tag: t}
 	end 'withTag'
 end 'Wrapper'
 
@@ -107,25 +105,23 @@ end 'main'
 ### Wrong instance tag is rejected
 
 <!-- test: wrong-instance-error -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
 	export var value as T
 	export var tag as Idx
 
-	static function create(value T, tag Idx) returns Self
-		return Self{value: value, tag: tag}
+	static function create(value T, tag Idx) returns Self where T implements Copyable
+		return Self{value: value.clone(), tag: tag}
 	end 'create'
 
 	function getTag() returns Idx
 		return self.tag
 	end 'getTag'
 
-	function setTag(t Idx)
+	function setTag(mutates self, t Idx)
 		self.tag = t
 	end 'setTag'
 end 'Wrapper'
@@ -149,18 +145,16 @@ error E3005: specs/per-instance-typealias/wrong-instance-error.maxon:30:4: argum
 ### Literal in range is accepted
 
 <!-- test: literal-accepted -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
 	export var value as T
 	export var tag as Idx
 
-	static function create(value T, tag Idx) returns Self
-		return Self{value: value, tag: tag}
+	static function create(value T, tag Idx) returns Self where T implements Copyable
+		return Self{value: value.clone(), tag: tag}
 	end 'create'
 
 	function getTag() returns Idx
@@ -186,18 +180,16 @@ end 'main'
 ### Explicit conversion with 'as'
 
 <!-- test: as-conversion -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
 	export var value as T
 	export var tag as Idx
 
-	static function create(value T, tag Idx) returns Self
-		return Self{value: value, tag: tag}
+	static function create(value T, tag Idx) returns Self where T implements Copyable
+		return Self{value: value.clone(), tag: tag}
 	end 'create'
 end 'Wrapper'
 
@@ -227,18 +219,16 @@ end 'main'
 ### Dot-syntax construction
 
 <!-- test: dot-construction -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
 	export var value as T
 	export var tag as Idx
 
-	static function create(value T, tag Idx) returns Self
-		return Self{value: value, tag: tag}
+	static function create(value T, tag Idx) returns Self where T implements Copyable
+		return Self{value: value.clone(), tag: tag}
 	end 'create'
 
 	function getTag() returns Idx
@@ -268,25 +258,23 @@ type and leaves the SOURCE unchanged. So after `let bTag = aTag as WB.Idx`, `aTa
 `WA.Idx` and remains usable everywhere `WA.Idx` is expected — the cast did not mutate it.
 
 <!-- test: cast-preserves-source -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
 	export var value as T
 	export var tag as Idx
 
-	static function create(value T, tag Idx) returns Self
-		return Self{value: value, tag: tag}
+	static function create(value T, tag Idx) returns Self where T implements Copyable
+		return Self{value: value.clone(), tag: tag}
 	end 'create'
 
 	function getTag() returns Idx
 		return self.tag
 	end 'getTag'
 
-	function setTag(t Idx)
+	function setTag(mutates self, t Idx)
 		self.tag = t
 	end 'setTag'
 end 'Wrapper'
@@ -299,7 +287,7 @@ function main() returns ExitCode
 	let a = WA.create(1, tag: 5)
 	let aTag = a.getTag()
 	let bTag = aTag as WB.Idx
-	let a2 = WA.create(9, tag: 0)
+	var a2 = WA.create(9, tag: 0)
 	a2.setTag(aTag)
 	let check = a2.getTag()
 	if bTag == 5 'converted'
@@ -321,25 +309,23 @@ retag. So `bTag` is accepted where `WB.Idx` is expected, while the SOURCE `aTag`
 slot is the genuine cross-instance mismatch.
 
 <!-- test: error.cast-does-not-launder-source -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
 	export var value as T
 	export var tag as Idx
 
-	static function create(value T, tag Idx) returns Self
-		return Self{value: value, tag: tag}
+	static function create(value T, tag Idx) returns Self where T implements Copyable
+		return Self{value: value.clone(), tag: tag}
 	end 'create'
 
 	function getTag() returns Idx
 		return self.tag
 	end 'getTag'
 
-	function setTag(t Idx)
+	function setTag(mutates self, t Idx)
 		self.tag = t
 	end 'setTag'
 end 'Wrapper'
@@ -369,18 +355,16 @@ its own type, so returning it from an `ExitCode` function takes the one door bet
 The cast is guard-free — the range fits — and yields the value.
 
 <!-- test: return-decays-to-plain -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to 200)
 	export var value as T
 	export var tag as Idx
 
-	static function create(value T, tag Idx) returns Self
-		return Self{value: value, tag: tag}
+	static function create(value T, tag Idx) returns Self where T implements Copyable
+		return Self{value: value.clone(), tag: tag}
 	end 'create'
 
 	function getTag() returns Idx
@@ -405,20 +389,18 @@ A per-instance `Idx` keeps its own identity at a store, as it does at a return a
 decay into a variable of another alias.
 
 <!-- test: error.reassign-is-refused-by-the-vars-own-alias -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 Every `var` names its alias, so an instance's member alias does not decay into a plain binding: an
 `IW.Idx` stored into an `Integer` var is refused at the store.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
 	export var value as T
 	export var tag as Idx
 
-	static function create(value T, tag Idx) returns Self
-		return Self{value: value, tag: tag}
+	static function create(value T, tag Idx) returns Self where T implements Copyable
+		return Self{value: value.clone(), tag: tag}
 	end 'create'
 
 	function getTag() returns Idx
@@ -439,7 +421,418 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:24:2: cannot assign a value of type 'IW.Idx' to variable 'n', which holds 'Integer'
+error E3005: specs/per-instance-typealias/error.reassign-is-refused-by-the-vars-own-alias.maxon:23:2: cannot assign a value of type 'IW.Idx' to variable 'n', which holds 'Integer' — 'Integer' does not hold every value of 'IW.Idx': cast it with 'as Integer', which fails or converts a value outside 'Integer', or give it a type that 'Integer' holds
+```
+
+### A value that no instance gave fits every instance
+
+The brand of a value is the instance alias it came through. A value that came through none (a literal cast to
+the bare `Wrapper.Idx`, or the result of a function that returns it) has no brand, so it fits the `Idx` of
+every instance, as a literal does.
+
+<!-- test: a-value-no-instance-gave-fits-every-instance -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Wrapper uses T
+	export typealias Idx = int(0 to 100)
+	export var value as T
+	export var tag as Idx
+
+	static function create(consumes value T, tag Idx) returns Self
+		return Self{value: value, tag: tag}
+	end 'create'
+
+	function getTag() returns Idx
+		return self.tag
+	end 'getTag'
+
+	function setTag(mutates self, t Idx)
+		self.tag = t
+	end 'setTag'
+end 'Wrapper'
+
+typealias WA = Wrapper with Integer
+
+typealias WB = Wrapper with Integer
+
+function bare(i Wrapper.Idx) returns Wrapper.Idx
+	return i
+end 'bare'
+
+function main() returns ExitCode
+	var a = WA.create(1, tag: 5)
+	var b = WB.create(2, tag: 0)
+	let free = 4 as Wrapper.Idx
+	a.setTag(free)
+	b.setTag(free)
+	let through = bare(a.getTag())
+	b.setTag(through)
+	if b.getTag() == 4 'check'
+		return 0
+	end 'check'
+	return 1
+end 'main'
+```
+```exitcode
+0
+```
+
+### A bit pattern and a float range are per-instance too
+
+<!-- test: error.a-bits-member-is-per-instance -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Wrapper uses T
+	export typealias Mask = bits(8)
+	export var value as T
+	export var mask as Mask
+
+	static function create(consumes value T, mask Mask) returns Self
+		return Self{value: value, mask: mask}
+	end 'create'
+
+	function getMask() returns Mask
+		return self.mask
+	end 'getMask'
+
+	function setMask(mutates self, m Mask)
+		self.mask = m
+	end 'setMask'
+end 'Wrapper'
+
+typealias WA = Wrapper with Integer
+
+typealias WB = Wrapper with Integer
+
+function main() returns ExitCode
+	let a = WA.create(1, mask: 5)
+	var b = WB.create(2, mask: 0)
+	b.setMask(a.getMask())
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:29:4: argument type mismatch for 'm': expected 'WB.Mask', got 'WA.Mask'
+```
+
+<!-- test: error.a-float-member-is-per-instance -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Wrapper uses T
+	export typealias Gain = float(0.0 to 10.0)
+	export var value as T
+	export var gain as Gain
+
+	static function create(consumes value T, gain Gain) returns Self
+		return Self{value: value, gain: gain}
+	end 'create'
+
+	function getGain() returns Gain
+		return self.gain
+	end 'getGain'
+
+	function setGain(mutates self, g Gain)
+		self.gain = g
+	end 'setGain'
+end 'Wrapper'
+
+typealias WA = Wrapper with Integer
+
+typealias WB = Wrapper with Integer
+
+function main() returns ExitCode
+	let a = WA.create(1, gain: 5.0)
+	var b = WB.create(2, gain: 0.0)
+	b.setGain(a.getGain())
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:29:4: argument type mismatch for 'g': expected 'WB.Gain', got 'WA.Gain'
+```
+
+### A variable holds the instance it took
+
+<!-- test: error.a-store-of-another-instances-member-is-refused -->
+A `var` that took a `WB.Idx` is not assigned a `WA.Idx`, whatever the two ranges: the refusal is the brand's.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Wrapper uses T
+	export typealias Idx = int(0 to 100)
+	export var value as T
+	export var tag as Idx
+
+	static function create(value T, tag Idx) returns Self where T implements Copyable
+		return Self{value: value.clone(), tag: tag}
+	end 'create'
+
+	function getTag() returns Idx
+		return self.tag
+	end 'getTag'
+end 'Wrapper'
+
+typealias WA = Wrapper with Integer
+
+typealias WB = Wrapper with Integer
+
+function main() returns ExitCode
+	let a = WA.create(1, tag: 5)
+	let b = WB.create(2, tag: 0)
+	var n = b.getTag()
+	n = a.getTag()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:26:2: cannot assign a value of type 'WA.Idx' to variable 'n', which holds 'WB.Idx'
+```
+
+### An operator takes the members of one instance
+
+Two instances' members are one type, so the brand tells them apart at an operator as it does at a call: `WA.Idx` and `WB.Idx`
+are refused beside each other, as two typealiases of no instance are, and the members of one instance, or one of them and a
+value no instance gave, are not.
+
+<!-- test: error.an-arithmetic-of-two-instances-members-is-refused -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Wrapper uses T
+	export typealias Idx = int(0 to 100)
+	export var value as T
+	export var tag as Idx
+
+	static function create(consumes value T, tag Idx) returns Self
+		return Self{value: value, tag: tag}
+	end 'create'
+
+	function getTag() returns Idx
+		return self.tag
+	end 'getTag'
+end 'Wrapper'
+
+typealias WA = Wrapper with Integer
+
+typealias WB = Wrapper with Integer
+
+function main() returns ExitCode
+	let a = WA.create(1, tag: 5)
+	let b = WB.create(2, tag: 0)
+	let sum = a.getTag() + b.getTag()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:25:23: operator '+' requires both operands to be the same type: 'WA.Idx' and 'WB.Idx' are different typealiases — cast one side with 'as'
+```
+
+<!-- test: error.an-equality-of-two-instances-members-is-refused -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Wrapper uses T
+	export typealias Idx = int(0 to 100)
+	export var value as T
+	export var tag as Idx
+
+	static function create(consumes value T, tag Idx) returns Self
+		return Self{value: value, tag: tag}
+	end 'create'
+
+	function getTag() returns Idx
+		return self.tag
+	end 'getTag'
+end 'Wrapper'
+
+typealias WA = Wrapper with Integer
+
+typealias WB = Wrapper with Integer
+
+function main() returns ExitCode
+	let a = WA.create(1, tag: 5)
+	let b = WB.create(2, tag: 0)
+	let same = a.getTag() == b.getTag()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:25:24: operator '==' requires both operands to be the same type: 'WA.Idx' and 'WB.Idx' are different typealiases — cast one side with 'as'
+```
+
+<!-- test: error.an-ordering-of-two-instances-members-is-refused -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Wrapper uses T
+	export typealias Idx = int(0 to 100)
+	export var value as T
+	export var tag as Idx
+
+	static function create(consumes value T, tag Idx) returns Self
+		return Self{value: value, tag: tag}
+	end 'create'
+
+	function getTag() returns Idx
+		return self.tag
+	end 'getTag'
+end 'Wrapper'
+
+typealias WA = Wrapper with Integer
+
+typealias WB = Wrapper with Integer
+
+function main() returns ExitCode
+	let a = WA.create(1, tag: 5)
+	let b = WB.create(2, tag: 0)
+	let less = a.getTag() < b.getTag()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:25:24: operator '<' requires both operands to be the same type: 'WA.Idx' and 'WB.Idx' are different typealiases — cast one side with 'as'
+```
+
+<!-- test: an-operator-over-one-instances-members-is-accepted -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Wrapper uses T
+	export typealias Idx = int(0 to 100)
+	export var value as T
+	export var tag as Idx
+
+	static function create(consumes value T, tag Idx) returns Self
+		return Self{value: value, tag: tag}
+	end 'create'
+
+	function getTag() returns Idx
+		return self.tag
+	end 'getTag'
+end 'Wrapper'
+
+typealias WA = Wrapper with Integer
+
+typealias WB = Wrapper with Integer
+
+function main() returns ExitCode
+	let a = WA.create(1, tag: 5)
+	let b = WB.create(2, tag: 7)
+	let free = 4 as Wrapper.Idx
+	let sum = a.getTag() + a.getTag()
+	let mixed = b.getTag() + free
+	if sum == 10 and a.getTag() < 6 and mixed == 11 and b.getTag() == b.getTag() 'check'
+		return 0
+	end 'check'
+	return 1
+end 'main'
+```
+```exitcode
+0
+```
+
+### A refusal names the member the place declares
+
+A place of a member's supertype names that member, and the cast it offers is to it, whichever member of the other instance
+the value is.
+
+<!-- test: error.a-supertype-parameter-names-its-own-member -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Wrapper uses T
+	export typealias Idx = int(0 to 100)
+	export typealias Small = int(0 to 10) implements Idx
+	export var value as T
+	export var tag as Idx
+	export var low as Small
+
+	static function create(consumes value T, tag Idx) returns Self
+		return Self{value: value, tag: tag, low: 0}
+	end 'create'
+
+	function getLow() returns Small
+		return self.low
+	end 'getLow'
+
+	function setTag(mutates self, t Idx)
+		self.tag = t
+	end 'setTag'
+end 'Wrapper'
+
+typealias WA = Wrapper with Integer
+
+typealias WB = Wrapper with Integer
+
+function main() returns ExitCode
+	let a = WA.create(1, tag: 5)
+	var b = WB.create(2, tag: 0)
+	b.setTag(a.getLow())
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:31:4: argument type mismatch for 't': expected 'WB.Idx', got 'WA.Small'
+```
+
+### Only a scalar member is per-instance
+
+A member that is a generic instance is named through the type that declares it, and through an instance alias it is
+no type: the bare generic name refuses it as unsupported, and an instance alias refuses it as unknown.
+
+<!-- test: error.a-generic-instance-member-through-an-instance-alias-is-unknown -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Holder uses T
+	export typealias Items = Array with T
+	export var first as T
+
+	static function create(consumes first T) returns Self
+		return Self{first: first}
+	end 'create'
+end 'Holder'
+
+typealias IntHolder = Holder with Integer
+
+function count(items IntHolder.Items) returns Integer
+	return 0
+end 'count'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3011: <fragment>:15:22: Unknown type 'IntHolder.Items': 'IntHolder' is not a type, an enum or a union, so it declares no typealias; name it through the type that declares it
+```
+
+<!-- test: error.a-generic-instance-member-through-the-bare-generic-name-is-unsupported -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Holder uses T
+	export typealias Items = Array with T
+	export var first as T
+
+	static function create(consumes first T) returns Self
+		return Self{first: first}
+	end 'create'
+end 'Holder'
+
+function count(items Holder.Items) returns Integer
+	return 0
+end 'count'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: <fragment>:13:22: Unsupported: 'Holder.Items' names a typealias through the generic type 'Holder', whose typealiases are at its own type parameters: write it inside the type or an extension of it
 ```
 
 ## A nested typealias is a MEMBER of its type, and every `extension` over that type may spell it
@@ -660,7 +1053,6 @@ home of "does this written name denote an inner alias here", so the check and th
 disagree.
 
 <!-- test: error.an-extension-bodys-inner-alias-is-per-instance -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 The alias and its user are in ONE file, in two `extension` bodies.
 ```maxon
 // --- file: a.maxon
@@ -670,13 +1062,12 @@ export type Wrapper uses T
 	export var value as T
 	export var tag as Integer
 
-	export static function create(value T, tag Integer) returns Self
-		return Self{value: value, tag: tag}
+	export static function create(value T, tag Integer) returns Self where T implements Copyable
+		return Self{value: value.clone(), tag: tag}
 	end 'create'
 end 'Wrapper'
 
 extension Wrapper
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to 100)
 
 	export function getTag() returns Idx
@@ -705,11 +1096,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:37:11: argument type mismatch for 't': expected 'WB.Idx', got 'WA.Idx'
+error E3005: specs/per-instance-typealias/error.an-extension-bodys-inner-alias-is-per-instance.maxon:39:11: argument type mismatch for 't': expected 'WB.Idx', got 'WA.Idx'
 ```
 
 <!-- test: error.a-cross-file-extension-inner-alias-is-per-instance -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 The same program with the second `extension Wrapper` moved to its own file — the shape
 `stdlib/helpers/sort/` has six times over. It is the construct the cross-file rule above admits, so it
 owes the same refusal: admitting the SPELLING must not quietly admit the wrong instance's value with it.
@@ -721,13 +1111,12 @@ export type Wrapper uses T
 	export var value as T
 	export var tag as Integer
 
-	export static function create(value T, tag Integer) returns Self
-		return Self{value: value, tag: tag}
+	export static function create(value T, tag Integer) returns Self where T implements Copyable
+		return Self{value: value.clone(), tag: tag}
 	end 'create'
 end 'Wrapper'
 
 extension Wrapper
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to 100)
 
 	export function getTag() returns Idx
@@ -757,7 +1146,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:38:11: argument type mismatch for 't': expected 'WB.Idx', got 'WA.Idx'
+error E3005: specs/per-instance-typealias/error.a-cross-file-extension-inner-alias-is-per-instance.maxon:40:11: argument type mismatch for 't': expected 'WB.Idx', got 'WA.Idx'
 ```
 
 ## A type has ONE member of each name, however many `extension` bodies write it
@@ -2096,17 +2485,15 @@ end 'main'
 ```
 
 <!-- test: an-extension-member-of-the-programs-wins-over-the-librarys-ranged-member -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 `Array.NodePower` is `int(0 to 64)` in the library's sort helpers. The program's member is `int(0 to 9)`, and
 sorting a hundred elements still runs the library's code over the library's range. The program's own `Byte`
 declares a name the library declares, so the library is folded after the program.
 ```maxon
 // --- file: ext.maxon
 export extension Array
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias NodePower = int(0 to 9)
 
-	export function power(n NodePower) returns NodePower
+	function power(n NodePower) returns NodePower
 		return n
 	end 'power'
 end 'Array'
@@ -2119,7 +2506,7 @@ typealias Number = int(0 to 99)
 typealias Numbers = Array with Number
 
 function main() returns ExitCode
-	let xs = Numbers.create(0)
+	var xs = Numbers.create(0)
 	let marker = 7 as Byte
 	for i in 0 upto 100 'fill'
 		xs.push(((i * 7) mod 100) as Number)
@@ -2137,13 +2524,11 @@ end 'main'
 ```
 
 <!-- test: error.a-ranged-member-of-the-programs-is-held-to-its-own-range -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 The program's `NodePower` is `int(0 to 9)`, so the `50` that a sibling extension's `narrow` is handed is held to
 the program's range and not to the library's `int(0 to 64)`.
 ```maxon
 // --- file: ext.maxon
 export extension Array
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias NodePower = int(0 to 9)
 
 	export function power(n NodePower) returns NodePower
@@ -2170,7 +2555,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:25:12: Value 50 is outside the range of 'NodePower' (int(0 to 9))
+error E3005: <fragment>:26:12: Value 50 is outside the range of 'Array.NodePower' (int(0 to 9))
 ```
 
 <!-- test: an-interface-extension-member-of-the-programs-wins-over-the-librarys -->

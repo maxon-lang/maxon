@@ -662,6 +662,10 @@ export type TypeEntry
 	export var brandKey as String
 	// supertype is the ranged alias that a ranged alias implements, whose places take its values with no cast.
 	export var supertype as TypeID
+	// instanceMemberOf is, on a scalar typealias that the body of a generic type or an extension of one declares, that
+	// generic type: every instance has the typealias as a type of its own, which its values tell apart by the brand of the
+	// instance they came through (memberBrandOf). It is none for any other type. Only the aliases stage writes it.
+	export var instanceMemberOf as TypeID
 	// mayBorrow is, on a type parameter, whether the type it stands for may hold a borrow (docs/SUBSET.md, "Borrowing values"): the
 	// 'Self' of an extension of an interface, and an associated type that the interface's 'where' bounds. Code over one is
 	// checked as code over a value that holds a borrow.
@@ -686,7 +690,7 @@ export type TypeEntry
 
 	export static function make(kind TypeKind, consumes name String) returns TypeEntry
 		let z = I128.zero()
-		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), rawValued: false, hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, mayBorrow: false, family: noType, refused: false, statesPreconditions: false, threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
+		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), rawValued: false, hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, instanceMemberOf: noType, mayBorrow: false, family: noType, refused: false, statesPreconditions: false, threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
 	end 'make'
 
 	export function setRange(mutates self, range TargetRange)
@@ -2485,10 +2489,38 @@ export function tupleBrandNode(b Brand) returns NodeID
 	return ((b as Count) mod brandSpan) as NodeID
 end 'tupleBrandNode'
 
-// brandDecl is the declaration of the typealias that b names.
+// memberSpan sets the bit that tells the brand of a value of a typealias that every instance of a generic type has of its own
+// (isInstanceMember) from the brand of the typealias of the instance it came through, which it names.
+let memberSpan = 1152921504606846976 as Count
+
+// isDeclBrand is whether b is the brand of a typealias of an instance, as brandOfDecl gives it: no view's, no tuple's and no
+// member's.
+export function isDeclBrand(b Brand) returns bool
+	return b != noBrand and (b as Count) < memberSpan
+end 'isDeclBrand'
+
+// memberBrandOf is the brand of a value of a typealias of a generic type's body that it has through the instance whose
+// typealias is of the brand owner: another brand of the owner, which only a value through the same typealias meets.
+export function memberBrandOf(owner Brand) returns Brand
+	if not isDeclBrand(owner) then panic("ast: the brand {owner} is no typealias of an instance")
+	return try ((owner as Count) + memberSpan) as Brand otherwise panic("ast: the brand {owner} has no member")
+end 'memberBrandOf'
+
+// isMemberBrand is whether b is the brand of a value of a typealias that each instance has of its own (memberBrandOf).
+export function isMemberBrand(b Brand) returns bool
+	return (b as Count) >= memberSpan and (b as Count) < tupleSpan
+end 'isMemberBrand'
+
+// memberOwnerBrand is the brand of the typealias of the instance that the member brand b was reached through.
+export function memberOwnerBrand(b Brand) returns Brand
+	let owner = try (b as Count) - memberSpan otherwise panic("ast: the brand {b} is no member's")
+	return owner as Brand
+end 'memberOwnerBrand'
+
+// brandDecl is the declaration of the typealias that b names: the typealias of the instance, for a member's brand.
 export function brandDecl(b Brand) returns DeclRef
 	if isTupleBrand(b) then panic("ast: the brand of a tuple names no typealias")
-	let shifted = (((b as Count) mod viewSpan) / brandSpan) as FullRangeInt
+	let shifted = (((b as Count) mod memberSpan) / brandSpan) as FullRangeInt
 	let module = try (shifted - 2) as diag.ModuleID otherwise panic("ast: the brand {b} is of no module")
 	let ordinal = ((b as Count) mod brandSpan) as DeclOrdinal
 	return DeclRef.make(module, ordinal: ordinal)
@@ -2501,11 +2533,23 @@ export function isBrandable(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	return e.typeArgs.count() > 0 and e.kind != TypeKind.funcTy and not e.isTuple
 end 'isBrandable'
 
-// mayCarryBrand is whether a value of type t may carry a brand, which only an instance of a generic type does: it reads the
-// handle alone, so that a place of any other type pays for no brand.
-export function mayCarryBrand(reads TypeTable, t TypeID) returns bool
+// isInstanceMember is whether t is a scalar typealias that the body of a generic type, or an extension of one, declares: one
+// type, whose values carry the brand of the instance they came through (memberBrandOf). Only an integer or a float range of
+// a nominal handle reads its entry.
+export function isInstanceMember(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	let h = t as Count
-	if (h and structuralBit) == 0 then return false
+	if t == noType or (h and structuralBit) != 0 then return false
+	let kind = handleKind(reads, h: h)
+	if kind != TypeKind.intRange and kind != TypeKind.floatRange then return false
+	return typeEntry(tt, reads: reads, t: t).instanceMemberOf != noType
+end 'isInstanceMember'
+
+// mayCarryBrand is whether a value of type t may carry a brand, which only an instance of a generic type does, and a value
+// of a typealias that each instance has of its own: it reads the handle alone, but for a nominal range's entry, so that a
+// place of any other type pays for no brand.
+export function mayCarryBrand(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	let h = t as Count
+	if (h and structuralBit) == 0 then return isInstanceMember(tt, reads: reads, t: t)
 	let kind = handleKind(reads, h: h)
 	return kind != TypeKind.intRange and kind != TypeKind.constInt and kind != TypeKind.floatRange and kind != TypeKind.constFloat and kind != TypeKind.funcTy
 end 'mayCarryBrand'

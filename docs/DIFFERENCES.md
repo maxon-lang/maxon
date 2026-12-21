@@ -679,9 +679,10 @@
   `__Builtins.hashArrayStorage(self)`, the second's digest made a `HashValue` by `hashValueOfDigest`: that is `stdlib/core/Array.maxon` and
   `stdlib/collections/array/Array.maxon` now, which are not converted any more, since the file graduated, as the extension
   of the built-in `String` that maxon's `String.maxon` gave (`stdlib/core/String.maxon`), with `GraphemeIndex`
-  (`stdlib/text/string/String.maxon`), is not. A ranged typealias of a generic type or of an extension of one is `E2015`
-  (see "Extensions" in SUBSET.md), which the conversion of maxon's `Array.NodePower` avoided by writing it as a top-level declaration and
-  does so no more, since no file that is converted has one.
+  (`stdlib/text/string/String.maxon`), is not. A scalar typealias of a generic type or of an extension of one is one type
+  that every instance has, which its values tell apart by the brand of the typealias of the instance they came through (see
+  "Brands of the typealiases of a generic type" in SUBSET.md), where maxon makes a type of each instance: a value that came
+  through no typealias of an instance (`3 as Wrapper.Idx`) fits every instance here.
 - An iterator lends its element: `stdlib/core/Interfaces.maxon` writes `returns borrowed` on the requirements of maxon's
   library interfaces that hand one out (`Iterator.current()`), so a loop over an iterator, and the code of an extension of
   `Iterable` that walks one, borrow each element where maxon shares it by a reference count. Moving it on is `E3900`, whose
@@ -737,8 +738,8 @@
   that an extension declares under the name of a method in the body of a type of another module is `E3006` at the
   extension's method, reported when the modules are verified. A typealias of an extension is a member of the type for the
   modules that see it, where maxon has one member of each name for the whole program: two extensions of different modules that
-  add one name are `E3942` at the use that sees both and not `E3061`, and `Type.name` of a generic type, which would need the
-  type's arguments, is `E2015`. A ranged typealias of an extension of a generic type is `E2015`, as in its body. A function
+  add one name are `E3942` at the use that sees both and not `E3061`, and `Type.name` of a generic type, where it names a
+  typealias that is not scalar and would need the type's arguments, is `E2015`. A function
   typealias of a non-generic type or extension is a type of its own, as a top-level one is; in the body of a generic type it is not.
   A typealias that an extension of a generic type declares over its type parameter is not a name at file scope, so naming it
   there is `E3011` (an unknown type), where maxon reaches the alias and refuses it at the door (`E3005`).
@@ -3079,5 +3080,12 @@
   name the compiler owns (`String`, `Ordering`, `CharacterSet`, ...): a program's module is its own namespace, so its
   declaration is its own and never contests the library's. Maxon's `E4015`, a program's declaration named as a symbol the
   compiler emits (`mrt_start`), does not arise either: every link name starts with its module (see "Link names" in COMPILER.md).
-  A generic type whose methods reach an instance of itself through an ever-growing type argument is the one exception: it
-  has no finite set of instances here either, so it is refused with maxon's `E2015` (see "Generics" in SUBSET.md, Limits).
+  A generic type whose methods reach an instance of itself through an ever-growing type argument that its function reads is the
+  one exception: it has no finite set of instances here either, so it is refused with maxon's `E2015`; a chain that grows only a
+  parameter nothing reads is one instance and compiles, as in maxon (see "Generics" in SUBSET.md, Limits).
+- **A parameter is read more coarsely than a descriptor is.** Maxon keys an instance of a function by the type parameters that
+  its layout descriptors read (`DescriptorDependence`, `InstantiationGraph` in its `LowerMaxonToStd`), so a chain over a parameter
+  that no descriptor reads is one instance. Here the instance is keyed by the positions its function reads in the sense of
+  "Generics", Limits in SUBSET.md: any value of the body, parameter or result whose type mentions the parameter is a read, even
+  where that type's layout does not depend on it. A chain that grows a parameter through such a type (a field, a parameter or a
+  local of a type that builds on it) is `E2015` here where maxon, whose descriptor does not read it, compiles it.

@@ -5306,7 +5306,6 @@ red
 ```
 
 <!-- test: first-class-function.per-instance-alias-param-agrees -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ⚠ **THE FALSE-REFUSAL CONTROL, and it is why the two fill sites are ONE rather than the comparison
 loosened.** Both branches that build a `FunctionShape` — the DECLARED one and the ALIAS one — classify a
 parameter through ONE parser-tier extraction (`Parser.aggregateNameOf`: a struct OR an enum OR a
@@ -5317,12 +5316,11 @@ identity on one side and none on the other, and this legal program would be refu
 typealias Integer = int(i64.min to i64.max)
 
 type Pool uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to 15)
 	export var v as T
 
-	static function create(v T) returns Pool
-		return Self{v: v}
+	static function create(v T) returns Pool where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 end 'Pool'
 

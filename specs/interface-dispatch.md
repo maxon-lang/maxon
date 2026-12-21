@@ -3192,7 +3192,6 @@ error E2015: specs/interface-dispatch/error.interface-typed-function-type-return
 ```
 
 <!-- test: dispatch-arg-per-instance-alias-mismatch-error -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ⭐ **A WITNESS DISPATCH AGREES WITH A DIRECT CALL, one identity KIND over.** `witnessFormalDeclaredType`
 recovers the formal's pre-erasure identity for more than a boxed enum: a PER-INSTANCE ranged alias erases
 to bare `integer` exactly as a boxed enum does, so with no carrier the formal would read as a plain int
@@ -3211,12 +3210,11 @@ classifier this pass already owns, rather than of a classification of its own �
 typealias Integer = int(i64.min to i64.max)
 
 type Pool uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to 15)
 	export var v as T
 
-	static function create(v T) returns Pool
-		return Self{v: v}
+	static function create(v T) returns Pool where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 end 'Pool'
 
@@ -3230,7 +3228,7 @@ type Impl implements Taker
 	let base as Integer
 
 	function take(i IntPool.Idx) returns Integer
-		return base + (i as Integer)
+		return try base + (i as Integer) otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -3245,8 +3243,8 @@ type Box uses T where T implements Taker
 		return self.item.take(n)
 	end 'go'
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
@@ -3258,11 +3256,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:36:20: argument type mismatch for 'i': expected 'IntPool.Idx', got 'Integer'
+error E3005: specs/interface-dispatch/dispatch-arg-per-instance-alias-mismatch-error.maxon:36:20: argument type mismatch for 'i': expected 'IntPool.Idx', got 'Integer' — 'IntPool.Idx' does not hold every value of 'Integer': cast it with 'as IntPool.Idx', which fails or converts a value outside 'IntPool.Idx', or give it a type that 'IntPool.Idx' holds
 ```
 
 <!-- test: dispatch-arg-per-instance-alias-agrees -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ⚠ **THE FALSE-REFUSAL CONTROL for the case above.** The carrier must name the per-instance alias on BOTH
 sides, so the legal call — a genuine `IntPool.Idx` actual at an `IntPool.Idx` formal, through a witness —
 has to stay green. A cure that merely started refusing would take this program with it.
@@ -3271,12 +3268,11 @@ has to stay green. A cure that merely started refusing would take this program w
 typealias Integer = int(i64.min to i64.max)
 
 type Pool uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to 15)
 	export var v as T
 
-	static function create(v T) returns Pool
-		return Self{v: v}
+	static function create(v T) returns Pool where T implements Copyable
+		return Self{v: v.clone()}
 	end 'create'
 end 'Pool'
 
@@ -3290,7 +3286,7 @@ type Impl implements Taker
 	let base as Integer
 
 	function take(i IntPool.Idx) returns Integer
-		return base + (i as Integer)
+		return try base + (i as Integer) otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -3305,8 +3301,8 @@ type Box uses T where T implements Taker
 		return self.item.take(3 as IntPool.Idx)
 	end 'go'
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 

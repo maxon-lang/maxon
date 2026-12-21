@@ -886,7 +886,6 @@ end 'main'
 ```
 
 <!-- test: freeze-of-an-interface-whose-generic-conformers-name-ever-deeper-instances-runs -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 `Gen with T` stands at `Sink` through `Wrap`'s generic body, and `Gen` and `Pair` name each other over ever-deeper arguments (`Gen with Tally` builds a `Pair with Tally`, whose `keep` names a `Gen with (Box with Tally)`, and so on); the conformers a `Sink` may hold are still decided in finite time, so the `freeze` compiles and runs.
 
 ```maxon
@@ -901,15 +900,15 @@ type Gen uses T implements Sink
 	var held as T
 	var seen as Tally
 
-	static function create(held T, seen Tally) returns Self
-		return Self{held: held, seen: seen}
+	static function create(held T, seen Tally) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: seen}
 	end 'create'
 
 	function total() returns Tally
 		return self.seen
 	end 'total'
 
-	static function pair(inner T, seen Tally) returns Tally
+	static function pair(inner T, seen Tally) returns Tally where T implements Copyable
 		let paired = TPair.create(inner, seen: seen)
 		return paired.count()
 	end 'pair'
@@ -921,29 +920,29 @@ type Pair uses U
 	var first as U
 	var seen as Tally
 
-	static function create(first U, seen Tally) returns Self
-		return Self{first: first, seen: seen}
+	static function create(first U, seen Tally) returns Self where U implements Copyable
+		return Self{first: first.clone(), seen: seen}
 	end 'create'
 
 	function count() returns Tally
 		return self.seen
 	end 'count'
 
-	static function keep(boxed BoxGen) returns BoxGen
-		return boxed
+	static function keep(boxed BoxGen) returns BoxGen where U implements Copyable
+		return boxed.clone()
 	end 'keep'
 end 'Pair'
 
 type Box uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
 type Wrap uses T
-	static function sink(seed T, seen Tally) returns Sink
+	static function sink(seed T, seen Tally) returns Sink where T implements Copyable
 		return Gen.create(seed, seen: seen)
 	end 'sink'
 end 'Wrap'
@@ -961,7 +960,7 @@ typealias BoxedGen = Gen with TallyBox
 type Holder
 	export let sink as Sink
 
-	static function create(sink Sink) returns Self
+	static function create(consumes sink Sink) returns Self
 		return Self{sink: sink}
 	end 'create'
 end 'Holder'
@@ -980,7 +979,6 @@ end 'main'
 ```
 
 <!-- test: generic-conformers-naming-ever-deeper-instances-without-a-freeze-runs -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 The program above with its `freeze` taken away: `Gen` and `Pair` still name each other over ever-deeper arguments, and with no share door to judge, nothing asks which conformers a `Sink` may hold.
 
 ```maxon
@@ -995,15 +993,15 @@ type Gen uses T implements Sink
 	var held as T
 	var seen as Tally
 
-	static function create(held T, seen Tally) returns Self
-		return Self{held: held, seen: seen}
+	static function create(held T, seen Tally) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: seen}
 	end 'create'
 
 	function total() returns Tally
 		return self.seen
 	end 'total'
 
-	static function pair(inner T, seen Tally) returns Tally
+	static function pair(inner T, seen Tally) returns Tally where T implements Copyable
 		let paired = TPair.create(inner, seen: seen)
 		return paired.count()
 	end 'pair'
@@ -1015,29 +1013,29 @@ type Pair uses U
 	var first as U
 	var seen as Tally
 
-	static function create(first U, seen Tally) returns Self
-		return Self{first: first, seen: seen}
+	static function create(first U, seen Tally) returns Self where U implements Copyable
+		return Self{first: first.clone(), seen: seen}
 	end 'create'
 
 	function count() returns Tally
 		return self.seen
 	end 'count'
 
-	static function keep(boxed BoxGen) returns BoxGen
-		return boxed
+	static function keep(boxed BoxGen) returns BoxGen where U implements Copyable
+		return boxed.clone()
 	end 'keep'
 end 'Pair'
 
 type Box uses V
 	var item as V
 
-	static function create(item V) returns Self
-		return Self{item: item}
+	static function create(item V) returns Self where V implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Box'
 
 type Wrap uses T
-	static function sink(seed T, seen Tally) returns Sink
+	static function sink(seed T, seen Tally) returns Sink where T implements Copyable
 		return Gen.create(seed, seen: seen)
 	end 'sink'
 end 'Wrap'
@@ -1055,7 +1053,7 @@ typealias BoxedGen = Gen with TallyBox
 type Holder
 	export let sink as Sink
 
-	static function create(sink Sink) returns Self
+	static function create(consumes sink Sink) returns Self
 		return Self{sink: sink}
 	end 'create'
 end 'Holder'
@@ -2968,7 +2966,6 @@ end 'main'
 ```
 
 <!-- test: descriptor-chain-over-a-parameter-nothing-reads-runs -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 `Tagged` recurses through `Deeper`, which nests `Cell` around its second parameter, and widens `Wrap with T` to `Shape` through its descriptor; nothing reads that second parameter, so the descriptors the recursion needs are one chain and not an unbounded one.
 
 ```maxon
@@ -2993,7 +2990,7 @@ end 'Plain'
 type Holder
 	export let shape as Shape
 
-	static function create(shape Shape) returns Self
+	static function create(consumes shape Shape) returns Self
 		return Self{shape: shape}
 	end 'create'
 end 'Holder'
@@ -3001,8 +2998,8 @@ end 'Holder'
 type Wrap uses T implements Shape
 	export let held as T
 
-	static function create(held T) returns Self
-		return Self{held: held}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone()}
 	end 'create'
 
 	function area() returns Tally
@@ -3013,8 +3010,8 @@ end 'Wrap'
 type Cell uses T
 	export let item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 end 'Cell'
 
@@ -3022,7 +3019,7 @@ type Tagged uses T, U
 	typealias Deeper = Tagged with (T, Cell with U)
 	typealias WT = Wrap with T
 
-	static function go(x T, depth Tally) returns Holder
+	static function go(x T, depth Tally) returns Holder where T implements Copyable
 		if depth == 0 'done'
 			return Holder.create(WT.create(x))
 		end 'done'
@@ -3039,17 +3036,18 @@ service Door
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
-		self.seen = self.seen + n
+	export function look(mutates self, n Tally)
+		self.seen = try self.seen + n otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
 function main() returns ExitCode
 	let h = spawn Door.create()
 	let f = freeze(Holder.create(Plain.create()))
-	let n = f.shape.area() + Entry.go(Plain.create(), depth: 3).shape.area()
+	let n = try f.shape.area() + Entry.go(Plain.create(), depth: 3).shape.area() otherwise panic("out of range")
 	try h.look(n) otherwise panic("look")
-	h.shutdown()
+	h.handle.shutdown()
+	h.wait()
 	print("{n}\n")
 	return 0
 end 'main'
@@ -3059,6 +3057,122 @@ end 'main'
 ```
 ```stdout
 8
+```
+
+<!-- test: a-generic-function-chain-over-a-parameter-nothing-reads-runs -->
+`Chain.count` nests `Cell` around its second parameter at every step, and nothing reads that parameter or the first, so the instances of `count` are one and not an unbounded chain.
+
+```maxon
+typealias Tally = int(0 to u64.max)
+
+type Cell uses T
+	export let n as Tally
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+end 'Cell'
+
+type Chain uses T, U
+	typealias Deeper = Chain with (T, Cell with U)
+
+	static function count(depth Tally) returns Tally
+		if depth == 0 'done'
+			return 0
+		end 'done'
+		return try 1 + Deeper.count(depth - 1) otherwise panic("out of range")
+	end 'count'
+end 'Chain'
+
+typealias Entry = Chain with (Tally, Tally)
+
+function main() returns ExitCode
+	print("{Entry.count(5)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+5
+```
+
+<!-- test: error.growth-through-a-parameter-read-only-deep-in-the-recursion-is-refused -->
+`Chain.go` reads its second parameter only where the recursion ends, through `Reader.size`, which reads its own parameter; the instances of `go` still grow through it without end, and are refused.
+
+```maxon
+typealias Tally = int(0 to u64.max)
+
+type Cell uses T
+	export let n as Tally
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+end 'Cell'
+
+type Reader uses V
+	typealias Mark = Cell with V
+
+	static function size() returns Tally
+		return Mark.create().n
+	end 'size'
+end 'Reader'
+
+type Chain uses T, U
+	typealias Deeper = Chain with (T, Cell with U)
+	typealias Probe = Reader with U
+
+	static function go(depth Tally) returns Tally
+		if depth == 0 'done'
+			return Probe.size()
+		end 'done'
+		return Deeper.go(depth - 1)
+	end 'go'
+end 'Chain'
+
+typealias Entry = Chain with (Tally, Tally)
+
+function main() returns ExitCode
+	print("{Entry.go(3)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: <fragment>:28:10: Unsupported: 'Chain.go' is called on an instance of 'Chain' whose type arguments build on the type parameters of 'Chain', and whose methods reach 'Chain' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+```
+
+<!-- test: a-bare-base-static-that-reads-only-a-bound-position-runs -->
+`Holder.weigh` is called through the bare name, which binds `T` by its argument and leaves `U` open; the static reads `T` alone, so the open `U` is no refusal.
+
+```maxon
+typealias Tally = int(0 to u64.max)
+
+type Plain
+	export let n as Tally
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+end 'Plain'
+
+type Holder uses T, U
+	static function weigh(x T) returns Tally
+		return 4
+	end 'weigh'
+end 'Holder'
+
+function main() returns ExitCode
+	print("{Holder.weigh(Plain.create())}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+4
 ```
 
 <!-- test: freeze-door-in-a-generic-body-naming-an-instance-over-an-unread-parameter-runs -->

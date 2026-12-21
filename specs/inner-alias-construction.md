@@ -575,17 +575,15 @@ splits to the prefix `Plain.IntPair` — a real `genericAliases` key — whose b
 alias `Pair.Idx` is found. The program answers **4**.
 
 <!-- test: user-generic-inner-alias-create-carries-per-instance-identity -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
 type Pair uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to 100)
 	export var a as T
 
-	static function create(a T) returns Self
-		return Self{a: a}
+	static function create(a T) returns Self where T implements Copyable
+		return Self{a: a.clone()}
 	end 'create'
 
 	function firstIndex() returns Idx
@@ -593,7 +591,7 @@ type Pair uses T
 	end 'firstIndex'
 
 	function offsetBy(i Idx) returns Idx
-		return i + 1
+		return try i + 1 otherwise panic("out of range")
 	end 'offsetBy'
 end 'Pair'
 

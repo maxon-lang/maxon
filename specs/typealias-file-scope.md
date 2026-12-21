@@ -869,7 +869,6 @@ error E2012: a/specs/typealias-file-scope/error.cross-file-generic-alias-cycle-t
 
 
 <!-- test: per-instance-alias-on-a-contested-generic-alias -->
-<!-- skip: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own -->
 `W.Idx` is a PER-INSTANCE alias, whose identity is keyed on the instance-alias NAME — so on a `W` two
 files declare differently it asks the very question the file-less door refuses. The prefix is a source spelling and every caller resolving one has a reading file, so it is resolved as
 that file means it; the two callers that structurally cannot (the coercion authority, which is handed two
@@ -877,13 +876,12 @@ names, and the file-less type erasure) resolve as a stranger would.
 ```maxon
 // --- file: wrap/wrap.maxon
 export type Wrapper uses T
-	// TODO: ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own
 	export typealias Idx = int(0 to u64.max)
 	export var value as T
 	export var tag as Idx
 
-	export static function create(value T) returns Self
-		return Self{value: value, tag: 0}
+	export static function create(value T) returns Self where T implements Copyable
+		return Self{value: value.clone(), tag: 0}
 	end 'create'
 
 	export function getTag() returns Idx
@@ -894,25 +892,25 @@ end 'Wrapper'
 // --- file: a/a.maxon
 typealias Elem = int(0 to 100)
 
-typealias W = Wrapper with Elem
+typealias W = wrap.Wrapper with Elem
 
 export function fromA() returns ExitCode
 	let w = W.create(5)
-	return w.getTag() as ExitCode
+	return try w.getTag() as ExitCode otherwise panic("out of range")
 end 'fromA'
 
 // --- file: main.maxon
 typealias Elem = int(1000 to 2000)
 
-typealias W = Wrapper with Elem
+typealias W = wrap.Wrapper with Elem
 
 function takes(i W.Idx) returns ExitCode
-	return i as ExitCode
+	return try i as ExitCode otherwise panic("out of range")
 end 'takes'
 
 function main() returns ExitCode
 	let w = W.create(1500)
-	return takes(w.getTag()) + fromA()
+	return try takes(w.getTag()) + a.fromA() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
