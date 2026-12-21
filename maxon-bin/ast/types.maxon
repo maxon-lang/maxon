@@ -2758,12 +2758,29 @@ export function refuseTooDeep(tt TypeSlot, reads TypeTable, ft FuncSlot, funcRea
 	diag.pushSiteError(errs, code: diag.errInstantiationTooDeep, message: message, module: module, offset: tree.startOf(site))
 end 'refuseTooDeep'
 
-// familyOfSelf is the primitive family that the type t is the `Self` of in a static function of an extension of it, or none
-// for any other type.
+// familyOfSelf is the primitive family that the type t is the `Self` of in a member of an extension of it, or none for any
+// other type.
 export function familyOfSelf(tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
 	if t == noType or typeKind(tt, reads: reads, t: t) != TypeKind.typeParam then return noType
 	return typeEntry(tt, reads: reads, t: t).family
 end 'familyOfSelf'
+
+// isIntegerSelf is whether t is the `Self` of a member of an extension of the integers: a type parameter bounded by the family
+// alone, of which every integer type is an instance. Its code is checked once, so it may be compared, interpolated, converted
+// with `as` and passed on, and takes no arithmetic, whose result depends on the instance's range. It holds the span of every
+// integer type, which the range analysis reads of its values.
+export function isIntegerSelf(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	let family = familyOfSelf(tt, reads: reads, t: t)
+	return family != noType and typeKind(tt, reads: reads, t: family) == TypeKind.intRange
+end 'isIntegerSelf'
+
+// concreteType is the type that a value of the type t is held as where a type must be chosen for it: the integer family's own
+// type for an integer constant, which an interface value's table and the `Self` of a member of an extension of the integers
+// both take, and t itself for any other.
+export function concreteType(b Builtins, tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
+	if typeKind(tt, reads: reads, t: t) == TypeKind.constInt then return b.anon64Ty
+	return t
+end 'concreteType'
 
 export function isIntType(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	if t == noType then return false
@@ -2783,6 +2800,30 @@ export function isWordPattern(tt TypeSlot, reads TypeTable, t TypeID) returns bo
 	if t == noType then return false
 	return typeEntry(tt, reads: reads, t: t).bitsWidth == 64
 end 'isWordPattern'
+
+// needsUnsignedWord is whether the integer types l and r are held in the unsigned word: one of them goes past i64.max.
+export function needsUnsignedWord(tt TypeSlot, reads TypeTable, l TypeID, r TypeID) returns bool
+	return typeEntry(tt, reads: reads, t: l).someTargetMax.gt(I128.i64Max()) or typeEntry(tt, reads: reads, t: r).someTargetMax.gt(I128.i64Max())
+end 'needsUnsignedWord'
+
+// readsPatternSigned is whether a comparison of the integer types l and r reads a 64-bit pattern as a signed word: beside a
+// negative constant, which the unsigned word does not hold, the pattern's bits are the signed number a cast to a signed type
+// reinterprets them as, as maxon's comparison takes the signed reading of a pair with a negative operand (`w > -1`, and
+// `w == i64.min` of the pattern with only bit 63 set).
+export function readsPatternSigned(tt TypeSlot, reads TypeTable, l TypeID, r TypeID) returns bool
+	return widePatternBesideNegative(tt, reads: reads, pattern: l, other: r) or widePatternBesideNegative(tt, reads: reads, pattern: r, other: l)
+end 'readsPatternSigned'
+
+function widePatternBesideNegative(tt TypeSlot, reads TypeTable, pattern TypeID, other TypeID) returns bool
+	if not isBitPattern(tt, reads: reads, t: pattern) or not typeEntry(tt, reads: reads, t: pattern).someTargetMax.gt(I128.i64Max()) then return false
+	return typeKind(tt, reads: reads, t: other) == TypeKind.constInt and typeEntry(tt, reads: reads, t: other).someTargetMin.isNeg()
+end 'widePatternBesideNegative'
+
+// comparesUnsigned is whether a comparison of the integer types l and r is made in the unsigned word, the one rule of the
+// comparison of integers, whichever types the operands are held as.
+export function comparesUnsigned(tt TypeSlot, reads TypeTable, l TypeID, r TypeID) returns bool
+	return needsUnsignedWord(tt, reads: reads, l: l, r: r) and not readsPatternSigned(tt, reads: reads, l: l, r: r)
+end 'comparesUnsigned'
 
 // isErrorType is whether a function can throw the type: an enum, whose case is the error, or a union, whose value is.
 export function isErrorType(tt TypeSlot, reads TypeTable, t TypeID) returns bool
@@ -2959,7 +3000,7 @@ export function isManagedType(tt TypeSlot, reads TypeTable, t TypeID) returns bo
 		builtinReply gives true
 		builtinService gives true
 		builtinOwner gives true
-		typeParam gives true
+		typeParam gives familyOfSelf(tt, reads: reads, t: t) == noType
 		funcTy gives true
 		invalid gives false
 		primBool gives false

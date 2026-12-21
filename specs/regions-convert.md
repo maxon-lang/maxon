@@ -567,7 +567,7 @@ end 'Array'
 
 function main() returns ExitCode
 	let xs = [1 as Count, 2 as Count]
-	let order = xs.best(function(a, b) gives a.compare(try b as FullRangeInt otherwise panic("out of range")))
+	let order = xs.best(function(a, b) gives a.compare(b))
 	print("{order.name}\n")
 	return 0
 end 'main'

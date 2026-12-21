@@ -184,14 +184,15 @@ function addExtensionMethod(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	ms.funcs.openEntry(fid).conditionalBounds = conditional
 end 'addExtensionMethod'
 
-// addExtensionMethods adds each method of the extension xd under key, to the type nt, and a static one to familySelf where the
-// extension has one (familySelfParam). The caller judges the extension's 'where' once, as an extension's; one it refused has
-// its methods declared without it, as a refused type's methods are declared, so that neither a method nor a call of one
-// reports it again.
+// addExtensionMethods adds each method of the extension xd under key, to the type nt, and to familySelf where the extension
+// has one (familySelfParam): every member of an extension of the integers, a static one of any other family. The caller judges
+// the extension's 'where' once, as an extension's; one it refused has its methods declared without it, as a refused type's
+// methods are declared, so that neither a method nor a call of one reports it again.
 function addExtensionMethods(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, nt ast.TypeID, familySelf ast.TypeID, key ast.TypeID, conditioned bool, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	let ofIntegers = familySelf != ast.noType and ast.familyOfSelf(ms.types, reads: p.types, t: familySelf) == p.builtins.anon64Ty
 	for i in 0 upto xd.methods.count() 'methods'
 		var owner = nt
-		if xd.methods.get(i).isStatic and familySelf != ast.noType then owner = familySelf
+		if (xd.methods.get(i).isStatic or ofIntegers) and familySelf != ast.noType then owner = familySelf
 		addExtensionMethod(c, p: p, ms: ms, xd: xd, method: xd.methods.get(i).clone(), nt: owner, key: key, conditioned: conditioned, declared: declared, errs: errs)
 	end 'methods'
 end 'addExtensionMethods'
@@ -220,19 +221,22 @@ function declareExtension(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	addExtensionMethods(c, p: p, ms: ms, xd: xd, nt: nt, familySelf: familySelf, key: key, conditioned: conditioned, declared: declared, errs: errs)
 end 'declareExtension'
 
-// familySelfParam is the `Self` of the static functions of an extension of the primitive family, or none where the extension
-// is of another type or adds no static function. Such a function is generic over it: a call through the family's name binds
-// it to the family's full type, and one through a typealias of the family to the alias, so that `Port.fromString(text)`
-// returns a `Port`. The parameter is bounded by the family alone, so the body converts into it with `as` and does no more.
+// familySelfParam is the `Self` of an extension of the primitive family: of every member of an extension of the integers, and
+// of the static functions of an extension of another family, or none where the extension is of another type or adds no
+// static function to a family of floats or of bool. Such a member is generic over it: a call through the family's name binds
+// it to the family's full type, a call on a value to the type of the value, and one through a typealias of the family to the
+// alias, so that `Port.fromString(text)` returns a `Port` and `port.itself()` is a `Port`. The parameter is bounded by the
+// family alone, so a body converts into it with `as` and compares it, and does no more.
 function familySelfParam(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, family ast.TypeID) returns ast.TypeID
 	if not isFamilyType(p, t: family) then return ast.noType
-	var hasStatic = false
+	var needsSelf = family == p.builtins.anon64Ty
 	for i in 0 upto xd.methods.count() 'methods'
-		hasStatic = hasStatic or xd.methods.get(i).isStatic
+		needsSelf = needsSelf or xd.methods.get(i).isStatic
 	end 'methods'
-	if not hasStatic then return ast.noType
+	if not needsSelf then return ast.noType
 	let selfParam = ast.allocType(ms.types, module: c.modID, e: ast.TypeEntry.make(ast.TypeKind.typeParam, name: "Self"))
 	ms.types.openEntry(selfParam).family = family
+	if ast.isIntegerSelf(ms.types, reads: p.types, t: selfParam) then ms.types.openEntry(selfParam).setRange(ast.TargetRange.single(ast.I128.i64Min(), hi: ast.I128.u64Max()))
 	return selfParam
 end 'familySelfParam'
 

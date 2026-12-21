@@ -1940,19 +1940,11 @@ function countsByConstants(r Ranges, p ast.Project, ms ast.ModuleState, e ast.No
 end 'countsByConstants'
 
 // reinterpreted is the span of a value of the span v and the type src once it is converted to ty, before ty's range is
-// applied. A bits(64) pattern and an integer type that holds every signed word are two readings of the same 64 bits, so
-// a conversion between them changes the value and never fails; any other conversion keeps the value.
+// applied (ast.reinterpretedBounds).
 function reinterpreted(p ast.Project, ms ast.ModuleState, v Span, src ast.TypeID, ty ast.TypeID, mutates targetReads ast.TargetReads) returns Span
-	let word = unsignedWord()
-	if ast.isWordPattern(ms.types, reads: p.types, t: ty) and v.lo.isNeg() then return word
-	if ast.isWordPattern(ms.types, reads: p.types, t: src) and fitHoldsSpan(ms.types, reads: p.types, t: ty, seen: signedWord(), targetReads: targetReads) and v.hi.gt(ast.I128.i64Max()) 'toSigned'
-		if v.lo.gt(ast.I128.i64Max()) 'wholly'
-			let wrap = ast.I128.u64Max().add(ast.I128.one())
-			return Span.make(v.lo.sub(wrap), hi: v.hi.sub(wrap))
-		end 'wholly'
-		return signedWord()
-	end 'toSigned'
-	return v.clone()
+	let seen = ast.reinterpretedBounds(ms.types, reads: p.types, v: ast.IntBounds.make(v.lo.clone(), hi: v.hi.clone()), src: src, ty: ty, targetReads: targetReads)
+	if seen.lo.eq(v.lo) and seen.hi.eq(v.hi) then return v.clone()
+	return Span.make(seen.lo.clone(), hi: seen.hi.clone())
 end 'reinterpreted'
 
 // rangeConverted is the conversion of the value of the span v to ty, at the node e that records how it can fail.

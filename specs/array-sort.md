@@ -194,7 +194,7 @@ This exercises the refcount-on-swap path through `__ManagedMemory.set/get`.
 typealias StringArray = Array with String
 
 function byLength(a String, b String) returns Ordering
-	return a.count().compare(b.count() as FullRangeInt)
+	return a.count().compare(b.count())
 end 'byLength'
 
 function main() returns ExitCode

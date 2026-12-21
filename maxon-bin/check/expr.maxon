@@ -208,8 +208,15 @@ end 'adoptsBytes'
 // a union.
 function interpolatesItself(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	let k = kindOfType(p, ms: ms, t: t)
-	return isNumberType(p, ms: ms, t: t) or t == p.builtins.stringTy or t == p.builtins.characterTy or t == p.builtins.boolTy or k == ast.TypeKind.enumTy or k == ast.TypeKind.unionTy
+	return isNumberType(p, ms: ms, t: t) or ast.isIntegerSelf(ms.types, reads: p.types, t: t) or t == p.builtins.stringTy or t == p.builtins.characterTy or t == p.builtins.boolTy or k == ast.TypeKind.enumTy or k == ast.TypeKind.unionTy
 end 'interpolatesItself'
+
+// refuseSelfOperation refuses (E2004) an operation on the `Self` of an extension of the integers that the code, checked once
+// for every integer type, cannot type: what is its words, as maxon words the operation, and operand is the node of the `Self`.
+function refuseSelfOperation(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, operation String, operand ast.NodeID, mutates errs diag.ErrorList)
+	let value = exprText(ms.tree(), e: operand)
+	checkFail(c.modID, off: off, code: diag.errExpressionError, msg: "{operation}: '{value}' has the receiver's own integer type, whose range this code does not know, so it takes no arithmetic; convert it first with 'try {value} as FullRangeInt otherwise ...', or take its bits with '{value} as Word64'", errs: errs)
+end 'refuseSelfOperation'
 
 // toStringMethod is the method that gives the text of a value of a type that makes its own, which interpolation calls.
 let toStringMethod = "toString"
@@ -659,7 +666,7 @@ function readsNumber(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, ot
 		if ast.sameType(ms.types, reads: p.types, a: t, b: other) then return op != "==" and op != "!="
 		return ast.isArithmetic(op) and numberBehind(p, ms: ms, t: other) != ast.noType
 	end 'enums'
-	return ast.isIntType(ms.types, reads: p.types, t: other) or ast.isFloatType(ms.types, reads: p.types, t: other)
+	return ast.isIntType(ms.types, reads: p.types, t: other) or ast.isIntegerSelf(ms.types, reads: p.types, t: other) or ast.isFloatType(ms.types, reads: p.types, t: other)
 end 'readsNumber'
 
 // numberBehind is the type of the number behind a value of the enum t, as maxon has one for every enum that is no union:
@@ -742,6 +749,11 @@ function refuseOperands(mutates c Checker, p ast.Project, ms ast.ModuleState, e 
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	let lName = operandName(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l)
 	let rName = operandName(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e), t: r)
+	if ast.isIntegerSelf(ms.types, reads: p.types, t: l) or ast.isIntegerSelf(ms.types, reads: p.types, t: r) 'self'
+		let selfSide = ast.binaryExprL(ms.tree(), id: e) if ast.isIntegerSelf(ms.types, reads: p.types, t: l) else ast.binaryExprR(ms.tree(), id: e)
+		refuseSelfOperation(c, p: p, ms: ms, off: off, operation: diag.nonNumericOperands(lName, right: rName), operand: selfSide, errs: errs)
+		return ast.noType
+	end 'self'
 	if isWordOp(op) and not (l == r or (ast.isIntType(ms.types, reads: p.types, t: l) and ast.isIntType(ms.types, reads: p.types, t: r))) 'mixed'
 		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.operandTypeMismatch(op), errs: errs)
 		return ast.noType
@@ -911,21 +923,6 @@ function foldedType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'value'
 end 'foldedType'
 
-// readsPatternSigned is whether a comparison of the operand types l and r reads a 64-bit pattern as a signed word: beside a
-// negative constant, which the unsigned word does not hold, the pattern's bits are the signed number a cast to a signed type
-// reinterprets them as, as maxon's comparison takes the signed reading of a pair with a negative operand (`w > -1`, and
-// `w == i64.min` of the pattern with only bit 63 set).
-function readsPatternSigned(p ast.Project, ms ast.ModuleState, l ast.TypeID, r ast.TypeID) returns bool
-	return widePatternBesideNegative(p, ms: ms, pattern: l, other: r) or widePatternBesideNegative(p, ms: ms, pattern: r, other: l)
-end 'readsPatternSigned'
-
-function widePatternBesideNegative(p ast.Project, ms ast.ModuleState, pattern ast.TypeID, other ast.TypeID) returns bool
-	if not ast.isBitPattern(ms.types, reads: p.types, t: pattern) or not heldHi(ms.types, reads: p.types, t: pattern).gt(ast.I128.i64Max()) 'narrow'
-		return false
-	end 'narrow'
-	return isConstInt(p, ms: ms, t: other) and heldLo(ms.types, reads: p.types, t: other).isNeg()
-end 'widePatternBesideNegative'
-
 // equalsBuiltIn is whether == and != of two values of t are the built-in comparison. A cstring compares its text up to its
 // terminator, never its address, and has no order.
 function equalsBuiltIn(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
@@ -933,15 +930,28 @@ function equalsBuiltIn(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns 
 	return typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.enumTy) or typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.builtinSlotKey)
 end 'equalsBuiltIn'
 
+// comparesSelf is whether a comparison of operands of the types l and r is of the `Self` of an extension of the integers with
+// itself or with an integer constant, which is the mathematical comparison in the instance's word.
+function comparesSelf(p ast.Project, ms ast.ModuleState, l ast.TypeID, r ast.TypeID) returns bool
+	if ast.isIntegerSelf(ms.types, reads: p.types, t: l) then return r == l or isConstInt(p, ms: ms, t: r)
+	return ast.isIntegerSelf(ms.types, reads: p.types, t: r) and isConstInt(p, ms: ms, t: l)
+end 'comparesSelf'
+
 function checkComparison(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, op String, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	if ast.isIntType(ms.types, reads: p.types, t: l) and ast.isIntType(ms.types, reads: p.types, t: r) 'integers'
-		var word = operandWord(c, p: p, ms: ms, off: off, op: op, l: l, r: r, errs: errs)
-		if word == ast.noType then return ast.noType
-		if readsPatternSigned(p, ms: ms, l: l, r: r) then word = p.builtins.anon64Ty
-		setOperand(c, node: e, operand: word)
+		if operandWord(c, p: p, ms: ms, off: off, op: op, l: l, r: r, errs: errs) == ast.noType then return ast.noType
+		setOperand(c, node: e, operand: p.builtins.anonU64Ty if ast.comparesUnsigned(ms.types, reads: p.types, l: l, r: r) else p.builtins.anon64Ty)
 		return p.builtins.boolTy
 	end 'integers'
+	if comparesSelf(p, ms: ms, l: l, r: r) 'self'
+		// Both sides are read in the instance's word, which the lowering knows.
+		let left = ast.binaryExprL(ms.tree(), id: e)
+		let right = ast.binaryExprR(ms.tree(), id: e)
+		if not literalIsSigned(c, p: p, ms: ms, e: left, t: l, errs: errs) or not literalIsSigned(c, p: p, ms: ms, e: right, t: r, errs: errs) then return ast.noType
+		setOperand(c, node: e, operand: l if ast.isIntegerSelf(ms.types, reads: p.types, t: l) else r)
+		return p.builtins.boolTy
+	end 'self'
 	if typeHasKind(p, ms: ms, t: l, kind: ast.TypeKind.unionTy) or typeHasKind(p, ms: ms, t: r, kind: ast.TypeKind.unionTy) 'union'
 		checkFail(c.modID, off: off, code: diag.errEnumNotComparable, msg: diag.unionNotComparable(op), errs: errs)
 		return ast.noType
@@ -992,6 +1002,11 @@ function checkUnary(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let t = numberRead(c, p: p, ms: ms, e: operand, t: checked, other: p.builtins.anon64Ty, op: "-")
 	setOperand(c, node: e, operand: t)
 	let off = offsetOf(c, p: p, ms: ms, node: e)
+	if ast.isIntegerSelf(ms.types, reads: p.types, t: t) 'self'
+		let operation = diag.nonNumericNegation(operandName(c, p: p, ms: ms, e: operand, t: t)) if op == "-" else "Cannot complement {operandName(c, p: p, ms: ms, e: operand, t: t)}"
+		refuseSelfOperation(c, p: p, ms: ms, off: off, operation: operation, operand: operand, errs: errs)
+		return ast.noType
+	end 'self'
 	if op == "not" then return checkNot(c, p: p, ms: ms, off: off, t: t, want: want, errs: errs)
 	if isConstInt(p, ms: ms, t: t) 'constant'
 		return ast.internConstInt(ms.types, reads: p.types, val: heldLo(ms.types, reads: p.types, t: t).neg())
@@ -1139,6 +1154,10 @@ function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if src == ast.noType then return ast.noType
 	if toInt then admitWide(c, p: p, ms: ms, e: operand, t: src)
 	if cast != noCast then setOperand(c, node: cast, operand: src)
+	// The range analysis reads the operand as the widest integer, which every instance's values lie in: the cast can fail on
+	// either side wherever the target's range does not hold it. The cast keeps the `Self` as its operand's type, which the
+	// lowering applies to the instance's own.
+	if toInt and ast.isIntegerSelf(ms.types, reads: p.types, t: src) then recordType(c, e: operand, t: p.builtins.machineWordTy)
 	if takesOwnerAsHandle(p, ms: ms, src: src, target: target) 'owner'
 		if not ownerIntoHandle(c, p: p, ms: ms, node: operand, at: at, src: src, target: target, wrong: Mismatch.expectedGot, errs: errs) then return ast.noType
 		return target
@@ -1239,12 +1258,13 @@ function castBetween(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if refusesFreezing(c, p: p, ms: ms, at: at, src: src, target: target, errs: errs) then return false
 	let family = ast.familyOfSelf(ms.types, reads: p.types, t: target)
 	if family != ast.noType 'family'
-		let fromInteger = family == p.builtins.anon64Ty and ast.isIntType(ms.types, reads: p.types, t: src)
+		let fromInteger = family == p.builtins.anon64Ty and (ast.isIntType(ms.types, reads: p.types, t: src) or ast.isIntegerSelf(ms.types, reads: p.types, t: src))
 		let fromNumber = family == p.builtins.anonFloatTy and isNumberType(p, ms: ms, t: src)
 		if fromInteger or fromNumber then return true
 		failCast(c, p: p, ms: ms, off: at, src: src, target: target, errs: errs)
 		return false
 	end 'family'
+	if ast.isIntegerSelf(ms.types, reads: p.types, t: src) and typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.intRange) then return true
 	if typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.funcTy) 'function'
 		if typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.funcTy) and shapeFits(p, ms: ms, src: src, dst: target, targetReads: c.reads) then return true
 		failCast(c, p: p, ms: ms, off: at, src: src, target: target, errs: errs)

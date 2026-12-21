@@ -2508,7 +2508,7 @@ other:
 | an instance of a generic function | `export::swap[stdlib::Count, export::Counter]` |
 | an instance given a conformance outside its type argument's module, or one that carries such a conformance | `lib::describe[shapes::Meter] using app`, the module of each conformance after `using`, each followed by those it carries |
 | an instance of a method that an extension of an interface adds | `app::extension shapes::Shape.doubled[export::Square]`, by the extension's module and the interface, never the type's name |
-| a static of an extension of a primitive family | `stdlib.text.parsable::extension Self of <family>.fromString`, its `Self` followed by the link name of the type that names the family |
+| a member of an extension of a primitive family (every member of one of `int`, a static of one of `float` or `bool`) | `stdlib.text.parsable::extension Self of <family>.fromString`, its `Self` followed by the link name of the type that names the family |
 | a lookup of an enum by raw value | `export::Op.fromRawValue(Count=int(0 to 18446744073709551615))`, with the type of its argument, as a module makes one for each |
 | a type | `export::Counter`, `export::Box with (geometry::Shape, Count=int(0 to 18446744073709551615))`, `stdlib::FixedArray with 3 Int=int(...)` |
 | a drop or copy routine | `drop export::Counter`, `copy stdlib::Array with export::Tree` |

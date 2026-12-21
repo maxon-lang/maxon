@@ -573,6 +573,7 @@ The compiler reports it as:
 - `'{callee}' requires an argument of type {expected}, but its argument is {got}`
 - `'{callee}' requires an argument of type {expected}, but its argument is {got} — cast the argument with 'as {expected}'`
 - `'{expected}' does not hold every value of '{got}': cast it with 'as {expected}', which fails or converts a value outside '{expected}', or give it a type that '{expected}' holds`
+- `'{expected}' holds every value of '{got}', but the two are distinct types: cast it with 'as {expected}'`
 - `type '{got}' does not implement interface '{iface}'`
 - `argument type mismatch for {label}: type '{got}' does not implement interface '{iface}'`
 - `cannot assign to {place}: type '{got}' does not implement interface '{iface}'`

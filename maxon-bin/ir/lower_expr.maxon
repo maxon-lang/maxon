@@ -376,7 +376,9 @@ function visitCastExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let inner = ast.castExprE(p.moduleAt(l.mi).tree, id: e)
 	let written = exprType(p, module: l.module, node: e)
 	let castTy = applyType(l, p: p, ms: ms, t: written)
-	let source = appliedTypeOf(l, p: p, ms: ms, node: inner)
+	var source = appliedTypeOf(l, p: p, ms: ms, node: inner)
+	let operand = arithInfoAt(p, module: l.module, node: e).operand
+	if ast.isIntegerSelf(ms.types, reads: p.types, t: operand) then source = applyType(l, p: p, ms: ms, t: operand)
 	// A rebrand's value is the operand's, which the ownership pass gave it; a cast to an interface is the box its operand
 	// was put in.
 	let form = ast.castForm(ms.types, reads: p.types, src: source, target: castTy)
@@ -401,14 +403,20 @@ end 'floatCast'
 
 function integerCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, written ast.TypeID, source ast.TypeID, target ast.TypeID) returns Reg
 	let v = lowerExpr(l, p: p, ms: ms, e: ast.castExprE(p.moduleAt(l.mi).tree, id: e))
-	let fails = arithInfoAt(p, module: l.module, node: e).fails
+	let arith = arithInfoAt(p, module: l.module, node: e)
+	let intoSelf = ast.isIntegerSelf(ms.types, reads: p.types, t: written)
+	var fails = arith.fails
+	if intoSelf or ast.isIntegerSelf(ms.types, reads: p.types, t: arith.operand) 'instance'
+		// The checker judged the cast over every integer type, which it can fail on either side; at the instance it fails where
+		// a cast of those types does outside the extension.
+		fails = fails and ast.castOutside(ms.types, reads: p.types, src: source, ty: target, targetReads: l.instances.reads)
+	end 'instance'
 	let fail = overflowTo(l, p: p, ms: ms, fails: fails)
 	requireInt(p, ms: ms, t: target)
 	var from = source
-	if ast.familyOfSelf(ms.types, reads: p.types, t: written) != ast.noType and ast.typeKind(ms.types, reads: p.types, t: source) == ast.TypeKind.constInt 'constant'
-		// The checker could not tell whether a constant fits the instance's range, which the check against the widest
-		// integer does.
-		from = p.builtins.anon64Ty
+	if intoSelf and ast.typeKind(ms.types, reads: p.types, t: source) == ast.TypeKind.constInt 'constant'
+		// A constant is checked against the range of the word that holds it.
+		from = p.builtins.anon64Ty if ast.typeEntry(ms.types, reads: p.types, t: source).minVal.fitsI64() else p.builtins.anonU64Ty
 	end 'constant'
 	fit(l, p: p, ms: ms, v: v, target: target, source: from, fails: fails, fail: fail)
 	return v
@@ -2102,6 +2110,9 @@ function lowerOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	if ast.isFloatType(ms.types, reads: p.types, t: arith.operand) 'float'
 		return floatOperator(l, p: p, ms: ms, e: e, op: op, left: left, right: c)
 	end 'float'
+	if ast.isIntegerSelf(ms.types, reads: p.types, t: arith.operand) 'self'
+		return compareInstance(l, p: p, ms: ms, e: e, op: op, left: left, right: c)
+	end 'self'
 	let unsigned = ast.isUnsignedInt(ms.types, reads: p.types, t: arith.operand)
 	if ast.isComparisonOp(op) then return compare(l, op: cmpOpOfText(op), a: left, b: c, unsigned: unsigned)
 	let d = newReg(l, kind: IrKind.kindScalar)
@@ -2121,6 +2132,34 @@ function lowerOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	return d
 end 'lowerOperator'
 
+// compareInstance lowers the comparison e of the `Self` of an extension of the integers with itself or with a constant, at the
+// integer type that Self is bound to: the comparison that code outside the extension makes of a value of that type, in the
+// word it reads it in (ast.comparesUnsigned). A constant outside the instance's range, which that code does not admit, is below
+// or above every value of it, so the comparison has the one answer that fixes (`self > 0` holds for an instance at u64.max,
+// `self < -1` for none).
+function compareInstance(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, op String, left Reg, right Reg) returns Reg
+	let leftTy = appliedLeft(l, p: p, ms: ms, e: e)
+	let rightTy = appliedRight(l, p: p, ms: ms, e: e)
+	let selfLeft = ast.typeKind(ms.types, reads: p.types, t: leftTy) != ast.TypeKind.constInt
+	let constantTy = rightTy if selfLeft else leftTy
+	let selfTy = leftTy if selfLeft else rightTy
+	if ast.typeKind(ms.types, reads: p.types, t: constantTy) == ast.TypeKind.constInt and not ast.readsPatternSigned(ms.types, reads: p.types, l: leftTy, r: rightTy) 'constant'
+		let value = ast.typeEntry(ms.types, reads: p.types, t: constantTy).minVal.clone()
+		let outside = ast.rangeOutside(ast.typeEntry(ms.types, reads: p.types, t: selfTy), seenLo: value, seenHi: value, targetReads: l.instances.reads)
+		if outside != ast.failNone then return konst(l, value: 1 as Word if fixedComparison(op, selfLeft: selfLeft, constantBelow: outside == ast.failBelow) else 0 as Word)
+	end 'constant'
+	return compare(l, op: cmpOpOfText(op), a: left, b: right, unsigned: ast.comparesUnsigned(ms.types, reads: p.types, l: leftTy, r: rightTy))
+end 'compareInstance'
+
+// fixedComparison is the answer of the comparison op of a value and a constant that lies below every value, or above every
+// value, of its type, the value on the left where selfLeft says so.
+function fixedComparison(op String, selfLeft bool, constantBelow bool) returns bool
+	if op == "==" then return false
+	if op == "!=" then return true
+	let asksValueBigger = (op == ">" or op == ">=") == selfLeft
+	return asksValueBigger == constantBelow
+end 'fixedComparison'
+
 // cutToPattern is v, the word that an operation computed on values of the type pattern, with the bits above the width of the
 // pattern cleared, where the pattern is a bits(n) narrower than the word the operation computes in: it wraps modulo 2^n,
 // which the word's own wrap does only for n = 64. Any other type is v itself.
@@ -2135,10 +2174,19 @@ end 'cutToPattern'
 // type is narrower than u64, so it is the operands' own types that say.
 function signFree(l Lowerer, p ast.Project, mutates ms ast.ModuleState, op BinOp, e ast.NodeID) returns bool
 	if op != BinOp.binDiv and op != BinOp.binMod and op != BinOp.binShr then return false
-	let left = appliedTypeOf(l, p: p, ms: ms, node: ast.binaryExprL(p.moduleAt(l.mi).tree, id: e))
-	let right = appliedTypeOf(l, p: p, ms: ms, node: ast.binaryExprR(p.moduleAt(l.mi).tree, id: e))
+	let left = appliedLeft(l, p: p, ms: ms, e: e)
+	let right = appliedRight(l, p: p, ms: ms, e: e)
 	return neverNegative(p, ms: ms, t: left) and neverNegative(p, ms: ms, t: right)
 end 'signFree'
+
+// appliedLeft and appliedRight are the types of the operands of the binary expression e at the instance being lowered.
+function appliedLeft(l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+	return appliedTypeOf(l, p: p, ms: ms, node: ast.binaryExprL(p.moduleAt(l.mi).tree, id: e))
+end 'appliedLeft'
+
+function appliedRight(l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+	return appliedTypeOf(l, p: p, ms: ms, node: ast.binaryExprR(p.moduleAt(l.mi).tree, id: e))
+end 'appliedRight'
 
 // neverNegative is whether every value of the integer type t, a range or a constant, is at least 0.
 function neverNegative(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool

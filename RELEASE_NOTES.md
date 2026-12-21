@@ -787,6 +787,17 @@ release's version as its heading when the release is cut.
   Fix: write `implements SheddingPolicy with X`.
 - `E2066` is retired: a parenthesized `with` list longer than the interface's associated types is `E2056`.
   Fix: write one argument for each name of the interface's `uses`.
+- `Self` in an extension of `int` is the type of the receiver, where it was the one integer type, and arithmetic, a bitwise
+  operator, a shift or a negation on `self` or on another `Self` there is `E2004` (`Cannot operate on Self and int`), as it is
+  on the `Self` of a static function. The body is checked once for every integer type, so what depends on the receiver's range
+  is refused; a comparison with another `Self` or an integer constant, a string interpolation, passing it on and converting
+  it with `as` are accepted. A receiver of an alias that goes past i64.max (`typealias Wide = int(0 to u64.max)`) is read as
+  unsigned by such a body, by `toString`, `compare`, `equals` and `hash` of the library and by a sort, where they read it as
+  the signed word of its bits: a `Wide` holding `u64.max` prints `18446744073709551615`, where it printed `-1`. `hash` of every
+  integer is the one it was, so the order of a `Map`'s keys does not move.
+  Fix: convert `self` first, with `try self as FullRangeInt otherwise ...` (or the integer type the body does its arithmetic
+  in), or take its bits with `self as Word64`; a function that does arithmetic on a byte takes it as a parameter of the type
+  it needs (`function asciiLowered(byte Byte) returns Byte`).
 
 ### Fixed
 

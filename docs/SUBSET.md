@@ -1694,28 +1694,47 @@ end 'Meter'
 
 extension int
 	function doubled() returns FullRangeInt
-		return try self * 2 otherwise panic("overflow")
+		let value = try self as FullRangeInt otherwise panic("out of range")
+		return try value * 2 otherwise panic("overflow")
 	end 'doubled'
 end 'int'
 ```
 
 An `extension` adds the methods it declares, and the interfaces it `implements`, to the type it names: a `type`, an `enum`
 or a `union` of any module (`extension shapes.Counter`), the built-in `Array` and `List`, `String`, `bool`, `int`,
-which stands for every integer type (`self` has the range of `FullRangeInt`), and `float`, which stands for every float type
+which stands for every integer type (`self` has the type of the receiver), and `float`, which stands for every float type
 (`self` is a `FullRangeFloat`), as maxon's `PrimitiveExtensions.maxon` extends them. The end label is the extended type's name.
 Inside, `self` and the bare names of the type's fields and type parameters mean what they do in its body, and `Self` is
 the type. As in Swift, an extension of any of these may add static members: a `static function`, and a `static let`, which is
 a constant of the type as one its body declares is (see "Default parameter values, static fields, default throws and
 fallthrough"), read as `Type.name` (`int.answer`, `float.fromString(text)`, `String.greeting`, or through a typealias of an
-integer or a float, `Port.answer`) and as `name` inside the extension. A static function of `int`, `float` or `bool` is
-generic over `Self`, a type parameter bounded by the family alone: a call through the family's name binds it to the family's
-full type (`int.parse(text)` returns an `int(i64.min to i64.max)`), and one through a typealias binds it to the alias
-(`Port.parse(text)` returns a `Port`), each with an instance of its own, made where it is called and never otherwise (see
-"Generics"). Its body does with a value of `Self` what a generic does with one of an unbounded parameter, and converts
-into it: `return try value as Self otherwise throw ParseError.outOfRange` checks the value against the range of the instance
-(a constant too, `7 as Self`), and a float converts from any number. The range analysis takes that conversion as one that
-can fail on both sides, so it is written with `try`; `Self.name(...)` and a bare `name(...)` call another static function
-of the extension on the same `Self`. A static let is one constant for the family, so one whose type is the family's own
+integer or a float, `Port.answer`) and as `name` inside the extension. Every member of an extension of `int`, a method, a conformance's
+witness or a static function, is generic over `Self`, a type parameter bounded by the integers alone, as is a static function
+of `float` or `bool` over its family: a call through the family's name binds it to the family's full type (`int.parse(text)`
+returns an `int(i64.min to i64.max)`), one through a typealias binds it to the alias (`Port.parse(text)` returns a `Port`),
+a call on a value binds it to the type of the value (`port.itself()` is a `Port`, and `big.equals(u64.max)` takes a value of
+`big`'s own type, which may go past i64.max), a conformance's witness binds it to the type that conforms, and a call through
+a type parameter bounded by an interface that the family implements binds it to the argument; each with an instance of its
+own, made where it is called and never otherwise (see "Generics"). A constant receiver (`5.doubled()`) binds it to the
+family's own `int(i64.min to i64.max)`, as it binds the `Self` of a method that an extension of an interface adds
+(`(-1).atLeast(1)`). `other Self` takes the receiver's type, and `returns Self` gives it back. A requirement that
+writes an integer type (`function f(other Count)`) is met by a witness that takes or gives `Self` at that type alone: the
+`implements` is accepted where some integer type meets each requirement, and an integer type that does not (`Score`, for
+`f(other Self)` against `f(other Count)`) is refused where it is bound to the interface or put in a value of it (`E3017`,
+`E3005`). A member read without a call (`big.pos`) is a method value, which is unsupported as a type's own is (`E9000`). The body is
+checked once, against the family alone. For an integer `Self` it may compare one with another or with an integer constant
+(the comparison of a value of the instance's own type outside the extension, read in the word it is read in there, so `self > 0`
+is true for the largest `u64`, `self > -1` of a `bits(64)` reads the pattern as a signed word, and a constant outside the
+instance's range answers as the comparison fixes it), write one in a string interpolation (formatted by the
+instance's type), pass it, return it and call the family's methods on it, and convert into it and out of it with `as`:
+`return try value as Self otherwise throw ParseError.outOfRange` checks the value against the range of the instance (a
+constant too, `7 as Self`), `try self as FullRangeInt otherwise ...` checks it against another range, and `self as Word64`
+keeps its 64 bits and never fails. The range analysis takes a conversion into or out of `Self` as one that can fail on
+both sides, so it is written with `try`, and at an instance it fails where a conversion of that type does outside the extension: into
+a `bits(64)` it keeps the bits and never fails (`try c as Self` of `-1` is `u64.max`), and out of one it reinterprets them as a
+signed word where the target holds every signed word (`try self as FullRangeInt` of `u64.max` is `-1`); a float converts from any number. Arithmetic, bitwise and shift operators and
+negation on a `Self` are `E2004` (`Cannot operate on Self and int`), whose message says to convert first; a `match`
+on one is `E3005`. `Self.name(...)` and a bare `name(...)` call another static function of the extension on the same `Self`. A static let is one constant for the family, so one whose type is the family's own
 (`static let zero = 0.0 as Self`) is `E2015` when read through a typealias, which says to read it on the family and convert.
 A static let of a generic type, in its body or in an extension of it, is one for each instance where its value names the
 type's parameters or `Self` (see "Default parameter values, static fields, default throws and fallthrough"). One in an

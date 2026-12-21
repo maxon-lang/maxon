@@ -746,6 +746,7 @@ union Mismatch
 			none gives self.plainWords(expected, got: got)
 			cast gives self.castWords(expected, got: got)
 			castOrType gives "{self.plainWords(expected, got: got)} — {diag.castChoice(expected, got: got)}"
+			castDistinct gives "{self.plainWords(expected, got: got)} — {diag.castDistinct(expected, got: got)}"
 			claimsEveryInstance gives "{self.plainWords(expected, got: got)}: {diag.concreteForTypeParameterReason()}"
 		end 'advice'
 	end 'words'
@@ -999,8 +1000,7 @@ function coerce(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, no
 	if integers 'cast'
 		let repair = castRepair(p, ms: ms, node: node, src: src, target: target, castTarget: castTarget, targetReads: c.reads)
 		fix = repair.fix
-		let holds = castKeepsValue(p, ms: ms, node: node, src: src, target: target, scope: CastScope.thisTarget, targetReads: c.reads)
-		advice = MismatchAdvice.cast if holds else MismatchAdvice.castOrType
+		advice = integerAdvice(p, ms: ms, node: node, src: src, target: target, targetReads: c.reads)
 	end 'cast' else if viewForArray(p, ms: ms, src: src, target: target) 'view'
 		fix = viewCopyAt(c, p: p, ms: ms, e: node, bound: true)
 	end 'view' else 'frozen'
@@ -1034,14 +1034,25 @@ function failMismatch(mutates c Checker, p ast.Project, ms ast.ModuleState, at d
 end 'failMismatch'
 
 // MismatchAdvice is what a refusal's message adds: nothing, the cast to the type the place needs, which keeps every value
-// on the target compiled for (castKeepsValue), the cast beside a type that the place holds, where a value outside it fails or converts, or why a
-// concrete value is no value of a type parameter's place.
+// on the target compiled for (castKeepsValue), the cast beside a type that the place holds, where a value outside it fails or converts,
+// the cast where the place's type holds every value but is another type than the value's, or why a concrete value is no value of a
+// type parameter's place.
 enum MismatchAdvice
 	none
 	cast
 	castOrType
+	castDistinct
 	claimsEveryInstance
 end 'MismatchAdvice'
+
+// integerAdvice is what the refusal of the value of node, of the integer type src, where the integer type target is needed adds.
+// A cast that the fix writes in the place of one the value already is the result of keeps no value, though target holds every
+// value of src: the types are what differ.
+function integerAdvice(p ast.Project, ms ast.ModuleState, node ast.NodeID, src ast.TypeID, target ast.TypeID, mutates targetReads ast.TargetReads) returns MismatchAdvice
+	if castKeepsValue(p, ms: ms, node: node, src: src, target: target, scope: CastScope.thisTarget, targetReads: targetReads) then return MismatchAdvice.cast
+	if convertsEveryValue(p, ms: ms, src: src, target: target, scope: CastScope.thisTarget, targetReads: targetReads) then return MismatchAdvice.castDistinct
+	return MismatchAdvice.castOrType
+end 'integerAdvice'
 
 let doubleExactLow = -9007199254740992 as FullRangeInt
 
@@ -1242,10 +1253,7 @@ end 'wordOf'
 
 // wordSpanning is the signed word where neither type passes i64.max, and the unsigned word where one does.
 function wordSpanning(p ast.Project, ms ast.ModuleState, l ast.TypeID, r ast.TypeID) returns ast.TypeID
-	let i64m = ast.I128.i64Max()
-	if heldHi(ms.types, reads: p.types, t: l).gt(i64m) or heldHi(ms.types, reads: p.types, t: r).gt(i64m) 'unsigned'
-		return p.builtins.anonU64Ty
-	end 'unsigned'
+	if ast.needsUnsignedWord(ms.types, reads: p.types, l: l, r: r) then return p.builtins.anonU64Ty
 	return p.builtins.anon64Ty
 end 'wordSpanning'
 

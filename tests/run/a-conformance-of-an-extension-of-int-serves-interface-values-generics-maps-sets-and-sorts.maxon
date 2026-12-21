@@ -1,0 +1,100 @@
+// A conformance that an extension of int declares is met by the receiver's own type: an interface value, a generic bound, a Map
+// key, a Set member, a sort and a static function each take a receiver past i64.max or a negative one as the type it is, in
+// its own word, and the conformance's hash, equality and order agree with the type's.
+typealias Wide = int(0 to u64.max)
+
+typealias Score = int(-5 to 5)
+
+typealias Score2 = int(0 to 255)
+
+typealias WideMap = Map with Wide, String
+
+typealias WideSet = Set with Wide
+
+interface Shown
+	function shown() returns String
+end 'Shown'
+
+interface Ranked
+	function above(other Self) returns bool
+end 'Ranked'
+
+extension int implements Shown, Ranked
+	function same(other Self) returns bool
+		return self == other
+	end 'same'
+
+	function shown() returns String
+		return "<{self}>"
+	end 'shown'
+
+	function above(other Self) returns bool
+		return self > other
+	end 'above'
+
+	static function less(x Self, y Self) returns bool
+		return x < y
+	end 'less'
+
+	static function pos(x Self) returns bool
+		return x.above(try 0 as Self otherwise x)
+	end 'pos'
+end 'int'
+
+function topOf(xs Array with T) uses T returns String where T implements Ranked and Stringable
+	var best = 0 as Count
+	for i in 0 upto xs.count() 'each'
+		if xs.get(i).above(try xs.get(best) otherwise panic("i")) then best = i
+	end 'each'
+	return (try xs.get(best) otherwise panic("i")).toString()
+end 'topOf'
+
+function eqAll(a T, b T) uses T returns String where T implements Equatable and Hashable and Comparable
+	return "{a.equals(b)} {a.hash() == b.hash()} {a.compare(b)}"
+end 'eqAll'
+
+function render(s Shown) returns String
+	return s.shown()
+end 'render'
+
+function main() returns ExitCode
+	let big = u64.max as Wide
+	let half = 9223372036854775808 as Wide
+	let b = 200 as Score2
+	print("widen {(255 as Score2).same(b)}\n")
+	print("static {Wide.less(half, y: big)} {Wide.less(big, y: half)} {Wide.pos(big)} {Score.pos(-3)}\n")
+	print("ranked {topOf([1 as Wide, big, half, 7])} {topOf([-3 as Score, 2, -5])}\n")
+	print("eq {eqAll(big, b: half)} {eqAll(b, b: 200 as Score2)} {eqAll(big, b: big)}\n")
+	let shows = [render(big), render(half as Shown), render(-3 as Score)]
+	for x in shows 'each'
+		print("{x};")
+	end 'each'
+	print("\n")
+	var m = WideMap.create()
+	m.upsert(big, value: "big")
+	m.upsert(half, value: "half")
+	m.upsert(1, value: "one")
+	m.upsert(u64.max as Wide, value: "big2")
+	print("map {m.count()} {try m.get(big) otherwise "none"} {try m.get(half) otherwise "none"}\n")
+	var st = WideSet.create()
+	st.insert(big)
+	st.insert(half)
+	st.insert(big)
+	print("set {st.count()} {st.contains(u64.max as Wide)}\n")
+	var xs = [big, 3 as Wide, half, 0]
+	xs.sort()
+	for x in xs 'each'
+		print("{x};")
+	end 'each'
+	print("\n")
+	return 0
+end 'main'
+
+//> widen false
+//> static true false true false
+//> ranked 18446744073709551615 2
+//> eq false false greaterThan true true equalTo true true equalTo
+//> <18446744073709551615>;<9223372036854775808>;<-3>;
+//> map 3 big2 half
+//> set 2 true
+//> 0;3;9223372036854775808;18446744073709551615;

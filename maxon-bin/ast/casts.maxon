@@ -87,7 +87,7 @@ export function castForm(tt TypeSlot, reads TypeTable, src TypeID, target TypeID
 	if to == TypeKind.builtinService and (from == TypeKind.builtinService or from == TypeKind.builtinOwner) then return CastForm.handleWidening
 	// The checker types a function cast it refuses as its target too, so that the code after it is checked.
 	if to == TypeKind.funcTy then return CastForm.rebrand
-	let fromInteger = from == TypeKind.intRange or from == TypeKind.constInt
+	let fromInteger = from == TypeKind.intRange or from == TypeKind.constInt or isIntegerSelf(tt, reads: reads, t: src)
 	if to == TypeKind.intRange and fromInteger then return CastForm.integerFit
 	if to == TypeKind.floatRange and fromInteger then return CastForm.integerToFloat
 	if to == TypeKind.floatRange and (from == TypeKind.floatRange or from == TypeKind.constFloat) then return CastForm.floatFit
@@ -175,3 +175,27 @@ export function retags(tt TypeSlot, reads TypeTable, a TypeID, b TypeID) returns
 	end 'args'
 	return true
 end 'retags'
+
+// reinterpretedBounds is the values of v, which lie in the integer type src, once a cast converts them to the integer type
+// ty, before ty's range is applied. A bits(64) pattern and an integer type that holds every signed word are two readings of
+// the same 64 bits, so a cast between them changes the value and never fails; any other cast keeps the value.
+export function reinterpretedBounds(tt TypeSlot, reads TypeTable, v IntBounds, src TypeID, ty TypeID, mutates targetReads TargetReads) returns IntBounds
+	if isWordPattern(tt, reads: reads, t: ty) and v.lo.isNeg() then return IntBounds.make(I128.zero(), hi: I128.u64Max())
+	if isWordPattern(tt, reads: reads, t: src) and v.hi.gt(I128.i64Max()) and rangeOutside(typeEntry(tt, reads: reads, t: ty), seenLo: I128.i64Min(), seenHi: I128.i64Max(), targetReads: targetReads) == failNone 'toSigned'
+		if v.lo.gt(I128.i64Max()) 'wholly'
+			let wrap = I128.u64Max().add(I128.one())
+			return IntBounds.make(v.lo.sub(wrap), hi: v.hi.sub(wrap))
+		end 'wholly'
+		return IntBounds.make(I128.i64Min(), hi: I128.i64Max())
+	end 'toSigned'
+	return IntBounds.make(v.lo.clone(), hi: v.hi.clone())
+end 'reinterpretedBounds'
+
+// castOutside is the sides on which a cast of a value of the integer type src, or of the constant type src, to the integer
+// type ty can fail, for the values the type holds (failBelow and failAbove): none where ty is a bits(64) pattern, which takes
+// every integer's bits.
+export function castOutside(tt TypeSlot, reads TypeTable, src TypeID, ty TypeID, mutates targetReads TargetReads) returns Byte
+	let held = typeEntry(tt, reads: reads, t: src)
+	let seen = reinterpretedBounds(tt, reads: reads, v: IntBounds.make(held.someTargetMin.clone(), hi: held.someTargetMax.clone()), src: src, ty: ty, targetReads: targetReads)
+	return rangeOutside(typeEntry(tt, reads: reads, t: ty), seenLo: seen.lo, seenHi: seen.hi, targetReads: targetReads)
+end 'castOutside'

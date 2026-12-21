@@ -95,6 +95,25 @@ end 'main'
 error E3005: specs/nominal-typealias/error.wide-into-narrow-parameter.maxon:12:10: argument type mismatch for 'n': expected 'Narrow', got 'Wide' — 'Narrow' does not hold every value of 'Wide': cast it with 'as Narrow', which fails or converts a value outside 'Narrow', or give it a type that 'Narrow' holds
 ```
 
+<!-- test: error.an-alias-that-a-cast-made-is-a-distinct-type-for-a-parameter-of-a-wider-range -->
+A value of an alias, made by a cast, is refused where another type is needed even if that type holds every value of the alias:
+the refusal says the two are distinct types and names the cast to the type the place needs.
+```maxon
+typealias Score = int(-5 to 5)
+
+function take(x FullRangeInt) returns bool
+	return x == 1
+end 'take'
+
+function main() returns ExitCode
+	print("{take(3 as Score)}")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/nominal-typealias/error.an-alias-that-a-cast-made-is-a-distinct-type-for-a-parameter-of-a-wider-range.maxon:9:10: argument type mismatch for 'x': expected 'FullRangeInt', got 'Score' — 'FullRangeInt' holds every value of 'Score', but the two are distinct types: cast it with 'as FullRangeInt'
+```
+
 <!-- test: error.a-signed-value-into-a-ranged-parameter-names-the-cast -->
 A value the compiler cannot prove inside the alias's range is refused with the cast that crosses it.
 ```maxon

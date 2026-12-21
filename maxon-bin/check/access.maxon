@@ -677,7 +677,7 @@ function checkValueMember(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	if (k == ast.TypeKind.enumTy and (member == "name" or member == "ordinal" or member == "rawValue")) or (k == ast.TypeKind.unionTy and (member == "name" or member == "ordinal" or member == "rawValue")) 'builtinMember'
 		return builtinMemberType(c, p: p, ms: ms, e: e, t: t, member: member, errs: errs)
 	end 'builtinMember'
-	if typeIsNominal(ms.types, reads: p.types, t: t) and methodNamed(p, ms: ms, t: t, name: member) != ast.noFunc 'method'
+	if namesMethod(c, p: p, ms: ms, t: t, member: member) 'method'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupported, msg: "a method value is not supported by minimaxon; call the method", errs: errs)
 		return ast.noType
 	end 'method'
@@ -692,23 +692,37 @@ function checkValueMember(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	return ast.noType
 end 'checkValueMember'
 
+// namesMethod is whether the member read of a value of type t names a method that the value has: a type's own, or, of a number
+// or a bool, one that an extension of its family adds, found as a call of it finds it (memberHolder).
+function namesMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, member String) returns bool
+	if typeIsNominal(ms.types, reads: p.types, t: t) then return methodNamed(p, ms: ms, t: t, name: member) != ast.noFunc
+	if not isScalarType(p, ms: ms, t: t) then return false
+	return uniqueMethod(c, p: p, ms: ms, t: memberHolder(p, ms: ms, t: t), name: member) != ast.noFunc
+end 'namesMethod'
+
+// isScalarType is whether t is the type of a number or a bool, which has no fields, or the `Self` of an extension of the integers.
+function isScalarType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	let k = kindOfType(p, ms: ms, t: t)
+	return k == ast.TypeKind.intRange or k == ast.TypeKind.constInt or k == ast.TypeKind.floatRange or k == ast.TypeKind.constFloat or k == ast.TypeKind.primBool or ast.isIntegerSelf(ms.types, reads: p.types, t: t)
+end 'isScalarType'
+
 // refuseMemberOfNonRecord reports, in maxon's words, a member read of a value that has no fields at all: the receiver of a
 // method of an enum, a union or a primitive, a local of a number or a bool, and a function value.
 function refuseMemberOfNonRecord(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, member String, mutates errs diag.ErrorList) returns bool
 	let obj = ast.memberExprObj(ms.tree(), id: e)
 	let k = kindOfType(p, ms: ms, t: t)
 	let objOff = exprOffset(c, p: p, ms: ms, node: obj)
-	let scalar = k == ast.TypeKind.intRange or k == ast.TypeKind.constInt or k == ast.TypeKind.floatRange or k == ast.TypeKind.constFloat or k == ast.TypeKind.primBool
+	let scalar = isScalarType(p, ms: ms, t: t)
 	if ms.tree().kindOf(obj) == ast.NodeKind.selfExpr and (k == ast.TypeKind.enumTy or k == ast.TypeKind.unionTy) 'caseReceiver'
 		checkFail(c.modID, off: objOff, code: diag.errUnsupportedFeature, msg: diag.fieldOfCaseReceiver(nameOfType(p, ms: ms, t: t)), errs: errs)
 		return true
 	end 'caseReceiver'
 	if ms.tree().kindOf(obj) == ast.NodeKind.selfExpr and scalar 'primitiveReceiver'
-		checkFail(c.modID, off: objOff, code: diag.errUnsupportedFeature, msg: diag.fieldOfPrimitiveReceiver(castWord(p, ms: ms, t: t, side: CastSide.target)), errs: errs)
+		checkFail(c.modID, off: objOff, code: diag.errUnsupportedFeature, msg: diag.fieldOfPrimitiveReceiver(castWord(p, ms: ms, t: memberHolder(p, ms: ms, t: t), side: CastSide.target)), errs: errs)
 		return true
 	end 'primitiveReceiver'
 	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr and scalar 'scalarName'
-		checkFail(c.modID, off: objOff, code: diag.errUnsupportedFeature, msg: diag.fieldOfScalar(ast.nameExprName(ms.tree(), id: obj), declared: castWord(p, ms: ms, t: t, side: CastSide.target)), errs: errs)
+		checkFail(c.modID, off: objOff, code: diag.errUnsupportedFeature, msg: diag.fieldOfScalar(ast.nameExprName(ms.tree(), id: obj), declared: castWord(p, ms: ms, t: memberHolder(p, ms: ms, t: t), side: CastSide.target)), errs: errs)
 		return true
 	end 'scalarName'
 	if k == ast.TypeKind.funcTy 'functionValue'

@@ -1442,7 +1442,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/top-level-let/error.a-module-let-cloning-a-receiver-that-does-not-type-reports-the-receiver-alone.maxon:4:13: argument type mismatch for 'start': expected 'RangeBound', got 'Tally' — 'RangeBound' does not hold every value of 'Tally': cast it with 'as RangeBound', which fails or converts a value outside 'RangeBound', or give it a type that 'RangeBound' holds
+error E3005: specs/top-level-let/error.a-module-let-cloning-a-receiver-that-does-not-type-reports-the-receiver-alone.maxon:4:13: argument type mismatch for 'start': expected 'RangeBound', got 'Tally' — 'RangeBound' holds every value of 'Tally', but the two are distinct types: cast it with 'as RangeBound'
 ```
 
 <!-- test: error.a-module-let-slicing-an-array-literal-is-a-call -->

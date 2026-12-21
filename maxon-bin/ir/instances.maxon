@@ -228,6 +228,12 @@ function witnessFor(p ast.Project, mutates ms ast.ModuleState, module diag.Modul
 		appendWitness(given, ws: witness, at: 0, paramTy: implementer, declared: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface)
 		return instantiateWith(p, ms: ms, module: module, site: site, view: conformance, origin: method, written: written, args: args, enclosing: given, errs: errs)
 	end 'ofInterface'
+	if ast.familyOfSelf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).ownerTy) != ast.noType 'ofFamily'
+		// A member of an extension of a primitive family is generic over its `Self`, which the conformance binds to the conformer.
+		var bound = ast.TypeIDList.create(0)
+		bound.push(ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: recv))
+		return instantiateWith(p, ms: ms, module: module, site: site, view: conformance, origin: method, written: generics, args: bound, enclosing: given, errs: errs)
+	end 'ofFamily'
 	let declared = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: recv)).typeParams)
 	return instantiateWith(p, ms: ms, module: module, site: site, view: conformance, origin: method, written: declared, args: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: recv).typeArgs), enclosing: given, errs: errs)
 end 'witnessFor'
@@ -275,8 +281,10 @@ end 'Decision'
 // travels with its binding: what the instance reaches through it meets its bounds by what was decided here, so where a later
 // call is written changes nothing.
 function decideWitness(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, view diag.ModuleID, paramTy ast.TypeID, declared ast.TypeID, written ast.TypeID, arg ast.TypeID, writtenIface ast.TypeID, iface ast.TypeID, enclosing ast.WitnessList, mutates out ast.WitnessList, mutates errs diag.ErrorList) returns Decision
-	// A frozen value meets a bound by the conformance of the type it holds (check.requireConforms).
-	let content = ast.contentType(ms.types, reads: p.types, t: written)
+	// A frozen value meets a bound by the conformance of the type it holds (check.requireConforms). The `Self` of an extension
+	// of the integers is given no conformance: the integer type it is bound to meets the bound by its own.
+	var content = ast.contentType(ms.types, reads: p.types, t: written)
+	if ast.isIntegerSelf(ms.types, reads: p.types, t: content) then content = ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: arg))
 	if ast.typeKind(ms.types, reads: p.types, t: content) == ast.TypeKind.typeParam 'passed'
 		appendWitness(out, ws: enclosing, at: passedWitness(p, ms: ms, enclosing: enclosing, param: content, iface: writtenIface), paramTy: paramTy, declared: declared)
 		return Decision.decisionMet

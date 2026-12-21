@@ -286,7 +286,7 @@ function main() returns ExitCode
 	rows.push("ccc".toByteArray())
 	rows.push("a".toByteArray())
 	rows.push("bb".toByteArray())
-	rows.sortBy(function(left ByteArray, right ByteArray) gives left.count().compare(right.count() as FullRangeInt))
+	rows.sortBy(function(left ByteArray, right ByteArray) gives left.count().compare(right.count()))
 	for row in rows 'each'
 		print("{row.count()}\n")
 	end 'each'
@@ -309,7 +309,7 @@ function main() returns ExitCode
 	rows.push("ccc".toByteArray())
 	rows.push("a".toByteArray())
 	rows.push("bb".toByteArray())
-	rows.sortBy(function(left, right) gives right.count().compare(left.count() as FullRangeInt))
+	rows.sortBy(function(left, right) gives right.count().compare(left.count()))
 	for row in rows 'each'
 		print("{row.count()}\n")
 	end 'each'

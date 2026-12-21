@@ -254,11 +254,23 @@ function requireBoxConforms(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		return
 	end 'parameter'
 	match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: src, iface: box.iface) 'source'
-		found(conformance) then requireParamConditions(c, p: p, ms: ms, off: box.off, arg: src, conditions: conformance.conditions, inFn: box.rootFn, errs: errs)
+		found(conformance) then requireBoxedInstance(c, p: p, ms: ms, box: box, conditions: conformance.conditions, errs: errs)
 		ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: box.off, subject: nameOfType(p, ms: ms, t: src), ifaceName: ifaceName, first: first, second: second, what: "the interface it is put in", fix: "put it in an instance that names one binding, '{reachedName(c, p: p, ms: ms, conformance: first)}'", errs: errs)
 		absent then requireWidened(c, p: p, ms: ms, box: box, errs: errs)
 	end 'source'
 end 'requireBoxConforms'
+
+// requireBoxedInstance checks the value of box, whose type a declaration says implements the interface under conditions, at the
+// instance it is: where it is an integer type, the members of the extension of the integers that gives it the interface meet it
+// with their `Self` bound to it (instanceWitnessLack).
+function requireBoxedInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, conditions ast.ParamBoundList, mutates errs diag.ErrorList)
+	let lack = instanceWitnessLack(c, p: p, ms: ms, arg: box.src, iface: box.iface)
+	if lack.isSome() 'lacks'
+		checkFail(c.modID, off: box.off, code: box.code.clone(), msg: "{box.refusal}: {lack.unwrap()}", errs: errs)
+		return
+	end 'lacks'
+	requireParamConditions(c, p: p, ms: ms, off: box.off, arg: box.src, conditions: conditions, inFn: box.rootFn, errs: errs)
+end 'requireBoxedInstance'
 
 // requireWidened checks a value put in an interface value that no declaration says its type implements: its type binds the
 // interface's associated types otherwise, and is widened to it (ast.widening), each value its methods give for a held one

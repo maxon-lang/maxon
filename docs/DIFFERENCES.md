@@ -741,6 +741,16 @@
   typealias of a non-generic type or extension is a type of its own, as a top-level one is; in the body of a generic type it is not.
   A typealias that an extension of a generic type declares over its type parameter is not a name at file scope, so naming it
   there is `E3011` (an unknown type), where maxon reaches the alias and refuses it at the door (`E3005`).
+- `extension int`: every member, a method, a conformance's witness or a static function, is generic over `Self`, a type
+  parameter bounded by the integers alone, and a call binds it to the type of its receiver: `port.itself()` is a `Port`,
+  and `big.equals(u64.max)` takes a value of the type of `big`, where maxon's one body reads every integer as a signed
+  64-bit word and its `Self` is the one family type. A value of an alias that goes past i64.max is read as unsigned by the
+  body's comparisons and interpolations and by the library's `hash`, `equals`, `compare` and `toString`. The body is checked
+  once, against the family alone, so what depends on the instance's range is refused: arithmetic, a bitwise operator, a
+  shift or a negation on `self` or another `Self` is `E2004` (`Cannot operate on Self and int`), with the conversion that
+  fixes it in the message (`try self as FullRangeInt otherwise ...`, or `self as Word64` for its bits), and a `match` on one
+  is `E3005`. A comparison with another `Self` or an integer constant, a string interpolation, a conversion with `as` and
+  passing it on are accepted, where maxon's body does arithmetic on `self`.
 - `for` loops (see "Primitives" in SUBSET.md): a `Map`'s entries are lent, not copied, as a tuple of two borrows (see "Tuples" in SUBSET.md), and the
   map is held while the body runs, so a body that changes it is `E3186` where maxon re-reads it; so is a `List` or a
   `String` that the body changes, where maxon's loop over a list ends when it finds no next node. A loop over a `String`

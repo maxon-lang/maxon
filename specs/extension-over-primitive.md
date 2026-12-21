@@ -12,12 +12,12 @@ category: type-system
 `extension` takes a **type name**, and three of Maxon's types are spelled with a KEYWORD — `int`,
 `float`, `bool` (and `byte`). An extension over one of those is an ordinary type extension: the target
 is its own sole conformer, its methods become that primitive's methods, and a `Self` inside the body
-means the primitive.
+means the primitive: for `int`, the integer type of the receiver the method is called on.
 
 ```maxon
 extension int implements Hashable
 	export function hash() returns HashValue
-		return self and 0xFFFFFFFF
+		return ((self as Word64) and 0xFFFFFFFF) as HashValue
 	end 'hash'
 end 'int'
 ```
@@ -37,6 +37,14 @@ registry holds — an `extension float` block declaring its `__self` as a *named
 float primitive breaks `"{self}"` interpolation. `Self` here is the primitive's
 own type, in parameter and return position alike.
 
+For `int` that is the type of the receiver. Every member of an extension of `int` is generic over `Self`, a type
+parameter bounded by the integers alone, and a call binds it to its receiver's type: `port.itself()` is a `Port`, and
+`other Self` takes a `Port`. The body is checked once for every integer type. It may compare a `Self` with another or
+with an integer constant (the comparison that the receiver's own type has outside the extension, so `self > 0` holds for `u64.max`),
+write it in an interpolation, convert into it and out of it with `as`, and pass it on. Arithmetic, bitwise and shift
+operators and negation on a `Self` are `E2004`: convert it first, with `try self as FullRangeInt otherwise ...`, or take
+its bits with `self as Word64`.
+
 ### ⭐ An extension adds members and never redeclares one
 
 The compiler synthesizes a conformance surface for the primitives — `hash`, `equals`, `compare` come from a
@@ -55,7 +63,9 @@ typealias Integer = int(i64.min to i64.max)
 
 extension int
 	function doubled() returns Integer
-		return self * 2
+		let own = self
+		let value = try own as Integer otherwise panic("out of range")
+		return try value * 2 otherwise panic("overflow")
 	end 'doubled'
 end 'int'
 
@@ -113,12 +123,17 @@ end 'main'
 ```
 
 <!-- test: self-in-return-position-on-a-primitive-extension -->
-⭐ `returns Self` on a primitive extension. `Self` is the primitive, so the returned value is an
-ordinary `int`.
+⭐ `returns Self` on a primitive extension. `Self` is the receiver's own integer type, so the returned value is
+an `int` of the receiver's type. The body converts first: arithmetic on `Self` is refused.
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
 extension int
 	function twin() returns Self
-		return self + 1
+		let own = self
+		let value = try own as Integer otherwise panic("out of range")
+		let next = try value + 1 otherwise panic("overflow")
+		return try next as Self otherwise panic("out of range")
 	end 'twin'
 end 'int'
 
@@ -137,7 +152,10 @@ typealias Integer = int(i64.min to i64.max)
 
 extension int
 	function plus(other Self) returns Integer
-		return self + other
+		let own = self
+		let left = try own as Integer otherwise panic("out of range")
+		let right = try other as Integer otherwise panic("out of range")
+		return try left + right otherwise panic("overflow")
 	end 'plus'
 end 'int'
 
@@ -310,4 +328,26 @@ end 'main'
 ```
 ```maxoncstderr
 error E2015: <fragment>:22:11: Unsupported: 'int' has no method named 'quadrupled' — a builtin-typed receiver supplies `hash`, `equals`, `compare`, `toString`, `clone`
+```
+
+<!-- test: error.an-alias-that-a-cast-made-is-a-distinct-type-for-the-self-at-full-range-int -->
+`Self` at a receiver of FullRangeInt takes a FullRangeInt: a value of an alias that its range holds is another type, which the
+refusal says (the cast to FullRangeInt is the way across), where it does not claim that FullRangeInt lacks a value of the alias.
+```maxon
+typealias Score = int(-5 to 5)
+
+extension int
+	function same(other Self) returns bool
+		return self == other
+	end 'same'
+end 'int'
+
+function main() returns ExitCode
+	let neg = -1 as FullRangeInt
+	print("{neg.same(3 as Score)}")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/extension-over-primitive/error.an-alias-that-a-cast-made-is-a-distinct-type-for-the-self-at-full-range-int.maxon:12:14: argument type mismatch for 'other': expected 'FullRangeInt', got 'Score' — 'FullRangeInt' holds every value of 'Score', but the two are distinct types: cast it with 'as FullRangeInt'
 ```

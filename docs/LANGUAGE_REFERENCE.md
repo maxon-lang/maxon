@@ -2106,14 +2106,19 @@ Integer` is too and can be a `Map` key; if not, an instantiation used where the 
 ### Extensions Over Primitives
 
 `extension int`, `extension float` and `extension bool` add methods to a primitive, and may declare
-conformances. Inside, `self` is the value and `Self` the primitive:
+conformances. Inside, `self` is the value and `Self` the primitive: for `int`, the integer type of the receiver (a
+`Port` where the method is called on a `Port`, so `other Self` takes a `Port` and `returns Self` gives one back). The body
+is checked once for every integer type, so it compares `self`, writes it in an interpolation and converts it with `as`,
+and takes no arithmetic on it (**E2004**): convert it first.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 extension int
 	function doubled() returns Integer
-		return self * 2
+		let own = self
+		let value = try own as Integer otherwise panic("out of range")
+		return try value * 2 otherwise panic("overflow")
 	end 'doubled'
 end 'int'
 
