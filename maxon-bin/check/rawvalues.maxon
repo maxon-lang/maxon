@@ -1,32 +1,31 @@
-// RawCases are the cases of an enum or a union that is declared with raw values: each case's declaration and the value it
-// writes after "=" (0 for none), in the order the cases are declared.
-type RawCases
-	export var nodes as ast.NodeIDList
-	export var raws as ast.NodeIDList
+// RawCase is a case of an enum or a union: its declaration, its name, the payload it declares (none for an enum's) and the
+// value it writes after "=" (0 for none).
+type RawCase
+	export var node as ast.NodeID
+	export var name as String
+	export var payload as ast.ParamList
+	export var raw as ast.NodeID
 
-	static function create() returns RawCases
-		return RawCases{nodes: ast.NodeIDList.create(0), raws: ast.NodeIDList.create(0)}
-	end 'create'
+	static function make(node ast.NodeID, name String, consumes payload ast.ParamList, raw ast.NodeID) returns RawCase
+		return RawCase{node: node, name: name.clone(), payload: payload, raw: raw}
+	end 'make'
+end 'RawCase'
 
-	function nodeAt(at Count) returns borrowed ast.NodeID
-		return try nodes.get(at) otherwise panic("RawCases.nodes: an index past the end")
-	end 'nodeAt'
-end 'RawCases'
+// RawCases are the cases of an enum or a union in the order they are declared.
+typealias RawCases = Array with RawCase
 
 function enumRawCases(ed ast.EnumDecl) returns RawCases
-	var cases = RawCases.create()
-	for i in 0 upto ed.cases.count() 'each'
-		cases.nodes.push(ed.cases.get(i).id)
-		cases.raws.push(ed.cases.get(i).raw)
+	var cases = RawCases.create(0)
+	for cs in ed.cases 'each'
+		cases.push(RawCase.make(cs.id, name: cs.name, payload: ast.ParamList.create(0), raw: cs.raw))
 	end 'each'
 	return cases
 end 'enumRawCases'
 
 function unionRawCases(ud ast.UnionDecl) returns RawCases
-	var cases = RawCases.create()
-	for i in 0 upto ud.cases.count() 'each'
-		cases.nodes.push(ud.cases.get(i).id)
-		cases.raws.push(ud.cases.get(i).raw)
+	var cases = RawCases.create(0)
+	for cs in ud.cases 'each'
+		cases.push(RawCase.make(cs.id, name: cs.name, payload: cs.fields.clone(), raw: cs.raw))
 	end 'each'
 	return cases
 end 'unionRawCases'
@@ -35,9 +34,9 @@ end 'unionRawCases'
 // and decides what they are. Each is a constant of the program, typed by the constants stage in the order of the constants it
 // reads and checked as the value of a constant is. A type whose cases write constants of integer, float, String or Character
 // types has the raw values of that literal kind, each case's value folded (foldRawValues); any other type's cases all write the
-// same type, which is the type of its `.rawValue`.
+// same type, which is the type of its `.rawValue`. A type whose declaration refused a case is not typed again.
 function checkTypeRawValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, cases RawCases, mutates errs diag.ErrorList)
-	if not ast.typeEntry(ms.types, reads: p.types, t: tid).rawValued then return
+	if not ast.typeEntry(ms.types, reads: p.types, t: tid).rawValued or ast.rawRefused(p, ms: ms, t: tid) then return
 	let mark = errs.count()
 	var types = ast.TypeIDList.create(0)
 	var settled = ast.noType
@@ -45,11 +44,11 @@ function checkTypeRawValues(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	var settledNoun = ""
 	var hasSettled = false
 	var untyped = false
-	for i in 0 upto cases.raws.count() 'each'
+	for i in 0 upto cases.count() 'each'
 		var kind = ast.RawKind.integer
 		var t = ast.noType
 		if ast.typeEntry(ms.types, reads: p.types, t: tid).caseAt(i).rawExpr != 0 as ast.NodeID 'written'
-			t = checkRawValue(c, p: p, ms: ms, tid: tid, index: i, node: cases.nodeAt(i), raw: cases.raws.get(i), errs: errs)
+			t = checkRawValue(c, p: p, ms: ms, tid: tid, index: i, node: cases.get(i).node, raw: cases.get(i).raw, errs: errs)
 			types.push(t)
 			if t == ast.noType 'none'
 				untyped = true
@@ -66,7 +65,7 @@ function checkTypeRawValues(mutates c Checker, p ast.Project, mutates ms ast.Mod
 			settledNoun = noun.clone()
 			hasSettled = true
 		end 'first' else if kind != settledKind or (kind == ast.RawKind.value and t != settled) 'mismatch'
-			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: cases.nodeAt(i)), code: diag.errEnumRawValueTypeMismatch, msg: diag.rawValueTypeMismatch(settledNoun.clone(), got: noun), errs: errs)
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: cases.get(i).node), code: diag.errEnumRawValueTypeMismatch, msg: diag.rawValueTypeMismatch(settledNoun.clone(), got: noun), errs: errs)
 		end 'mismatch'
 	end 'each'
 	// A case with no type may have reported nothing in this module: a call of a function that another module refused to
@@ -94,16 +93,16 @@ end 'literalKindOf'
 
 // foldRawValues gives the type tid, whose cases write constants that are all of one literal kind, the raw value of each case as
 // it is known before the program runs: the value that a case writes, or the integer after the case before it where it writes
-// none. It refuses a value that is not known, and one that an earlier case has (E3031), as it does a literal; the type is then
-// refused.
+// none. It refuses a value that is not known, and one that does not go with those of the cases before it (admitRawValue); the
+// type is then refused.
 function foldRawValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, cases RawCases, types ast.TypeIDList, kind ast.RawKind, mutates errs diag.ErrorList)
 	var folded = ast.FoldedValueList.create(0)
-	var seen = VisitMap.new()
+	var seen = RawsSeen.new()
 	var next = ast.I128.zero()
-	for i in 0 upto cases.raws.count() 'each'
+	for i in 0 upto cases.count() 'each'
 		var held = ast.FoldedValue.ofInteger(next.clone())
-		if cases.raws.get(i) != 0 as ast.NodeID 'written'
-			let found = foldRawValue(c, p: p, ms: ms, tid: tid, index: i, node: cases.nodeAt(i), raw: cases.raws.get(i), t: try types.get(i) otherwise panic("checkTypeRawValues: a case has no type"), kind: kind, errs: errs)
+		if cases.get(i).raw != 0 as ast.NodeID 'written'
+			let found = foldRawValue(c, p: p, ms: ms, tid: tid, index: i, node: cases.get(i).node, raw: cases.get(i).raw, t: try types.get(i) otherwise panic("checkTypeRawValues: a case has no type"), kind: kind, errs: errs)
 			if not found.isSome() 'unknown'
 				ast.refuseRaw(ms, t: tid)
 				return
@@ -111,10 +110,11 @@ function foldRawValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 			held = found.unwrap()
 		end 'written'
 		next = held.value.add(ast.I128.one())
-		if not noteRawValue(c, off: offsetOf(c, p: p, ms: ms, node: cases.nodeAt(i)), kind: kind, number: held.value.clone(), text: held.text.clone(), seen: seen, errs: errs) 'repeated'
+		let name = ast.typeEntry(ms.types, reads: p.types, t: tid).caseAt(i).name.clone()
+		if not admitRawValue(c, off: offsetOf(c, p: p, ms: ms, node: cases.get(i).node), name: name, kind: kind, number: held.value.clone(), text: held.text.clone(), seen: seen, errs: errs) 'refused'
 			ast.refuseRaw(ms, t: tid)
 			return
-		end 'repeated'
+		end 'refused'
 		folded.push(held)
 	end 'each'
 	ast.setRawFold(ms, t: tid, fold: ast.RawFold.make(kind, cases: folded))
@@ -242,10 +242,57 @@ function rawValuesUntyped(p ast.Project, ms ast.ModuleState, t ast.TypeID) retur
 	return ast.rawKindOf(p, ms: ms, t: orig) == ast.RawKind.value and ast.rawTypeOf(p, ms: ms, t: orig) == ast.noType
 end 'rawValuesUntyped'
 
+// refusesRefusedRaws is whether the declaration of the enum or union t refused a case, or the constants stage its raw values, and
+// then makes the read of them at e a consequence of the error that refused them.
+function refusesRefusedRaws(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if not ast.rawRefused(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t)) then return false
+	_ = refuseRawsRead(c, p: p, ms: ms, e: e, t: t, errs: errs)
+	return true
+end 'refusesRefusedRaws'
+
+// refuseRawsRead makes the read at e of the raw values of t, which were refused, a consequence of the error that refused them,
+// and is the type of the read: none.
+function refuseRawsRead(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	diag.pushConsequence(errs, code: diag.errExpressionError, message: "the raw values of '{nameOfType(p, ms: ms, t: t)}' have no type", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e))
+	return ast.noType
+end 'refuseRawsRead'
+
+// readRawType is the type of the raw value of the enum or union t that e reads: the type of the values its cases write, a
+// String or a Character for strings and characters, a FullRangeFloat for floats, and for integers a Count, or a FullRangeInt
+// where a case has a negative one. It is none where those raw values were refused, which makes the read a consequence of
+// that error: every read of a raw value as such is typed here, so none takes a refused one as a number.
+function readRawType(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns Option with ast.TypeID
+	if refusesRefusedRaws(c, p: p, ms: ms, e: e, t: t, errs: errs) then return Option.none
+	let orig = ast.originOf(ms.types, reads: p.types, t: t)
+	let raw = match ast.rawKindOf(p, ms: ms, t: orig) 'kind'
+		value gives declaredRawType(p, ms: ms, t: orig)
+		string gives p.builtins.stringTy
+		character gives p.builtins.characterTy
+		float gives p.builtins.fullRangeFloatTy
+		integer gives integerRawType(p, ms: ms, t: orig)
+	end 'kind'
+	return Option.some(raw)
+end 'readRawType'
+
+// declaredRawType is the type of the values that the cases of t, an origin whose raw values no error refused, write.
+function declaredRawType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	let raw = ast.rawTypeOf(p, ms: ms, t: t)
+	if raw == ast.noType then ast.readBeforeDeclared(ms, what: "raw values' type", name: nameOfType(p, ms: ms, t: t), declaring: "constants")
+	return raw
+end 'declaredRawType'
+
+// integerRawType is the type of the integers that the cases of t, an origin, have for raw values: a FullRangeInt where one
+// is negative, and a Count otherwise.
+function integerRawType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	return match consumes ast.rawIntegerSpan(p, ms: ms, t: t) 'integers'
+		some(span) gives p.builtins.fullRangeIntTy if span.lo.isNeg() else p.builtins.countTy
+		none gives p.builtins.countTy
+	end 'integers'
+end 'integerRawType'
+
 // failRawUntyped makes a use of the raw values of t, whose typing failed, a consequence of the error that refused them.
 function failRawUntyped(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if not ast.rawRefused(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t)) then ast.readBeforeDeclared(ms, what: "raw values' type", name: nameOfType(p, ms: ms, t: t), declaring: "constants")
-	diag.pushConsequence(errs, code: diag.errExpressionError, message: "the raw values of '{nameOfType(p, ms: ms, t: t)}' have no type", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: e))
+	if not refusesRefusedRaws(c, p: p, ms: ms, e: e, t: t, errs: errs) then ast.readBeforeDeclared(ms, what: "raw values' type", name: nameOfType(p, ms: ms, t: t), declaring: "constants")
 	return ast.noType
 end 'failRawUntyped'
 
@@ -332,8 +379,10 @@ function checkCaseRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		result = p.builtins.countTy
 	end 'ordinal' else if member == "rawValue" 'raw'
 		kind = ast.MemberKind.memberCaseRaw
-		result = rawValueType(p, ms: ms, t: read.owner)
-		if result == ast.noType then return failRawUntyped(c, p: p, ms: ms, e: e, t: read.owner, errs: errs)
+		match consumes readRawType(c, p: p, ms: ms, e: e, t: read.owner, errs: errs) 'read'
+			some(raw) then result = raw
+			none then return ast.noType
+		end 'read'
 	end 'raw' else 'field'
 		if rawValuesUntyped(p, ms: ms, t: read.owner) 'untyped'
 			return failRawUntyped(c, p: p, ms: ms, e: e, t: read.owner, errs: errs)

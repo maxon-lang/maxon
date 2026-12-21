@@ -627,3 +627,150 @@ end 'main'
 ```stdout
 4950
 ```
+
+<!-- test: error.bounds-that-no-integer-type-holds -->
+The counter of a range takes the values of both bounds, so one that may be negative beside one that may be above `i64.max` is
+refused, whichever comes first.
+```maxon
+function up(c bool) returns ExitCode
+	let v = 2 if c else 18446744073709551615
+	for i in -1 to v 'rising'
+		print("{i}\n")
+	end 'rising'
+	return 0
+end 'up'
+
+function down(c bool) returns ExitCode
+	let v = 2 if c else 18446744073709551615
+	for i in v upto -1 'falling'
+		print("{i}\n")
+	end 'falling'
+	return 0
+end 'down'
+
+function main() returns ExitCode
+	return up(true) if down(true) == 0 else 1
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/ranges/error.bounds-that-no-integer-type-holds.maxon:4:17: no 64-bit word holds both -1 and int(2 to 18446744073709551615): one may be negative and the other is past i64.max; cast one with 'as <Alias>' to a range that is not negative, or that stays within i64.max
+error E3005: specs/ranges/error.bounds-that-no-integer-type-holds.maxon:12:18: no 64-bit word holds both int(2 to 18446744073709551615) and -1: one may be negative and the other is past i64.max; cast one with 'as <Alias>' to a range that is not negative, or that stays within i64.max
+```
+
+<!-- test: a-bound-above-i64-max-counts-as-its-number -->
+A range counts by the numbers of its bounds: one whose end is 2^63 runs, though the last value before it is `i64.max`, and one
+that starts above its end does not, in a `parallel` loop as in a `for`.
+```maxon
+typealias Small = int(0 to 10)
+
+typealias Smalls = Array with Small
+
+typealias Tally = int(0 to 1000)
+
+type Totals
+	var runs as Tally
+
+	static function zero() returns Self
+		return Self{runs: 0}
+	end 'zero'
+
+	function more(mutates self)
+		runs = try runs + 1 otherwise 0
+	end 'more'
+end 'Totals'
+
+function upto(c bool) returns Tally
+	let v = 2 if c else 9223372036854775808
+	var t = Totals.zero()
+	for _ in 0 upto v 'each'
+		t.more()
+		if t.runs > 5 then break 'each'
+	end 'each'
+	return t.runs
+end 'upto'
+
+function from(c bool) returns Tally
+	let v = 2 if c else 18446744073709551615
+	let xs = Smalls.filled(4, value: 7)
+	var t = Totals.zero()
+	for i in v to 3 'each'
+		if 3 < xs.count() then print("{i} {xs.get(i)}\n")
+		t.more()
+	end 'each'
+	return t.runs
+end 'from'
+
+function together(c bool) returns Tally
+	let v = 2 if c else 18446744073709551615
+	parallel i in v to 3 'each'
+		if i > 3 then panic("past the end")
+	end 'each'
+	return 1
+end 'together'
+
+function main() returns ExitCode
+	print("{upto(true)} {upto(false)} {from(false)} {together(false)}\n")
+	print("{from(true)} {together(true)}\n")
+	return 0
+end 'main'
+```
+```stdout
+2 6 0 1
+2 7
+3 7
+2 1
+```
+
+### Programs of the adversarial reviews
+
+<!-- test: r15-for -->
+A program of the review of constant fits, `review-num2/r15_for.maxon`: it compiles, and runs as the interpreter runs it.
+```maxon
+let Big = u64.max - 3
+
+let Top = u64.max
+
+let Mid = 9223372036854775806
+
+function main() returns ExitCode
+	for i in Big to u64.max 'a'
+		print("a {i}\n")
+	end 'a'
+	for i in Big upto Top 'b'
+		print("b {i}\n")
+	end 'b'
+	for i in Top to Top 'c'
+		print("c {i}\n")
+	end 'c'
+	for i in Top to Big 'd'
+		print("d {i}\n")
+	end 'd'
+	for i in Mid to 9223372036854775807 + 1 'e'
+		print("e {i}\n")
+	end 'e'
+	for i in Mid to Mid + 2 'f'
+		let j = i + 0
+		print("f {j} {i.toString()}\n")
+	end 'f'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+a 18446744073709551612
+a 18446744073709551613
+a 18446744073709551614
+a 18446744073709551615
+b 18446744073709551612
+b 18446744073709551613
+b 18446744073709551614
+c 18446744073709551615
+e 9223372036854775806
+e 9223372036854775807
+e 9223372036854775808
+f 9223372036854775806 9223372036854775806
+f 9223372036854775807 9223372036854775807
+f 9223372036854775808 9223372036854775808
+```

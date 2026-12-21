@@ -689,6 +689,50 @@ error E3926: specs/argument-overlap/error.a-record-of-views-lends-no-place-to-ch
 error E2013: specs/argument-overlap/error.a-record-of-views-lends-no-place-to-change.maxon:41:19: 'first' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 's'; change the place it borrows from instead, or change a copy: 'var x = first(...).clone()'
 ```
 
+<!-- test: error.a-frozen-field-lends-no-place-to-change -->
+A `mutates self` method that returns a place in a frozen field through a call that lends it is refused at the field, which
+is part of a frozen value, rather than at the call that lends it only to be read.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+type Point
+	export var n as Num
+
+	static function create(n Num) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Point'
+
+typealias Points = Array with Point
+
+type Box
+	var pts as frozen with Points
+
+	static function make() returns Self
+		var items = Points.create(0)
+		items.push(Point.create(1))
+		return Self{pts: freeze(items)}
+	end 'make'
+
+	function slot(mutates self) returns borrowed Point
+		return try pts.get(0) otherwise panic("no")
+	end 'slot'
+end 'Box'
+
+function setN(mutates p Point)
+	p.n = 9
+end 'setN'
+
+function main() returns ExitCode
+	var b = Box.make()
+	setN(b.slot())
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/argument-overlap/error.a-frozen-field-lends-no-place-to-change.maxon:24:14: 'slot' lends a place to be changed, and 'self.pts' is part of a frozen value, which nothing changes; return a place outside it, or take 'self' as a let to lend it to be read
+```
+
 <!-- test: a-nested-record-of-views-passed-consumes-beside-the-array-it-views-passed-let -->
 Values passed consumes that hold views of `long` (an array of views, a record nested in a record), beside `long` read: newly accepted, must run sound.
 ```maxon

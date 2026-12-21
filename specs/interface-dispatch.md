@@ -4505,3 +4505,83 @@ end 'main'
 ```exitcode
 31
 ```
+
+### A constant and a float boxed as an interface value
+
+<!-- test: an-integer-constant-is-boxed-as-the-number-it-is -->
+An integer constant boxed as an interface value is a value of the word its number takes, so one past `i64.max` is the number
+it is in its box, whether passed, cast or held in an array.
+```maxon
+let Big = u64.max - 5
+
+function show(x Stringable) returns String
+	return x.toString()
+end 'show'
+
+function main() returns ExitCode
+	let s = Big as Stringable
+	let a = [Big as Stringable, 5 as Stringable]
+	print("{show(Big)} {show(18446744073709551610)} {show(u64.max)} {show(0 - i64.min)} {s.toString()} {show(-3)}\n")
+	print("{(try a.get(0) otherwise panic("none")).toString()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+18446744073709551610 18446744073709551610 18446744073709551615 9223372036854775808 18446744073709551610 -3
+18446744073709551610
+```
+
+<!-- test: a-float-constant-is-boxed-as-an-interface-value -->
+A float constant given as an interface value is boxed, as an integer constant is, and its method reads the float the box
+holds.
+```maxon
+let F = 1.5
+
+function show(x Stringable) returns String
+	return x.toString()
+end 'show'
+
+function main() returns ExitCode
+	print("{show(F)} {show(2.25)} {(F as Stringable).toString()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1.5 2.25 1.5
+```
+
+<!-- test: a-float-receiver-is-read-from-its-box -->
+A call through an interface value passes the value its box holds as a word, so the method of a float type reads its
+receiver there: a float of an alias, of a constant and of the float itself, through a parameter and through a bound.
+```maxon
+typealias Real = float(0.0 to 10.0)
+
+function show(x Stringable) returns String
+	return x.toString()
+end 'show'
+
+function viaBound(x T) uses T returns String where T implements Stringable
+	return x.toString()
+end 'viaBound'
+
+function main() returns ExitCode
+	let r = try 2.5 as Real otherwise 0.0
+	let f = 0.0 - 7.25
+	print("{show(r)} {show(f)} {show(3.0)} {r}\n")
+	print("{viaBound(r)} {viaBound(f)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+2.5 -7.25 3.0 2.5
+2.5 -7.25
+```

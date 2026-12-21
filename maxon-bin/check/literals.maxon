@@ -294,14 +294,13 @@ end 'fitJoinedColumn'
 // requireCommonWord refuses two integer types that no 64-bit word holds together: one may be negative while the other
 // goes past i64.max.
 function requireCommonWord(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, a ast.TypeID, b ast.TypeID, mutates errs diag.ErrorList) returns bool
-	let i64max = ast.I128.i64Max()
 	var negative = a
 	var large = b
-	if heldLo(ms.types, reads: p.types, t: b).isNeg() and heldHi(ms.types, reads: p.types, t: a).gt(i64max) 'swapped'
+	if ast.noWordHolds(heldLo(ms.types, reads: p.types, t: b), high: heldHi(ms.types, reads: p.types, t: a)) 'swapped'
 		negative = b
 		large = a
 	end 'swapped'
-	if heldLo(ms.types, reads: p.types, t: negative).isNeg() and heldHi(ms.types, reads: p.types, t: large).gt(i64max) 'mixed'
+	if ast.noWordHolds(heldLo(ms.types, reads: p.types, t: negative), high: heldHi(ms.types, reads: p.types, t: large)) 'mixed'
 		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.noCommonIntegerType(heldLo(ms.types, reads: p.types, t: negative).toString(), high: heldHi(ms.types, reads: p.types, t: large).toString()), errs: errs)
 		return false
 	end 'mixed'
@@ -315,10 +314,7 @@ function columnType(p ast.Project, mutates ms ast.ModuleState, col Column, wide 
 	if col.fixed or not ast.isIntType(ms.types, reads: p.types, t: col.ty) or typeIsNamedInt(ms.types, reads: p.types, t: col.ty) 'named'
 		return col.ty
 	end 'named'
-	if wide 'word'
-		if heldHi(ms.types, reads: p.types, t: col.ty).gt(ast.I128.i64Max()) then return p.builtins.anonU64Ty
-		return p.builtins.anon64Ty
-	end 'word'
+	if wide then return wordSpanning(p, ms: ms, l: col.ty, r: col.ty)
 	return spanningRange(p, ms: ms, a: col.ty, b: col.ty)
 end 'columnType'
 

@@ -262,7 +262,7 @@ function rangeFunction(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid 
 	for i in 0 upto r.locals.count() 'locals'
 		let id = r.locals.get(i)
 		let ty = r.typing.localAt(id as Count).ty
-		if ast.isIntType(ms.types, reads: p.types, t: ty) or ast.isIntegerSelf(ms.types, reads: p.types, t: ty) 'int'
+		if ast.isIntegerFor(ms.types, reads: p.types, t: ty, use: ast.SelfUse.comparison) 'int'
 			let slot = slotOf(r, local: id)
 			let st = r.st
 			r.states.setSpan(st, slot: slot, v: heldSpan(ms.types, reads: p.types, t: ty))
@@ -343,9 +343,9 @@ function rangeRaise(mutates r Ranges, p ast.Project, ms ast.ModuleState, node as
 end 'rangeRaise'
 
 // rangeRefuseKnown reports an operation or a cast whose operands the analysis knows and whose one value its type does not
-// hold, which does not end the walk: the walk goes on with the value as any of its type's, which is what a later statement
-// reads of it whether or not the refusal stood, so each such refusal of a function has its error, as maxon reports each, and
-// one where a loop is walked again.
+// hold, or a call whose precondition it does not prove, which does not end the walk: the walk goes on with the value as any
+// of its type's, and past the call with what it knew before it, which is what a later statement reads whether or not the
+// refusal stood, so each such refusal of a function has its error, as maxon reports each, and one where a loop is walked again.
 function rangeRefuseKnown(mutates r Ranges, p ast.Project, ms ast.ModuleState, node ast.NodeID, consumes code String, consumes msg String)
 	if r.failed then return
 	let off = ms.tree().startOf(node)
@@ -373,7 +373,11 @@ function rangeReportFixedAt(mutates r Ranges, off diag.U32, consumes code String
 	checkFailFixed(r.modID, off: off, code: code, msg: msg, fix: fix, errs: r.errs)
 end 'rangeReportFixedAt'
 
+// typeOf is the type of the value that the code around the expression e takes: the type e has, or the type of the raw value
+// where e is an enum value read as that (Typing.rawReads).
 function typeOf(r Ranges, e ast.NodeID) returns ast.TypeID
+	var slot as Count
+	if r.typing.rawReads.find(e as Count, slot: slot) then return r.typing.rawReads.valueAt(slot)
 	return ast.nodeType(r.typing, node: e)
 end 'typeOf'
 
@@ -412,9 +416,11 @@ function rangeWrite(mutates r Ranges, p ast.Project, ms ast.ModuleState, place P
 	if not rangeTouch(r, place: place) then return
 	let st = r.st
 	r.states.listAt(st).drop(Gone.overlapping(place.clone()))
-	if ast.isIntType(ms.types, reads: p.types, t: t) 'int'
+	if ast.isIntegerFor(ms.types, reads: p.types, t: t, use: ast.SelfUse.comparison) 'int'
 		r.states.refine(st, p: place, v: s.clamp(heldSpan(ms.types, reads: p.types, t: t)))
-	end 'int'
+	end 'int' else if place.isLocal() and not r.states.spanAt(st, slot: place.root).same(anySpan()) 'narrowed'
+		r.states.refine(st, p: place, v: anySpan())
+	end 'narrowed'
 end 'rangeWrite'
 
 // rangeAffect is a collection that a call changes in a way the count effect says, and in no other way the analysis
@@ -436,11 +442,7 @@ end 'rangeTouch'
 
 // rangeChanged is a place that a call may change: what was known of it no longer holds.
 function rangeChanged(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, t ast.TypeID)
-	if ast.isIntType(ms.types, reads: p.types, t: t) 'int'
-		rangeWrite(r, p: p, ms: ms, place: place, s: heldSpan(ms.types, reads: p.types, t: t), t: t)
-		return
-	end 'int'
-	rangeWrite(r, p: p, ms: ms, place: place, s: Span.make(ast.I128.zero(), hi: ast.I128.zero()), t: t)
+	rangeWrite(r, p: p, ms: ms, place: place, s: typedSpan(p, ms: ms, t: t), t: t)
 end 'rangeChanged'
 
 // rangePlaceOf is the place an expression names, if it names one the analysis follows: a local, a field of the receiver,
@@ -536,7 +538,7 @@ function rangeSpanAt(r Ranges, p ast.Project, ms ast.ModuleState, s Count, place
 	let typed = heldSpan(ms.types, reads: p.types, t: t)
 	if isDead(r, s: s) then return typed
 	return match consumes r.states.knownAt(s, place: place) 'known'
-		some(v) gives v
+		some(v) gives typed if v.same(anySpan()) else v
 		none gives typed.clamp(Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount))) if place.counted else typed
 	end 'known'
 end 'rangeSpanAt'
@@ -624,9 +626,7 @@ function rangeLetStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast
 		rangeAssignValue(r, p: p, ms: ms, place: place, value: init, t: ty)
 		return
 	end 'init'
-	var v = Span.make(ast.I128.zero(), hi: ast.I128.zero())
-	if ast.isIntType(ms.types, reads: p.types, t: ty) then v = heldSpan(ms.types, reads: p.types, t: ty)
-	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: ty)
+	rangeWrite(r, p: p, ms: ms, place: place, s: typedSpan(p, ms: ms, t: ty), t: ty)
 end 'rangeLetStmt'
 
 function rangeAssignStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
@@ -1229,7 +1229,7 @@ function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core as
 	let keyed = not subjectPlace.isSome() and rangeMentionsKey(r, p: p, ms: ms, t: subjectTy)
 	r.frames.push(RangeFrame.make(core))
 	var ended = deadState
-	var given = Span.make(ast.I128.zero(), hi: ast.I128.zero())
+	var given = anySpan()
 	var anyGives = false
 	var fell = deadState
 	let armsRef = ast.matchCoreArmsRef(ms.tree(), id: core)
@@ -1269,7 +1269,6 @@ function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core as
 			end 'int'
 		end 'gives' else 'panics'
 			_ = rangeEval(r, p: p, ms: ms, e: value)
-			r.st = deadState
 		end 'panics'
 		let kept = rangeKeep(r)
 		fell = deadState
@@ -1296,16 +1295,19 @@ function rangeArmState(mutates r Ranges, p ast.Project, ms ast.ModuleState, star
 	for i in 0 upto ms.tree().listLen(patternsRef) 'patterns'
 		let pat = ms.tree().listAt(patternsRef, index: i) as ast.NodeID
 		let form = ast.patternForm(ms.tree(), id: pat)
-		var s = Span.make(ast.I128.zero(), hi: ast.I128.zero())
+		var s as Span
+		// Each pattern says how the subject compares with its numbers, and a relation that holds of no number at some instance
+		// (ast.holdsOfNumbers) says nothing of the subject.
 		if form == ast.PatternKind.patLiteral 'literal'
-			s = heldSpan(ms.types, reads: p.types, t: typeOf(r, e: ast.patternValue(ms.tree(), id: pat)))
+			let valueTy = typeOf(r, e: ast.patternValue(ms.tree(), id: pat))
+			s = heldSpan(ms.types, reads: p.types, t: valueTy if ast.holdsOfNumbers(ms.types, reads: p.types, l: t, op: "==", r: valueTy) else t)
 		end 'literal' else if form == ast.PatternKind.patRange 'range'
 			let lowNode = ast.patternValue(ms.tree(), id: pat)
 			let highNode = ast.patternHigh(ms.tree(), id: pat)
 			var lo = heldLo(ms.types, reads: p.types, t: t)
-			if lowNode != 0 then lo = heldSpan(ms.types, reads: p.types, t: typeOf(r, e: lowNode)).lo.clone()
+			if lowNode != 0 and ast.holdsOfNumbers(ms.types, reads: p.types, l: t, op: ">=", r: typeOf(r, e: lowNode)) then lo = heldSpan(ms.types, reads: p.types, t: typeOf(r, e: lowNode)).lo.clone()
 			var hi = heldHi(ms.types, reads: p.types, t: t)
-			if highNode != 0 'closedAbove'
+			if highNode != 0 and ast.holdsOfNumbers(ms.types, reads: p.types, l: t, op: "<=", r: typeOf(r, e: highNode)) 'closedAbove'
 				hi = heldSpan(ms.types, reads: p.types, t: typeOf(r, e: highNode)).hi.clone()
 				if not ast.patternInclusive(ms.tree(), id: pat) then hi = hi.sub(ast.I128.one())
 			end 'closedAbove'

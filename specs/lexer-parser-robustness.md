@@ -644,7 +644,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/lexer-parser-robustness/long-method-chain-truncated.maxon:3:14: Unsupported: 'int' has no method named 'a' — a builtin-typed receiver supplies `hash`, `equals`, `compare`, `toString`, `clone`
+error E2015: specs/lexer-parser-robustness/long-method-chain-truncated.maxon:3:14: Unsupported: 'int' has no method named 'a': the methods of 'int' are the members that the standard library's and the program's `extension int` declare
 ```
 
 <!-- test: interpolation-nesting-deep -->

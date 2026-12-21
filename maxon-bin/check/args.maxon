@@ -331,9 +331,9 @@ function takesElement(c Checker, p ast.Project, ms ast.ModuleState, call ast.Nod
 end 'takesElement'
 
 // refusesUnwritable reports an argument of a type other than its 'mutates' parameter's that is no place the callee could
-// write at all, which maxon reports before the mismatch (E2013), and is whether it did: a literal, a let local, which fix
-// declares a var, a closure's capture of one, or arithmetic. A call's result is left to the mismatch, since a conversion to an interface may make a
-// place of it.
+// write at all, which maxon reports before the mismatch (E2013), and is whether it did: a literal, a local that a let statement
+// declares, which fix declares a var, a closure's capture of one, or arithmetic. A call's result is left to the mismatch, since
+// a conversion to an interface may make a place of it, and so is a loop's variable or a match's binding.
 function refusesUnwritable(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, value ast.NodeID, param String, mutates errs diag.ErrorList) returns bool
 	let k = ms.tree().kindOf(value)
 	if k == ast.NodeKind.intLit or k == ast.NodeKind.floatLit or k == ast.NodeKind.boolLit or k == ast.NodeKind.charLit or k == ast.NodeKind.strLit or k == ast.NodeKind.byteStrLit 'literal'
@@ -356,18 +356,20 @@ function refusesUnwritable(c Checker, p ast.Project, ms ast.ModuleState, call as
 		while outer != ast.noLocal and c.typing.localAt(outer as Count).isCapture 'through'
 			outer = capturedFrom(c, inner: outer)
 		end 'through'
-		if outer == ast.noLocal or c.typing.localAt(outer as Count).isVar or c.typing.localAt(outer as Count).isParam 'notLet'
-			return false
-		end 'notLet'
+		if not isLetLocal(c, ms: ms, local: outer) then return false
 		failAt(c, p: p, ms: ms, node: call, code: diag.errAssignToImmutable, msg: diag.capturedLetToWrittenParam(c.typing.localAt(local as Count).name.clone(), param: param), errs: errs)
 		return true
 	end 'capture'
-	if local == ast.noLocal or c.typing.localAt(local as Count).isVar or c.typing.localAt(local as Count).isParam 'notLet'
-		return false
-	end 'notLet'
+	if not isLetLocal(c, ms: ms, local: local) then return false
 	checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errAssignToImmutable, msg: diag.letToMutatesParam(c.typing.localAt(local as Count).name.clone(), param: param), fix: varFix(ms.tree(), stmt: c.typing.localAt(local as Count).definedAt), errs: errs)
 	return true
 end 'refusesUnwritable'
+
+// isLetLocal is whether local is one that a let statement declares: a loop's variable or a match's binding is none.
+function isLetLocal(c Checker, ms ast.ModuleState, local ast.LocalID) returns bool
+	if local == ast.noLocal or c.typing.localAt(local as Count).isVar or c.typing.localAt(local as Count).isParam then return false
+	return ms.tree().kindOf(c.typing.localAt(local as Count).definedAt) == ast.NodeKind.letStmt
+end 'isLetLocal'
 
 // argumentWant is the type an argument is checked expecting: its parameter's, but none for a parameter that takes an array of
 // any element (ast.ParamFlag.anyArray), whose type is a placeholder, so that a bare array literal there takes the type it has
@@ -413,6 +415,15 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if refusesFunctionBrands(c, p: p, ms: ms, e: value, expected: spec.ty, wrong: argumentMismatch(spec, callee: callee, element: false), at: offsetOf(c, p: p, ms: ms, node: call), errs: errs) 'functionBrands'
 		return false
 	end 'functionBrands'
+	if lendsContents(p, ms: ms, t: t, want: spec.ty) 'frozen'
+		if spec.conv != ast.Convention.convLet 'keeps'
+			var fix = diag.Fix.none()
+			if not lacksCap(c, p: p, ms: ms, need: ast.CapNeed.copyable, t: spec.ty).missing then fix = thawFix(ms.tree(), e: value)
+			checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: value), code: diag.errFrozenChange, msg: "the {spec.conv.keyword()} parameter '{spec.name}' of '{callee}' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'", fix: fix, errs: errs)
+			return false
+		end 'keeps'
+		return true
+	end 'frozen'
 	let temporary = ast.isMutatingFunction(ms.types, reads: p.types, t: spec.ty) and not ast.isStorage(ms.tree(), typing: c.typing, node: value)
 	if ast.isByAddress(spec.conv) and not temporary 'byAddress'
 		// A function value of the same shape is the place, under a brand or none, as funcFits allows either way.
@@ -430,7 +441,7 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 			if t != ast.noType and ast.isSubtypeOf(ms.types, reads: p.types, sub: t, sup: spec.ty) 'subtype'
 				msg = "{msg}: the callee may write any '{expected}' through a by-reference parameter, which a '{got}' variable cannot hold. Declare the variable or field it names as {expected}, or pass a {expected} local"
 			end 'subtype' else if ast.isIntType(ms.types, reads: p.types, t: t) and ast.isIntType(ms.types, reads: p.types, t: spec.ty) 'integers'
-				msg = wrong.words(expected, got: got, advice: MismatchAdvice.cast)
+				msg = "{msg}: the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as {expected}, or pass a {expected} variable and copy it back"
 			end 'integers'
 			var fix = diag.Fix.none()
 			if spec.conv == ast.Convention.convMutates and viewForArray(p, ms: ms, src: t, target: spec.ty) then fix = viewCopyAt(c, p: p, ms: ms, e: value, bound: true)
@@ -439,15 +450,6 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		end 'different'
 		return true
 	end 'byAddress'
-	if lendsContents(p, ms: ms, t: t, want: spec.ty) 'frozen'
-		if spec.conv != ast.Convention.convLet 'keeps'
-			var fix = diag.Fix.none()
-			if not lacksCap(c, p: p, ms: ms, need: ast.CapNeed.copyable, t: spec.ty).missing then fix = thawFix(ms.tree(), e: value)
-			checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: value), code: diag.errFrozenChange, msg: "the {spec.conv.keyword()} parameter '{spec.name}' of '{callee}' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'", fix: fix, errs: errs)
-			return false
-		end 'keeps'
-		return true
-	end 'frozen'
 	if isFrozenType(p, ms: ms, t: t) and typeHasKind(p, ms: ms, t: spec.ty, kind: ast.TypeKind.interfaceTy) and not ast.isInterfaceHandle(ms.types, reads: p.types, t: spec.ty) 'frozenBox'
 		// A let parameter of an interface that the type a frozen value holds implements is lent its contents, in a box of the
 		// frame (ir.lowerBoxed): what borrows them only reads them, as maxon's immutable data meets the conformances of its
@@ -472,9 +474,46 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if arguments.ofCase() and not typeHasKind(p, ms: ms, t: spec.ty, kind: ast.TypeKind.funcTy) 'payload'
 		return coerce(c, p: p, ms: ms, node: value, at: arguments.caseClose(), src: t, target: spec.ty, wrong: Mismatch.expectedGot, errs: errs)
 	end 'payload'
+	if refusesConstantReceiverWord(c, p: p, ms: ms, call: call, value: value, t: t, spec: spec, errs: errs) then return false
 	let wrong = argumentMismatch(spec, callee: callee, element: takesElement(c, p: p, ms: ms, call: call, spec: spec))
 	return coerce(c, p: p, ms: ms, node: value, at: argumentOffset(c, p: p, ms: ms, call: call, spec: spec), src: t, target: spec.ty, wrong: wrong, errs: errs, brand: paramBrand(c, p: p, ms: ms, call: call, spec: spec))
 end 'coerceArg'
+
+// refusesConstantReceiverWord refuses the argument value, of the type t, of a parameter declared as the callee's `Self` where
+// the call's receiver is a constant, whose word (ast.concreteType) binds `Self` and holds no value of t, and is whether it did:
+// the word is the constant's choice, which the refusal names with the cast that chooses another.
+function refusesConstantReceiverWord(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, value ast.NodeID, t ast.TypeID, spec ast.ParamSpec, mutates errs diag.ErrorList) returns bool
+	if t == ast.noType or not c.typing.calls.has(call as Count) then return false
+	let info = c.typing.calls.expect(call as Count, what: "call")
+	if info.fn == ast.noFunc then return false
+	let receiver = ast.callReceiver(ms.tree(), e: call, kind: info.kind)
+	if receiver == 0 then return false
+	let receiverTy = ast.nodeType(c.typing, node: receiver)
+	if receiverTy == ast.noType or ast.typeKind(ms.types, reads: p.types, t: receiverTy) != ast.TypeKind.constInt then return false
+	if spec.ty != ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: receiverTy) then return false
+	let at = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).paramRoster().positionOfName(spec.name) otherwise return false
+	if not typeHasKind(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).paramAt(at).ty, kind: ast.TypeKind.typeParam) then return false
+	let isFloat = ast.isFloatType(ms.types, reads: p.types, t: t)
+	if not isFloat and (not ast.isIntegerFor(ms.types, reads: p.types, t: t, use: ast.SelfUse.conversion) or assignable(p, ms: ms, src: t, dst: spec.ty, targetReads: c.reads)) then return false
+	let word = fitSpan(ms.types, reads: p.types, t: spec.ty, targetReads: c.reads)
+	let constant = argumentWords(ms.tree(), e: receiver)
+	let method = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).name.clone()
+	let argument = argumentWords(ms.tree(), e: value)
+	let low = word.lo.toString()
+	let high = word.hi.toString()
+	// Only a receiver that is no negative number in the signed word has a type that also holds what that word does not: a
+	// negative one or one past i64.max is refused beside a number of the other side of the signed word, which no type holds both of.
+	var code = diag.errTypeMismatch
+	var msg = diag.unmetReceiverWord(constant, method: method, low: low, high: high, argument: argument, param: spec.name)
+	if isFloat 'float'
+		code = diag.errUnsafeCast
+		msg = diag.floatReceiverWord(constant, method: method, low: low, high: high, argument: argument, param: spec.name)
+	end 'float' else if not ast.isNegativeConstant(ms.types, reads: p.types, t: receiverTy) and not word.hi.gt(ast.I128.i64Max()) 'reachable'
+		msg = diag.constantReceiverWord(constant, method: method, low: low, high: high, argument: argument, param: spec.name)
+	end 'reachable'
+	checkFail(c.modID, off: argumentOffset(c, p: p, ms: ms, call: call, spec: spec), code: code, msg: msg, errs: errs)
+	return true
+end 'refusesConstantReceiverWord'
 
 // argumentOffset is where an argument that does not fit its parameter is refused, as maxon places it: at the name that the call
 // calls, and at the `(` of a call of a function value, which names no function.
@@ -782,7 +821,7 @@ function literalSpan(c Checker, p ast.Project, mutates ms ast.ModuleState, param
 		integers = integers + 1
 	end 'args'
 	if floats > 0 then return p.builtins.fullRangeFloatTy if integers == 0 else ast.noType
-	if integers == 0 or (low.isNeg() and high.gt(ast.I128.i64Max())) then return ast.noType
+	if integers == 0 or ast.noWordHolds(low, high: high) then return ast.noType
 	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(low, hi: high), inferred: true)
 end 'literalSpan'
 

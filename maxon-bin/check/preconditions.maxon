@@ -7,11 +7,39 @@
 // requirement's. It runs after the module's declarations, so the fields a line names are declared.
 function declarePreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, declared ast.FuncIDList, mutates errs diag.ErrorList)
 	var stating = false
+	for stated in statedRequirements(c, p: p, ms: ms) 'requirements'
+		let terms = lowerPreconditions(c, p: p, ms: ms, fid: stated.sig, lines: stated.lines, errs: errs)
+		stating = stating or terms.count() > 0
+		ms.funcs.openEntry(stated.sig).preconditions = terms
+	end 'requirements'
+	if stating then markStatingInterfaces(c, p: p, ms: ms)
+	for i in 0 upto declared.count() 'functions'
+		declareBodyPreconditions(c, p: p, ms: ms, fid: declared.get(i), errs: errs)
+		checkExpandedDeclaration(c, p: p, ms: ms, fid: declared.get(i), errs: errs)
+	end 'functions'
+	declareExtensionPreconditions(c, p: p, ms: ms, errs: errs)
+end 'declarePreconditions'
+
+// StatedRequirement is a requirement of an interface that starts with 'requires' lines, the statements of the list lines.
+type StatedRequirement
+	export var sig as ast.FuncID
+	export var lines as diag.U32
+
+	static function make(sig ast.FuncID, lines diag.U32) returns StatedRequirement
+		return StatedRequirement{sig: sig, lines: lines}
+	end 'make'
+end 'StatedRequirement'
+
+typealias StatedRequirements = Array with StatedRequirement
+
+// statedRequirements are the requirements of the module's interfaces that state 'requires' lines, but for one whose
+// declaration was refused.
+function statedRequirements(c Checker, p ast.Project, ms ast.ModuleState) returns StatedRequirements
+	var out = StatedRequirements.create(0)
 	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'interfaces'
-		if p.moduleAt(c.modIdx).declAt(i).kind() != ast.DeclKind.interfaceDecl then continue 'interfaces'
 		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
 		match p.moduleAt(c.modIdx).declAt(i).clone() 'k'
-			interfaceDecl(ifd) then stating = declareSigPreconditions(c, p: p, ms: ms, ifd: ifd, it: declTypeOf(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord)), errs: errs) or stating
+			interfaceDecl(ifd) then addStatedRequirements(p, ms: ms, ifd: ifd, it: declTypeOf(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord)), out: out)
 			typeDecl(_) then break
 			funcDecl(_) then break
 			constDecl(_) then break
@@ -21,27 +49,16 @@ function declarePreconditions(mutates c Checker, p ast.Project, mutates ms ast.M
 			extensionDecl(_) then break
 		end 'k'
 	end 'interfaces'
-	if stating then markStatingInterfaces(c, p: p, ms: ms)
-	for i in 0 upto declared.count() 'functions'
-		declareBodyPreconditions(c, p: p, ms: ms, fid: declared.get(i), errs: errs)
-		checkExpandedDeclaration(c, p: p, ms: ms, fid: declared.get(i), errs: errs)
-	end 'functions'
-	declareExtensionPreconditions(c, p: p, ms: ms, errs: errs)
-end 'declarePreconditions'
+	return out
+end 'statedRequirements'
 
-// declareSigPreconditions lowers the 'requires' lines of each requirement of the interface it, and says whether one states any.
-function declareSigPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ifd ast.InterfaceDecl, it ast.TypeID, mutates errs diag.ErrorList) returns bool
-	var stating = false
-	for i in 0 upto ifd.methods.count() 'sigs'
-		if ifd.methods.get(i).requiresList == 0 then continue 'sigs'
-		let sig = sigNamed(p, ms: ms, it: it, name: ifd.methods.get(i).name)
-		if sig == ast.noFunc then continue 'sigs'
-		let terms = lowerPreconditions(c, p: p, ms: ms, fid: sig, lines: ifd.methods.get(i).requiresList, errs: errs)
-		stating = stating or terms.count() > 0
-		ms.funcs.openEntry(sig).preconditions = terms
+function addStatedRequirements(p ast.Project, ms ast.ModuleState, ifd ast.InterfaceDecl, it ast.TypeID, mutates out StatedRequirements)
+	for method in ifd.methods 'sigs'
+		if method.requiresList == 0 then continue 'sigs'
+		let sig = sigNamed(p, ms: ms, it: it, name: method.name)
+		if sig != ast.noFunc then out.push(StatedRequirement.make(sig, lines: method.requiresList))
 	end 'sigs'
-	return stating
-end 'declareSigPreconditions'
+end 'addStatedRequirements'
 
 // sigNamed is the requirement called name that the interface it declares, or noFunc where its declaration was refused.
 function sigNamed(p ast.Project, ms ast.ModuleState, it ast.TypeID, name String) returns ast.FuncID
@@ -127,21 +144,23 @@ function inferKeyTies(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns
 			var own = held.clone()
 			own.counted = true
 			own.ty = p.builtins.countTy
-			let text = "{param.name}.count() >= {table}.count()"
-			ties.push(ast.RequireTerm.make(ties.count(), x: own, op: ">=", y: count, text: text.clone(), lineText: text))
+			ties.push(keyTie(ties.count(), x: own, op: ">=", y: count, text: "{param.name}.count() >= {table}.count()"))
 			continue 'params'
 		end 'side'
 		if run 'run'
 			// A run of keys is tied by its end: every key it gives is below it, and so below the count.
-			let text = "{param.name} is a run of {table}.keys()"
-			ties.push(ast.RequireTerm.make(ties.count(), x: fieldOf(held, index: ast.keyRangeEndExclusiveField, ty: key), op: "<=", y: count, text: text.clone(), lineText: text))
+			ties.push(keyTie(ties.count(), x: fieldOf(held, index: ast.keyRangeEndExclusiveField, ty: key), op: "<=", y: count, text: "{param.name} is a run of {table}.keys()"))
 			continue 'params'
 		end 'run'
-		let text = "{param.name} < {table}.count()"
-		ties.push(ast.RequireTerm.make(ties.count(), x: held, op: "<", y: count, text: text.clone(), lineText: text))
+		ties.push(keyTie(ties.count(), x: held, op: "<", y: count, text: "{param.name} < {table}.count()"))
 	end 'params'
 	return ties
 end 'inferKeyTies'
+
+// keyTie is a term that a key's table implies: no line states it, so its text is its line's, and it reads no constant.
+function keyTie(line Count, consumes x ast.RequireSide, consumes op String, consumes y ast.RequireSide, consumes text String) returns ast.RequireTerm
+	return ast.RequireTerm.make(line, x: x, op: op, y: y, text: text.clone(), lineText: text, integers: ast.DeclRefList.create(0))
+end 'keyTie'
 
 typealias RequireSides = Array with ast.RequireSide
 
@@ -258,40 +277,210 @@ end 'meetingMethod'
 
 // lowerPreconditions lowers the leading 'requires' statements of the list lines, the lines of fid's precondition. A line it
 // cannot lower is reported, and the precondition is then empty: nothing holds a call to it.
-function lowerPreconditions(mutates c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, lines diag.U32, mutates errs diag.ErrorList) returns ast.RequireTermList
+function lowerPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, lines diag.U32, mutates errs diag.ErrorList) returns ast.RequireTermList
 	var terms = ast.RequireTermList.create(0)
-	let t = ms.tree()
-	for i in 0 upto t.listLen(lines) 'lines'
-		let s = t.listAt(lines, index: i) as ast.NodeID
-		if t.kindOf(s) != ast.NodeKind.requiresStmt then break 'lines'
-		let cond = ast.requiresStmtCond(t, id: s)
-		if not lowerConjunction(c, p: p, ms: ms, fid: fid, e: cond, line: i, lineText: exprText(t, e: cond), terms: terms, errs: errs) 'refused'
+	for i in 0 upto ms.tree().listLen(lines) 'lines'
+		let s = ms.tree().listAt(lines, index: i) as ast.NodeID
+		if ms.tree().kindOf(s) != ast.NodeKind.requiresStmt then break 'lines'
+		let cond = ast.requiresStmtCond(ms.tree(), id: s)
+		if not lowerConjunction(c, p: p, ms: ms, fid: fid, e: cond, line: i, lineText: exprText(ms.tree(), e: cond), terms: terms, errs: errs) 'refused'
 			return ast.RequireTermList.create(0)
 		end 'refused'
 	end 'lines'
 	return terms
 end 'lowerPreconditions'
 
-function lowerConjunction(mutates c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, e ast.NodeID, line Count, lineText String, mutates terms ast.RequireTermList, mutates errs diag.ErrorList) returns bool
-	let t = ms.tree()
-	if t.kindOf(e) == ast.NodeKind.binaryExpr 'binary'
-		let op = ast.binaryExprOp(t, id: e)
+function lowerConjunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, e ast.NodeID, line Count, lineText String, mutates terms ast.RequireTermList, mutates errs diag.ErrorList) returns bool
+	if ms.tree().kindOf(e) == ast.NodeKind.binaryExpr 'binary'
+		let op = ast.binaryExprOp(ms.tree(), id: e)
 		if op == "and" 'conjunction'
-			if not lowerConjunction(c, p: p, ms: ms, fid: fid, e: ast.binaryExprL(t, id: e), line: line, lineText: lineText, terms: terms, errs: errs) then return false
-			return lowerConjunction(c, p: p, ms: ms, fid: fid, e: ast.binaryExprR(t, id: e), line: line, lineText: lineText, terms: terms, errs: errs)
+			if not lowerConjunction(c, p: p, ms: ms, fid: fid, e: ast.binaryExprL(ms.tree(), id: e), line: line, lineText: lineText, terms: terms, errs: errs) then return false
+			return lowerConjunction(c, p: p, ms: ms, fid: fid, e: ast.binaryExprR(ms.tree(), id: e), line: line, lineText: lineText, terms: terms, errs: errs)
 		end 'conjunction'
 		if ast.isComparisonOp(op) and op != "!=" 'comparison'
-			let x = lowerSide(p, ms: ms, fid: fid, e: ast.binaryExprL(t, id: e))
-			let y = lowerSide(p, ms: ms, fid: fid, e: ast.binaryExprR(t, id: e))
-			if x.isSome() and y.isSome() 'lowered'
-				terms.push(ast.RequireTerm.make(line, x: x.unwrap(), op: op.clone(), y: y.unwrap(), text: exprText(t, e: e), lineText: lineText.clone()))
+			let l = ast.binaryExprL(ms.tree(), id: e)
+			let r = ast.binaryExprR(ms.tree(), id: e)
+			let x = lowerSide(p, ms: ms, fid: fid, e: l)
+			let y = lowerSide(p, ms: ms, fid: fid, e: r)
+			var integers = ast.DeclRefList.create(0)
+			if x.isSome() and y.isSome() and areNumbers(p, ms: ms, fid: fid, l: l, r: r, integers: integers) 'lowered'
+				terms.push(ast.RequireTerm.make(line, x: x.unwrap(), op: op.clone(), y: y.unwrap(), text: exprText(ms.tree(), e: e), lineText: lineText.clone(), integers: integers))
 				return true
 			end 'lowered'
 		end 'comparison'
 	end 'binary'
-	failAt(c, p: p, ms: ms, node: e, code: diag.errRequiresForm, msg: "a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': '{exprText(t, e: e)}' says something else; state it in that form, or test it with 'if' in the body", errs: errs)
+	failForm(c, p: p, ms: ms, e: e, errs: errs)
 	return false
 end 'lowerConjunction'
+
+// failForm reports e, a comparison of a line or what stands in place of one, as none that a line may state.
+function failForm(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList)
+	failAt(c, p: p, ms: ms, node: e, code: diag.errRequiresForm, msg: "a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': '{exprText(ms.tree(), e: e)}' says something else; state it in that form, or test it with 'if' in the body", errs: errs)
+end 'failForm'
+
+// refuseUntypedPreconditions refuses each comparison of the module's own 'requires' lines that names one of its constants where
+// it stands no number (termTyping). The lines are lowered before the constants have types, so lowerConjunction judges every
+// other operand there.
+function refuseUntypedPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, mutates errs diag.ErrorList)
+	for stated in statedRequirements(c, p: p, ms: ms) 'requirements'
+		refuseUntypedLines(c, p: p, ms: ms, fid: stated.sig, lines: stated.lines, errs: errs)
+	end 'requirements'
+	for fid in functions 'functions'
+		if statesOwn(p, ms: ms, fid: fid) then refuseUntypedLines(c, p: p, ms: ms, fid: fid, lines: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).bodyRef, errs: errs)
+	end 'functions'
+end 'refuseUntypedPreconditions'
+
+// refuseUntypedLines refuses the first comparison of the 'requires' lines lines of fid that states no numbers. Its lowered
+// terms stand in the order of the comparisons, the key ties inferKeyTies adds after them.
+function refuseUntypedLines(mutates c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, lines diag.U32, mutates errs diag.ErrorList)
+	let terms = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions.clone()
+	if terms.count() == 0 then return
+	var comparisons = ast.NodeIDList.create(0)
+	for i in 0 upto ms.tree().listLen(lines) 'lines'
+		let s = ms.tree().listAt(lines, index: i) as ast.NodeID
+		if ms.tree().kindOf(s) != ast.NodeKind.requiresStmt then break 'lines'
+		addComparisons(ms.tree(), e: ast.requiresStmtCond(ms.tree(), id: s), out: comparisons)
+	end 'lines'
+	for (k, at) in comparisons.enumerated() 'comparisons'
+		let term = try terms.get(k) otherwise panic("check: a comparison of a lowered 'requires' line has no term")
+		if termTyping(p, ms: ms, term: term) == TermTyping.noNumbers 'refused'
+			failForm(c, p: p, ms: ms, e: at, errs: errs)
+			return
+		end 'refused'
+	end 'comparisons'
+end 'refuseUntypedLines'
+
+// addComparisons adds the comparisons of the conjunction e, which lowerConjunction lowered, in its order.
+function addComparisons(t ast.Tree, e ast.NodeID, mutates out ast.NodeIDList)
+	if ast.binaryExprOp(t, id: e) == "and" 'conjunction'
+		addComparisons(t, e: ast.binaryExprL(t, id: e), out: out)
+		addComparisons(t, e: ast.binaryExprR(t, id: e), out: out)
+		return
+	end 'conjunction'
+	out.push(e)
+end 'addComparisons'
+
+// TermTyping is what a lowered comparison of a line compares once the module's constants have types, from the least to the most
+// that its operands decide.
+enum TermTyping
+	// numbers is a comparison of numbers, which each call proves.
+	numbers
+	// consequence is one that names a constant with no number for an error reported already, that of its own declaration or of
+	// the raw values of its enum: nothing more is said of it.
+	consequence
+	// noNumbers is one with an operand that is no number where it stands, which refuseUntypedLines refuses.
+	noNumbers
+end 'TermTyping'
+
+// termTyping is what the lowered comparison term compares: the constants it names, and those a character literal stands beside
+// (RequireTerm.integers), decide it; lowerConjunction judged the rest as it lowered it.
+function termTyping(p ast.Project, ms ast.ModuleState, term ast.RequireTerm) returns TermTyping
+	var typing = TermTyping.numbers
+	for side in [term.x.clone(), term.y.clone()] 'sides'
+		if side.root == ast.RequireRoot.requireConstant then typing = severer(typing, other: constantTyping(p, ms: ms, ref: side.constant))
+		if side.moved != ast.RequireMove.moveNone then typing = severer(typing, other: constantTyping(p, ms: ms, ref: side.offset))
+	end 'sides'
+	for ref in term.integers 'integers'
+		typing = severer(typing, other: integerTyping(p, ms: ms, ref: ref))
+	end 'integers'
+	return typing
+end 'termTyping'
+
+function severer(typing TermTyping, other TermTyping) returns TermTyping
+	return other if other.ordinal > typing.ordinal else typing
+end 'severer'
+
+// constantTyping is what the constant ref is as an operand of a line.
+function constantTyping(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns TermTyping
+	let constant = ast.declConst(p, ms: ms, ref: ref)
+	if not constant.isSome() then return TermTyping.consequence
+	return match constant.unwrap().number 'number'
+		between(_, _) gives TermTyping.numbers
+		noNumber gives TermTyping.noNumbers
+		rawsRefused gives TermTyping.consequence
+	end 'number'
+end 'constantTyping'
+
+// integerTyping is what the constant ref is that a character literal of a line stands beside, which is a number only where
+// the constant is an integer.
+function integerTyping(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns TermTyping
+	let constant = ast.declConst(p, ms: ms, ref: ref)
+	if not constant.isSome() then return TermTyping.consequence
+	return TermTyping.numbers if ast.isIntType(ms.types, reads: p.types, t: constant.unwrap().ty) else TermTyping.noNumbers
+end 'integerTyping'
+
+// areNumbers is whether both operands l and r of an operator of a line of fid's are numbers beside each other, adding to
+// integers each constant with no type yet that one of them is a number beside only where it is an integer.
+function areNumbers(p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, l ast.NodeID, r ast.NodeID, mutates integers ast.DeclRefList) returns bool
+	let left = operandType(p, ms: ms, fid: fid, e: l, integers: integers)
+	let right = operandType(p, ms: ms, fid: fid, e: r, integers: integers)
+	return isNumberBeside(p, ms: ms, e: l, t: left, other: right, integers: integers) and isNumberBeside(p, ms: ms, e: r, t: right, other: left, integers: integers)
+end 'areNumbers'
+
+// OperandType is the type of an operand of a line, or the constant that it is where that has no type yet.
+union OperandType
+	known(ty ast.TypeID)
+	untyped(constant ast.DeclRef)
+end 'OperandType'
+
+// isNumberBeside is whether the operand e, of type t, is a number beside an operand of type other: a constant with no type yet
+// is one, which termTyping judges once it has one, and a character literal beside it is one where it is an integer.
+function isNumberBeside(p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t OperandType, other OperandType, mutates integers ast.DeclRefList) returns bool
+	return match t 'operand'
+		untyped(_) gives true
+		known(ty) gives isLineNumber(p, ms: ms, t: ty) or charLitBeside(p, ms: ms, e: e, other: other, integers: integers)
+	end 'operand'
+end 'isNumberBeside'
+
+function charLitBeside(p ast.Project, ms ast.ModuleState, e ast.NodeID, other OperandType, mutates integers ast.DeclRefList) returns bool
+	return match other 'other'
+		known(ty) gives codepointBeside(p, ms: ms, e: e, other: ty).isSome()
+		untyped(constant) gives besideUntyped(p, ms: ms, e: e, constant: constant, integers: integers)
+	end 'other'
+end 'charLitBeside'
+
+// besideUntyped is whether e is a number beside constant, which has no type yet: a character literal is one where the constant
+// is an integer, which termTyping judges once it has a type.
+function besideUntyped(p ast.Project, ms ast.ModuleState, e ast.NodeID, constant ast.DeclRef, mutates integers ast.DeclRefList) returns bool
+	if not codepointBeside(p, ms: ms, e: e, other: p.builtins.countTy).isSome() then return false
+	integers.push(constant.clone())
+	return true
+end 'besideUntyped'
+
+// isLineNumber is whether a value of t is a number in a line: an integer, the receiver of a member of an extension of the
+// integers, or a value of an enum whose cases are integers. One of an enum whose raw values were refused counts as one, since
+// termTyping makes the comparison a consequence of that error.
+function isLineNumber(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+	if t == ast.noType then return false
+	if ast.isIntegerFor(ms.types, reads: p.types, t: t, use: ast.SelfUse.comparison) then return true
+	return match enumNumber(p, ms: ms, t: t) 'number'
+		noEnumNumber gives false
+		refusedRaws gives true
+		integerRaws(_) gives true
+		floatRaws gives false
+	end 'number'
+end 'isLineNumber'
+
+// operandType is the type of the operand e of a line of fid's, which lowerSide lowered, and noType for a sum with an operand
+// that is no number. A constant has none while the module's own constants are not yet checked, or where its own declaration
+// was refused.
+function operandType(p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, e ast.NodeID, mutates integers ast.DeclRefList) returns OperandType
+	let k = ms.tree().kindOf(e)
+	if k == ast.NodeKind.charLit then return OperandType.known(p.builtins.characterTy)
+	if k == ast.NodeKind.intLit or k == ast.NodeKind.unaryExpr then return OperandType.known(p.builtins.countTy)
+	if k == ast.NodeKind.binaryExpr 'sum'
+		let both = areNumbers(p, ms: ms, fid: fid, l: ast.binaryExprL(ms.tree(), id: e), r: ast.binaryExprR(ms.tree(), id: e), integers: integers)
+		return OperandType.known(p.builtins.countTy if both else ast.noType)
+	end 'sum'
+	let place = lowerPlace(p, ms: ms, fid: fid, e: e)
+	if not place.isSome() then panic("check: the operand {e} of a lowered 'requires' line is no side")
+	let side = place.unwrap()
+	if side.isPlace() then return OperandType.known(side.ty)
+	return match consumes ast.declConst(p, ms: ms, ref: side.constant) 'constant'
+		some(value) gives OperandType.known(value.ty)
+		none gives OperandType.untyped(side.constant.clone())
+	end 'constant'
+end 'operandType'
 
 // lowerSide is the side of a comparison that the integer expression e of a line of fid's precondition is, if it is one: a
 // number, a constant moved by a number, or an integer place of the receiver or a parameter moved by a number.
@@ -329,9 +518,16 @@ function lowerSide(p ast.Project, ms ast.ModuleState, fid ast.FuncID, e ast.Node
 	return Option.some(side)
 end 'lowerSide'
 
-// literalOf is the value of a number written in a line, or of one negated.
+// literalOf is the value of a number written in a line, or of one negated, or the code point of a character literal, which
+// lowerConjunction refuses where it is no number (codepointBeside).
 function literalOf(t ast.Tree, e ast.NodeID) returns Option with ast.I128
 	if t.kindOf(e) == ast.NodeKind.intLit then return Option.some(ast.intLitValue(t, id: e))
+	if t.kindOf(e) == ast.NodeKind.charLit 'codepoint'
+		return match ast.charLitCodepoint(t, id: e) 'one'
+			some(cp) gives Option.some(ast.I128.fromCount(cp))
+			none gives Option.none
+		end 'one'
+	end 'codepoint'
 	if t.kindOf(e) == ast.NodeKind.unaryExpr and ast.unaryExprOp(t, id: e) == "-" and t.kindOf(ast.unaryExprE(t, id: e)) == ast.NodeKind.intLit 'negated'
 		return Option.some(ast.intLitValue(t, id: ast.unaryExprE(t, id: e)).neg())
 	end 'negated'

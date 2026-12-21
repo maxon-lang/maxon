@@ -6450,3 +6450,961 @@ n1-lives-on-the-heap n1-lives-on-the-heap
 m2-lives-on-the-heap fb3-lives-on-the-heap 50
 n2-lives-on-the-heap n2-lives-on-the-heap 50
 ```
+
+<!-- test: error.a-refused-element-of-a-destructured-tuple-literal-is-one-error -->
+The names are declared once where an element of the tuple literal is refused, whether the refusal leaves the tuple a type or not.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Pair = (Index, Index)
+
+function main() returns ExitCode
+	let (u, v) = (1 as Index, ('a' + 1) as Index)
+	let (a, b) = (1, 98) as Pair
+	print("{u} {v} {a} {b}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/tuples/error.a-refused-element-of-a-destructured-tuple-literal-is-one-error.maxon:7:38: Value 98 is outside the range of 'Index' (int(0 to 3))
+error E3005: specs/tuples/error.a-refused-element-of-a-destructured-tuple-literal-is-one-error.maxon:8:23: Value 98 is outside the range of 'Index' (int(0 to 3))
+```
+
+### Programs of the adversarial reviews
+
+<!-- test: error.h4-destructure-diagnostic -->
+A program of the review of constant fits, `review-char/holes/h4-destructure-diagnostic.maxon`, is refused: Value 98 is outside the range of 'Index' (int(0 to 3)).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Pat = bits(64)
+
+typealias Pat8 = bits(8)
+
+typealias Byt = int(0 to 255)
+
+typealias Real = float(0.0 to 1.0)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Indexes = Array with Index
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function run(f MakeIndex) returns Index
+	return f()
+end 'run'
+
+function main() returns ExitCode
+	let (u, v) = (1 as Index, ('a' + 1) as Index)
+	print("{u} {v}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/tuples/error.h4-destructure-diagnostic.maxon:33:38: Value 98 is outside the range of 'Index' (int(0 to 3))
+```
+
+<!-- test: error.assign-tuple-refused -->
+A program of the review of constant fits, `review-char2/d/assign-tuple-refused.maxon`, is refused: Value 98 is outside the range of 'Index' (int(0 to 3)).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function main() returns ExitCode
+	var a = 1 as Index
+	(a, let b) = (2, 98 as Index)
+	print("{a} {b}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/tuples/error.assign-tuple-refused.maxon:45:22: Value 98 is outside the range of 'Index' (int(0 to 3))
+```
+
+<!-- test: error.destr-closure -->
+A program of the review of constant fits, `review-char2/d/destr-closure.maxon`, is refused: Value 98 is outside the range of 'Index' (int(0 to 3)).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function main() returns ExitCode
+	let (f, b) = (function(x Index) gives x + 1, 98 as Index)
+	print("{f(1)} {b}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/tuples/error.destr-closure.maxon:44:50: Value 98 is outside the range of 'Index' (int(0 to 3))
+```
+
+<!-- test: error.destr-count -->
+A program of the review of constant fits, `review-char2/d/destr-count.maxon`, is refused: Unsupported: a destructuring binding of 2 names against a tuple of 3 elements (every element must be named).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function main() returns ExitCode
+	let (a, b) = (1 as Index, 2 as Index, 3)
+	print("{a} {b}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: specs/tuples/error.destr-count.maxon:44:2: Unsupported: a destructuring binding of 2 names against a tuple of 3 elements (every element must be named)
+```
+
+<!-- test: error.destr-dup-refused -->
+A program of the review of constant fits, `review-char2/d/destr-dup-refused.maxon`, is refused: 'a' is declared twice in this scope.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function main() returns ExitCode
+	let (a, a) = (1, ('a' + 1) as Index)
+	print("{a}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3006: specs/tuples/error.destr-dup-refused.maxon:44:10: 'a' is declared twice in this scope
+error E3005: specs/tuples/error.destr-dup-refused.maxon:44:29: Value 98 is outside the range of 'Index' (int(0 to 3))
+```
+
+<!-- test: error.destr-dup -->
+A program of the review of constant fits, `review-char2/d/destr-dup.maxon`, is refused: 'a' is declared twice in this scope.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function main() returns ExitCode
+	let (a, a) = (1, 2)
+	print("{a}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3006: specs/tuples/error.destr-dup.maxon:44:10: 'a' is declared twice in this scope
+```
+
+<!-- test: error.destr-nested -->
+A program of the review of constant fits, `review-char2/d/destr-nested.maxon`, is refused: Value 98 is outside the range of 'Index' (int(0 to 3)).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function main() returns ExitCode
+	let (a, b) = ((1, 98 as Index), 98 as Index)
+	print("{a.0} {b}\n")
+	let (c, d) = ((1, 2), [98 as Index])
+	print("{c.0} {d.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/tuples/error.destr-nested.maxon:44:23: Value 98 is outside the range of 'Index' (int(0 to 3))
+error E3005: specs/tuples/error.destr-nested.maxon:44:37: Value 98 is outside the range of 'Index' (int(0 to 3))
+error E3005: specs/tuples/error.destr-nested.maxon:46:28: Value 98 is outside the range of 'Index' (int(0 to 3))
+```
+
+<!-- test: error.destr-nottuple -->
+A program of the review of constant fits, `review-char2/d/destr-nottuple.maxon`, is refused: Unsupported: a destructuring binding of a 'int' initializer (only a TUPLE can be destructured.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function main() returns ExitCode
+	var (a, b) = 5
+	a = 3
+	print("{a} {b}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: specs/tuples/error.destr-nottuple.maxon:44:2: Unsupported: a destructuring binding of a 'int' initializer (only a TUPLE can be destructured — `let (x, y) = …` needs a right-hand side that is a tuple)
+```
+
+<!-- test: error.destr-shadow -->
+A program of the review of constant fits, `review-char2/d/destr-shadow.maxon`, is refused: 'a' is declared twice in this scope.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function main() returns ExitCode
+	let a = 5
+	let (a, b) = (1, 98 as Index)
+	print("{a} {b}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3006: specs/tuples/error.destr-shadow.maxon:45:7: 'a' is declared twice in this scope
+error E3005: specs/tuples/error.destr-shadow.maxon:45:22: Value 98 is outside the range of 'Index' (int(0 to 3))
+```
+
+<!-- test: error.destr-unknown -->
+A program of the review of constant fits, `review-char2/d/destr-unknown.maxon`, is refused: Undefined variable 'nope'.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function main() returns ExitCode
+	let (a, b) = (nope, 98 as Index)
+	print("{a} {b}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2004: specs/tuples/error.destr-unknown.maxon:44:16: Undefined variable 'nope'
+```
+
+<!-- test: error.destr-unused -->
+A program of the review of constant fits, `review-char2/d/destr-unused.maxon`, is refused: Value 98 is outside the range of 'Index' (int(0 to 3)).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function main() returns ExitCode
+	let (a, _) = (98 as Index, 2)
+	let (_, _) = (98 as Index, 2)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/tuples/error.destr-unused.maxon:44:19: Value 98 is outside the range of 'Index' (int(0 to 3))
+error E3005: specs/tuples/error.destr-unused.maxon:45:19: Value 98 is outside the range of 'Index' (int(0 to 3))
+```
+
+<!-- test: error.destr-void -->
+A program of the review of constant fits, `review-char2/d/destr-void.maxon`, is refused: an element of a tuple is an expression with no value.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function nothing()
+	print("")
+end 'nothing'
+
+function main() returns ExitCode
+	let (a, b) = (nothing(), 2)
+	let (c, d) = nothing()
+	print("{a} {b} {c} {d}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/tuples/error.destr-void.maxon:48:16: an element of a tuple is an expression with no value
+error E2015: specs/tuples/error.destr-void.maxon:49:2: Unsupported: a destructuring binding of a 'void' initializer (only a TUPLE can be destructured — `let (x, y) = …` needs a right-hand side that is a tuple)
+```
+
+<!-- test: error.for-tuple -->
+A program of the review of constant fits, `review-char2/d/for-tuple.maxon`, is refused: Value 98 is outside the range of 'Index' (int(0 to 3)).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function main() returns ExitCode
+	for (i, x) in [98 as Index].enumerated() 'l'
+		print("{i} {x}\n")
+	end 'l'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/tuples/error.for-tuple.maxon:44:20: Value 98 is outside the range of 'Index' (int(0 to 3))
+```
+
+<!-- test: error.destr-cast-two -->
+A program of the review of constant fits, `review-char2/g/destr-cast-two.maxon`, is refused: Value 97 is outside the range of 'Index' (int(0 to 3)).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+typealias Pair = (Index, Index)
+
+function main() returns ExitCode
+	let (a, b) = (97, 98) as Pair
+	let (c, d) = ('a' + 1, 2) as Pair
+	print("{a} {b} {c} {d}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/tuples/error.destr-cast-two.maxon:46:24: Value 97 is outside the range of 'Index' (int(0 to 3))
+error E3005: specs/tuples/error.destr-cast-two.maxon:47:28: Value 98 is outside the range of 'Index' (int(0 to 3))
+```
+
+<!-- test: error.destr-loop -->
+A program of the review of constant fits, `review-char2/g/destr-loop.maxon`, is refused: Value 98 is outside the range of 'Index' (int(0 to 3)).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function main() returns ExitCode
+	for i in 0 upto 2 'l'
+		let (a, b) = (i, 98 as Index)
+		print("{a} {b}\n")
+	end 'l'
+	let a = 2
+	print("{a}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/tuples/error.destr-loop.maxon:45:23: Value 98 is outside the range of 'Index' (int(0 to 3))
+```
+
+<!-- test: error.destr-use-after -->
+A program of the review of constant fits, `review-char2/g/destr-use-after.maxon`, is refused: Value 98 is outside the range of 'Index' (int(0 to 3)).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function main() returns ExitCode
+	var (a, b) = (98 as Index, wideOf(1))
+	a = 2
+	b = nothing
+	print("{a.foo} {b.bar()} {zork}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/tuples/error.destr-use-after.maxon:44:19: Value 98 is outside the range of 'Index' (int(0 to 3))
+error E2004: specs/tuples/error.destr-use-after.maxon:46:6: Undefined variable 'nothing'
+```
+
+<!-- test: error.destr-var-mixed -->
+A program of the review of constant fits, `review-char2/g/destr-var-mixed.maxon`, is refused: A var cannot start from a number of 'int(5 to 5)', a range that no alias names: write 'var name = expr as Type'.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function main() returns ExitCode
+	var (a, b) = (1 as Index, 5)
+	a = 2
+	b = 3
+	print("{a} {b}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2004: specs/tuples/error.destr-var-mixed.maxon:44:10: A var cannot start from a number of 'int(5 to 5)', a range that no alias names: write 'var name = expr as Type'.
+```

@@ -1351,7 +1351,8 @@ end 'main'
 - The contents of a frozen value are lent, never given: reading a field, calling a method whose receiver is `let`,
   reading an element and passing the frozen value to a `let` parameter of the type it holds all work. Assigning through
   it, a `mutates` argument, a `mutates self` or `consumes self` method, or a `consumes` parameter is **E3197**; taking a
-  part out of it is E3901.
+  part out of it is E3901. Its elements are its contents: a `for mutates` over it, or a change through a loop's variable
+  or through what `get` lends from it, is **E3197**.
 - A frozen value and its contents are different types: a value where `frozen with T` is wanted, or the reverse, is E3005
   (a conditional or match that joins frozen and fresh data is E3005 too).
 - `clone()` of a frozen value is a `share`; `thaw` gives a mutable copy. There is one count per frozen value, so no cycle
@@ -1454,7 +1455,7 @@ typealias Nums = Array with Count
 function main() returns ExitCode
 	var squares = Nums.filled(8, value: 0)
 	parallel (i, s) in squares.enumerated() 'fill'
-		s = i
+		s = i as Count
 	end 'fill'
 	@workers 2
 	parallel x in squares 'double'

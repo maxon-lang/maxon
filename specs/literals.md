@@ -241,6 +241,48 @@ end 'main'
 error E2011: specs/literals/error.unsigned-literal-with-no-alias.maxon:3:10: Integer literal '9223372036854775808' is above i64.max, so it needs an alias whose range admits it: write '9223372036854775808 as <alias>'
 ```
 
+<!-- test: a-constant-above-i64-max-bounds-a-for -->
+A constant folded above `i64.max` is no literal: it bounds a `for`, whose variable takes the range from one bound to the
+other, and the loop stops at the top of the word.
+```maxon
+typealias Full = int(0 to u64.max)
+
+let Big = u64.max - 5
+
+function main() returns ExitCode
+	var n = 0 as Full
+	for i in Big to u64.max 'each'
+		n = try n + 1 otherwise 0
+	end 'each'
+	print("{n}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+6
+```
+
+<!-- test: error.a-constant-above-i64-max-is-matched-as-an-i64 -->
+A constant subject is matched as the anonymous 64-bit integer its patterns are held to, so one folded above `i64.max` is
+refused there rather than matched by the pattern its bits would make.
+```maxon
+let Big = u64.max - 5
+
+function main() returns ExitCode
+	match Big 'm'
+		-6 then print("neg six\n")
+		default then print("other\n")
+	end 'm'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/literals/error.a-constant-above-i64-max-is-matched-as-an-i64.maxon:5:8: Value 18446744073709551610 is outside the range of 'int(-9223372036854775808 to 9223372036854775807)' (int(-9223372036854775808 to 9223372036854775807))
+```
+
 <!-- test: error.unsigned-literal-into-a-signed-alias -->
 ```maxon
 typealias Offset = int(i64.min to i64.max)
@@ -885,3 +927,40 @@ Stack trace:
   in mrt_start
 ```
 
+
+### Programs of the adversarial reviews
+
+<!-- test: r17-literals -->
+A program of the review of constant fits, `review-num2/r17_literals.maxon`: it compiles, and runs as the interpreter runs it.
+```maxon
+let Big = u64.max - 5
+
+let Neg = 0 - 7
+
+function main() returns ExitCode
+	let a = [(Big, 1), (2, Neg)]
+	let e0 = try a.get(0) otherwise (0, 0)
+	let e1 = try a.get(1) otherwise (0, 0)
+	print("{e0.0} {e0.1} {e1.0} {e1.1}\n")
+	let b = [[Big], [1]]
+	let b1 = try b.get(1) otherwise [0]
+	let b0 = try b.get(0) otherwise [0]
+	let v0 = try b0.get(0) otherwise 0
+	let v1 = try b1.get(0) otherwise 0
+	print("{v0} {v1}\n")
+	let t = ((Big, Neg), [Big, 2])
+	let inner = t.0
+	let arr = t.1
+	let w = try arr.get(0) otherwise 0
+	print("{inner.0} {inner.1} {w}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+18446744073709551610 1 2 -7
+18446744073709551610 1
+18446744073709551610 -7 18446744073709551610
+```

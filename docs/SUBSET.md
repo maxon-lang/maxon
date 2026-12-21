@@ -593,8 +593,9 @@ where `i < xs.count()`. A binary search, a reverse from both ends, two pointers 
 **A function may state preconditions** as `requires` lines before every other statement of its body, several lines all
 holding, each a conjunction like a loop invariant's: `<`, `<=`, `>`, `>=` or `==` between sides that are an integer parameter,
 an integer field of the receiver or of a parameter (two deep, `self.window.start`, or a bare field name in a method), the
-`count()` of an array parameter or field, or a constant, moved by a number, by a named constant (one at most), by both or by
-nothing (anything else is `E3975`); a constant's value is read where the line is proven, so the loop invariant's form and
+`count()` of an array parameter or field, or a constant that is an integer or of an enum whose cases are integers (its raw
+value; a character literal beside an integer is its code point), moved by a number, by a named constant (one at most),
+by both or by nothing (anything else is `E3975`); a constant's value is read where the line is proven, so the loop invariant's form and
 this one take it alike:
 
 ```maxon fragment
@@ -2302,7 +2303,8 @@ A case of an enum, and of a union, may write a raw value after `=`: an integer, 
 for one with) or a character. The first case settles what they are and every later one agrees (`E3032`: `raw value type
 mismatch: 'expected int, got float'`), where a case that writes none is an integer, the one after the case before it, from 0,
 so the raw value of every case of an enum the compiler makes (a built-in error, a message's await error, a request union's
-companion) is its place among the cases; no two cases have the same value, a character as a string (`E3031`: `duplicate raw value: 'n'`). A raw value of one of those
+companion) is its place among the cases; one integer type holds the integers of all the cases, so a negative one beside one past
+`i64.max`, and a case that counts up past `u64.max`, is `E3032` at the case that makes it so; no two cases have the same value, a character as a string (`E3031`: `duplicate raw value: 'n'`). A raw value of one of those
 four types may be a named constant as well as a literal: `north = key` where `key` is a constant of the module (or of another)
 whose value is a literal, or another constant's name, known before the program runs. It has every rule a literal has, judged on
 the constant's value: two cases whose constants hold equal values are `E3031`, a constant `"x"` beside a literal `"x"` included;
@@ -2341,11 +2343,14 @@ expected: an integer-backed value passed, returned or stored where an integer ra
 float-backed one where a float is, and the value an arm of a match or a branch of a conditional gives there, so that an arm
 giving `Kind.ack` and one giving a `Wire` join as a `Wire`. `==` and `!=` of two values of one enum compare the cases, as a match does, and two different enums are not
 compared (`E3005`). A case written out is its raw value as a constant; any other value reads the raw value of its case when
-it runs (`rawReads`, the switch `.rawValue` lowers to).
+it runs (`rawReads`, the switch `.rawValue` lowers to), and is to the range analysis any integer from the lowest raw value of
+the enum to the highest, until a condition on it (`if v < 4`) says more. A named constant whose value is a case, or another
+such constant, is exactly that case's raw value there too.
 
 **`fromRawValue`.** `Color.fromRawValue(raw)` is the case of an enum that writes `raw`, as maxon's is: a call of the type's
 name that throws `__EnumLookupError.noSuchRawValue` (maxon's, declared by no library file, with `noSuchCaseName` after it) when
-no case writes it, so it needs a `try`. An enum that writes integers, or none, takes an integer of any range, one that writes
+no case writes it, so it needs a `try`. An enum that writes integers, or none, takes an integer of any range (a raw
+value that no value of the argument's type is, is never found: -1 for an argument that is never negative), one that writes
 floats takes a float and never an integer (compared by its bits, so a zero and its negative are two raw values), and one that
 writes strings takes a `String`, and one that writes characters a `Character`, compared as characters are; any other argument is `E3005` at the argument, as `expected int, got String`. A constant
 that no case writes (`HttpStatus.fromRawValue(999)`) is `E3034` at `fromRawValue`, and the call stands for the `try` that
@@ -2516,11 +2521,13 @@ that is not one cluster, or has an escape it does not know, is `E2016`, and a ma
 quotes are read as maxon's one token is, by place: where an operand stands, a quoted word is a character, and where a label or
 a test name does, it is that (`try 'x'.m()` calls a method of a character, as a `.` after the quote says, and `try 'x'` opens
 a block). A literal that is the whole of an operand beside an integer is its code point (`cp - '0'`, `cp == '-'`, `'A' + 1`
-is 66, and a `match` arm on an integer), where its cluster is one code point: a `Codepoint` in an operation that is no
-comparison and of which neither operand names an alias, as maxon's is, and otherwise a constant. So is a literal where an
-integer is expected by a `return`, an assignment, an element of a collection literal, or an argument that takes an element of
+is 66, a side of a `requires` or `invariant` line, and a `match` arm on an integer), where its cluster is one code point: an
+integer constant, so arithmetic over it folds and fits any integer type that holds the value (`E3005` where the type does not). It is also
+its code point where an integer is expected by a `return`, an assignment, an element of a collection literal, or an argument that takes an element of
 the collection a built-in is called on (`bytes.push('x')`), but not by an argument of any other function (`check.Mismatch`'s
-`takesCodepoint`), as in maxon; a Character that is no literal never
+`takesCodepoint`), as in maxon. In an operator with no integer beside it, or under a cast, a literal is a Character and no
+number: negated (`-'a'`, `E2004`), beside a float (`'a' * 1.5`, `E2004`) or another Character (`'b' - 'a'`, `E3005`, and
+`E3975` in a `requires` line), and cast (`'a' as Codepoint`, `E3009`), so there the number is written, or `c.codepoint()`; a Character that is no literal never
 converts, and `'a' == "a"` is `E3005`. Characters are equal and ordered by their bytes, interpolate as their text (`{c:q}` in
 single quotes), match by literal and by range (`'a' to 'z'`), and have `byteLength()`, `codepoint()`,
 `asciiValue()` (`CharacterError.notAscii`), `equals`, and `bytes()` and `codepoints()`, views of a String of its bytes as maxon's are
@@ -2749,7 +2756,9 @@ message (see "Frozen values and the engine under services in the IR" in COMPILER
   the contents (`d.title`, `d.total()`, `describe(d)`). Anything else is refused: assigning through it, a `mutates`
   argument, a method that takes `mutates self` or `consumes self`, or a `consumes` parameter is `E3197` (whose `fix`
   for a `consumes` parameter passes `thaw(...)`, when the contents can be copied), and taking a
-  part out of it is `E3901`. The type system tells a frozen value from its contents by the type `frozen with T`: a value
+  part out of it is `E3901`. An element of a frozen collection is part of its contents however it is reached: a `for
+  mutates` over the collection is `E3197` at the collection, and a change through the variable of any loop over it, or
+  through what a method lends from it, is `E3197` where it changes it. The type system tells a frozen value from its contents by the type `frozen with T`: a value
   where `frozen with T` is wanted, or the reverse, is `E3005`, whose `fix` writes `freeze(...)`, or `thaw(...)` when the
   contents can be copied. A
   place's path gains a step into the contents (`maxon-bin/check/paths.maxon`), and every rule about places, borrows and exclusivity applies

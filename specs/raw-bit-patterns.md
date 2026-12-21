@@ -1743,3 +1743,54 @@ Stack trace:
   in main
   in mrt_start
 ```
+
+### A comparison that reads a pattern as a signed word says nothing of its number
+
+<!-- test: error.a-pattern-compared-with-a-negative-constant-is-not-narrowed -->
+A 64-bit pattern compared with a negative constant is read as a signed word, so the comparison says nothing of the number the
+pattern is: `x >= 0 and x <= -1` holds of the pattern with only bit 63 set, and a cast that it would prove is held to its type.
+```maxon
+typealias Index = int(0 to 3)
+
+function f(x Word64) returns Index
+	if x >= 0 and x <= -1 then return x as Index
+	return 0
+end 'f'
+
+function main() returns ExitCode
+	print("{f(9223372036854775808 as Word64)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/raw-bit-patterns/error.a-pattern-compared-with-a-negative-constant-is-not-narrowed.maxon:5:38: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: a-pattern-compared-with-a-negative-constant-runs-each-branch-by-its-signed-reading -->
+The same comparison, with its cast covered, takes the branch the signed reading gives, and a pattern bounded by non-negative
+constants is narrowed by them.
+```maxon
+typealias Index = int(0 to 3)
+
+function f(x Word64) returns Index
+	if x >= 0 and x <= -1 then return try x as Index otherwise 3
+	return 0
+end 'f'
+
+function g(x Word64) returns Index
+	if x < 0 or x > 3 then return 0
+	return x as Index
+end 'g'
+
+function main() returns ExitCode
+	let p = 9223372036854775808 as Word64
+	print("{f(p)} {f(2 as Word64)} {g(p)} {g(2 as Word64)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+3 0 0 2
+```

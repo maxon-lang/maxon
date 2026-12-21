@@ -85,7 +85,10 @@ end 'recordType'
 function visitExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let k = ms.tree().kindOf(e)
 	if k == ast.NodeKind.intLit 'intLit'
-		return ast.internConstInt(ms.types, reads: p.types, val: ast.intLitValue(ms.tree(), id: e))
+		return match consumes literalInteger(c, p: p, ms: ms, e: e, errs: errs) 'literal'
+			some(v) gives ast.internConstInt(ms.types, reads: p.types, val: v)
+			none gives ast.noType
+		end 'literal'
 	end 'intLit'
 	if k == ast.NodeKind.floatLit 'floatLit'
 		return ast.internConstFloat(ms.types, reads: p.types, bits: ast.floatLitBits(ms.tree(), id: e))
@@ -233,9 +236,7 @@ function checkInterpolation(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let off = offsetOf(c, p: p, ms: ms, node: part)
 	// A literal written above i64.max has no alias to admit it here, as in maxon; a constant folded past it, or a let's, is
 	// written as maxon writes it (strPart).
-	if ms.tree().kindOf(ast.through(ms.tree(), e: part)) == ast.NodeKind.intLit and not requireSigned64(c, off: off, t: t, p: p, ms: ms, errs: errs) 'wide'
-		return false
-	end 'wide'
+	if not literalIsSigned(c, p: p, ms: ms, e: part, t: t, errs: errs) then return false
 	if interpolatesItself(p, ms: ms, t: t) then return true
 	let takesText = spec.present and not (spec.quotes and protocolCallTaking(c, p: p, ms: ms, t: t, name: toStringMethod, takesText: false).found)
 	let hook = extendedProtocolCall(c, p: p, ms: ms, t: t, name: toStringMethod, takesText: takesText)
@@ -574,13 +575,9 @@ function checkOperator(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	end 'void'
 	let integerL = integerized(c, p: p, ms: ms, e: lNode, t: checkedL, other: checkedR)
 	let integerR = integerized(c, p: p, ms: ms, e: rNode, t: checkedR, other: integerL)
-	let caseL = numberRead(c, p: p, ms: ms, e: lNode, t: integerL, other: integerR, op: op)
-	let caseR = numberRead(c, p: p, ms: ms, e: rNode, t: integerR, other: integerL, op: op)
-	// In an operation that is no comparison and of which neither operand names an alias, a literal's code point is a Codepoint,
-	// as maxon's is: `'A' + 1` is a Codepoint, which a parameter of another alias refuses.
-	let unaliased = not ast.isComparisonOp(op) and not typeIsNamedInt(ms.types, reads: p.types, t: caseL) and not typeIsNamedInt(ms.types, reads: p.types, t: caseR)
-	let l = codepointTyped(c, p: p, ms: ms, e: lNode, t: caseL, retype: unaliased)
-	let r = codepointTyped(c, p: p, ms: ms, e: rNode, t: caseR, retype: unaliased)
+	let l = numberRead(c, p: p, ms: ms, e: lNode, t: integerL, other: integerR, op: op, errs: errs)
+	let r = numberRead(c, p: p, ms: ms, e: rNode, t: integerR, other: integerL, op: op, errs: errs)
+	if l == ast.noType or r == ast.noType then return ast.noType
 	admitBeside(c, p: p, ms: ms, e: lNode, t: l, other: r)
 	admitBeside(c, p: p, ms: ms, e: rNode, t: r, other: l)
 	let off = offsetOf(c, p: p, ms: ms, node: e)
@@ -612,14 +609,18 @@ function admitBeside(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast
 	if typeIsNamedInt(ms.types, reads: p.types, t: other) and assignable(p, ms: ms, src: t, dst: other, targetReads: c.reads) then admitWide(c, p: p, ms: ms, e: e, t: t)
 end 'admitBeside'
 
-// integerized is the type of the operand e, of type t, beside an operand of type other: a character literal that is the whole of
-// an operand beside an integer is its code point, a constant, as maxon's is (cp - '0'), where its cluster is one code point;
-// any other operand, a Character that is no literal among them, keeps its type.
+// codepointBeside is the code point that the operand e is beside an operand of type other: a character literal that is the
+// whole of an operand beside an integer, as maxon's is (cp - '0'), where its cluster is one code point. Any other operand, a
+// Character that is no literal among them, is none.
+function codepointBeside(p ast.Project, ms ast.ModuleState, e ast.NodeID, other ast.TypeID) returns Option with Count
+	if ms.tree().kindOf(e) != ast.NodeKind.charLit or not ast.isIntType(ms.types, reads: p.types, t: other) then return Option.none
+	return ast.charLitCodepoint(ms.tree(), id: e)
+end 'codepointBeside'
+
+// integerized is the type of the operand e, of type t, beside an operand of type other: the constant of its code point where
+// it is one there (codepointBeside), and t otherwise.
 function integerized(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, other ast.TypeID) returns ast.TypeID
-	if ms.tree().kindOf(e) != ast.NodeKind.charLit or not ast.isIntType(ms.types, reads: p.types, t: other) 'kept'
-		return t
-	end 'kept'
-	let cp = ast.charLitCodepoint(ms.tree(), id: e)
+	let cp = codepointBeside(p, ms: ms, e: e, other: other)
 	if not cp.isSome() then return t
 	let coerced = ast.internConstInt(ms.types, reads: p.types, val: ast.I128.fromCount(cp.unwrap()))
 	recordType(c, e: e, t: coerced)
@@ -629,32 +630,47 @@ end 'integerized'
 // numberRead is the type of the operand e, of type t, of the operator op whose other operand has the type other: where
 // readsNumber holds, the number behind the enum value, as maxon reads it (numberTagOf): the raw value of the case written
 // out as the integer constant it is (`b == Ascii.underscore`), and otherwise the raw value of the case the value holds,
-// read when it runs (rawReads). t otherwise.
-function numberRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, other ast.TypeID, op String) returns ast.TypeID
+// read when it runs (rawReads). t otherwise, and noType where the enum's raw values are refused.
+function numberRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, other ast.TypeID, op String, mutates errs diag.ErrorList) returns ast.TypeID
 	if not readsNumber(p, ms: ms, t: t, other: other, op: op) 'kept'
-		return textRead(c, p: p, ms: ms, e: e, t: t, other: other, op: op)
+		return textRead(c, p: p, ms: ms, e: e, t: t, other: other, op: op, errs: errs)
 	end 'kept'
-	let raw = caseRawConstant(c, p: p, ms: ms, e: e, kind: ast.MemberKind.memberEnumCase)
-	if raw != ast.noType 'case'
-		recordType(c, e: e, t: raw)
-		return raw
-	end 'case'
-	c.typing.rawReads.insert(e as Count, value: true)
-	return numberBehind(p, ms: ms, t: t)
+	match enumNumber(p, ms: ms, t: t) 'number'
+		noEnumNumber then panic("numberRead: readsNumber reads a value of '{nameOfType(p, ms: ms, t: t)}', which has no number behind it")
+		refusedRaws then return refuseRawsRead(c, p: p, ms: ms, e: e, t: t, errs: errs)
+		integerRaws(raw) then return integerRead(c, p: p, ms: ms, e: e, raw: raw)
+		floatRaws then return runtimeRead(c, e: e, number: p.builtins.anonFloatTy)
+	end 'number'
 end 'numberRead'
+
+// integerRead is numberRead for an enum whose cases are integers, which raw, their range, holds.
+function integerRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, raw ast.TypeID) returns ast.TypeID
+	let written = caseRawConstant(c, p: p, ms: ms, e: e, kind: ast.MemberKind.memberEnumCase)
+	if not written.isSome() then return runtimeRead(c, e: e, number: raw)
+	let constant = written.unwrap()
+	recordType(c, e: e, t: constant)
+	return constant
+end 'integerRead'
+
+// runtimeRead is the number, of the type number, that the operand e is read as when it runs: the raw value of the case its
+// value holds (rawReads).
+function runtimeRead(mutates c Checker, e ast.NodeID, number ast.TypeID) returns ast.TypeID
+	c.typing.rawReads.insert(e as Count, value: number)
+	return number
+end 'runtimeRead'
 
 // textRead is the type of the operand e, of type t, of the comparison op beside an operand of type other: where t is an enum
 // whose cases write Strings or Characters and other is that type, the raw value of the case the value holds, read when it
-// runs (rawReads), as maxon compares it (`ct == ContentType.json`). t otherwise.
-function textRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, other ast.TypeID, op String) returns ast.TypeID
+// runs (rawReads), as maxon compares it (`ct == ContentType.json`), and noType where its raw values are refused. t otherwise.
+function textRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, other ast.TypeID, op String, mutates errs diag.ErrorList) returns ast.TypeID
 	if not ast.isComparisonOp(op) or ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.enumTy then return t
+	if other != p.builtins.stringTy and other != p.builtins.characterTy then return t
 	let orig = ast.originOf(ms.types, reads: p.types, t: t)
-	let kind = ast.rawKindOf(p, ms: ms, t: orig)
-	if kind == ast.RawKind.integer or kind == ast.RawKind.float then return t
-	let raw = rawValueType(p, ms: ms, t: orig)
-	if raw != other or (raw != p.builtins.stringTy and raw != p.builtins.characterTy) then return t
-	c.typing.rawReads.insert(e as Count, value: true)
-	return raw
+	if not ast.rawRefused(p, ms: ms, t: orig) and ast.rawKindOf(p, ms: ms, t: orig) != literalKindOf(p, ms: ms, t: other) then return t
+	match consumes readRawType(c, p: p, ms: ms, e: e, t: t, errs: errs) 'read'
+		some(_) then return runtimeRead(c, e: e, number: other)
+		none then return ast.noType
+	end 'read'
 end 'textRead'
 
 // readsNumber is whether an operand of the type t of the operator op, beside one of the type other, is the number behind
@@ -663,64 +679,97 @@ end 'textRead'
 // with a value of another enum that has a number behind it (`Row.y * Col.COUNT + col`).
 function readsNumber(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, other ast.TypeID, op String) returns bool
 	if not ast.isArithmetic(op) and not ast.isComparisonOp(op) and not isLogicalOp(op) then return false
-	if numberBehind(p, ms: ms, t: t) == ast.noType then return false
+	if not enumNumber(p, ms: ms, t: t).isNumber() then return false
 	if ast.typeKind(ms.types, reads: p.types, t: other) == ast.TypeKind.enumTy 'enums'
 		if ast.sameType(ms.types, reads: p.types, a: t, b: other) then return op != "==" and op != "!="
-		return ast.isArithmetic(op) and numberBehind(p, ms: ms, t: other) != ast.noType
+		return ast.isArithmetic(op) and enumNumber(p, ms: ms, t: other).isNumber()
 	end 'enums'
-	return ast.isIntType(ms.types, reads: p.types, t: other) or ast.isIntegerSelf(ms.types, reads: p.types, t: other) or ast.isFloatType(ms.types, reads: p.types, t: other)
+	return ast.isIntegerFor(ms.types, reads: p.types, t: other, use: ast.selfUseOfOperator(op)) or ast.isFloatType(ms.types, reads: p.types, t: other)
 end 'readsNumber'
 
-// numberBehind is the type of the number behind a value of the enum t, as maxon has one for every enum that is no union:
-// the anonymous range of its cases' integers, written or counted from 0, or an unaliased float for floats. noType for any
-// other type.
-function numberBehind(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
-	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.enumTy then return ast.noType
-	let orig = ast.originOf(ms.types, reads: p.types, t: t)
-	if ast.rawKindOf(p, ms: ms, t: orig) == ast.RawKind.float then return p.builtins.anonFloatTy
-	if ast.rawKindOf(p, ms: ms, t: orig) != ast.RawKind.integer or ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() == 0 'notIntegers'
-		return ast.noType
-	end 'notIntegers'
-	var lo = ast.caseRaw(p, ms: ms, t: orig, index: 0).value.clone()
-	var hi = lo.clone()
-	for i in 1 upto ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() 'cases'
-		let v = ast.caseRaw(p, ms: ms, t: orig, index: i).value.clone()
-		if v.lt(lo) then lo = v.clone()
-		if hi.lt(v) then hi = v.clone()
-	end 'cases'
-	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(lo, hi: hi), inferred: true)
-end 'numberBehind'
+// EnumNumber is what a value of an enum is as a number, as maxon has one behind every enum that is no union.
+union EnumNumber
+	// noEnumNumber is a value of a type that is no enum, or of an enum whose cases write Strings, Characters or values.
+	noEnumNumber
+	// refusedRaws is one of an enum whose raw values were refused, which that error reported: it stands for no number, and a
+	// read of it as one is a consequence of the error (refuseRawsRead).
+	refusedRaws
+	// integerRaws is one of an enum whose cases are integers, written or counted from 0, which raw, their range, holds.
+	integerRaws(raw ast.TypeID)
+	// floatRaws is one of an enum whose cases write floats, read as an unaliased float.
+	floatRaws
 
-// rawValueSpan is the number behind a value of the enum t where it is maxon's constants enum, whose cases write integers: a
-// value of it goes where an integer is expected as the raw value of its case. noType for any other type.
-function rawValueSpan(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
-	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.enumTy or ast.rawKindOf(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t)) != ast.RawKind.integer or not ast.hasExplicitRaw(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t)) 'notConstants'
-		return ast.noType
-	end 'notConstants'
-	return numberBehind(p, ms: ms, t: t)
-end 'rawValueSpan'
+	// isNumber is whether a read of the value is one of a number, which is a consequence of the refusal where its raw values
+	// are refused.
+	function isNumber() returns bool
+		return match self 'number'
+			noEnumNumber gives false
+			refusedRaws or
+			floatRaws gives true
+			integerRaws(_) gives true
+		end 'number'
+	end 'isNumber'
+end 'EnumNumber'
+
+// enumNumber is what a value of the type t is as a number, where t is no integer. Every read of the number behind an enum
+// value asks it, so none reads one whose raw values are refused.
+function enumNumber(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns EnumNumber
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.enumTy then return EnumNumber.noEnumNumber
+	return rawsNumber(p, ms: ms, orig: ast.originOf(ms.types, reads: p.types, t: t))
+end 'enumNumber'
+
+// rawsNumber is what the raw values of the enum or union orig, an origin, are as numbers.
+function rawsNumber(p ast.Project, mutates ms ast.ModuleState, orig ast.TypeID) returns EnumNumber
+	if ast.rawRefused(p, ms: ms, t: orig) then return EnumNumber.refusedRaws
+	if ast.rawKindOf(p, ms: ms, t: orig) == ast.RawKind.float then return EnumNumber.floatRaws
+	return match consumes ast.rawIntegerSpan(p, ms: ms, t: orig) 'integers'
+		some(span) gives EnumNumber.integerRaws(ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(span.lo.clone(), hi: span.hi.clone()), inferred: true))
+		none gives EnumNumber.noEnumNumber
+	end 'integers'
+end 'rawsNumber'
+
+// numberGoing is the number behind a value of the enum t that goes where a number of the kind dk is expected, as in maxon:
+// for an integer the range of its cases' integers where they write them (maxon's constants enum), and for a float the
+// unaliased float of an enum whose cases write floats. coerce has made a value of an enum whose raw values are refused a
+// consequence of that refusal before it asks.
+function numberGoing(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, dk ast.TypeKind) returns Option with ast.TypeID
+	let explicit = ast.hasExplicitRaw(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t))
+	return match enumNumber(p, ms: ms, t: t) 'number'
+		noEnumNumber gives Option.none
+		refusedRaws gives panic("numberGoing: the raw values of '{nameOfType(p, ms: ms, t: t)}' are refused")
+		integerRaws(raw) gives Option.some(raw) if dk == ast.TypeKind.intRange and explicit else Option.none
+		floatRaws gives Option.some(p.builtins.anonFloatTy) if dk == ast.TypeKind.floatRange else Option.none
+	end 'number'
+end 'numberGoing'
 
 // rawCaseConstant is the raw value of the enum case that e writes (`Ascii.space`), as an integer constant, where the case
 // writes an integer: maxon's constants enum, whose case is its raw value where an integer is expected, compared with one or
-// passed, stored or returned as one. It is noType for any other e, and for a value of such an enum that is no case written
+// passed, stored or returned as one. It is none for any other e, and for a value of such an enum that is no case written
 // out, whose case is not known before it runs.
-function rawCaseConstant(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+function rawCaseConstant(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Option with ast.TypeID
 	let owner = caseOwner(c, e: e, kind: ast.MemberKind.memberEnumCase)
 	if owner == ast.noType or not ast.hasExplicitRaw(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: owner)) 'unwritten'
-		return ast.noType
+		return Option.none
 	end 'unwritten'
 	return caseRawConstant(c, p: p, ms: ms, e: e, kind: ast.MemberKind.memberEnumCase)
 end 'rawCaseConstant'
 
 // caseRawConstant is the constant type of the raw value of the case (of the member kind) that e writes, whose cases write
-// integers or none: unnamed, so it takes the integer alias of the operand it meets as maxon's does. It is noType for any other e.
-function caseRawConstant(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, kind ast.MemberKind) returns ast.TypeID
+// integers or none: unnamed, so it takes the integer alias of the operand it meets as maxon's does. It is none for any other
+// e. Its callers have made a read of raw values that were refused a consequence of that refusal (refusesRefusedRaws,
+// enumNumber, readRawType), and none of them reads such a value.
+function caseRawConstant(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, kind ast.MemberKind) returns Option with ast.TypeID
 	let owner = caseOwner(c, e: e, kind: kind)
-	if owner == ast.noType then return ast.noType
+	if owner == ast.noType then return Option.none
 	let orig = ast.originOf(ms.types, reads: p.types, t: owner)
-	if ast.rawKindOf(p, ms: ms, t: orig) != ast.RawKind.integer then return ast.noType
+	match rawsNumber(p, ms: ms, orig: orig) 'raws'
+		refusedRaws then panic("caseRawConstant: the raw values of '{nameOfType(p, ms: ms, t: owner)}' are refused")
+		integerRaws(_) then break
+		noEnumNumber or
+		floatRaws then return Option.none
+	end 'raws'
 	let info = (try c.typing.members.get(e as Count) otherwise panic("table: no value was recorded for the key"))
-	return ast.internConstInt(ms.types, reads: p.types, val: ast.caseRaw(p, ms: ms, t: orig, index: info.enumCase).value.clone())
+	return Option.some(ast.internConstInt(ms.types, reads: p.types, val: ast.caseRaw(p, ms: ms, t: orig, index: info.enumCase).value.clone()))
 end 'caseRawConstant'
 
 // caseOwner is the enum or union that the case e names belongs to, where e names a case of that kind of type, and noType otherwise.
@@ -730,14 +779,6 @@ function caseOwner(c Checker, e ast.NodeID, kind ast.MemberKind) returns ast.Typ
 	if info.kind != kind then return ast.noType
 	return info.ownerTy
 end 'caseOwner'
-
-// codepointTyped is the type of the operand e, of type t: a Codepoint where retype says so and e is a character literal that
-// integerized made its code point, and t otherwise.
-function codepointTyped(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, retype bool) returns ast.TypeID
-	if not retype or ms.tree().kindOf(e) != ast.NodeKind.charLit or not isConstInt(p, ms: ms, t: t) then return t
-	recordType(c, e: e, t: p.builtins.codepointTy)
-	return p.builtins.codepointTy
-end 'codepointTyped'
 
 // isWordOp is whether an operator works on the bits of its operands, which must then be two bools or two integers. A shift is
 // not one: as maxon's (wordOperator), it takes two numbers, so a bool beside it is a non-numeric operand.
@@ -777,11 +818,22 @@ end 'refuseOperands'
 // literalIsSigned refuses an integer literal e, of the constant type t, above i64.max, at the literal, and says whether it
 // was not refused.
 function literalIsSigned(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns bool
-	if ms.tree().kindOf(e) != ast.NodeKind.intLit then return true
+	if ms.tree().kindOf(ast.through(ms.tree(), e: e)) != ast.NodeKind.intLit then return true
 	if not heldLo(ms.types, reads: p.types, t: t).gt(ast.I128.i64Max()) then return true
 	refuseUnsignedLiteral(c, p: p, ms: ms, e: e, errs: errs)
 	return false
 end 'literalIsSigned'
+
+// literalInteger is the value of the integer literal e, or none after it refused one below i64.min. The lexer, which reads the
+// digits without their sign, refuses one above u64.max.
+function literalInteger(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns Option with ast.I128
+	let value = ast.intLitValue(ms.tree(), id: e)
+	if value.lt(ast.I128.i64Min()) 'below'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errIntegerLiteralRange, msg: diag.integerLiteralOverflow(exprText(ms.tree(), e: e)), errs: errs)
+		return Option.none
+	end 'below'
+	return Option.some(value)
+end 'literalInteger'
 
 // refuseUnsignedLiteral refuses the integer literal e, above i64.max, at the literal, as maxon refuses it.
 function refuseUnsignedLiteral(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList)
@@ -1001,7 +1053,8 @@ function checkUnary(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let checked = checkExpr(c, p: p, ms: ms, e: operand, errs: errs)
 	if checked == ast.noType then return ast.noType
 	// A negation and a complement read the number behind an enum value, as an arithmetic does.
-	let t = numberRead(c, p: p, ms: ms, e: operand, t: checked, other: p.builtins.anon64Ty, op: "-")
+	let t = numberRead(c, p: p, ms: ms, e: operand, t: checked, other: p.builtins.anon64Ty, op: "-", errs: errs)
+	if t == ast.noType then return ast.noType
 	setOperand(c, node: e, operand: t)
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	if ast.isIntegerSelf(ms.types, reads: p.types, t: t) 'self'
@@ -1011,7 +1064,10 @@ function checkUnary(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'self'
 	if op == "not" then return checkNot(c, p: p, ms: ms, off: off, t: t, want: want, errs: errs)
 	if isConstInt(p, ms: ms, t: t) 'constant'
-		return ast.internConstInt(ms.types, reads: p.types, val: heldLo(ms.types, reads: p.types, t: t).neg())
+		return match consumes checkedFold(c, off: off, r: heldLo(ms.types, reads: p.types, t: t).neg(), errs: errs) 'negated'
+			some(v) gives ast.internConstInt(ms.types, reads: p.types, val: v)
+			none gives ast.noType
+		end 'negated'
 	end 'constant'
 	if ast.isFloatType(ms.types, reads: p.types, t: t) then return checkFloatNegation(p, ms: ms, t: t)
 	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.intRange) 'range'

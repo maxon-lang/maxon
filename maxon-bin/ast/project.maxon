@@ -1,19 +1,24 @@
-// ConstValue is a constant's type, and its value once the range analysis (or the type, for an integer constant, which
-// holds its value) knows it.
+// ConstNumber is the number that a constant's value is.
+export union ConstNumber
+	// noNumber is a value that is no integer and of no enum whose cases are integers, or one of a type parameter, whose type
+	// each read of it binds.
+	noNumber
+	// rawsRefused is a value of an enum whose raw values were refused, which that error reported: a use of it as a number is
+	// a consequence of the error (check.refusesRefusedRaws), and the check knows no number of it.
+	rawsRefused
+	// between is an integer, or the raw value of a value of an enum whose cases are integers, from low to high, as the range
+	// analysis gave it, which a name of the constant has wherever it is used.
+	between(low I128, high I128)
+end 'ConstNumber'
+
+// ConstValue is a constant's type and what the check knows of its value.
 export type ConstValue
 	export var ty as TypeID
-	export var hasValue as bool
-	export var isBool as bool
-	export var boolVal as bool
+	export var number as ConstNumber
 	// folded, where hasFolded, is the value of a float, String or Character constant that the check knows before the program
-	// runs: a literal's, or that of the constant its value names. An integer constant holds its value in low and high.
+	// runs: a literal's, or that of the constant its value names. An integer constant holds its value in number.
 	export var hasFolded as bool
 	export var folded as FoldedValue
-	export var intVal as I128
-	// low and high are the span the range analysis gave an integer constant's value, which a name of the constant has
-	// wherever it is used.
-	export var low as I128
-	export var high as I128
 	// instanceOf is the generic type, for a static let of one whose value names its type parameters or Self, so that it is
 	// one for each instance of the type, read through an instance: noType for any other constant.
 	export var instanceOf as TypeID
@@ -23,17 +28,9 @@ export type ConstValue
 	// that needs an instance of a generic (storedCodeAt).
 	export var runsCode as bool
 
-	export static function typed(ty TypeID) returns ConstValue
-		return ConstValue{ty: ty, hasValue: false, isBool: false, boolVal: false, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), intVal: I128.zero(), low: I128.zero(), high: I128.zero(), instanceOf: noType, form: ConstForm.built, runsCode: false}
-	end 'typed'
-
-	export static function makeInt(ty TypeID, consumes v I128) returns ConstValue
-		return ConstValue{ty: ty, hasValue: true, isBool: false, boolVal: false, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), intVal: v.clone(), low: v.clone(), high: v, instanceOf: noType, form: ConstForm.built, runsCode: false}
-	end 'makeInt'
-
-	export static function makeBool(ty TypeID, v bool) returns ConstValue
-		return ConstValue{ty: ty, hasValue: true, isBool: true, boolVal: v, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), intVal: I128.zero(), low: I128.zero(), high: I128.zero(), instanceOf: noType, form: ConstForm.built, runsCode: false}
-	end 'makeBool'
+	export static function make(ty TypeID, consumes number ConstNumber) returns ConstValue
+		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instanceOf: noType, form: ConstForm.built, runsCode: false}
+	end 'make'
 end 'ConstValue'
 
 export function declKey(ref DeclRef) returns Count
@@ -600,8 +597,8 @@ type TablesPart
 	// typealias left without a type, a constant without a value. A read of what such a declaration lacks is a consequence of
 	// that refusal, and a read of what one lacks that is not here is a read before the stage that declares it.
 	var refusedDecls as OrdinalList
-	// refusedRaws are the enums and unions, by their handle, whose raw values the constants stage refused to type, which it
-	// reported, as refusedDecls are for a declaration.
+	// refusedRaws are the enums and unions, by their handle, a case of which the declaration of its cases refused or whose raw
+	// values the constants stage refused to type, which each reported, as refusedDecls are for a declaration.
 	var refusedRaws as TypeIDList
 	// refusedMembers are the types written Owner.member, by their node, that the stage found no typealias for, which it
 	// reported.
@@ -1003,6 +1000,26 @@ export function caseRaw(p Project, ms ModuleState, t TypeID, index Count) return
 	return FoldedValue.make(entry.rawKind, value: entry.caseAt(index).rawValue.clone(), text: entry.caseAt(index).rawText.clone())
 end 'caseRaw'
 
+// rawIntegerSpan is the least and the greatest of the integers that the cases of the enum or union t, an origin, have for raw
+// values, or none where it has no case or its raw values are no integers.
+export function rawIntegerSpan(p Project, ms ModuleState, t TypeID) returns Option with IntBounds
+	let cases = typeEntry(ms.types, reads: p.types, t: t).cases.count()
+	if cases == 0 or rawKindOf(p, ms: ms, t: t) != RawKind.integer then return Option.none
+	let first = caseRaw(p, ms: ms, t: t, index: 0).value.clone()
+	var span = IntBounds.make(first.clone(), hi: first)
+	for i in 1 upto cases 'cases'
+		let value = caseRaw(p, ms: ms, t: t, index: i).value.clone()
+		span = span.hull(IntBounds.make(value.clone(), hi: value))
+	end 'cases'
+	return Option.some(span)
+end 'rawIntegerSpan'
+
+// rawIntegersUnsigned is isUnsignedInt of the raw values of the enum or union t, an origin whose cases have integers.
+export function rawIntegersUnsigned(p Project, ms ModuleState, t TypeID) returns bool
+	let span = rawIntegerSpan(p, ms: ms, t: t).unwrap()
+	return isUnsignedRange(span.lo, hi: span.hi)
+end 'rawIntegersUnsigned'
+
 // setRawFold records the raw values of t, which the module that declares it folded.
 export function setRawFold(mutates ms ModuleState, t TypeID, consumes fold RawFold)
 	requireOwn(ms, module: heldTypeEntry(ms.types, t: t).decl.module)
@@ -1027,15 +1044,16 @@ export function readBeforeDeclared(ms ModuleState, what String, name String, dec
 	panic("the {ms.tables.phaseName()} stage of module {ms.module} reads the {what} that '{name}' names before the {declaring} stage declares it")
 end 'readBeforeDeclared'
 
-// rawRefused is whether the constants stage of the module that declares the enum or union t, an origin, refused to type its
-// raw values (TablesPart.refusedRaws).
+// rawRefused is whether the module that declares the enum or union t, an origin, refused a case of it or its raw values
+// (TablesPart.refusedRaws).
 export function rawRefused(p Project, ms ModuleState, t TypeID) returns bool
 	if not typeEntry(ms.types, reads: p.types, t: t).hasDecl then return false
 	let module = typeEntry(ms.types, reads: p.types, t: t).decl.module
 	return tablesOf(p, ms: ms, module: module).rawRefused(t)
 end 'rawRefused'
 
-// refuseRaw marks the raw values of the enum or union t refused by the constants stage, which reported why.
+// refuseRaw marks the raw values of the enum or union t refused, by the declaration of its cases or by the constants stage, which
+// reported why.
 export function refuseRaw(mutates ms ModuleState, t TypeID)
 	requireOwn(ms, module: heldTypeEntry(ms.types, t: t).decl.module)
 	ms.tables.refuseRaw(t)

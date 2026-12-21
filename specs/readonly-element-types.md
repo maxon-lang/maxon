@@ -497,6 +497,40 @@ end 'main'
 error E3197: specs/readonly-element-types/error.a-for-variable-over-an-immutable-list-is-not-written.maxon:16:15: the consumes parameter 'value' of '(List with Element).append' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
+<!-- test: error.a-frozen-element-walked-by-for-mutates-is-not-passed-to-mutates -->
+A `for mutates` over an array of frozen values may replace each one, but the contents of each are immutable, so the variable
+is not passed to a `mutates` parameter of the type it holds, as no field of it is changed.
+
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Counter
+	export var n as Integer
+
+	static function create(n Integer) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Counter'
+
+typealias FrozenCounters = Array with (frozen with Counter)
+
+function bump(mutates c Counter)
+	c.n = 9
+end 'bump'
+
+function main() returns ExitCode
+	var counters = FrozenCounters.create(0)
+	counters.push(freeze(Counter.create(1)))
+	for mutates c in counters 'each'
+		bump(c)
+	end 'each'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3197: specs/readonly-element-types/error.a-frozen-element-walked-by-for-mutates-is-not-passed-to-mutates.maxon:22:8: the mutates parameter 'c' of 'bump' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
+```
+
 <!-- test: error.a-for-value-over-an-immutable-map-is-not-written -->
 A `Map`'s `immutable` value stays immutable when a `for` loop destructures an entry.
 
@@ -892,4 +926,731 @@ end 'main'
 ```
 ```exitcode
 9
+```
+
+### Programs of the adversarial reviews
+
+<!-- test: error.f1 -->
+A program of the review of constant fits, `review-num/f1.maxon`, is refused: a 'for mutates' changes the elements of the array it walks, and those of 'self.pts' are the contents of a frozen value, which are immutable and shared with its other owners.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+type Point
+	export var n as Num
+
+	static function create(n Num) returns Self
+		return Self{n: n}
+	end 'create'
+
+	function bump(mutates self)
+		n = 0
+	end 'bump'
+end 'Point'
+
+typealias Points = Array with Point
+
+typealias FrozenRows = Array with (frozen with Points)
+
+typealias FrozenEach = Array with (frozen with Point)
+
+typealias PointMap = Map with String, Point
+
+typealias PointList = List with Point
+
+type Box
+	export var pts as frozen with Points
+
+	static function make() returns Self
+		return Self{pts: freeze(made())}
+	end 'make'
+
+	function head() returns borrowed Point
+		return try pts.get(0) otherwise panic("no")
+	end 'head'
+
+	function walkOwn(mutates self)
+		for mutates p in pts 'each'
+			p.n = 9
+		end 'each'
+	end 'walkOwn'
+end 'Box'
+
+function made() returns Points
+	var items = Points.create(0)
+	items.push(Point.create(1))
+	return items
+end 'made'
+
+function setN(mutates p Point)
+	p.n = 9
+end 'setN'
+
+function rowsOfFrozen()
+	var rows = FrozenRows.create(0)
+	rows.push(freeze(made()))
+	for mutates fp in rows 'outer'
+		for mutates p in fp 'inner'
+			p.n = 9
+		end 'inner'
+	end 'outer'
+end 'rowsOfFrozen'
+
+function eachFrozen()
+	var each = FrozenEach.create(0)
+	each.push(freeze(Point.create(1)))
+	for mutates p in each 'e'
+		p.n = 9
+	end 'e'
+end 'eachFrozen'
+
+function eachFrozenSet()
+	var each = FrozenEach.create(0)
+	each.push(freeze(Point.create(1)))
+	for mutates p in each 'e'
+		setN(p)
+	end 'e'
+end 'eachFrozenSet'
+
+function wholeReplace()
+	var fr = freeze(made())
+	for mutates p in fr 'e'
+		p = Point.create(9)
+	end 'e'
+end 'wholeReplace'
+
+function exchangePlain()
+	let fr = freeze(made())
+	for p in fr 'e'
+		_ = exchange(p, value: Point.create(9))
+	end 'e'
+end 'exchangePlain'
+
+function borrowedHead()
+	var b = Box.make()
+	b.head().n = 9
+	setN(b.head())
+end 'borrowedHead'
+
+function mapGet()
+	var m = PointMap.create()
+	m.upsert("a", value: Point.create(1))
+	var fm = freeze(m)
+	setN(try fm.get("a") otherwise panic("no"))
+	for (k, v) in fm 'e'
+		setN(v)
+	end 'e'
+end 'mapGet'
+
+function listGet()
+	var l = PointList.create()
+	l.append(Point.create(1))
+	var fl = freeze(l)
+	setN(try fl.get(0) otherwise panic("no"))
+end 'listGet'
+
+function indexed()
+	var fr = freeze(made())
+	for i in 0 upto fr.count() 'e'
+		(try fr.get(i) otherwise panic("x")).bump()
+		setN(try fr.get(i) otherwise panic("x"))
+	end 'e'
+end 'indexed'
+
+function main() returns ExitCode
+	rowsOfFrozen()
+	eachFrozen()
+	eachFrozenSet()
+	wholeReplace()
+	exchangePlain()
+	borrowedHead()
+	mapGet()
+	listGet()
+	indexed()
+	var b = Box.make()
+	b.walkOwn()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3197: specs/readonly-element-types/error.f1.maxon:38:20: a 'for mutates' changes the elements of the array it walks, and those of 'self.pts' are the contents of a frozen value, which are immutable and shared with its other owners; walk a copy, 'var c = thaw(...)', or drop 'mutates'
+error E3197: specs/readonly-element-types/error.f1.maxon:39:4: 'p.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.f1.maxon:58:20: a 'for mutates' changes the elements of the array it walks, and those of 'fp' are the contents of a frozen value, which are immutable and shared with its other owners; walk a copy, 'var c = thaw(...)', or drop 'mutates'
+error E3197: specs/readonly-element-types/error.f1.maxon:59:4: 'p.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.f1.maxon:68:3: 'p.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.f1.maxon:76:8: the mutates parameter 'p' of 'setN' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
+error E3197: specs/readonly-element-types/error.f1.maxon:82:19: a 'for mutates' changes the elements of the array it walks, and those of 'fr' are the contents of a frozen value, which are immutable and shared with its other owners; walk a copy, 'var c = thaw(...)', or drop 'mutates'
+error E3197: specs/readonly-element-types/error.f1.maxon:83:3: 'p' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.f1.maxon:90:16: 'p' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E2013: specs/readonly-element-types/error.f1.maxon:96:2: 'head' returns a borrowed place to be read, so what it gives cannot be assigned; change the place it borrows from instead, or change a copy: 'var x = head(...).clone()'
+error E2013: specs/readonly-element-types/error.f1.maxon:97:9: 'head' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'p'; change the place it borrows from instead, or change a copy: 'var x = head(...).clone()'
+error E3197: specs/readonly-element-types/error.f1.maxon:104:7: 'get' lends from 'fm', whose contents are those of a frozen value, immutable and shared with its other owners, so what it gives cannot be passed to the 'mutates' parameter 'p'; change a copy: 'var c = thaw(...)'
+error E2013: specs/readonly-element-types/error.f1.maxon:106:8: 'v' borrows part of what the call it is bound to lends from and cannot be changed; copy it into a var first: 'var x = v.clone()', or change the subject itself instead of a binding of it
+error E3197: specs/readonly-element-types/error.f1.maxon:114:7: 'get' lends from 'fl', whose contents are those of a frozen value, immutable and shared with its other owners, so what it gives cannot be passed to the 'mutates' parameter 'p'; change a copy: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.f1.maxon:120:4: 'get' lends from 'fr', whose contents are those of a frozen value, immutable and shared with its other owners, so what it gives cannot be passed to the 'mutates' parameter 'self'; change a copy: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.f1.maxon:121:8: 'get' lends from 'fr', whose contents are those of a frozen value, immutable and shared with its other owners, so what it gives cannot be passed to the 'mutates' parameter 'p'; change a copy: 'var c = thaw(...)'
+```
+
+<!-- test: error.f2 -->
+A program of the review of constant fits, `review-num/f2.maxon`, is refused: 'b' is part of a frozen value, whose contents are immutable and shared with its other owners.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+interface Bumper
+	function bump(mutates self)
+	function value() returns Num
+end 'Bumper'
+
+type Point implements Bumper
+	export var n as Num
+
+	static function create(n Num) returns Self
+		return Self{n: n}
+	end 'create'
+
+	function bump(mutates self)
+		n = 9
+	end 'bump'
+
+	function value() returns Num
+		return n
+	end 'value'
+end 'Point'
+
+typealias Points = Array with Point
+
+typealias Bumpers = Array with Bumper
+
+typealias Pair = (Points, Num)
+
+typealias MaybePoint = Option with Point
+
+type Inner
+	export var p as Point
+
+	static function create() returns Self
+		return Self{p: Point.create(1)}
+	end 'create'
+end 'Inner'
+
+typealias Inners = Array with Inner
+
+function made() returns Points
+	var items = Points.create(0)
+	items.push(Point.create(1))
+	return items
+end 'made'
+
+function bumpAny(mutates v T) uses T where T implements Bumper
+	v.bump()
+end 'bumpAny'
+
+function interfaceElements()
+	var bs = Bumpers.create(0)
+	bs.push(Point.create(1))
+	let fr = freeze(bs)
+	for b in fr 'e'
+		b.bump()
+	end 'e'
+	parallel b in fr 'p'
+		b.bump()
+	end 'p'
+end 'interfaceElements'
+
+function genericOnElement()
+	let fr = freeze(made())
+	for (i, p) in fr.enumerated() 'e'
+		bumpAny(p)
+	end 'e'
+end 'genericOnElement'
+
+function tupleFrozen()
+	var t = freeze((made(), 1 as Num))
+	for mutates p in t.0 'e'
+		p.n = 9
+	end 'e'
+end 'tupleFrozen'
+
+function nestedField()
+	var xs = Inners.create(0)
+	xs.push(Inner.create())
+	let fr = freeze(xs)
+	for x in fr 'e'
+		x.p.bump()
+		bumpAny(x.p)
+	end 'e'
+	parallel x in fr 'q'
+		x.p.n = 3
+	end 'q'
+end 'nestedField'
+
+function optionFrozen()
+	let o = freeze(MaybePoint.some(Point.create(1)))
+	match o 'm'
+		some(p) then bumpAny(p)
+		none then return
+	end 'm'
+end 'optionFrozen'
+
+function main() returns ExitCode
+	interfaceElements()
+	genericOnElement()
+	tupleFrozen()
+	nestedField()
+	optionFrozen()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3197: specs/readonly-element-types/error.f2.maxon:58:3: 'b' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.f2.maxon:61:3: 'b' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.f2.maxon:68:11: 'p' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.f2.maxon:74:21: a 'for mutates' changes the elements of the array it walks, and those of 't.0' are the contents of a frozen value, which are immutable and shared with its other owners; walk a copy, 'var c = thaw(...)', or drop 'mutates'
+error E3197: specs/readonly-element-types/error.f2.maxon:75:3: 'p.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.f2.maxon:84:5: 'x.p' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.f2.maxon:85:13: 'x.p' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.f2.maxon:88:3: 'x.p.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E2013: specs/readonly-element-types/error.f2.maxon:95:24: 'p' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = p.clone()', or change the subject itself instead of a binding of it
+```
+
+<!-- test: error.f3 -->
+A program of the review of constant fits, `review-num/f3.maxon`, is refused: a 'for mutates' changes the elements of the array it walks, and those of 'h.points' are the contents of a frozen value, which are immutable and shared with its other owners.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+type Point
+	export var n as Num
+
+	static function create(n Num) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Point'
+
+typealias Points = Array with Point
+
+type Holder
+	export var points as Points
+
+	static function create() returns Self
+		var items = Points.create(0)
+		items.push(Point.create(1))
+		return Self{points: items}
+	end 'create'
+end 'Holder'
+
+typealias Holders = Array with Holder
+
+function frozenRecord()
+	var h = freeze(Holder.create())
+	for mutates p in h.points 'e'
+		p.n = 9
+	end 'e'
+end 'frozenRecord'
+
+function frozenHolders()
+	var hs = Holders.create(0)
+	hs.push(Holder.create())
+	let fr = freeze(hs)
+	for h in fr 'e'
+		for mutates p in h.points 'i'
+			p.n = 9
+		end 'i'
+	end 'e'
+	parallel h in fr 'p'
+		for mutates p in h.points 'q'
+			p.n = 9
+		end 'q'
+	end 'p'
+end 'frozenHolders'
+
+function frozenHoldersEnumerated()
+	var hs = Holders.create(0)
+	hs.push(Holder.create())
+	var fr = freeze(hs)
+	for (i, h) in fr.enumerated() 'e'
+		for mutates p in h.points 'i'
+			p.n = 9
+		end 'i'
+	end 'e'
+end 'frozenHoldersEnumerated'
+
+function main() returns ExitCode
+	frozenRecord()
+	frozenHolders()
+	frozenHoldersEnumerated()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3197: specs/readonly-element-types/error.f3.maxon:28:21: a 'for mutates' changes the elements of the array it walks, and those of 'h.points' are the contents of a frozen value, which are immutable and shared with its other owners; walk a copy, 'var c = thaw(...)', or drop 'mutates'
+error E3197: specs/readonly-element-types/error.f3.maxon:29:3: 'p.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.f3.maxon:38:22: a 'for mutates' changes the elements of the array it walks, and those of 'h.points' are the contents of a frozen value, which are immutable and shared with its other owners; walk a copy, 'var c = thaw(...)', or drop 'mutates'
+error E3197: specs/readonly-element-types/error.f3.maxon:39:4: 'p.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.f3.maxon:43:22: a 'for mutates' changes the elements of the array it walks, and those of 'h.points' are the contents of a frozen value, which are immutable and shared with its other owners; walk a copy, 'var c = thaw(...)', or drop 'mutates'
+error E3197: specs/readonly-element-types/error.f3.maxon:44:4: 'p.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.f3.maxon:54:22: a 'for mutates' changes the elements of the array it walks, and those of 'h.points' are the contents of a frozen value, which are immutable and shared with its other owners; walk a copy, 'var c = thaw(...)', or drop 'mutates'
+error E3197: specs/readonly-element-types/error.f3.maxon:55:4: 'p.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+```
+
+<!-- test: f4 -->
+A program of the review of constant fits, `review-num/f4.maxon`: it compiles, and runs as the interpreter runs it.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+type Holder
+	export var count as Num
+	export var pts as frozen with Nums
+
+	static function create() returns Self
+		var items = Nums.create(0)
+		items.push(1)
+		return Self{count: 0, pts: freeze(items)}
+	end 'create'
+
+	function bump(mutates self)
+		count = try count + 1 otherwise 0
+	end 'bump'
+end 'Holder'
+
+typealias Holders = Array with Holder
+
+typealias Shared = Array with (frozen with Nums)
+
+function setCount(mutates h Holder)
+	h.count = 7
+end 'setCount'
+
+function main() returns ExitCode
+	var hs = Holders.create(0)
+	hs.push(Holder.create())
+	for mutates h in hs 'e'
+		h.count = 5
+		h.bump()
+		setCount(h)
+		var fresh = Nums.create(0)
+		fresh.push(2)
+		h.pts = freeze(fresh)
+	end 'e'
+	parallel h in hs 'p'
+		h.count = 3
+	end 'p'
+	var sh = Shared.create(0)
+	sh.push(freeze(Nums.create(0)))
+	for mutates s in sh 'f'
+		var fresh = Nums.create(0)
+		fresh.push(4)
+		s = freeze(fresh)
+	end 'f'
+	let h0 = hs.get(0)
+	let s0 = sh.get(0)
+	print("{h0.count} {try h0.pts.get(0) otherwise 0} {try s0.get(0) otherwise 0}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+3 2 4
+```
+
+<!-- test: error.f5 -->
+A program of the review of constant fits, `review-num/f5.maxon`, is refused: the mutates parameter 'p' of 'setN' would change or keep the contents of a frozen value, which are immutable and shared.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+type Point
+	export var n as Num
+
+	static function create(n Num) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Point'
+
+typealias FrozenEach = Array with (frozen with Point)
+
+function setN(mutates p Point)
+	p.n = 9
+end 'setN'
+
+function main() returns ExitCode
+	var each = FrozenEach.create(0)
+	each.push(freeze(Point.create(1)))
+	for mutates p in each 'e'
+		setN(p)
+	end 'e'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3197: specs/readonly-element-types/error.f5.maxon:22:8: the mutates parameter 'p' of 'setN' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
+```
+
+<!-- test: error.f6 -->
+A program of the review of constant fits, `review-num/f6.maxon`, is refused: 'slot' lends a place to be changed, and 'self.pts' is part of a frozen value, which nothing changes.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+type Point
+	export var n as Num
+
+	static function create(n Num) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Point'
+
+typealias Points = Array with Point
+
+type Box
+	var pts as frozen with Points
+
+	static function make() returns Self
+		var items = Points.create(0)
+		items.push(Point.create(1))
+		return Self{pts: freeze(items)}
+	end 'make'
+
+	function slot(mutates self) returns borrowed Point
+		return try pts.get(0) otherwise panic("no")
+	end 'slot'
+
+	function value() returns Num
+		return (try pts.get(0) otherwise panic("no")).n
+	end 'value'
+end 'Box'
+
+function setN(mutates p Point)
+	p.n = 9
+end 'setN'
+
+function main() returns ExitCode
+	let shared = freeze(Points.create(0))
+	var b = Box.make()
+	let before = b.value()
+	setN(b.slot())
+	print("{before} {b.value()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/readonly-element-types/error.f6.maxon:24:14: 'slot' lends a place to be changed, and 'self.pts' is part of a frozen value, which nothing changes; return a place outside it, or take 'self' as a let to lend it to be read
+```
+
+<!-- test: fr1 -->
+A program of the review of constant fits, `review-num/fr1.maxon`: it compiles, and runs as the interpreter runs it.
+```maxon
+typealias Full = int(0 to u64.max)
+
+enum Tok
+	first = 18446744073709551518
+	second = 1
+end 'Tok'
+
+enum Other
+	a = 18446744073709551518
+	b = 2
+end 'Other'
+
+let Big = Other.a
+
+function nameOf(o Other) returns String
+	let t = try Tok.fromRawValue(o.rawValue) otherwise return "none"
+	return t.name
+end 'nameOf'
+
+function nameOfConst() returns String
+	let t = try Tok.fromRawValue(Big.rawValue) otherwise return "none"
+	return t.name
+end 'nameOfConst'
+
+function nameOfMax() returns String
+	let t = try Tok.fromRawValue(u64.max - 97) otherwise return "none"
+	return t.name
+end 'nameOfMax'
+
+function main() returns ExitCode
+	print("{nameOf(Other.a)} {nameOf(Other.b)} {nameOfConst()} {nameOfMax()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+first none first first
+```
+
+<!-- test: error.r19-lent -->
+A program of the review of constant fits, `review-num2/r19_lent.maxon`, is refused: 'viaWhole' lends a place to be changed, and 'self.whole.pts' is part of a frozen value, which nothing changes.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+type Point
+	export var n as Num
+
+	static function create(n Num) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Point'
+
+typealias Points = Array with Point
+
+type Inner
+	export var pts as Points
+
+	static function make() returns Self
+		var items = Points.create(0)
+		items.push(Point.create(1))
+		return Self{pts: items}
+	end 'make'
+end 'Inner'
+
+type Box
+	var plain as Points
+	var whole as frozen with Inner
+
+	static function make() returns Self
+		var items = Points.create(0)
+		items.push(Point.create(1))
+		return Self{plain: items, whole: freeze(Inner.make())}
+	end 'make'
+
+	function viaPlain(mutates self) returns borrowed Point
+		return try plain.get(0) otherwise panic("no")
+	end 'viaPlain'
+
+	function viaWhole(mutates self) returns borrowed Point
+		return try whole.pts.get(0) otherwise panic("no")
+	end 'viaWhole'
+end 'Box'
+
+function setN(mutates p Point)
+	p.n = 9
+end 'setN'
+
+function main() returns ExitCode
+	var b = Box.make()
+	setN(b.viaPlain())
+	setN(b.viaWhole())
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/readonly-element-types/error.r19-lent.maxon:39:20: 'viaWhole' lends a place to be changed, and 'self.whole.pts' is part of a frozen value, which nothing changes; return a place outside it, or take 'self' as a let to lend it to be read
+```
+
+<!-- test: r21-frozen -->
+A program of the review of constant fits, `review-num2/r21_frozen.maxon`: it compiles, and runs as the interpreter runs it.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Counter
+	export var n as Integer
+
+	static function create(n Integer) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Counter'
+
+typealias FrozenCounters = Array with (frozen with Counter)
+
+function replace(mutates c frozen with Counter)
+	c = freeze(Counter.create(try c.n + 10 otherwise 0))
+end 'replace'
+
+function look(c Counter) returns Integer
+	return c.n
+end 'look'
+
+function main() returns ExitCode
+	var counters = FrozenCounters.create(0)
+	counters.push(freeze(Counter.create(1)))
+	counters.push(freeze(Counter.create(2)))
+	for mutates c in counters 'each'
+		replace(c)
+	end 'each'
+	for c in counters 'show'
+		print("{look(c)}\n")
+	end 'show'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+11
+12
+```
+
+<!-- test: error.r22-frozenlet -->
+A program of the review of constant fits, `review-num2/r22_frozenlet.maxon`, is refused: the mutates parameter 'c' of 'bump' would change or keep the contents of a frozen value, which are immutable and shared.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Counter
+	export var n as Integer
+
+	static function create(n Integer) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Counter'
+
+function bump(mutates c Counter) returns Integer
+	c.n = 9
+	return c.n
+end 'bump'
+
+function keep(consumes c Counter) returns Integer
+	return c.n
+end 'keep'
+
+function main() returns ExitCode
+	let f = freeze(Counter.create(1))
+	var g = freeze(Counter.create(2))
+	print("{bump(f)}\n")
+	print("{bump(g)}\n")
+	let h = function() gives bump(f)
+	print("{h()} {keep(g)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3197: specs/readonly-element-types/error.r22-frozenlet.maxon:24:15: the mutates parameter 'c' of 'bump' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
+error E3197: specs/readonly-element-types/error.r22-frozenlet.maxon:25:15: the mutates parameter 'c' of 'bump' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
+error E3197: specs/readonly-element-types/error.r22-frozenlet.maxon:26:32: the mutates parameter 'c' of 'bump' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
+```
+
+<!-- test: error.r23-consumes -->
+A program of the review of constant fits, `review-num2/r23_consumes.maxon`, is refused: the consumes parameter 'c' of 'keep' would change or keep the contents of a frozen value, which are immutable and shared.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Counter
+	export var n as Integer
+
+	static function create(n Integer) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Counter'
+
+function bump(mutates c Counter) returns Integer
+	c.n = 9
+	return c.n
+end 'bump'
+
+function keep(consumes c Counter) returns Integer
+	return c.n
+end 'keep'
+
+function main() returns ExitCode
+	let f = freeze(Counter.create(1))
+	var g = freeze(Counter.create(2))
+	print("{keep(g)} {f.n}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3197: specs/readonly-element-types/error.r23-consumes.maxon:24:15: the consumes parameter 'c' of 'keep' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```

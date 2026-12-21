@@ -792,11 +792,39 @@ function requireLentToChange(mutates o Ownership, p ast.Project, ms ast.ModuleSt
 		fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, which lies in 'self', and '{text}' lies in '{root.name}'; return a place in 'self', or declare 'returns T' to give a value")
 		return
 	end 'notSelf'
-	if path.crossesFrozen() or ast.typeKind(ms.types, reads: p.types, t: ownType(o, node: e)) == ast.TypeKind.builtinFrozen 'frozen'
-		fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, and '{text}' is part of a frozen value, which nothing changes; return a place outside it, or take 'self' as a let to lend it to be read")
-		return
-	end 'frozen'
+	if liesInFrozen(o, p: p, ms: ms, e: e, path: path) then failLentFrozen(o, p: p, site: site, fnName: fnName, text: text)
 end 'requireLentToChange'
+
+// liesInFrozen is whether the place e, whose path is path, is a frozen value or lies in the contents of one.
+function liesInFrozen(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, path AccessPath) returns bool
+	return path.crossesFrozen() or ast.typeKind(ms.types, reads: p.types, t: ownType(o, node: e)) == ast.TypeKind.builtinFrozen
+end 'liesInFrozen'
+
+function failLentFrozen(mutates o Ownership, p ast.Project, site diag.U32, fnName String, text String)
+	fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, and '{text}' is part of a frozen value, which nothing changes; return a place outside it, or take 'self' as a let to lend it to be read")
+end 'failLentFrozen'
+
+// failLentReadOnly refuses the place that call lends, which fnName returns to be changed, where the call lends it only to be
+// read: where that is since the receiver it lends from by address is part of a frozen value, by that value, at the receiver,
+// through every call that lends the receiver in turn; and otherwise by the call.
+function failLentReadOnly(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, site diag.U32, fnName String)
+	let info = ownCall(o, node: call).clone()
+	let receiver = ast.callReceiver(ms.tree(), e: call, kind: info.kind)
+	if receiver != 0 and lendsReceiverByAddress(o.c, p: p, ms: ms, info: info) and not readsLentTry(o, ms: ms, e: receiver) 'receiver'
+		let lender = projectionOf(o, ms: ms, e: receiver)
+		if lender != 0 'lent'
+			failLentReadOnly(o, p: p, ms: ms, call: lender, site: site, fnName: fnName)
+			return
+		end 'lent'
+		let path = pathOf(o, p: p, ms: ms, e: receiver)
+		if path.isPlace() and liesInFrozen(o, p: p, ms: ms, e: receiver, path: path) 'frozen'
+			failLentFrozen(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: receiver), fnName: fnName, text: pathText(o, p: p, ms: ms, path: path))
+			return
+		end 'frozen'
+	end 'receiver'
+	let inner = projectionName(o, p: p, ms: ms, call: call)
+	fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, and '{inner}' lends this one only to be read; lend a place in 'self', or one that a 'mutates self' method lends")
+end 'failLentReadOnly'
 
 // lentTupleOwn checks the tuple that a function returning a borrowed place returns, which is lent element by element: each
 // element that is managed is a place under the law of requireLentByParameters, which it lends, and a scalar is its value,
@@ -847,8 +875,7 @@ end 'requireLentByParameters'
 function requireLenderLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.NodeID, fnName String, changing bool)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	if changing and not lendsWritably(o, p: p, ms: ms, call: call) 'readOnly'
-		let inner = projectionName(o, p: p, ms: ms, call: call)
-		fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, and '{inner}' lends this one only to be read; lend a place in 'self', or one that a 'mutates self' method lends")
+		failLentReadOnly(o, p: p, ms: ms, call: call, site: site, fnName: fnName)
 		return
 	end 'readOnly'
 	let from = lenders(o, p: p, ms: ms, call: call)
@@ -999,7 +1026,8 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	// A borrowed result is held where it lies, but lends no part of itself to be changed through the variable.
 	let projected = projectionOf(o, ms: ms, e: source) != 0
 	if o.c.typing.drains.has(st as Count) then return drainOwn(o, p: p, ms: ms, st: st, path: path, s: start)
-	if ast.forStmtIsMutates(ms.tree(), id: st) then requireLendsWritably(o, p: p, ms: ms, st: st, path: path, s: start)
+	let lending = lendingPath(o, p: p, ms: ms, e: source)
+	if ast.forStmtIsMutates(ms.tree(), id: st) then requireLendsWritably(o, p: p, ms: ms, st: st, path: lending, s: start)
 	var held = path.isPlace() or projected
 	var lends = path.isPlace()
 	var fresh = ast.noLocal
@@ -1030,7 +1058,7 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		end 'slots'
 	end 'element'
 	for i in 0 upto lent.count() 'lend'
-		o.lenders.push(OwnLender.make(lent.get(i), collection: path.clone()))
+		o.lenders.push(OwnLender.make(lent.get(i), collection: lending.clone()))
 	end 'lend'
 	let mark = o.projections.count()
 	if held 'hold'
@@ -1058,8 +1086,9 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 end 'forEachOwn'
 
 // requireLendsWritably refuses a `for mutates` over what the function may not change: its elements are changed through the
-// variable, so the array must be a place that is mutable (E2013 where it is a let, as a 'mutates' argument would be) and that
-// no let still borrows, and not a temporary, which nothing would see changed (E3990).
+// variable, so the array, at path (lendingPath), must be a place that is mutable (E2013 where it is a let, as a 'mutates'
+// argument would be, and E3197 where its elements lie inside a frozen value) and that no let still borrows, and not a
+// temporary, which nothing would see changed (E3990).
 function requireLendsWritably(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, path AccessPath, s OwnState)
 	let source = ast.forStmtFrom(ms.tree(), id: st)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: source)
@@ -1067,6 +1096,10 @@ function requireLendsWritably(mutates o Ownership, p ast.Project, mutates ms ast
 		fail(o, p: p, site: site, code: diag.errMutatesLoopSource, msg: "a 'for mutates' changes the elements of the array it walks, which takes an array place the function may write: a 'var', a 'mutates' parameter or a field of a mutable 'self'; this one is a temporary that nothing would see changed; bind it to a 'var' first, or drop 'mutates'")
 		return
 	end 'temporary'
+	if lentPlace(o, path: path).crossesFrozen() 'frozen'
+		fail(o, p: p, site: site, code: diag.errFrozenChange, msg: "a 'for mutates' changes the elements of the array it walks, and those of '{pathText(o, p: p, ms: ms, path: path)}' are the contents of a frozen value, which are immutable and shared with its other owners; walk a copy, 'var c = thaw(...)', or drop 'mutates'")
+		return
+	end 'frozen'
 	requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, path: path, change: ChangeKind.inPlace, s: s)
 end 'requireLendsWritably'
 

@@ -238,6 +238,27 @@ function loadArrayOfDeclOrdinal(mutates r table.CacheReader) returns Array with 
 	return a
 end 'loadArrayOfDeclOrdinal'
 
+function storeArrayOfDeclRef(mutates w table.CacheWriter, v Array with DeclRef)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeDeclRef(w, v: item)
+	end 'items'
+end 'storeArrayOfDeclRef'
+
+function loadArrayOfDeclRef(mutates r table.CacheReader) returns Array with DeclRef
+	let n = r.items()
+	var a as Array with DeclRef
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(12, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 12 otherwise panic("cache: a place past memory")
+		a.push(DeclRef.cacheLoadAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfDeclRef'
+
 function storeArrayOfDiagU32(mutates w table.CacheWriter, v Array with diag.U32)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -959,16 +980,37 @@ extension ConformanceHead
 	end 'cacheLoadAt'
 end 'ConformanceHead'
 
+function storeConstNumber(mutates w table.CacheWriter, v ConstNumber)
+	match v 'v'
+		noNumber then w.word8(0 as Word64)
+		rawsRefused then w.word8(1 as Word64)
+		between(p0, p1) then storeConstNumberBetween(w, p0: p0, p1: p1)
+	end 'v'
+end 'storeConstNumber'
+
+function storeConstNumberBetween(mutates w table.CacheWriter, p0 I128, p1 I128)
+	w.word8(2 as Word64)
+	storeI128(w, v: p0)
+	storeI128(w, v: p1)
+end 'storeConstNumberBetween'
+
+function loadConstNumber(mutates r table.CacheReader) returns ConstNumber
+	let tag = r.word8()
+	if tag == 0 then return ConstNumber.noNumber
+	if tag == 1 then return ConstNumber.rawsRefused
+	if tag == 2 'between'
+		let theLow = I128.cacheLoad(r)
+		let theHigh = I128.cacheLoad(r)
+		return ConstNumber.between(theLow, high: theHigh)
+	end 'between'
+	panic("cache: a stored ConstNumber has no case {tag}")
+end 'loadConstNumber'
+
 function storeConstValue(mutates w table.CacheWriter, v ConstValue)
 	w.word64(v.ty as Word64)
-	w.flag(v.hasValue)
-	w.flag(v.isBool)
-	w.flag(v.boolVal)
+	storeConstNumber(w, v: v.number)
 	w.flag(v.hasFolded)
 	storeFoldedValue(w, v: v.folded)
-	storeI128(w, v: v.intVal)
-	storeI128(w, v: v.low)
-	storeI128(w, v: v.high)
 	w.word64(v.instanceOf as Word64)
 	w.word8(v.form.ordinal as Word64)
 	w.flag(v.runsCode)
@@ -977,18 +1019,13 @@ end 'storeConstValue'
 extension ConstValue
 	static function cacheLoad(mutates r table.CacheReader) returns ConstValue
 		let theTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
-		let theHasValue = r.flag()
-		let theIsBool = r.flag()
-		let theBoolVal = r.flag()
+		let theNumber = loadConstNumber(r)
 		let theHasFolded = r.flag()
 		let theFolded = FoldedValue.cacheLoad(r)
-		let theIntVal = I128.cacheLoad(r)
-		let theLow = I128.cacheLoad(r)
-		let theHigh = I128.cacheLoad(r)
 		let theInstanceOf = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theForm = try ConstForm.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ConstForm is out of its range")
 		let theRunsCode = r.flag()
-		return ConstValue{ty: theTy, hasValue: theHasValue, isBool: theIsBool, boolVal: theBoolVal, hasFolded: theHasFolded, folded: theFolded, intVal: theIntVal, low: theLow, high: theHigh, instanceOf: theInstanceOf, form: theForm, runsCode: theRunsCode}
+		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instanceOf: theInstanceOf, form: theForm, runsCode: theRunsCode}
 	end 'cacheLoad'
 end 'ConstValue'
 
@@ -2678,7 +2715,7 @@ function loadKeptTypingOwnerHandles(mutates r table.CacheReader) returns table.I
 	return m
 end 'loadKeptTypingOwnerHandles'
 
-function storeKeptTypingRawReads(mutates w table.CacheWriter, v table.IntMap with bool, keep KeptParts)
+function storeKeptTypingRawReads(mutates w table.CacheWriter, v table.IntMap with TypeID, keep KeptParts)
 	var kept = 0 as Count
 	let order = v.inKeyOrder()
 	for i in order 'count'
@@ -2688,18 +2725,18 @@ function storeKeptTypingRawReads(mutates w table.CacheWriter, v table.IntMap wit
 	for i in order 'entries'
 		if keep.keeps(KeptBy.node, at: v.keyAt(i)) 'kept'
 			w.word64(v.keyAt(i) as Word64)
-			w.flag(v.valueAt(i))
+			w.word64(v.valueAt(i) as Word64)
 		end 'kept'
 	end 'entries'
 end 'storeKeptTypingRawReads'
 
-function loadKeptTypingRawReads(mutates r table.CacheReader) returns table.IntMap with bool
+function loadKeptTypingRawReads(mutates r table.CacheReader) returns table.IntMap with TypeID
 	let n = r.items()
-	var m as table.IntMap with bool
+	var m as table.IntMap with TypeID
 	m = table.IntMap.sized(n)
 	for _ in 0 upto n 'entries'
 		let key = r.word64() as Count
-		m.insert(key, value: r.flag())
+		m.insert(key, value: try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range"))
 	end 'entries'
 	return m
 end 'loadKeptTypingRawReads'
@@ -3097,6 +3134,7 @@ function storeRequireTerm(mutates w table.CacheWriter, v RequireTerm)
 	storeRequireSide(w, v: v.y)
 	w.text(v.text)
 	w.text(v.lineText)
+	storeArrayOfDeclRef(w, v: v.integers)
 end 'storeRequireTerm'
 
 extension RequireTerm
@@ -3107,7 +3145,8 @@ extension RequireTerm
 		let theY = RequireSide.cacheLoad(r)
 		let theText = r.text()
 		let theLineText = r.text()
-		return RequireTerm{line: theLine, x: theX, op: theOp, y: theY, text: theText, lineText: theLineText}
+		let theIntegers = loadArrayOfDeclRef(r)
+		return RequireTerm{line: theLine, x: theX, op: theOp, y: theY, text: theText, lineText: theLineText, integers: theIntegers}
 	end 'cacheLoad'
 end 'RequireTerm'
 

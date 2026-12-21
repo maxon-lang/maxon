@@ -103,9 +103,11 @@ typealias Tally = int(0 to u64.max)
 - An array, set, list, fixed-array or map-column literal whose bare elements need both a negative value and a value
   above `i64.max` (`[-1, u64.max]`) has no integer type that holds them all, and is **E3005** at the element
   that makes it so (`no common integer type for -1 and 18446744073709551615`); cast the elements to an
-  alias. A `let` whose value merges a range-known value above `i64.max` with a non-negative one (`try
+  alias. Two such array literals that the branches of an `if` or the arms of a `match` join
+  (`[-1] if c else [u64.max]`), and the bounds of a counted `for` of which one may be negative and the other above
+  `i64.max`, are **E3005** too. A `let` whose value merges a range-known value above `i64.max` with a non-negative one (`try
   big.get(1) otherwise 0`) is range-known as an unsigned interval; a merge needing both a negative value and a
-  value above `i64.max` has no known range.
+  value above `i64.max` is **E3005**.
 
 ## Floats
 
@@ -305,7 +307,8 @@ Maxon converts implicitly in only these places:
   *named* integer alias beside a float operand converts too, and the result is a `FullRangeFloat`. A named
   integer value reaches a float-alias parameter through `as`, and so does a value of one float alias at a
   place declared with another — the standard library's `FullRangeFloat` among them.
-- **A character literal beside an integer** is that character's codepoint, a `Codepoint`:
+- **A character literal beside an integer** is that character's codepoint, an integer constant: `'a' + 1` is 98, and a
+  place whose type does not hold 98 refuses it (**E3005**):
 
   ```maxon
   function main() returns ExitCode

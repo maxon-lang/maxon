@@ -70,6 +70,64 @@ release's version as its heading when the release is cut.
   which could still run, and the program exits with 99. A program built without `--count-allocations` exits as `main` returns, as before.
   Fix: before `main` returns, end what the call waits for (close the child's input, release the lock) and await the green thread, and
   call `wait()` on a service whose messages are to run.
+- A value assigned to the element that a `for mutates` or a `parallel` loop lends is held to the element's type, as one assigned
+  to a `var` is, where 0.6.0 stored the word of any value: `x = 98` over an `Array with int(0 to 3)` stored 98, and an index it
+  proved read out of bounds; a record of another type was stored as the element, and a value of a type that implements the
+  element's interface crashed the program. A value that the type does not hold is `E3005`, and a float for an integer `E3009`.
+  Fix: cast the value (`x = try w as Index otherwise 0`), or give the array an element type that holds it.
+- An enum or a union whose integer raw values are both negative and above `i64.max`, or count up past `u64.max`, is `E3032` at
+  the case that makes them so. 0.6.0 accepted both: `.rawValue` gave the same number for -1 and `u64.max`, and 0 for the case
+  after `u64.max`.
+  Fix: give every case a value within `i64.min` to `i64.max`, or every one a value within 0 to `u64.max`.
+- `[-1] if c else [u64.max]`, its form as the arms of a `match`, and a counted `for` of which one bound may be negative and the
+  other above `i64.max` are `E3005`, where 0.6.0 read both elements as -1 and ran the loop no time.
+  Fix: cast the elements or the bounds to one alias.
+- A counted `for` whose bound is above `i64.max` when it runs counts as its numbers say: `for i in 0 upto v` runs where `v` is
+  2^63, where 0.6.0 ran it no time, and `for i in v to 3` does not run, where 0.6.0 ran it from -1 and read before the first element
+  of an array that `i` indexed.
+  Fix: none is needed; a loop that relied on the wrong count states the bounds it means.
+- An element of a frozen collection is never lent to change: a `for mutates` over a frozen array is `E3197` at the array,
+  and so is a change through the variable of a loop over one, a `mutates` argument or method of that variable, and a
+  change of what `get` lends from a frozen array or map. 0.6.0 compiled them, and the program wrote through data that
+  other owners share.
+  Fix: change a copy, `var c = thaw(frozen)`, or keep the collection unfrozen while it changes.
+- A constant past `i64.max` is written as the number it is: `"{0 - i64.min}"` is `9223372036854775808` and `"{u64.max}"` is
+  `18446744073709551615`, where 0.6.0 wrote `-9223372036854775808` and `-1`. An enum value whose raw value is past `i64.max`
+  is written, and converted to a float, as that number too, and `fromRawValue` of a number finds a case by the number and not
+  by the 64 bits: -1 is no longer the case whose raw value is `u64.max`. Boxed as an interface value, such a constant is
+  the number too: `show(u64.max)` of a `Stringable` parameter gives `18446744073709551615`, where 0.6.0 gave `-1`.
+  Fix: write `as` a signed alias of a `bits(64)` value where the signed reading of the bits is wanted.
+- A comparison of a `bits(64)` value with a negative constant, which reads the bits as a signed word, no longer narrows the
+  value for the range analysis where it holds that the value is below the constant or equal to it, so a cast it was taken to
+  prove is `E3057`: after `if x >= 0 and x <= -1`, `x as Index` passed the pattern with only bit 63 set, as
+  -9223372036854775808, into an `int(0 to 3)`.
+  Fix: write `try x as Index otherwise ...`, or bound the value with non-negative constants (`if x <= 3`).
+- A bound of a range arm of `match` that the subject's type does not hold is `E3005`, as a value arm of that number is, where
+  0.6.0 compiled it: over a `bits(64)` value or an `int(0 to u64.max)`, `-3 to -1` matched the patterns from `u64.max - 2`
+  to `u64.max` and gave them to the arm as negative numbers, and `-1 to 2` matched neither 0 nor 1.
+  Fix: write the bounds within the subject's type (`0 to 2`); match the patterns of a `bits(64)` value by their own numbers.
+- A constant below `i64.min` is refused, where 0.6.0 kept its low 64 bits: `-18446744073709551615` was 1. A literal, a bound of
+  a range among them, is `E2011`, and the negation of a constant past 2^63 is `E3005` (`the constant expression overflows 64
+  bits`).
+  Fix: write the value that was meant; a negation that wraps is written over a `bits(64)` alias.
+- Arithmetic over a character literal is an integer constant, fitted to each place it stands as any other constant is, where 0.6.0
+  read the literal as 0 when it checked the fit: with `typealias Index = int(0 to 3)`, `'a' + 1` (98) passed for an `Index`
+  as an argument, a result, a field, an element or a cast, and an index it proved read out of bounds. A value that the type does
+  not hold is `E3005`. The literal names no alias either, so `'a' + n` of two operands of no alias is the range it computes, not a
+  `Codepoint`.
+  Fix: give the place a type that holds the code point, or subtract the base that was meant (`c - 'a'`); write `as Codepoint`
+  where that alias is wanted.
+- A value of an enum used as a number is any raw value of the enum to the range analysis, and a `let` outside a function whose
+  value is a case is that case's raw value, where 0.6.0 took both for 0: with a case of 98, `v + 1` passed for an
+  `int(0 to 3)`, and an index or a divisor it proved read out of bounds or divided by zero. What may fail for one of the raw
+  values is `E3057`, what a `requires` line asks of the constant is `E3976`, and a constant that does not fit is `E3005`.
+  Fix: write `try ... otherwise`, or test the value first (`if v < 4`).
+- A constant named in a `requires` line is an integer, or of an enum whose cases are integers, where 0.6.0 took any other for
+  0: `requires i <= name` with `let name = "abc"` let 0 through. It is `E3975`.
+  Fix: compare with an integer constant, or test the condition in the body.
+- The value of `try ... otherwise panic(...)` is only what the `try` gives, where 0.6.0 counted a 0 for the panic, so more
+  arithmetic on it is known not to fail, and a `try` around such arithmetic is `E3944`.
+  Fix: remove the `try` and its `otherwise`.
 - A send to a generic service of a message that takes a value that cannot be dropped gives the arguments back when it fails,
   as a send to a service with no type parameters does, where it failed with `SendError` and dropped them unended: its error
   is the message's own, whose case `serviceStopped` holds them, and a `try` that drops it (`otherwise ignore`, a value) or a

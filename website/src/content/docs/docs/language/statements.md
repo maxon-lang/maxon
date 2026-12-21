@@ -279,7 +279,8 @@ value. Covering a value or case twice is also an error.
 
 A float pattern compares as `==` and `<=` do, so `0.0` matches `-0.0` and a NaN matches no pattern and reaches `default`. An integer
 literal on a float subject is its double (`1 to 5`, `0 then`), and a pattern outside the range of a ranged float subject (`float(0.0 to 1.0)`)
-is **E3005**, as it is for an integer.
+is **E3005**, as it is for an integer. A bound of a range is held to the subject's type as a value pattern is: `-1 to 2` over a
+`Count`, a `bits(64)` value or an `int(0 to u64.max)` is **E3005** at `-1`.
 
 **Alternatives.** An arm covering several patterns joins them with `or`, **one alternative per line**; the
 last alternative carries `then` and the body. Two alternatives on one line are an error.

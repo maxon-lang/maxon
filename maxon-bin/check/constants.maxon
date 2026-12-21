@@ -363,12 +363,32 @@ function interpolatesNothing(c Checker, p ast.Project, ms ast.ModuleState, e ast
 	return ms.tree().strIsPlain(ast.strLitPartsRef(ms.tree(), id: e))
 end 'interpolatesNothing'
 
-// constantValue is the constant with the type its value has, and the value where the type holds it: an integer constant
-// of a literal's type. The range analysis gives the value of any other, once it runs.
-function constantValue(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.ConstValue
-	if isConstInt(p, ms: ms, t: t) then return ast.ConstValue.makeInt(t, v: heldLo(ms.types, reads: p.types, t: t))
-	return ast.ConstValue.typed(t)
-end 'constantValue'
+// constantNumber is the number that a constant of the type t is, whose value is the expression e, which the range analysis
+// gave the span s. A value of an enum whose cases are integers is the raw value of the case that e writes or of the constant
+// that e names, and otherwise any raw value of the enum.
+function constantNumber(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, s Span) returns ast.ConstNumber
+	if ast.isIntType(ms.types, reads: p.types, t: t) then return ast.ConstNumber.between(s.lo.clone(), high: s.hi.clone())
+	return match enumNumber(p, ms: ms, t: t) 'number'
+		noEnumNumber gives ast.ConstNumber.noNumber
+		refusedRaws gives ast.ConstNumber.rawsRefused
+		integerRaws(raw) gives enumConstantNumber(c, p: p, ms: ms, e: e, raw: raw)
+		floatRaws gives ast.ConstNumber.noNumber
+	end 'number'
+end 'constantNumber'
+
+// enumConstantNumber is the number of a constant whose value e is of an enum whose raw values are the integers of raw.
+function enumConstantNumber(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, raw ast.TypeID) returns ast.ConstNumber
+	let n = ast.through(ms.tree(), e: e)
+	if c.typing.names.has(n as Count) and nameInfoOf(c.typing, node: n).kind == ast.NameKind.nameConst 'named'
+		match consumes ast.declConst(p, ms: ms, ref: nameInfoOf(c.typing, node: n).decl) 'constant'
+			some(named) then return named.number.clone()
+			none then panic("check: a constant read before it has a value")
+		end 'constant'
+	end 'named'
+	let written = caseRawConstant(c, p: p, ms: ms, e: n, kind: ast.MemberKind.memberEnumCase)
+	let held = heldSpan(ms.types, reads: p.types, t: written.unwrap() if written.isSome() else raw)
+	return ast.ConstNumber.between(held.lo.clone(), high: held.hi.clone())
+end 'enumConstantNumber'
 
 // constOwner is the type that a static let belongs to, which its value is written inside of, or none for a constant of the
 // module: the type whose body declares it, or the type that the extension adding it extends.
@@ -434,7 +454,7 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'perInstance'
 	let runsCode = finishStoredWaits(c) or c.typing.fieldUses.has(cd.value as Count)
 	if t == ast.noType then return
-	var s = noSpan()
+	var s = anySpan()
 	var ranged = false
 	var refused = false
 	if typeIsAnonInt(ms.types, reads: p.types, t: t) 'unnamed'
@@ -455,11 +475,6 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'unnamed'
 	if checkConstantType(c, p: p, ms: ms, name: cd.name, node: cd.id, value: cd.value, t: t, errs: errs) 'typed'
 		refuseHiddenConstantType(c, p: p, ms: ms, cd: cd, t: t, errs: errs)
-		var value = constantValue(p, ms: ms, t: t)
-		if c.constNamesParams then value.instanceOf = ast.originOf(ms.types, reads: p.types, t: owner)
-		value.runsCode = runsCode
-		laidOutValue(c, p: p, ms: ms, e: cd.value, value: value)
-		foldConstant(c, p: p, ms: ms, e: cd.value, t: t, value: value)
 		if not ranged 'unranged'
 			let mark = errs.count()
 			s = rangeConstant(c, p: p, ms: ms, value: cd.value, errs: errs)
@@ -467,10 +482,11 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		end 'unranged'
 		// A value that may fail is none, so that no body that reads the constant is lowered past the error (ir.hasSoundBody).
 		if refused then return
-		if ast.isIntType(ms.types, reads: p.types, t: t) 'int'
-			value.low = s.lo.clone()
-			value.high = s.hi.clone()
-		end 'int'
+		var value = ast.ConstValue.make(t, number: constantNumber(c, p: p, ms: ms, e: cd.value, t: t, s: s))
+		if c.constNamesParams then value.instanceOf = ast.originOf(ms.types, reads: p.types, t: owner)
+		value.runsCode = runsCode
+		laidOutValue(c, p: p, ms: ms, e: cd.value, value: value)
+		foldConstant(c, p: p, ms: ms, e: cd.value, t: t, value: value)
 		ast.setDeclConst(ms, ref: ast.DeclRef.make(c.modID, ordinal: ord), value: value)
 	end 'typed'
 end 'checkConst'

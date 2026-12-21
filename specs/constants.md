@@ -1587,3 +1587,162 @@ end 'main'
 ```exitcode
 0
 ```
+
+### Programs of the adversarial reviews
+
+<!-- test: h3-constant-2pow63 -->
+A program of the review of constant fits, `review-char/holes/h3-constant-2pow63.maxon`: it compiles, and runs as the interpreter runs it.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Pat = bits(64)
+
+typealias Pat8 = bits(8)
+
+typealias Byt = int(0 to 255)
+
+typealias Real = float(0.0 to 1.0)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Indexes = Array with Index
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+function main() returns ExitCode
+	print("{0 - i64.min} {i64.min / -1} {i64.min * -1}\n")
+	let z = 0 - i64.min
+	print("{z} {z > 0} {z < 5}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+9223372036854775808 9223372036854775808 9223372036854775808
+9223372036854775808 true false
+```
+
+<!-- test: c1 -->
+A program of the review of constant fits, `review-num/c1.maxon`: it compiles, and runs as the interpreter runs it.
+```maxon
+typealias Full = int(0 to u64.max)
+
+typealias Word = int(i64.min to i64.max)
+
+let Big = u64.max - 5
+
+let Neg = 0 - 9223372036854775807 - 1
+
+function same(consumes x T) uses T returns T
+	return x
+end 'same'
+
+function show(x T) uses T returns String where T implements Stringable
+	return "<{x}>"
+end 'show'
+
+function greater(a T, b T) uses T returns bool where T implements Comparable
+	return a > b
+end 'greater'
+
+function main() returns ExitCode
+	print("{same(Big)} {same(u64.max)} {show(Big)} {show(u64.max - 1)}\n")
+	print("{greater(Big, b: 1)} {greater(1, b: Big)} {Big > 1} {Big < 1}\n")
+	let w = 0
+	let f = Big as Full
+	print("{w} {f} {f > 1}\n")
+	var n = 0 as Full
+	for i in f to u64.max 'e'
+		n = try n + 1 otherwise 0
+	end 'e'
+	print("{n}\n")
+	let v = u64.max as Full
+	let m = match v 'm'
+		18446744073709551615 gives "max"
+		default gives "other"
+	end 'm'
+	print("{m} {Neg} {Neg < 0} {same(Neg)}\n")
+	print("{Big:x} {Big:22} {Big + 0.0:.1} {Big.toString()} {Big.hash() == f.hash()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+18446744073709551610 18446744073709551615 <18446744073709551610> <18446744073709551614>
+true false true false
+0 18446744073709551610 true
+6
+max -9223372036854775808 true -9223372036854775808
+fffffffffffffffa   18446744073709551610 18446744073709551616.0 18446744073709551610 true
+```
+
+<!-- test: c2 -->
+A program of the review of constant fits, `review-num/c2.maxon`: it compiles, and runs as the interpreter runs it.
+```maxon
+typealias Full = int(0 to u64.max)
+
+let Big = u64.max - 5
+
+function greater(a T, b T) uses T returns bool where T implements Comparable
+	return a > b
+end 'greater'
+
+function main() returns ExitCode
+	let f = Big as Full
+	let one = 1 as Full
+	print("{greater(Big, b: 1)} {greater(f, b: one)} {greater(Big, b: Big - 1)} {greater(18446744073709551610 as Full, b: one)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+true true true true
+```
+
+<!-- test: c3 -->
+A program of the review of constant fits, `review-num/c3.maxon`: it compiles, and runs as the interpreter runs it.
+```maxon
+typealias Full = int(0 to u64.max)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Small = int(0 to 10)
+
+let Big = u64.max - 1
+
+let Half = 9223372036854775808
+
+function main() returns ExitCode
+	let s = 3 as Small
+	let f = 5 as Full
+	print("{Big > s} {s < Big} {Half > s} {Big == f} {Big > f} {Half - 1} {Half / 2}\n")
+	let g = Big as Full
+	print("{g > Half} {g mod Half} {Big mod 7} {Big xor Half} {Big shr 1}\n")
+	let arr = [Big, Half]
+	print("{try arr.get(0) otherwise 0} {try arr.get(1) otherwise 0}\n")
+	let mx = Big if s > 2 else Half
+	print("{mx}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+true true true false true 9223372036854775807 4611686018427387904
+true 9223372036854775806 0 9223372036854775806 9223372036854775807
+18446744073709551614 9223372036854775808
+18446744073709551614
+```

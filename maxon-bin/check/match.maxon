@@ -213,7 +213,10 @@ function checkSubject(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		checkFail(c.modID, off: off, code: diag.errMoveOutOfField, msg: "the contents of a frozen value are shared with its other owners, so 'match consumes' cannot take them apart; match without 'consumes', or use 'thaw(...)' for an owned copy", errs: errs)
 		return false
 	end 'frozen'
-	if not requireSigned64(c, off: off, t: st, p: p, ms: ms, errs: errs) then return false
+	if not literalIsSigned(c, p: p, ms: ms, e: subject, t: st, errs: errs) then return false
+	// A constant subject is matched as the anonymous 64-bit integer its patterns are held to (patternTarget): one that does
+	// not fit it would be matched by the pattern its bits make.
+	if isConstInt(p, ms: ms, t: st) and not coerceExpected(c, p: p, ms: ms, node: subject, src: st, target: patternTarget(p, ms: ms, st: st), errs: errs) then return false
 	if ast.matchDomainOf(ms.types, reads: p.types, t: st).isSome() then return true
 	let armsRef = ast.matchCoreArmsRef(ms.tree(), id: core)
 	if ms.tree().listLen(armsRef) > 0 'arms'
@@ -368,7 +371,7 @@ function expectedGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	if t == ast.noType or expect == ast.noType or t == expect then return t
 	let wanted = ast.typeKind(ms.types, reads: p.types, t: expect)
 	let boxed = wanted == ast.TypeKind.interfaceTy and ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.interfaceTy
-	let numbered = (wanted == ast.TypeKind.intRange or wanted == ast.TypeKind.floatRange) and numberBehind(p, ms: ms, t: t) != ast.noType
+	let numbered = (wanted == ast.TypeKind.intRange or wanted == ast.TypeKind.floatRange) and enumNumber(p, ms: ms, t: t).isNumber()
 	if not boxed and not numbered then return t
 	if not coerce(c, p: p, ms: ms, node: node, at: offsetOf(c, p: p, ms: ms, node: node), src: t, target: expect, wrong: Mismatch.expectedGot, errs: errs) 'refused'
 		return ast.noType
@@ -636,8 +639,13 @@ function checkRangePattern(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: pattern), code: diag.errTypeMismatch, msg: "a range pattern needs an integer, float or Character subject", errs: errs)
 		return
 	end 'unordered'
-	let lowNode = ast.patternValue(ms.tree(), id: pattern)
-	let highNode = ast.patternHigh(ms.tree(), id: pattern)
-	if lowNode != 0 and checkPatternOperand(c, p: p, ms: ms, node: lowNode, st: st, domain: domain, state: state, errs: errs) == ast.noType then return
-	if highNode != 0 and checkPatternOperand(c, p: p, ms: ms, node: highNode, st: st, domain: domain, state: state, errs: errs) == ast.noType then return
+	// Each closed bound is held to the subject's type as a value pattern is, so a bound that no value of the subject reaches is
+	// refused where its type is known, and an instance of `Self` decides it where it is not (testInstanceRange).
+	for node in [ast.patternValue(ms.tree(), id: pattern), ast.patternHigh(ms.tree(), id: pattern)] 'bounds'
+		if node == 0 then continue 'bounds'
+		let t = checkPatternOperand(c, p: p, ms: ms, node: node, st: st, domain: domain, state: state, errs: errs)
+		if t == ast.noType then return
+		if domain.clone().unwrap() == ast.MatchDomain.character then continue 'bounds'
+		coercePattern(c, p: p, ms: ms, node: node, src: t, st: st, errs: errs)
+	end 'bounds'
 end 'checkRangePattern'

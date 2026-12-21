@@ -5132,3 +5132,22 @@ caught: negative input
 ```exitcode
 0
 ```
+
+<!-- test: error.async.float-result-refused -->
+A coroutine whose function returns a float is refused on every target: the start of a green thread keeps the one word its function gives back, and a float comes back in a floating-point register. The refusal names no target's registers.
+```maxon
+typealias Real = float(0.0 to 10.0)
+
+function half(x Real) returns Real
+	return x
+end 'half'
+
+function main() returns ExitCode
+	let p = async half(3.0)
+	print("{await p}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: specs/async-await/error.async.float-result-refused.maxon:9:10: `async half(…)` must return a value the green thread can carry in its one result word, or void — a `float` result comes back in a floating-point register, which the start of a green thread never keeps, and a result held at an interface type or an opaque type parameter is released through a companion the green-thread struct does not carry. A managed String/struct/array result is accepted: it is one heap pointer, and the await takes the thread's reference
+```

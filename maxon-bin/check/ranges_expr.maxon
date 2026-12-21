@@ -66,9 +66,10 @@ function rangeNarrow(mutates r Ranges, p ast.Project, ms ast.ModuleState, mutate
 		end 'logical'
 		return
 	end 'both'
-	if ast.isComparisonOp(op) and ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: l)) and ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: right)) 'comparison'
+	if ast.isComparisonOp(op) 'comparison'
 		var holds = op.clone()
 		if not truth then holds = negatedComparison(op)
+		if not ast.holdsOfNumbers(ms.types, reads: p.types, l: typeOf(r, e: l), op: holds, r: typeOf(r, e: right)) then return
 		rangeCompare(r, p: p, ms: ms, st: st, from: from, x: l, op: holds, y: right, since: since)
 		rangeCompare(r, p: p, ms: ms, st: st, from: from, x: right, op: flippedComparison(holds), y: l, since: since)
 	end 'comparison'
@@ -173,14 +174,19 @@ end 'offsetBy'
 function rangeConstantOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with ast.I128
 	let t = typeOf(r, e: e)
 	if not ast.isIntType(ms.types, reads: p.types, t: t) then return Option.none
-	var v = noSpan()
+	var v as Span
 	if isConstInt(p, ms: ms, t: t) 'literalType'
 		v = heldSpan(ms.types, reads: p.types, t: t)
 	end 'literalType' else if ms.tree().kindOf(e) == ast.NodeKind.intLit 'literal'
 		v = Span.exactly(ast.intLitValue(ms.tree(), id: e))
 	end 'literal' else if ms.tree().kindOf(e) == ast.NodeKind.nameExpr and nameInfoOf(r.typing, node: e).kind == ast.NameKind.nameConst 'constant'
-		v = constSpan(p, ms: ms, ref: nameInfoOf(r.typing, node: e).decl)
-	end 'constant' else 'other'
+		v = constSpan(p, ms: ms, ref: nameInfoOf(r.typing, node: e).decl, t: t)
+	end 'constant' else if ms.tree().kindOf(e) == ast.NodeKind.castExpr 'cast'
+		// A cast keeps the number of a constant that its type holds on every target.
+		let operand = rangeConstantOf(r, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e))
+		if not operand.isSome() or not everyTargetFitSpan(ms.types, reads: p.types, t: t).has(operand.clone().unwrap()) then return Option.none
+		return operand
+	end 'cast' else 'other'
 		return Option.none
 	end 'other'
 	if not isOneValue(v) then return Option.none
@@ -335,7 +341,7 @@ function rangeKnownSpan(r Ranges, p ast.Project, ms ast.ModuleState, s Count, e 
 	end 'place'
 	var slot as Count
 	if r.typing.names.find(e as Count, slot: slot) and r.typing.names.valueAt(slot).kind == ast.NameKind.nameConst 'constant'
-		return Option.some(constSpan(p, ms: ms, ref: r.typing.names.valueAt(slot).decl))
+		return Option.some(constSpan(p, ms: ms, ref: r.typing.names.valueAt(slot).decl, t: t))
 	end 'constant'
 	return Option.none
 end 'rangeKnownSpan'
@@ -343,39 +349,33 @@ end 'rangeKnownSpan'
 // rangeReadSpan is the span of a name or a member that reads a value in the current state.
 function rangeReadSpan(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
 	let t = typeOf(r, e: e)
-	if not ast.isIntType(ms.types, reads: p.types, t: t) then return noSpan()
+	if not ast.isIntegerFor(ms.types, reads: p.types, t: t, use: ast.SelfUse.comparison) then return anySpan()
 	return match consumes rangeKnownSpan(r, p: p, ms: ms, s: r.st, e: e, t: t) 'known'
 		some(v) gives v
 		none gives heldSpan(ms.types, reads: p.types, t: t)
 	end 'known'
 end 'rangeReadSpan'
 
-// constSpan is the span that the range analysis gave a constant's value.
-function constSpan(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns Span
-	return match consumes ast.declConst(p, ms: ms, ref: ref) 'constant'
-		some(value) gives Span.make(value.low.clone(), hi: value.high.clone())
-		none panic("ranges: the constant {ref.ordinal} of module {ref.module} has no value")
-	end 'constant'
+// constSpan is the span of a read of a constant that has the type t there: the number the constant is, or t's where it is none
+// that is known.
+function constSpan(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, t ast.TypeID) returns Span
+	let constant = ast.declConst(p, ms: ms, ref: ref)
+	if not constant.isSome() then panic("ranges: the constant {ref.ordinal} of module {ref.module} has no value")
+	return match constant.unwrap().number 'number'
+		between(low, high) gives Span.make(low.clone(), hi: high.clone())
+		noNumber or
+		rawsRefused gives typedSpan(p, ms: ms, t: t)
+	end 'number'
 end 'constSpan'
 
-// rangeTyped is the span of a value that the analysis knows nothing more of than its type.
-function rangeTyped(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
-	let t = typeOf(r, e: e)
-	if ast.isIntType(ms.types, reads: p.types, t: t) then return heldSpan(ms.types, reads: p.types, t: t)
-	return noSpan()
-end 'rangeTyped'
-
-// noSpan is the span of a value that is not an integer, which means nothing.
-function noSpan() returns Span
-	return Span.make(ast.I128.zero(), hi: ast.I128.zero())
-end 'noSpan'
-
-// rangeEval walks an expression and gives its span, which means nothing for a value that is not an integer.
+// rangeEval walks an expression and gives its span. An expression whose walk knows nothing of its value has the span of its
+// type, so the walk of a kind of node says what it knows and no more.
 function rangeEval(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
-	if r.failed then return noSpan()
+	if r.failed then return anySpan()
 	let since = r.written.count()
 	let span = rangeExprSpan(r, p: p, ms: ms, e: e)
 	rangeNodeCalls(r, p: p, ms: ms, e: e, since: since)
+	if span.same(anySpan()) then return typedSpan(p, ms: ms, t: typeOf(r, e: e))
 	return span
 end 'rangeEval'
 
@@ -385,16 +385,15 @@ function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	if isConstInt(p, ms: ms, t: t) then return heldSpan(ms.types, reads: p.types, t: t)
 	let k = ms.tree().kindOf(e)
 	if k == ast.NodeKind.intLit then return Span.exactly(ast.intLitValue(ms.tree(), id: e))
-	if k == ast.NodeKind.floatLit or k == ast.NodeKind.boolLit or k == ast.NodeKind.selfExpr or k == ast.NodeKind.byteStrLit or k == ast.NodeKind.charLit 'nothing'
-		return noSpan()
-	end 'nothing'
+	if k == ast.NodeKind.floatLit or k == ast.NodeKind.boolLit or k == ast.NodeKind.byteStrLit or k == ast.NodeKind.charLit then return anySpan()
 	if k == ast.NodeKind.strLit then return rangeStrLit(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr then return rangeStructLit(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.collectionLitExpr then return rangeCollectionLit(r, p: p, ms: ms, e: e)
-	if k == ast.NodeKind.nameExpr then return rangeReadSpan(r, p: p, ms: ms, e: e)
+	if k == ast.NodeKind.nameExpr or k == ast.NodeKind.selfExpr then return rangeReadSpan(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.panicExpr 'panic'
 		_ = rangeEval(r, p: p, ms: ms, e: ast.panicExprMessage(ms.tree(), id: e))
-		return noSpan()
+		r.st = deadState
+		return anySpan()
 	end 'panic'
 	if k == ast.NodeKind.matchExpr 'match'
 		var unfit = ast.U32List.create(0)
@@ -408,12 +407,12 @@ function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	if k == ast.NodeKind.callExpr then return rangeCallExpr(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.fromExpr 'from'
 		_ = rangeEval(r, p: p, ms: ms, e: ast.fromExprValue(ms.tree(), id: e))
-		return noSpan()
+		return anySpan()
 	end 'from'
 	if k == ast.NodeKind.rangeExpr 'range'
 		_ = rangeEval(r, p: p, ms: ms, e: ast.rangeExprLow(ms.tree(), id: e))
 		_ = rangeEval(r, p: p, ms: ms, e: ast.rangeExprHigh(ms.tree(), id: e))
-		return noSpan()
+		return anySpan()
 	end 'range'
 	if k == ast.NodeKind.condExpr then return rangeCondExpr(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.tryExpr then return rangeTryExpr(r, p: p, ms: ms, e: e)
@@ -421,17 +420,17 @@ function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	if k == ast.NodeKind.unaryExpr then return rangeUnaryExpr(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.asyncExpr 'async'
 		rangeAsyncCall(r, p: p, ms: ms, e: ast.asyncExprCall(ms.tree(), id: e))
-		return noSpan()
+		return anySpan()
 	end 'async'
 	if k == ast.NodeKind.awaitExpr then return rangeAwait(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.spawnExpr 'spawn'
 		_ = rangeEval(r, p: p, ms: ms, e: ast.spawnExprCall(ms.tree(), id: e))
-		return noSpan()
+		return anySpan()
 	end 'spawn'
 	if k == ast.NodeKind.castExpr then return rangeCastExpr(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.closureExpr 'closure'
 		rangeClosure(r, p: p, ms: ms, e: e)
-		return noSpan()
+		return anySpan()
 	end 'closure'
 	if k == ast.NodeKind.typeQueryExpr and ast.typeQueryExprOp(ms.tree(), id: e) == "sizeof" 'sizeof'
 		// The size of a value of a type a generic's parameters build, which each instance knows: a value is never larger
@@ -442,7 +441,7 @@ function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 		// The count of an extension of FixedArray's own Self, which each instance states: from 1 to the most a type states.
 		return Span.make(ast.I128.one(), hi: ast.I128.fromCount(fixedArrayCountLimit))
 	end 'ownCount'
-	if k == ast.NodeKind.typeQueryExpr then return rangeTyped(r, p: p, ms: ms, e: e)
+	if k == ast.NodeKind.typeQueryExpr then return anySpan()
 	panic("ranges: the node {e} of kind {k.name} is no expression")
 end 'rangeExprSpan'
 
@@ -476,7 +475,7 @@ function rangeStrLit(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 			_ = rangeEval(r, p: p, ms: ms, e: ms.tree().strPartExpr(partsRef, index: i))
 		end 'interpolated'
 	end 'parts'
-	return noSpan()
+	return anySpan()
 end 'rangeStrLit'
 
 function rangeStructLit(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
@@ -486,7 +485,7 @@ function rangeStructLit(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	rangeEvalEach(r, p: p, ms: ms, values: ordered)
 	if r.typing.castLiterals.has(e as Count) then rangeLiteralConversions(r, p: p, ms: ms, e: e, elements: ordered)
 	rangeCheckLiteral(r, p: p, ms: ms, e: e, since: since)
-	return noSpan()
+	return anySpan()
 end 'rangeStructLit'
 
 // rangeLiteralConversions records at the tuple literal e, cast to its type, how the conversions of its elements to their
@@ -516,7 +515,7 @@ function rangeCollectionLit(mutates r Ranges, p ast.Project, ms ast.ModuleState,
 			_ = rangeEval(r, p: p, ms: ms, e: ms.tree().listAt(valuesRef, index: i) as ast.NodeID)
 		end 'pair'
 	end 'each'
-	return noSpan()
+	return anySpan()
 end 'rangeCollectionLit'
 
 function rangeMemberExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
@@ -531,9 +530,9 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	let sinceArgs = r.written.count()
 	if receiver != 0 then _ = rangeEval(r, p: p, ms: ms, e: receiver)
 	if call.kind == ast.CallKind.callValue then _ = rangeEval(r, p: p, ms: ms, e: ast.callExprCallee(ms.tree(), id: e))
-	var first = noSpan()
+	var first = anySpan()
 	var afterFirst = r.written.count()
-	var second = noSpan()
+	var second = anySpan()
 	var afterSecond = r.written.count()
 	for i in 0 upto call.ordered.count() 'args'
 		if call.ordered.get(i) != 0 'given'
@@ -554,7 +553,7 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 		chosen = rangeAccess(r, p: p, ms: ms, e: e, info: call, receiver: receiver, args: args)
 	end 'receiver'
 	rangeCallEffects(r, p: p, ms: ms, info: call, receiver: receiver, chosen: chosen)
-	if chosen != ast.Intrinsic.intrNone then return rangeTyped(r, p: p, ms: ms, e: e)
+	if chosen != ast.Intrinsic.intrNone then return anySpan()
 	let err = callErrorType(p, ms: ms, info: call)
 	if err != ast.noType 'throws'
 		rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.call(callTargetName(p, ms: ms, info: call)))
@@ -621,7 +620,7 @@ function rangeCountOrTyped(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 		some(place) then return rangeKnownCount(r, p: p, ms: ms, e: e, place: place)
 		none then break
 	end 'count'
-	return lengthBounded(r, e: e, typed: rangeTyped(r, p: p, ms: ms, e: e))
+	return lengthBounded(r, e: e, typed: typedSpan(p, ms: ms, t: typeOf(r, e: e)))
 end 'rangeCountOrTyped'
 
 // lengthBounded is the span typed of the call e, bounded below maxElementCount where the call reads a count or a length of
@@ -643,7 +642,7 @@ function rangeKnownCount(mutates r Ranges, p ast.Project, ms ast.ModuleState, e 
 			none then break
 		end 'known'
 	end 'live'
-	return lengthBounded(r, e: e, typed: rangeTyped(r, p: p, ms: ms, e: e))
+	return lengthBounded(r, e: e, typed: typedSpan(p, ms: ms, t: typeOf(r, e: e)))
 end 'rangeKnownCount'
 
 // rangeAsyncCall analyses the arguments of the call an async call starts, which it evaluates as the call would: it fails
@@ -699,7 +698,7 @@ function rangeAwait(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.N
 		let why = "await' on a promise from a function that throws '{nameOfType(p, ms: ms, t: err)}' drops the error and leaks its payload — use 'try await"
 		rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.call(why))
 	end 'throws'
-	return rangeTyped(r, p: p, ms: ms, e: e)
+	return anySpan()
 end 'rangeAwait'
 
 // rangeAccess judges a call of a built-in whose only failure is a precondition on the count of its receiver, a collection
@@ -870,7 +869,8 @@ function rangeProof(r Ranges, p ast.Project, ms ast.ModuleState, at ast.NodeID, 
 	if statesItsCount(p, ms: ms, t: t) 'stated'
 		count = Span.exactly(ast.I128.fromCount(ast.statedCount(ms.types, reads: p.types, t: t)))
 	end 'stated'
-	var value = index.clone()
+	// An access with no index needs an element at 0.
+	var value = Span.exactly(ast.I128.zero())
 	if at != 0 then value = rangeTightened(r, p: p, ms: ms, e: at, v: index, since: since)
 	var bound = at
 	var bounded = value.clone()
@@ -1136,7 +1136,7 @@ function rangeTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast
 	if h.propagates then return v
 	let ended = rangeKeep(r)
 	r.st = h.entry
-	var other = noSpan()
+	var other = anySpan()
 	match failure 'failure'
 		value(fallback) then other = rangeEval(r, p: p, ms: ms, e: fallback)
 		panics(call) then other = rangeEval(r, p: p, ms: ms, e: call)
@@ -1186,7 +1186,7 @@ function rangeOperator(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 		_ = rangeEval(r, p: p, ms: ms, e: right)
 		let ended = r.st
 		r.st = r.states.joined(start, b: ended)
-		return noSpan()
+		return anySpan()
 	end 'logical'
 	let rightFrom = r.written.count()
 	let rs = rangeEval(r, p: p, ms: ms, e: right)
@@ -1259,7 +1259,7 @@ end 'rangeMidpointBound'
 function rangeOperate(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, l Span, rs Span, rightFrom Count, bound Option with Span) returns Span
 	let op = ast.binaryExprOp(ms.tree(), id: e)
 	if ast.isComparisonOp(op) and r.typing.arith.has(e as Count) then rangeRequireWord(r, p: p, ms: ms, e: e, l: l, rs: rs)
-	if ast.isComparisonOp(op) or not ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: e)) then return noSpan()
+	if ast.isComparisonOp(op) or not ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: e)) then return anySpan()
 	var word = signedWord()
 	if ast.isUnsignedInt(ms.types, reads: p.types, t: arithOf(r, e: e).operand) then word = unsignedWord()
 	let lt = rangeTightened(r, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), v: l, since: rightFrom)
@@ -1326,7 +1326,7 @@ end 'rangeRequireWord'
 // rangeTightened is the span v of an operand e, cut by the relations of its place where it names one that nothing changed
 // since it was read: an index below a count is below the count's highest, which keeps 'i + 1' inside the word.
 function rangeTightened(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, v Span, since Count) returns Span
-	if isDead(r, s: r.st) or r.states.listAt(r.st).relations.count() == 0 or not ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: e)) 'nothing'
+	if isDead(r, s: r.st) or r.states.listAt(r.st).relations.count() == 0 or not ast.isIntegerFor(ms.types, reads: p.types, t: typeOf(r, e: e), use: ast.SelfUse.comparison) 'nothing'
 		return v.clone()
 	end 'nothing'
 	match consumes rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
@@ -1472,6 +1472,9 @@ function castText(p ast.Project, ms ast.ModuleState, ty ast.TypeID, mutates targ
 	if ast.isTupleType(ms.types, reads: p.types, t: ty) 'tuple'
 		return "the value may not fit {nameOfType(p, ms: ms, t: ty)}: an element may lie outside the range of its element there{operandFix(Option.none)}"
 	end 'tuple'
+	if not ast.isIntType(ms.types, reads: p.types, t: ty) 'family'
+		return "the value may not fit {nameOfType(p, ms: ms, t: ty)}, whose range is that of the type the call names{operandFix(Option.none)}"
+	end 'family'
 	return "the value may not fit {nameOfType(p, ms: ms, t: ty)} ({fitSpan(ms.types, reads: p.types, t: ty, targetReads: targetReads).lo.toString()} to {fitSpan(ms.types, reads: p.types, t: ty, targetReads: targetReads).hi.toString()}){operandFix(Option.none)}"
 end 'castText'
 
@@ -1784,7 +1787,7 @@ function rangeUnaryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	let operand = ast.unaryExprE(ms.tree(), id: e)
 	let v = rangeEval(r, p: p, ms: ms, e: operand)
 	let t = typeOf(r, e: e)
-	if not ast.isIntType(ms.types, reads: p.types, t: t) then return noSpan()
+	if not ast.isIntType(ms.types, reads: p.types, t: t) then return anySpan()
 	let op = ast.unaryExprOp(ms.tree(), id: e)
 	// A negation is computed in a signed word whatever type the context gives its result, and a complement in its
 	// operand's word.
@@ -1828,10 +1831,10 @@ function rangeCastExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	let form = ast.castForm(ms.types, reads: p.types, src: src, target: ty)
 	if form.recovers() and not isDead(r, s: r.st) then rangeFallible(r, p: p, ms: ms, site: e, err: p.builtins.castErrorTy, why: Unchecked.recovered(src, ty: ty))
 	return match form 'form'
-		rebrand gives v.clone() if typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) else noSpan()
+		rebrand gives v.clone() if typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) else anySpan()
 		interfaceBox or
-		handleWidening gives noSpan()
-		recovery gives heldSpan(ms.types, reads: p.types, t: ty) if typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) else noSpan()
+		handleWidening or
+		recovery gives anySpan()
 		family gives rangeElementsFail(r, p: p, ms: ms, e: e, src: src, ty: ty, form: form)
 		tuple(_) gives rangeElementsFail(r, p: p, ms: ms, e: e, src: src, ty: ty, form: form)
 		integerFit or
@@ -1845,7 +1848,7 @@ end 'rangeCastExpr'
 function rangeElementsFail(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, src ast.TypeID, ty ast.TypeID, form ast.CastForm) returns Span
 	let fails = castConversionFails(p, ms: ms, src: src, ty: ty, form: form, targetReads: r.reads)
 	rangeFail(r, p: p, ms: ms, e: e, fails: fails, why: Unchecked.cast(ty))
-	return noSpan()
+	return anySpan()
 end 'rangeElementsFail'
 
 function rangeNumberCast(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, operand ast.NodeID, v Span, src ast.TypeID, ty ast.TypeID) returns Span
@@ -1860,7 +1863,7 @@ end 'rangeNumberCast'
 // the type (E3005), at file scope as in a body. A value the analysis follows through a variable is a run-time failure, as
 // maxon's is.
 function refusesKnownCast(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, v Span, src ast.TypeID, ty ast.TypeID) returns bool
-	if not foldsFromConstants(r, tree: ms.tree(), e: ast.castExprE(ms.tree(), id: e)) or r.handlers.count() > 0 or r.probing or isDead(r, s: r.st) or not isOneValue(v) or not typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) or ast.isWordPattern(ms.types, reads: p.types, t: ty) or ast.isWordPattern(ms.types, reads: p.types, t: src) 'unknown'
+	if not foldsFromConstants(r, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e)) or r.handlers.count() > 0 or r.probing or isDead(r, s: r.st) or not isOneValue(v) or not typeHasKind(p, ms: ms, t: ty, kind: ast.TypeKind.intRange) or ast.isWordPattern(ms.types, reads: p.types, t: ty) or ast.isWordPattern(ms.types, reads: p.types, t: src) 'unknown'
 		return false
 	end 'unknown'
 	if ast.intRangeHolds(ms.types, reads: p.types, dst: ty, v: v.lo, targetReads: r.reads) then return false
@@ -1869,15 +1872,16 @@ function refusesKnownCast(mutates r Ranges, p ast.Project, ms ast.ModuleState, e
 	return true
 end 'refusesKnownCast'
 
-// foldsFromConstants is whether the expression e is made of integer literals and constants of the module alone, the
+// foldsFromConstants is whether the expression e is made of integer constants and constants of the module alone, the
 // values maxon folds before the program runs.
-function foldsFromConstants(r Ranges, tree ast.Tree, e ast.NodeID) returns bool
+function foldsFromConstants(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	let tree = ms.tree()
 	let k = tree.kindOf(e)
-	if k == ast.NodeKind.intLit then return true
+	if k == ast.NodeKind.intLit or isConstInt(p, ms: ms, t: typeOf(r, e: e)) then return true
 	if k == ast.NodeKind.nameExpr then return nameInfoOf(r.typing, node: e).kind == ast.NameKind.nameConst
-	if k == ast.NodeKind.unaryExpr then return foldsFromConstants(r, tree: tree, e: ast.unaryExprE(tree, id: e))
+	if k == ast.NodeKind.unaryExpr then return foldsFromConstants(r, p: p, ms: ms, e: ast.unaryExprE(tree, id: e))
 	if k == ast.NodeKind.binaryExpr 'binary'
-		return foldsFromConstants(r, tree: tree, e: ast.binaryExprL(tree, id: e)) and foldsFromConstants(r, tree: tree, e: ast.binaryExprR(tree, id: e))
+		return foldsFromConstants(r, p: p, ms: ms, e: ast.binaryExprL(tree, id: e)) and foldsFromConstants(r, p: p, ms: ms, e: ast.binaryExprR(tree, id: e))
 	end 'binary'
 	return false
 end 'foldsFromConstants'
@@ -1912,8 +1916,8 @@ function followsCounter(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeI
 		if op != "+" and op != "-" and op != "*" then return false
 		let left = ast.binaryExprL(ms.tree(), id: e)
 		let right = ast.binaryExprR(ms.tree(), id: e)
-		if foldsFromConstants(r, tree: ms.tree(), e: right) then return followsCounter(r, p: p, ms: ms, e: left)
-		return foldsFromConstants(r, tree: ms.tree(), e: left) and followsCounter(r, p: p, ms: ms, e: right)
+		if foldsFromConstants(r, p: p, ms: ms, e: right) then return followsCounter(r, p: p, ms: ms, e: left)
+		return foldsFromConstants(r, p: p, ms: ms, e: left) and followsCounter(r, p: p, ms: ms, e: right)
 	end 'binary'
 	return countsByConstants(r, p: p, ms: ms, e: e)
 end 'followsCounter'
@@ -1951,7 +1955,7 @@ end 'reinterpreted'
 function rangeConverted(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, v Span, src ast.TypeID, ty ast.TypeID, why Unchecked) returns Span
 	if ast.isFloatType(ms.types, reads: p.types, t: ty) 'float'
 		rangeFail(r, p: p, ms: ms, e: e, fails: ConversionFails.same(floatConversionFails(p, ms: ms, src: src, dst: ty)), why: why)
-		return noSpan()
+		return anySpan()
 	end 'float'
 	let fails = conversionFails(p, ms: ms, v: v, src: src, ty: ty, targetReads: r.reads)
 	rangeFail(r, p: p, ms: ms, e: e, fails: fails, why: why)

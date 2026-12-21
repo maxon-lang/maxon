@@ -256,6 +256,9 @@ that admits it receives it: an `as` cast, a typed parameter, field, return or sl
 beside an alias that admits it, a merge arm or `otherwise` fallback of such a type, or a float slot. Anywhere
 else it is **E2011** (`Integer literal '9223372036854775808' is above i64.max, so it needs an alias whose
 range admits it: write '9223372036854775808 as <alias>'`); into a signed or narrower alias it is **E3005**.
+A constant folded above `i64.max` (`let big = u64.max - 5`) is no literal: it bounds a counted `for` as it is, and
+where a type receives it, it fits or is **E3005**. A `match` holds a constant subject to the signed 64-bit integer its
+patterns are, so one above `i64.max` is **E3005** there.
 
 ### Float Literals
 
@@ -293,7 +296,11 @@ end 'main'
 ```
 
 An empty literal `''`, or one holding two characters, is **E2016**. A character literal beside an integer
-operand is its codepoint, a `Codepoint` (`cp - '0'`).
+operand is its codepoint, an integer constant (`cp - '0'`, `cp >= 'a'`, a side of a `requires` line), and so is one where
+a `return`, an assignment or an element of an integer collection (`bytes.push('x')`) expects an integer. An operator with
+no integer beside it, and a cast, take the `Character` itself, which is no number: `-'a'` and `'a' * 1.5` are **E2004**,
+`'b' - 'a'` is **E3005** (**E3975** in a `requires` line) and `'a' as Codepoint` is **E3009**. Write the number there, or
+`c.codepoint()`.
 
 A `Character` is made of Unicode scalar values, U+0000 to U+D7FF and U+E000 to U+10FFFF. The surrogate block
 U+D800 to U+DFFF has no UTF-8 spelling, so a character or string literal that spells one (`'\uD800'`) or holds
@@ -520,9 +527,11 @@ typealias Tally = int(0 to u64.max)
 - An array, set, list, fixed-array or map-column literal whose bare elements need both a negative value and a value
   above `i64.max` (`[-1, u64.max]`) has no integer type that holds them all, and is **E3005** at the element
   that makes it so (`no common integer type for -1 and 18446744073709551615`); cast the elements to an
-  alias. A `let` whose value merges a range-known value above `i64.max` with a non-negative one (`try
+  alias. Two such array literals that the branches of an `if` or the arms of a `match` join
+  (`[-1] if c else [u64.max]`), and the bounds of a counted `for` of which one may be negative and the other above
+  `i64.max`, are **E3005** too. A `let` whose value merges a range-known value above `i64.max` with a non-negative one (`try
   big.get(1) otherwise 0`) is range-known as an unsigned interval; a merge needing both a negative value and a
-  value above `i64.max` has no known range.
+  value above `i64.max` is **E3005**.
 
 ### Floats
 
@@ -722,7 +731,8 @@ Maxon converts implicitly in only these places:
   *named* integer alias beside a float operand converts too, and the result is a `FullRangeFloat`. A named
   integer value reaches a float-alias parameter through `as`, and so does a value of one float alias at a
   place declared with another — the standard library's `FullRangeFloat` among them.
-- **A character literal beside an integer** is that character's codepoint, a `Codepoint`:
+- **A character literal beside an integer** is that character's codepoint, an integer constant: `'a' + 1` is 98, and a
+  place whose type does not hold 98 refuses it (**E3005**):
 
   ```maxon
   function main() returns ExitCode
@@ -2173,6 +2183,11 @@ function main() returns ExitCode
 end 'main'
 ```
 
+A constant that a method is called on (`limit.toString()`), or that is boxed as an interface value, is a value of the
+64-bit word its number takes: the signed word up to `i64.max`, the unsigned word past it. That word is the `Self` a method
+of an extension of an interface binds, so with `let limit = u64.max - 5`, a `Self` parameter of such a method takes `limit`
+and refuses `-1` (**E3005**).
+
 A `hash`, `equals`, `compare`, `toString`, `clone` or `fromString` the primitive already has is
 **E3006** at its name in such an extension; a member it
 lacks, `hash` for `bool` say, is yours to declare. An extension body cannot declare stored `var`/`let` members
@@ -2423,7 +2438,7 @@ Every enum case has:
 |----------|--------|
 | `.name` | the case name as a `String` |
 | `.ordinal` | the zero-based declaration position, an `ElementIndex` |
-| `.rawValue` | the case's raw value (the ordinal when none is declared), of the backing type — a `FullRangeInt` for an integer backing |
+| `.rawValue` | the case's raw value (the ordinal when none is declared), of the backing type — for an integer backing a `Count`, or a `FullRangeInt` where a case is negative |
 
 and every enum type has:
 
@@ -2432,7 +2447,7 @@ and every enum type has:
 | `Type.allCases` | an `Array` of every case, in declaration order |
 | `Type.allCaseNames` | an `Array with String` of every case name |
 | `Type.fromName(name)` | the case with that name; throws `noSuchCaseName` when none matches |
-| `Type.fromRawValue(raw)` | the case with that raw value; throws `noSuchRawValue` when none matches |
+| `Type.fromRawValue(raw)` | the case with that raw value; throws `noSuchRawValue` when none matches. An integer is compared as a number, so -1 is never the case of `u64.max` |
 
 `fromName` (on every enum and union) and `fromRawValue` are built in: a method or a static let of either name
 that the enum declares, in its body or in an extension, is **E3006**.
@@ -2624,6 +2639,10 @@ end 'Escape'
 
 `.rawValue` has the backing type — `ContentType.json.rawValue` is the `String` `"application/json"`.
 
+One integer type holds the integer raw values of all the cases, so they lie all within `i64.min to i64.max` or all within
+`0 to u64.max`, whether they are written, named, computed or counted up. A negative one beside one above `i64.max`, and a
+case that counts up past `u64.max`, is **E3032** at the case that makes it so.
+
 A raw value of an integer, float, string or character backing may be a named constant instead of a literal, and has every
 rule a literal has: two cases whose constants hold the same value are a duplicate (**E3031**), a constant `"x"` beside a
 literal `"x"` too; `fromRawValue` finds the case; and interpolating it writes the raw value.
@@ -2779,7 +2798,7 @@ end 'TokenKind'
 |------|-------|
 | E3030 | duplicate case name |
 | E3031 | duplicate raw value |
-| E3032 | raw values of different backing types in one enum |
+| E3032 | raw values of different backing types in one enum, or integers that no one 64-bit integer type holds |
 | E3034 | an unknown case (`Color.purple`), or a literal `fromName`/`fromRawValue` argument that matches no case |
 | *(refused)* | comparing `.rawValue` with `==` |
 
@@ -2894,7 +2913,8 @@ A union value has `.name`, `.ordinal` and `.rawValue`, and a union type has `Typ
 There is no `.allCases`, because a payload case has no single value — use `.unionCases` below.
 
 A case can declare an explicit integer tag, which becomes its `.rawValue` (the `.ordinal` is still the
-declaration position):
+declaration position). One integer type holds all the tags, as it does an enum's integer raw values
+([Backing Types](#backing-types)):
 
 ```maxon
 typealias Id = int(0 to 255)
@@ -4317,7 +4337,8 @@ value. Covering a value or case twice is also an error.
 
 A float pattern compares as `==` and `<=` do, so `0.0` matches `-0.0` and a NaN matches no pattern and reaches `default`. An integer
 literal on a float subject is its double (`1 to 5`, `0 then`), and a pattern outside the range of a ranged float subject (`float(0.0 to 1.0)`)
-is **E3005**, as it is for an integer.
+is **E3005**, as it is for an integer. A bound of a range is held to the subject's type as a value pattern is: `-1 to 2` over a
+`Count`, a `bits(64)` value or an `int(0 to u64.max)` is **E3005** at `-1`.
 
 **Alternatives.** An arm covering several patterns joins them with `or`, **one alternative per line**; the
 last alternative carries `then` and the body. Two alternatives on one line are an error.
@@ -6001,7 +6022,9 @@ Output: `2 shared, 3 in my copy`.
 - Reading a field, calling a method that reads its receiver, matching, interpolating and passing the frozen value to a
   `let` parameter of the type it holds all see the contents. A write through it, a `mutates` argument, or a method
   that takes `mutates self` or `consumes self` is **E3197**, whose fix calls it on `thaw(...)`; taking a part out of it
-  is **E3901**.
+  is **E3901**. Its elements lie inside it too: a `for mutates` over it is **E3197** at the collection, and so is a
+  change through the variable of any loop over it, or of a loop over one of its elements, and a change of what a method
+  such as `get` lends from it.
 - `frozen with T` and `T` are different types: one where the other is wanted is **E3005**, whose fix writes
   `freeze(...)` or `thaw(...)`.
 - `freeze` of a plain value, which is copied freely, is **E3910**. What a frozen value holds must cross between
@@ -6440,7 +6463,9 @@ the place.
 
 `for x in xs` lends each element read-only, its fields included: changing `x` or a field of it in place is **E2013**,
 whose message says the variable is a plain `for`'s and to write `for mutates`; assigning `x` itself is `'x' is a let and
-cannot be reassigned`. `for mutates x in xs` lends each element to be changed in place, with no copy. The array must be a
+cannot be reassigned`. `for mutates x in xs` lends each element to be changed in place, with no copy. A value assigned to
+`x` is held to the element's type and converted to it as for a `var` of that type, here and in a `parallel` loop, so one that
+does not fit is **E3005**. The array must be a
 place the function may change (a `var`, a `mutates` parameter or a field of a mutable `self`); the marker on a range,
 a view, a `String` or a temporary is **E3990**. The loop holds the array while its body runs, so a body that changes the
 array itself is **E3186**.
@@ -6644,7 +6669,8 @@ a different type from `T`:
 The contents are lent, never given: reading a field, calling a method with a read-only receiver, reading an element,
 matching, interpolating and passing the value to a `let` parameter of type `T` all see the contents. Assigning
 through it, passing it `mutates` or `consumes`, or calling a `mutates self` or `consumes self` method is **E3197**,
-whose message says to change a copy made by `thaw`. A `T` where a `frozen with T` is wanted, or the reverse, is
+whose message says to change a copy made by `thaw`. The same holds for its elements, however they are reached: a `for
+mutates` over it, a change through a loop's variable, and a change of what `get` lends from it are **E3197**. A `T` where a `frozen with T` is wanted, or the reverse, is
 **E3005**, as is a conditional or match that joins frozen and fresh data. `clone()` of a frozen value is a `share`, not
 a new value.
 

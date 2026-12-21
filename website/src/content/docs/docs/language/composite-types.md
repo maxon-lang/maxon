@@ -948,6 +948,11 @@ function main() returns ExitCode
 end 'main'
 ```
 
+A constant that a method is called on (`limit.toString()`), or that is boxed as an interface value, is a value of the
+64-bit word its number takes: the signed word up to `i64.max`, the unsigned word past it. That word is the `Self` a method
+of an extension of an interface binds, so with `let limit = u64.max - 5`, a `Self` parameter of such a method takes `limit`
+and refuses `-1` (**E3005**).
+
 A `hash`, `equals`, `compare`, `toString`, `clone` or `fromString` the primitive already has is
 **E3006** at its name in such an extension; a member it
 lacks, `hash` for `bool` say, is yours to declare. An extension body cannot declare stored `var`/`let` members

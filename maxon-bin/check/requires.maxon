@@ -161,13 +161,15 @@ function sideMove(p ast.Project, ms ast.ModuleState, side ast.RequireSide) retur
 	return Option.some(side.by.add(value.unwrap()))
 end 'sideMove'
 
-// oneConstantValue is the value of an integer constant that has one, as the range analysis gave it.
+// oneConstantValue is the number that a constant is, where it is one.
 function oneConstantValue(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns Option with ast.I128
 	let constant = ast.declConst(p, ms: ms, ref: ref)
 	if not constant.isSome() then return Option.none
-	let value = constant.unwrap()
-	if not value.low.eq(value.high) then return Option.none
-	return Option.some(value.low.clone())
+	return match constant.unwrap().number 'number'
+		between(low, high) gives Option.some(low.clone()) if low.eq(high) else Option.none
+		noNumber or
+		rawsRefused gives Option.none
+	end 'number'
 end 'oneConstantValue'
 
 // rangeAssume makes 'x op y' known in the current state, as a condition that holds narrows it: the span of x's place, and
@@ -200,11 +202,14 @@ function rangeProvePreconditions(mutates r Ranges, p ast.Project, ms ast.ModuleS
 	if owner == ast.noFunc then return
 	if not rangeJudges(r) then return
 	for term in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).preconditions 'terms'
+		// A term that compares anything but numbers is refused where its line stands (refuseUntypedPreconditions), or follows
+		// from an error reported there.
+		if termTyping(p, ms: ms, term: term) != TermTyping.numbers then continue 'terms'
 		let x = callSide(r, p: p, ms: ms, side: term.x, info: info, receiver: receiver, site: site, since: since)
 		let y = callSide(r, p: p, ms: ms, side: term.y, info: info, receiver: receiver, site: site, since: since)
 		let compared = x.isSome() and y.isSome() and r.states.provesCompared(r.st, x: x.unwrap(), op: term.op, y: y.clone().unwrap())
 		if not compared and not provesStoredTie(r, p: p, ms: ms, term: term, info: info, y: y) 'unproven'
-			rangeRaise(r, p: p, ms: ms, node: e, code: diag.errRequiresUnproven, msg: unprovenText(p, ms: ms, owner: owner, site: site, term: term, info: info, receiver: receiver))
+			rangeRefuseKnown(r, p: p, ms: ms, node: e, code: diag.errRequiresUnproven, msg: unprovenText(p, ms: ms, owner: owner, site: site, term: term, info: info, receiver: receiver))
 			return
 		end 'unproven'
 	end 'terms'

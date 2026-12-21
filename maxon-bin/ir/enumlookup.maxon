@@ -3,16 +3,18 @@
 // stores where the case that answers is found.
 function lowerEnumFromRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).ownerTy
+	let given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).paramTypeAt(0)
 	for raw in args 'argument'
-		return searchRawValues(l, p: p, ms: ms, origin: ast.typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin(), raw: raw)
+		return searchRawValues(l, p: p, ms: ms, origin: ast.typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin(), raw: raw, unsigned: ast.isUnsignedInt(ms.types, reads: p.types, t: given))
 	end 'argument'
 	panic("ir: a call of fromRawValue has no argument")
 end 'lowerEnumFromRawValue'
 
 // searchRawValues is the index of the case of the enum origin that writes raw, which is the String, the Character, the float's
-// 64 bits or the integer that the lookup was given. A float is found by its bits, as maxon finds it, so a zero and its negative
-// are two raw values and a NaN is its own.
-function searchRawValues(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, raw Reg) returns Reg
+// 64 bits or the integer that the lookup was given, whose word is unsigned or signed: a raw value that such a word does not hold
+// is no such integer's, though another's bits are the same. A float is found by its bits, as maxon finds it, so a zero and its
+// negative are two raw values and a NaN is its own.
+function searchRawValues(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, raw Reg, unsigned bool) returns Reg
 	let kind = ast.rawKindOf(p, ms: ms, t: origin)
 	if kind == ast.RawKind.integer and rawValuesAreIndexes(p, ms: ms, origin: origin) 'indexes'
 		return checkedIndex(l, p: p, ms: ms, count: ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count(), raw: raw)
@@ -20,6 +22,7 @@ function searchRawValues(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let result = l.b.f.newSlot(IrKind.kindScalar)
 	let join = l.b.newBlock()
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count() 'eachCase'
+		if kind == ast.RawKind.integer and not wordHolds(ast.caseRaw(p, ms: ms, t: origin, index: i).value, unsigned: unsigned) then continue 'eachCase'
 		let hit = l.b.newBlock()
 		let next = l.b.newBlock()
 		let same = writesRawValue(l, p: p, ms: ms, origin: origin, kind: kind, index: i, raw: raw)
@@ -32,6 +35,11 @@ function searchRawValues(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorNoSuchRawValue, ok: join)
 	return fetch(l, slot: result)
 end 'searchRawValues'
+
+// wordHolds is whether a word read as unsigned says is value for some bits.
+function wordHolds(value ast.I128, unsigned bool) returns bool
+	return not value.isNeg() if unsigned else value.fitsI64()
+end 'wordHolds'
 
 // rawValuesAreIndexes is whether each case of the enum origin has its index for its raw value, as every case of an enum that
 // writes none has: its case is then the raw value itself, where that lies below the count of the cases.

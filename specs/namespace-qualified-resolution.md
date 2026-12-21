@@ -3066,7 +3066,7 @@ export function other() returns ExitCode
 end 'other'
 ```
 ```maxoncstderr
-error E2015: app/<fragment>:11:14: Unsupported: 'int' has no method named 'f' — a builtin-typed receiver supplies `hash`, `equals`, `compare`, `toString`, `clone`
+error E2015: app/<fragment>:11:14: Unsupported: 'int' has no method named 'f': the methods of 'int' are the members that the standard library's and the program's `extension int` declare
 ```
 
 <!-- test: error.a-top-level-binding-named-like-a-directory-claims-a-call-statement -->
@@ -3091,7 +3091,7 @@ export function other() returns ExitCode
 end 'other'
 ```
 ```maxoncstderr
-error E2015: app/<fragment>:11:7: Unsupported: 'int' has no method named 'f' — a builtin-typed receiver supplies `hash`, `equals`, `compare`, `toString`, `clone`
+error E2015: app/<fragment>:11:7: Unsupported: 'int' has no method named 'f': the methods of 'int' are the members that the standard library's and the program's `extension int` declare
 ```
 
 <!-- test: a-local-named-like-a-qualified-type-segment-leaves-a-static-call-statement -->

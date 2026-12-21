@@ -5867,3 +5867,223 @@ end 'main'
 ```stdout
 2
 ```
+
+<!-- test: error.joined-array-literals-that-no-integer-type-holds -->
+Two arrays of bare numbers join to an array of the range that both span, and no integer type spans a negative number and one
+above `i64.max`.
+```maxon
+function branches(c bool) returns ExitCode
+	let xs = [-1] if c else [18446744073709551615]
+	return 0 if xs.count() > 0 else 1
+end 'branches'
+
+function arms(c bool) returns ExitCode
+	let xs = match c 'c'
+		true gives [18446744073709551615]
+		false gives [-1]
+	end 'c'
+	return 0 if xs.count() > 0 else 1
+end 'arms'
+
+function main() returns ExitCode
+	return branches(true) if arms(true) == 0 else 1
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/arrays/error.joined-array-literals-that-no-integer-type-holds.maxon:3:16: no 64-bit word holds both int(-1 to -1) and int(18446744073709551615 to 18446744073709551615): one may be negative and the other is past i64.max; cast one with 'as <Alias>' to a range that is not negative, or that stays within i64.max
+error E3005: specs/arrays/error.joined-array-literals-that-no-integer-type-holds.maxon:8:11: no 64-bit word holds both int(18446744073709551615 to 18446744073709551615) and int(-1 to -1): one may be negative and the other is past i64.max; cast one with 'as <Alias>' to a range that is not negative, or that stays within i64.max
+```
+
+<!-- test: joined-array-literals-of-one-word -->
+The join of two arrays of bare numbers keeps each number where one integer type spans both.
+```maxon
+function unsigned(c bool) returns String
+	let xs = [1] if c else [18446744073709551615]
+	if xs.count() == 0 then return "empty"
+	return "{xs.get(0)}"
+end 'unsigned'
+
+function signed(c bool) returns String
+	let xs = match c 'c'
+		true gives [-1]
+		false gives [9223372036854775807]
+	end 'c'
+	if xs.count() == 0 then return "empty"
+	return "{xs.get(0)}"
+end 'signed'
+
+function main() returns ExitCode
+	print("{unsigned(true)} {unsigned(false)} {signed(true)} {signed(false)}\n")
+	return 0
+end 'main'
+```
+```stdout
+1 18446744073709551615 -1 9223372036854775807
+```
+
+### Programs of the adversarial reviews
+
+<!-- test: error.for-mutates-oob -->
+A program of the review of constant fits, `review-char/holes/for-mutates-oob.maxon`, is refused: Value 98 is outside the range of 'Index' (int(0 to 3)).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Pat = bits(64)
+
+typealias Pat8 = bits(8)
+
+typealias Byt = int(0 to 255)
+
+typealias Real = float(0.0 to 1.0)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Indexes = Array with Index
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function run(f MakeIndex) returns Index
+	return f()
+end 'run'
+
+function main() returns ExitCode
+	let t = Four.create(value: 7)
+	var xs = Indexes.filled(4, value: 0)
+	for mutates x in xs 'p'
+		x = 'a' + 1
+	end 'p'
+	for x in xs 'each'
+		print("{t.get(x as ElementIndex)}\n")
+	end 'each'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/arrays/error.for-mutates-oob.maxon:36:3: Value 98 is outside the range of 'Index' (int(0 to 3))
+```
+
+<!-- test: error.mut-record -->
+A program of the review of constant fits, `review-char/holes/mut-record.maxon`, is refused: cannot assign a value of type 'Bee' to variable 'x', which holds 'Aye'.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Pat = bits(64)
+
+typealias Pat8 = bits(8)
+
+typealias Byt = int(0 to 255)
+
+typealias Real = float(0.0 to 1.0)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Indexes = Array with Index
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function run(f MakeIndex) returns Index
+	return f()
+end 'run'
+
+type Aye
+	export var s as String
+
+	static function create() returns Self
+		return Self{s: "aye"}
+	end 'create'
+end 'Aye'
+
+type Bee
+	export var n as Word
+
+	static function create() returns Self
+		return Self{n: 98}
+	end 'create'
+end 'Bee'
+
+typealias Ayes = Array with Aye
+
+function main() returns ExitCode
+	var xs = Ayes.create(0)
+	xs.push(Aye.create())
+	for mutates x in xs 'p'
+		x = Bee.create()
+	end 'p'
+	for x in xs 'q'
+		print("{x.s}\n")
+	end 'q'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/arrays/error.mut-record.maxon:54:3: cannot assign a value of type 'Bee' to variable 'x', which holds 'Aye'
+```
+
+<!-- test: error.parallel-oob -->
+A program of the review of constant fits, `review-char/holes/parallel-oob.maxon`, is refused: Value 98 is outside the range of 'Index' (int(0 to 3)).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Pat = bits(64)
+
+typealias Pat8 = bits(8)
+
+typealias Byt = int(0 to 255)
+
+typealias Real = float(0.0 to 1.0)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Indexes = Array with Index
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function run(f MakeIndex) returns Index
+	return f()
+end 'run'
+
+function main() returns ExitCode
+	let t = Four.create(value: 7)
+	var xs = Indexes.filled(4, value: 0)
+	parallel x in xs 'p'
+		x = 'a' + 1
+	end 'p'
+	for x in xs 'each'
+		print("{t.get(x as ElementIndex)}\n")
+	end 'each'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/arrays/error.parallel-oob.maxon:36:3: Value 98 is outside the range of 'Index' (int(0 to 3))
+```

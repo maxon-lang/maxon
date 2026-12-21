@@ -34,14 +34,13 @@ function exprValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let applied = applyType(l, p: p, ms: ms, t: ty)
 	let boxes = iface != ast.noType and not standsForInterface(p, ms: ms, t: applied)
 	let branches = isBranching(p.moduleAt(l.mi).tree.kindOf(e))
-	if ast.typeKind(ms.types, reads: p.types, t: ty) == ast.TypeKind.constInt and not branches 'constant'
-		let c = konst(l, value: wordOf(ast.typeEntry(ms.types, reads: p.types, t: ty).minVal))
+	let kind = ast.typeKind(ms.types, reads: p.types, t: ty)
+	if (kind == ast.TypeKind.constInt or kind == ast.TypeKind.constFloat) and not branches 'constant'
+		let word = wordOf(ast.typeEntry(ms.types, reads: p.types, t: ty).minVal) if kind == ast.TypeKind.constInt else floatWord(ast.floatLowBits(ms.types, reads: p.types, t: ty))
+		let c = konst(l, value: word)
 		if boxes then return lowerBoxed(l, p: p, ms: ms, e: e, v: c, ty: ty, iface: iface)
 		return c
 	end 'constant'
-	if ast.typeKind(ms.types, reads: p.types, t: ty) == ast.TypeKind.constFloat and not branches 'floatConstant'
-		return konst(l, value: floatWord(ast.floatLowBits(ms.types, reads: p.types, t: ty)))
-	end 'floatConstant'
 	if p.moduleAt(l.mi).tree.kindOf(e) == ast.NodeKind.tryExpr and ast.tryFailure(p.moduleAt(l.mi).tree, e: e).transparent(p.moduleAt(l.mi).tree) 'transparent'
 		return lowerThrough(l, p: p, ms: ms, t: e, gives: Covered.coveredValue)
 	end 'transparent'
@@ -1937,16 +1936,12 @@ function strPart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, p
 		texts.push("true")
 		return TextPart.make(names(l, index: v, names: texts), owner: TextOwner.textImmortal)
 	end 'bool'
-	if (kind == ast.TypeKind.constInt or kind == ast.TypeKind.intRange) and spec.present 'formattedInt'
-		return formattedInt(l, p: p, v: v, signed: not rendersUnsigned(p, ms: ms, t: t), spec: spec)
-	end 'formattedInt'
+	if ast.isIntType(ms.types, reads: p.types, t: t) 'int'
+		return integerText(l, p: p, v: v, unsigned: ast.isUnsignedInt(ms.types, reads: p.types, t: t), spec: spec)
+	end 'int'
 	if (kind == ast.TypeKind.constFloat or kind == ast.TypeKind.floatRange) and spec.present 'formattedFloat'
 		return formattedFloat(l, p: p, ms: ms, v: v, spec: spec)
 	end 'formattedFloat'
-	if kind == ast.TypeKind.constInt then return TextPart.decimal(v, unsigned: false)
-	if kind == ast.TypeKind.intRange 'int'
-		return TextPart.decimal(v, unsigned: ast.isUnsignedInt(ms.types, reads: p.types, t: t))
-	end 'int'
 	if kind == ast.TypeKind.constFloat or kind == ast.TypeKind.floatRange 'float'
 		return TextPart.make(runtime(l, symbol: Rt.rtFtoa, kind: IrKind.kindManaged, args: argsOf1(v)), owner: TextOwner.textFresh)
 	end 'float'
@@ -1986,8 +1981,7 @@ function rawText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t
 		if spec.present then return formattedFloat(l, p: p, ms: ms, v: raw, spec: spec)
 		return TextPart.make(runtime(l, symbol: Rt.rtFtoa, kind: IrKind.kindManaged, args: argsOf1(raw)), owner: TextOwner.textFresh)
 	end 'float'
-	if spec.present then return formattedInt(l, p: p, v: raw, signed: true, spec: spec)
-	return TextPart.decimal(raw, unsigned: false)
+	return integerText(l, p: p, v: raw, unsigned: ast.rawIntegersUnsigned(p, ms: ms, t: t), spec: spec)
 end 'rawText'
 
 function binOpOfText(op String) returns BinOp

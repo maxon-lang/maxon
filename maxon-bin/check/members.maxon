@@ -51,13 +51,37 @@ type RawState
 	var explicit as bool
 	// expr is the expression of the case read last when it writes a value, and 0 otherwise.
 	var expr as ast.NodeID
-	// seen is the literal raw values of the cases read so far, each keyed by its integer or float bits and its text.
-	var seen as VisitMap
+	var seen as RawsSeen
+	// refused is whether a case of the type is refused: the cases after it are declared, so that a use of one finds it, and what
+	// is wrong with them is not reported.
+	var refused as bool
 
 	static function new(valued bool) returns RawState
-		return RawState{kind: ast.RawKind.integer, started: false, valued: valued, next: ast.I128.zero(), value: ast.I128.zero(), text: "", explicit: false, expr: 0 as ast.NodeID, seen: VisitMap.new()}
+		return RawState{kind: ast.RawKind.integer, started: false, valued: valued, next: ast.I128.zero(), value: ast.I128.zero(), text: "", explicit: false, expr: 0 as ast.NodeID, seen: RawsSeen.new(), refused: false}
 	end 'new'
 end 'RawState'
+
+// NamedRaw is an integer raw value and the name of the case that has it.
+type NamedRaw
+	var name as String
+	var value as ast.I128
+
+	static function make(consumes name String, consumes value ast.I128) returns NamedRaw
+		return NamedRaw{name: name, value: value}
+	end 'make'
+end 'NamedRaw'
+
+// RawsSeen are the raw values of the cases of a type read so far, literals or constants: each by its integer or float bits and
+// its text, and the first of the integers that is negative and the first past i64.max, each 0 until there is one.
+type RawsSeen
+	var values as VisitMap
+	var negative as NamedRaw
+	var large as NamedRaw
+
+	static function new() returns RawsSeen
+		return RawsSeen{values: VisitMap.new(), negative: NamedRaw.make("", value: ast.I128.zero()), large: NamedRaw.make("", value: ast.I128.zero())}
+	end 'new'
+end 'RawsSeen'
 
 // writtenRawKind is the kind of raw value that a case writes: the literal's kind, an integer for a case that writes none, and a
 // value for any other expression.
@@ -74,8 +98,8 @@ end 'writtenRawKind'
 // writesValues is whether any case of cases writes a raw value that is no literal, which leaves what the raw values of the type
 // are to the constants stage.
 function writesValues(p ast.Project, ms ast.ModuleState, cases RawCases) returns bool
-	for raw in cases.raws 'each'
-		if writtenRawKind(p, ms: ms, raw: raw) == ast.RawKind.value then return true
+	for cs in cases 'each'
+		if writtenRawKind(p, ms: ms, raw: cs.raw) == ast.RawKind.value then return true
 	end 'each'
 	return false
 end 'writesValues'
@@ -84,7 +108,7 @@ end 'writesValues'
 // refuses a literal that is not of the kind the first case settled or that another case of the type has. Where the type's raw
 // values are values (RawState.valued), a case that writes a raw value writes a value, typed by the constants stage, which
 // compares it with the others there. It gives whether it did not refuse.
-function readRaw(mutates c Checker, p ast.Project, ms ast.ModuleState, raw ast.NodeID, off diag.U32, mutates st RawState, mutates errs diag.ErrorList) returns bool
+function readRaw(mutates c Checker, p ast.Project, ms ast.ModuleState, name String, raw ast.NodeID, off diag.U32, mutates st RawState, mutates errs diag.ErrorList) returns bool
 	st.explicit = raw != 0
 	let written = writtenRawKind(p, ms: ms, raw: raw)
 	var literal = ""
@@ -106,7 +130,12 @@ function readRaw(mutates c Checker, p ast.Project, ms ast.ModuleState, raw ast.N
 	st.expr = raw if kind == ast.RawKind.value else 0 as ast.NodeID
 	if kind == ast.RawKind.integer 'integer'
 		st.value = st.next.clone()
-		if st.explicit then st.value = ast.intLitValue(ms.tree(), id: raw)
+		if st.explicit 'written'
+			match consumes literalInteger(c, p: p, ms: ms, e: raw, errs: errs) 'literal'
+				some(v) then st.value = v
+				none then return false
+			end 'literal'
+		end 'written'
 		st.next = st.value.add(ast.I128.one())
 		st.text = ""
 	end 'integer' else if kind == ast.RawKind.float 'floatKind'
@@ -122,7 +151,7 @@ function readRaw(mutates c Checker, p ast.Project, ms ast.ModuleState, raw ast.N
 	if st.valued then return true
 	let value = st.value.clone()
 	let text = st.text.clone()
-	return noteRawValue(c, off: off, kind: kind, number: value, text: text, seen: st.seen, errs: errs)
+	return admitRawValue(c, off: off, name: name, kind: kind, number: value, text: text, seen: st.seen, errs: errs)
 end 'readRaw'
 
 // rawValueShown is how a diagnostic writes the raw value that a case writes of a kind of literal.
@@ -136,18 +165,29 @@ function rawValueShown(kind ast.RawKind, number ast.I128, text String) returns S
 	end 'k'
 end 'rawValueShown'
 
-// noteRawValue records the raw value of a case among those of the cases of its type read so far, seen, and refuses it where
-// one of them has it: E3031 at off.
-function noteRawValue(mutates c Checker, off diag.U32, kind ast.RawKind, number ast.I128, text String, mutates seen VisitMap, mutates errs diag.ErrorList) returns bool
+// admitRawValue records the raw value of the case name among those of the cases of its type read so far, seen, and refuses it at
+// off where one of them has it (E3031), and where no integer type holds it and them (E3032): every raw value that is of a kind
+// of literal comes through here, written, computed or counted.
+function admitRawValue(c Checker, off diag.U32, name String, kind ast.RawKind, number ast.I128, text String, mutates seen RawsSeen, mutates errs diag.ErrorList) returns bool
 	let key = "{number.toString()}:{text}"
 	var slot as Count
-	if seen.find(key, slot: slot) 'same'
+	if seen.values.find(key, slot: slot) 'same'
 		checkFail(c.modID, off: off, code: diag.errEnumDuplicateRawValue, msg: diag.duplicateRawValue(rawValueShown(kind, number: number, text: text)), errs: errs)
 		return false
 	end 'same'
-	seen.insert(key, value: true)
-	return true
-end 'noteRawValue'
+	seen.values.insert(key, value: true)
+	if kind != ast.RawKind.integer then return true
+	if number.gt(ast.I128.u64Max()) 'past'
+		// A literal and a constant are never past u64.max (E2011, E3005), so a case that writes none counted here.
+		checkFail(c.modID, off: off, code: diag.errEnumRawValueTypeMismatch, msg: diag.rawValueCountsPastWord(name, value: number.toString()), errs: errs)
+		return false
+	end 'past'
+	if number.isNeg() and seen.negative.value.isZero() then seen.negative = NamedRaw.make(name.clone(), value: number.clone())
+	if number.gt(ast.I128.i64Max()) and seen.large.value.isZero() then seen.large = NamedRaw.make(name.clone(), value: number.clone())
+	if not ast.noWordHolds(seen.negative.value, high: seen.large.value) then return true
+	checkFail(c.modID, off: off, code: diag.errEnumRawValueTypeMismatch, msg: diag.rawValuesShareNoInteger(seen.negative.value.toString(), lowCase: seen.negative.name, high: seen.large.value.toString(), highCase: seen.large.name), errs: errs)
+	return false
+end 'admitRawValue'
 
 // pushRawCase adds the case that readRaw has read to the type, with the payload it has.
 function pushRawCase(p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, consumes name String, consumes payload ast.CaseFieldList, st RawState)
@@ -160,54 +200,67 @@ function pushRawCase(p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, 
 	if st.explicit and st.kind != ast.RawKind.value then ms.types.openEntry(tid).hasExplicitRaw = true
 end 'pushRawCase'
 
-// declareEnumMembers declares the cases of an enum, each with the raw value it writes or else the one after the case
-// before.
-function declareEnumMembers(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ed ast.EnumDecl, tid ast.TypeID, mutates errs diag.ErrorList)
-	if not declareConforms(c, p: p, ms: ms, interfaces: ed.conforms, nt: tid, decl: ed.id, errs: errs) then return
-	var st = RawState.new(writesValues(p, ms: ms, cases: enumRawCases(ed)))
-	for i in 0 upto ed.cases.count() 'each'
-		let cs = ed.cases.get(i).clone()
-		let off = offsetOf(c, p: p, ms: ms, node: cs.id)
-		if ast.typeEntry(ms.types, reads: p.types, t: tid).findCase(cs.name).isSome() 'dup'
-			checkFail(c.modID, off: off, code: diag.errEnumDuplicateCase, msg: diag.duplicateEnumCase(cs.name), errs: errs)
-			return
-		end 'dup'
-		if not readRaw(c, p: p, ms: ms, raw: cs.raw, off: off, st: st, errs: errs) then return
-		pushRawCase(p, ms: ms, tid: tid, name: cs.name.clone(), payload: ast.CaseFieldList.create(0), st: st)
-	end 'each'
-end 'declareEnumMembers'
+// declareRawCase declares the case name of the type tid, with the payload it has and the raw value raw that it writes (0 for none).
+function declareRawCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, name String, consumes payload ast.CaseFieldList, raw ast.NodeID, off diag.U32, mutates st RawState, mutates errs diag.ErrorList)
+	var found = diag.ErrorList.create(0)
+	if not readRaw(c, p: p, ms: ms, name: name, raw: raw, off: off, st: st, errs: found) then refuseCase(ms, tid: tid, st: st, found: found, errs: errs)
+	pushRawCase(p, ms: ms, tid: tid, name: name.clone(), payload: payload, st: st)
+end 'declareRawCase'
 
-// declareUnionMembers declares the cases of a union and the payload of each.
-function declareUnionMembers(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ud ast.UnionDecl, tid ast.TypeID, mutates errs diag.ErrorList)
-	if not declareConforms(c, p: p, ms: ms, interfaces: ud.conforms, nt: tid, decl: ud.id, errs: errs) then return
-	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: tid)
-	var st = RawState.new(writesValues(p, ms: ms, cases: unionRawCases(ud)))
-	for i in 0 upto ud.cases.count() 'each'
-		let cs = ud.cases.get(i).clone()
-		if ast.typeEntry(ms.types, reads: p.types, t: tid).findCase(cs.name).isSome() 'dup'
-			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: cs.id), code: diag.errEnumDuplicateCase, msg: diag.duplicateEnumCase(cs.name), errs: errs)
-			return
-		end 'dup'
-		var payload = ast.CaseFieldList.create(0)
-		for j in 0 upto cs.fields.count() 'fields'
-			let f = cs.fields.get(j).clone()
-			if f.convention != "" 'convention'
-				checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: f.id), code: diag.errUnexpectedToken, msg: "a union payload is not a parameter and takes no '{f.convention}'", errs: errs)
-				return
-			end 'convention'
-			let mark = errs.count()
-			let t = resolvePlaceType(c, p: p, ms: ms, tr: f.typeRef, selfTy: selfTy, place: "a union's payload", errs: errs)
-			if failedSince(errs, mark: mark) then return
-			var field = ast.CaseFieldInfo.make(f.name.clone(), ty: t)
-			field.brand = brandOfTypeRef(p, ms: ms, tr: f.typeRef, t: t)
-			payload.push(field)
-		end 'fields'
-		if not readRaw(c, p: p, ms: ms, raw: cs.raw, off: offsetOf(c, p: p, ms: ms, node: cs.id), st: st, errs: errs) 'refused'
-			return
-		end 'refused'
-		pushRawCase(p, ms: ms, tid: tid, name: cs.name.clone(), payload: payload, st: st)
+// refuseCase reports found, what is wrong with a case of the type tid, where no case before it is refused.
+function refuseCase(mutates ms ast.ModuleState, tid ast.TypeID, mutates st RawState, consumes found diag.ErrorList, mutates errs diag.ErrorList)
+	if st.refused then return
+	st.refused = true
+	ast.refuseRaw(ms, t: tid)
+	errs.append(found)
+end 'refuseCase'
+
+// refusesDuplicateCase refuses, at off, a case of a name that a case of the type tid before it has.
+function refusesDuplicateCase(c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, name String, off diag.U32, mutates st RawState, mutates errs diag.ErrorList) returns bool
+	if not ast.typeEntry(ms.types, reads: p.types, t: tid).findCase(name).isSome() then return false
+	var found = diag.ErrorList.create(0)
+	checkFail(c.modID, off: off, code: diag.errEnumDuplicateCase, msg: diag.duplicateEnumCase(name), errs: found)
+	refuseCase(ms, tid: tid, st: st, found: found, errs: errs)
+	return true
+end 'refusesDuplicateCase'
+
+// declareCases declares the cases of the enum or union tid, which conforms to the interfaces at conforms and is declared at decl,
+// each with the payload it declares and the raw value it writes or else the one after the case before.
+function declareCases(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, conforms diag.U32, decl ast.NodeID, tid ast.TypeID, cases RawCases, mutates errs diag.ErrorList)
+	if not declareConforms(c, p: p, ms: ms, interfaces: conforms, nt: tid, decl: decl, errs: errs) then return
+	var st = RawState.new(writesValues(p, ms: ms, cases: cases))
+	for cs in cases 'each'
+		let off = offsetOf(c, p: p, ms: ms, node: cs.node)
+		if refusesDuplicateCase(c, p: p, ms: ms, tid: tid, name: cs.name, off: off, st: st, errs: errs) then continue 'each'
+		var payload = declarePayload(c, p: p, ms: ms, tid: tid, fields: cs.payload, st: st, errs: errs)
+		declareRawCase(c, p: p, ms: ms, tid: tid, name: cs.name, payload: payload, raw: cs.raw, off: off, st: st, errs: errs)
 	end 'each'
-end 'declareUnionMembers'
+end 'declareCases'
+
+// declarePayload is the payload of a case of the union tid, declared as fields.
+function declarePayload(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, fields ast.ParamList, mutates st RawState, mutates errs diag.ErrorList) returns ast.CaseFieldList
+	var payload = ast.CaseFieldList.create(0)
+	if fields.count() == 0 then return payload
+	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: tid)
+	for f in fields 'fields'
+		if f.convention != "" 'convention'
+			var found = diag.ErrorList.create(0)
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: f.id), code: diag.errUnexpectedToken, msg: "a union payload is not a parameter and takes no '{f.convention}'", errs: found)
+			refuseCase(ms, tid: tid, st: st, found: found, errs: errs)
+		end 'convention'
+		var found = diag.ErrorList.create(0)
+		let t = resolvePlaceType(c, p: p, ms: ms, tr: f.typeRef, selfTy: selfTy, place: "a union's payload", errs: found)
+		if failedSince(found, mark: 0) 'unknown'
+			refuseCase(ms, tid: tid, st: st, found: found, errs: errs)
+		end 'unknown' else 'known'
+			errs.append(found)
+		end 'known'
+		var field = ast.CaseFieldInfo.make(f.name.clone(), ty: t)
+		field.brand = brandOfTypeRef(p, ms: ms, tr: f.typeRef, t: t)
+		payload.push(field)
+	end 'fields'
+	return payload
+end 'declarePayload'
 
 // declareParentInterfaces records the interfaces that each interface of the module extends in its conforms, at the types
 // its 'extends' clause binds their associated types to, before anything is declared over them. A parent that the module

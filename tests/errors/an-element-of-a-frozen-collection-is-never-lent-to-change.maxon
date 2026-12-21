@@ -1,0 +1,155 @@
+// expect-error: E3197 at 63:19
+// expect-error: E3197 at 64:3
+// expect-error: E3197 at 70:19
+// expect-error: E3197 at 71:3
+// expect-error: E3197 at 77:24
+// expect-error: E3197 at 78:3
+// expect-error: E3197 at 83:19
+// expect-error: E3197 at 84:3
+// expect-error: E3197 at 90:19
+// expect-error: E3197 at 91:3
+// expect-error: E3197 at 97:19
+// expect-error: E3197 at 98:8
+// expect-error: E3197 at 105:3
+// expect-error: E3197 at 114:20
+// expect-error: E3197 at 115:4
+// expect-error: E2013 at 125:3
+// expect-error: E3197 at 132:10
+// expect-error: E3197 at 137:21
+// expect-error: E3197 at 138:3
+// An element of a frozen collection lies inside the frozen value, so no loop, argument or method lends it to change: a
+// 'for mutates' over the collection is refused where it walks it, a 'var' and a 'let' alike, and a change through the
+// variable of any loop over it, or of a loop over one of its elements, is refused where it changes it.
+typealias Num = int(i64.min to i64.max)
+
+type Point
+	export var n as Num
+
+	static function create(n Num) returns Self
+		return Self{n: n}
+	end 'create'
+
+	function bump(mutates self)
+		n = 0
+	end 'bump'
+end 'Point'
+
+typealias Points = Array with Point
+
+typealias Rows = Array with Points
+
+typealias PointList = List with Point
+
+type Holder
+	export var points as frozen with Points
+end 'Holder'
+
+function made() returns Points
+	var items = Points.create(0)
+	items.push(Point.create(1))
+	return items
+end 'made'
+
+function setN(mutates p Point)
+	p.n = 9
+end 'setN'
+
+function setAny(mutates v T, consumes to T) uses T where T implements Copyable
+	v = to
+end 'setAny'
+
+function walksAVar()
+	var frozen = freeze(made())
+	for mutates p in frozen 'each'
+		p.n = 9
+	end 'each'
+end 'walksAVar'
+
+function walksALet()
+	let frozen = freeze(made())
+	for mutates p in frozen 'each'
+		p.n = 9
+	end 'each'
+end 'walksALet'
+
+function walksItsEnumeration()
+	var frozen = freeze(made())
+	for mutates (_, p) in frozen.enumerated() 'each'
+		p.n = 9
+	end 'each'
+end 'walksItsEnumeration'
+
+function walksAParameter(mutates frozen frozen with Points)
+	for mutates p in frozen 'each'
+		p.n = 9
+	end 'each'
+end 'walksAParameter'
+
+function callsAMutatingMethod()
+	var frozen = freeze(made())
+	for mutates p in frozen 'each'
+		p.bump()
+	end 'each'
+end 'callsAMutatingMethod'
+
+function passesTheElement()
+	var frozen = freeze(made())
+	for mutates p in frozen 'each'
+		setN(p)
+	end 'each'
+end 'passesTheElement'
+
+function writesInAParallelLoop()
+	var frozen = freeze(made())
+	parallel p in frozen 'each'
+		p.n = 9
+	end 'each'
+end 'writesInAParallelLoop'
+
+function walksAnElement()
+	var rows = Rows.create(0)
+	rows.push(made())
+	let frozen = freeze(rows)
+	for row in frozen 'each'
+		for mutates p in row 'inner'
+			p.n = 9
+		end 'inner'
+	end 'each'
+end 'walksAnElement'
+
+function writesAPlainLoopsList()
+	var items = PointList.create()
+	items.append(Point.create(1))
+	let frozen = freeze(items)
+	for p in frozen 'each'
+		p.n = 9
+	end 'each'
+end 'writesAPlainLoopsList'
+
+function passesAPlainLoopsElement()
+	let frozen = freeze(made())
+	for p in frozen 'each'
+		setAny(p, to: Point.create(9))
+	end 'each'
+end 'passesAPlainLoopsElement'
+
+function walksAField(mutates h Holder)
+	for mutates p in h.points 'each'
+		p.n = 9
+	end 'each'
+end 'walksAField'
+
+function main() returns ExitCode
+	walksAVar()
+	walksALet()
+	walksItsEnumeration()
+	var frozen = freeze(made())
+	walksAParameter(frozen)
+	callsAMutatingMethod()
+	passesTheElement()
+	writesInAParallelLoop()
+	walksAnElement()
+	writesAPlainLoopsList()
+	passesAPlainLoopsElement()
+	return 0
+end 'main'

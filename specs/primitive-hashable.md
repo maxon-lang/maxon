@@ -171,6 +171,48 @@ end 'main'
 4294967295 4294967291 2654435764
 ```
 
+<!-- test: int.hash.at-the-edges-of-the-word -->
+The bits of the word decide the hash, whatever alias holds them: the ends of the signed and the unsigned word, and a pattern.
+```maxon
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Pattern = bits(64)
+
+function show(v Word)
+	print("{v.hash()}\n")
+end 'show'
+
+function main() returns ExitCode
+	show(i64.min)
+	show(i64.min + 1)
+	show(i64.max)
+	show(4294967296)
+	show(-4294967297)
+	show(-2147483649)
+	show(1234567890123456789)
+	let top = u64.max as Full
+	let half = 9223372036854775808 as Full
+	let pattern = u64.max as Pattern
+	print("{top.hash()} {half.hash()} {pattern.hash()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+506952113
+506952112
+506952112
+2654435761
+2654435760
+2147483647
+1393855905
+4294967295 506952113 4294967295
+```
+
 <!-- test: int.hash.map-keyed-by-packed-words -->
 A `Map` whose keys differ only in their high word keeps every key reachable, and `contains` finds each one.
 ```maxon

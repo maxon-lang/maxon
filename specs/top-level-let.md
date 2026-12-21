@@ -4951,3 +4951,2003 @@ end 'main'
 ```maxoncstderr
 error E3011: app/<fragment>:3:18: Unknown type 'Nope'
 ```
+
+### Programs of the adversarial reviews
+
+<!-- test: error.const-array-elem -->
+A program of the review of constant fits, `review-char2/a/const-array-elem.maxon`, is refused: 'KS.get(0)' needs 0 < KS.count(), which no guard can prove: the range analysis follows the count of a local and of its fields, not of 'KS'.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let KS = [Wide.big, Wide.zero]
+
+function f() returns Index
+	return KS.get(0) + 1
+end 'f'
+
+function main() returns ExitCode
+	print("{f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-array-elem.maxon:46:15: 'KS.get(0)' needs 0 < KS.count(), which no guard can prove: the range analysis follows the count of a local and of its fields, not of 'KS'; check it with 'try KS.get(0) otherwise …', or bind 'KS' to a local and guard that
+error E3057: specs/top-level-let/error.const-array-elem.maxon:46:19: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: error.const-enum-arg -->
+A program of the review of constant fits, `review-char2/a/const-enum-arg.maxon`, is refused: Function calls are not allowed in global variable initializers.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = wideOf(5)
+
+function main() returns ExitCode
+	let w = K as Word
+	print("{four().get(w as ElementIndex)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2045: specs/top-level-let/error.const-enum-arg.maxon:43:9: Function calls are not allowed in global variable initializers; 'wideOf()' is not a constant expression
+```
+
+<!-- test: error.const-enum-call -->
+A program of the review of constant fits, `review-char2/a/const-enum-call.maxon`, is refused: Function calls are not allowed in global variable initializers.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = wideOf(5)
+
+function f() returns Index
+	return K + 1
+end 'f'
+
+function main() returns ExitCode
+	print("{f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2045: specs/top-level-let/error.const-enum-call.maxon:43:9: Function calls are not allowed in global variable initializers; 'wideOf()' is not a constant expression
+```
+
+<!-- test: error.const-enum-compare-dead -->
+A program of the review of constant fits, `review-char2/a/const-enum-compare-dead.maxon`, is refused: throwing function requires try: 'get'.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Wide.big
+
+function f(n Count) returns Count
+	if n < K 'x'
+		return four().get(n as ElementIndex)
+	end 'x'
+	return 0
+end 'f'
+
+function main() returns ExitCode
+	print("{f(50)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-enum-compare-dead.maxon:47:20: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
+```
+
+<!-- test: error.const-enum-compare -->
+A program of the review of constant fits, `review-char2/a/const-enum-compare.maxon`, is refused: the value may not fit Index (0 to 3).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Wide.big
+
+function f(n Word) returns Index
+	if n >= 0 and n < K then return n
+	return 0
+end 'f'
+
+function main() returns ExitCode
+	print("{f(50)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-enum-compare.maxon:46:34: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: error.const-enum-divisor -->
+A program of the review of constant fits, `review-char2/a/const-enum-divisor.maxon`, is refused: the divisor of '/' may be 0.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Low.minus
+
+function main() returns ExitCode
+	print("{10 / (K + 1)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-enum-divisor.maxon:46:13: the divisor of '/' may be 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: error.const-enum-index -->
+A program of the review of constant fits, `review-char2/a/const-enum-index.maxon`, is refused: Value 99 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3)).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Wide.big
+
+function main() returns ExitCode
+	print("{four().get((K + 1) as ElementIndex)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/top-level-let/error.const-enum-index.maxon:46:29: Value 99 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
+```
+
+<!-- test: error.const-enum-let -->
+A program of the review of constant fits, `review-char2/a/const-enum-let.maxon`, is refused: the value may not fit Index (0 to 3).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Wide.big
+
+function f() returns Index
+	let w = K * 1
+	return w
+end 'f'
+
+function main() returns ExitCode
+	print("{f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-enum-let.maxon:47:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: error.const-enum-requires-case -->
+A program of the review of constant fits, `review-char2/a/const-enum-requires-case.maxon`, is refused: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n < Small.three' says something else.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function f(n Word) returns Index
+	requires n >= 0
+	requires n < Small.three
+
+	return n
+end 'f'
+
+function main() returns ExitCode
+	print("{f(2)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3975: specs/top-level-let/error.const-enum-requires-case.maxon:45:13: a 'requires' line compares the function's integer parameters, their integer fields, the count() of a parameter that is an array, and integer constants, each side one of them moved by a number or not, with '<', '<=', '>', '>=' or '==', and joins the comparisons with 'and': 'n < Small.three' says something else; state it in that form, or test it with 'if' in the body
+```
+
+<!-- test: error.const-enum-requires-cond -->
+A program of the review of constant fits, `review-char2/a/const-enum-requires-cond.maxon`, is refused: Function calls are not allowed in global variable initializers.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = wideOf(5)
+
+function f(n Word) returns Index
+	requires n >= 0
+	requires n < K
+
+	return n
+end 'f'
+
+function main() returns ExitCode
+	let n = 50 as Word
+	if n < K then print("{f(n)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2045: specs/top-level-let/error.const-enum-requires-cond.maxon:43:9: Function calls are not allowed in global variable initializers; 'wideOf()' is not a constant expression
+error E3057: specs/top-level-let/error.const-enum-requires-cond.maxon:49:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: error.const-enum-requires -->
+A program of the review of constant fits, `review-char2/a/const-enum-requires.maxon`, is refused: the value may not fit Index (0 to 3).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Wide.big
+
+function f(n Word) returns Index
+	requires n >= 0
+	requires n < K
+
+	return n
+end 'f'
+
+function main() returns ExitCode
+	print("{f(50)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-enum-requires.maxon:49:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: error.const-enum-return -->
+A program of the review of constant fits, `review-char2/a/const-enum-return.maxon`, is refused: the result of '+' may be above the maximum of Index, 3.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Wide.big
+
+function f() returns Index
+	return K + 1
+end 'f'
+
+function main() returns ExitCode
+	print("{f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-enum-return.maxon:46:11: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: error.const-enum-static-call -->
+A program of the review of constant fits, `review-char2/a/const-enum-static-call.maxon`, is refused: Function calls are not allowed in global variable initializers.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+type H
+	export static let K = wideOf(5)
+
+	export static function f() returns Index
+		return H.K + 1
+	end 'f'
+end 'H'
+
+function main() returns ExitCode
+	print("{H.f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2045: specs/top-level-let/error.const-enum-static-call.maxon:44:24: Function calls are not allowed in global variable initializers; 'wideOf()' is not a constant expression
+```
+
+<!-- test: error.const-enum-static -->
+A program of the review of constant fits, `review-char2/a/const-enum-static.maxon`, is refused: the result of '+' may be above the maximum of Index, 3.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+type H
+	export static let K = Wide.big
+
+	export static function f() returns Index
+		return H.K + 1
+	end 'f'
+end 'H'
+
+function main() returns ExitCode
+	print("{H.f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-enum-static.maxon:47:14: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: error.const-of-const-call -->
+A program of the review of constant fits, `review-char2/a/const-of-const-call.maxon`, is refused: Function calls are not allowed in global variable initializers.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = wideOf(5)
+
+let J = K + 1
+
+function f() returns Index
+	return J * 1
+end 'f'
+
+function main() returns ExitCode
+	print("{f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2045: specs/top-level-let/error.const-of-const-call.maxon:43:9: Function calls are not allowed in global variable initializers; 'wideOf()' is not a constant expression
+```
+
+<!-- test: error.const-of-const -->
+A program of the review of constant fits, `review-char2/a/const-of-const.maxon`, is refused: constant 'J' has the range int(1 to 99), which no type names: give it an alias, 'as <Alias>'.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Wide.big
+
+let J = K + 1
+
+function f() returns Index
+	return J
+end 'f'
+
+function main() returns ExitCode
+	print("{f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/top-level-let/error.const-of-const.maxon:45:5: constant 'J' has the range int(1 to 99), which no type names: give it an alias, 'as <Alias>'
+```
+
+<!-- test: error.const-record-field -->
+A program of the review of constant fits, `review-char2/a/const-record-field.maxon`, is refused: exported function 'R.make' names unexported enum 'Wide' in the type of parameter 'k'.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+type R
+	export var k as Wide
+
+	export static function make(k Wide) returns Self
+		return Self{k: k}
+	end 'make'
+end 'R'
+
+let KR = R.make(Wide.big)
+
+function f() returns Index
+	return KR.k + 1
+end 'f'
+
+function main() returns ExitCode
+	print("{f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3167: specs/top-level-let/error.const-record-field.maxon:46:25: exported function 'R.make' names unexported enum 'Wide' in the type of parameter 'k'
+error E3057: specs/top-level-let/error.const-record-field.maxon:54:14: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: error.const-cond -->
+A program of the review of constant fits, `review-char2/c/const-cond.maxon`, is refused: throwing function requires try: 'get'.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Wide.big if 1 < 2 else Wide.zero
+
+function main() returns ExitCode
+	print("{four().get((K + 1) as ElementIndex)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-cond.maxon:46:20: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
+```
+
+<!-- test: error.const-in-raw -->
+A program of the review of constant fits, `review-char2/c/const-in-raw.maxon`, is refused: Value 99 is outside the range of 'Index' (int(0 to 3)).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Wide.big
+
+let N = (K + 1) as Index
+
+function main() returns ExitCode
+	print("{N} {four().get(N as ElementIndex)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/top-level-let/error.const-in-raw.maxon:45:17: Value 99 is outside the range of 'Index' (int(0 to 3))
+```
+
+<!-- test: error.const-invariant -->
+A program of the review of constant fits, `review-char2/c/const-invariant.maxon`, is refused: the loop invariant 'i <= K' is not known at the end of the body: keep it true on every path through the body, or leave it out of 'requires'.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Wide.big
+
+function main() returns ExitCode
+	var i = 50 as Word
+	while i < 98 requires i <= K 'l'
+		print("{four().get(i as ElementIndex)}\n")
+		i = i + 48
+	end 'l'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3945: specs/top-level-let/error.const-invariant.maxon:47:26: the loop invariant 'i <= K' is not known at the end of the body: keep it true on every path through the body, or leave it out of 'requires'
+error E3057: specs/top-level-let/error.const-invariant.maxon:48:21: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
+```
+
+<!-- test: error.const-low-dead -->
+A program of the review of constant fits, `review-char2/c/const-low-dead.maxon`, is refused: The result of -1 + 5 is outside the range of 'Word' (int(-9223372036854775808 to 9223372036854775807)).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Low.minus
+
+function f(n Word) returns Index
+	if n > K and n < 0 + K + 100 then return 1
+	if n == K then return n + 5
+	return 0
+end 'f'
+
+function main() returns ExitCode
+	print("{f(5)} {f(-1)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/top-level-let/error.const-low-dead.maxon:47:26: The result of -1 + 5 is outside the range of 'Word' (int(-9223372036854775808 to 9223372036854775807))
+```
+
+<!-- test: error.const-module -->
+A program of the review of constant fits, `review-char2/c/const-module.maxon`, as the two files its markers name: a constant of another module whose value is a case is its raw value, so `(lib.K + 1) as Index` is refused: Value 99 is outside the range of 'Index' (int(0 to 3)).
+```maxon
+// --- file: main.maxon
+typealias Index = int(0 to 3)
+
+function main() returns ExitCode
+	print("{(lib.K + 1) as Index}\n")
+	return 0
+end 'main'
+
+// --- file: lib/lib.maxon
+export enum Tok
+	zero = 0
+	big = 98
+end 'Tok'
+
+export let K = Tok.big
+```
+```maxoncstderr
+error E3005: specs/top-level-let/error.const-module.maxon:6:22: Value 99 is outside the range of 'Index' (int(0 to 3))
+```
+
+<!-- test: const-needless-try -->
+A program of the review of constant fits, `review-char2/c/const-needless-try.maxon`: it compiles, and runs as the interpreter runs it.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+let K = Wide.big
+
+function f() returns Index
+	return try K + 1 otherwise 2
+end 'f'
+
+function main() returns ExitCode
+	print("{f()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+2
+```
+
+<!-- test: error.const-ordinal -->
+A program of the review of constant fits, `review-char2/c/const-ordinal.maxon`, is refused: the value may not fit Index (0 to 3).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Wide.big
+
+function main() returns ExitCode
+	print("{K.rawValue as Index} {K.ordinal}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-ordinal.maxon:46:21: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: const-right-refused -->
+A program of the review of constant fits, `review-char2/c/const-right-refused.maxon`: it compiles, and runs as the interpreter runs it.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Lim
+	four = 4
+	five = 5
+end 'Lim'
+
+let LIMIT = Lim.four
+
+function at(n Count) returns Count
+	requires n < LIMIT
+
+	return n
+end 'at'
+
+function main() returns ExitCode
+	print("{at(2)} {100 / LIMIT}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+2 25
+```
+
+<!-- test: const-text -->
+A program of the review of constant fits, `review-char2/c/const-text.maxon`: it compiles, and runs as the interpreter runs it.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+let K = Wide.big
+
+function main() returns ExitCode
+	print("{K > 5} {K + 1} {K == Wide.big} {1 if K > 5 else 2}\n")
+	if K > 5 then print("big\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+true 99 true 1
+big
+```
+
+<!-- test: error.const-union-of -->
+A program of the review of constant fits, `review-char2/c/const-union-of.maxon`, is refused: the value may not fit Index (0 to 3).
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let T = (Wide.big, 5)
+
+function main() returns ExitCode
+	print("{(T.0 + 1) as Index}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-union-of.maxon:46:20: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: error.const-wide-loop -->
+A program of the review of constant fits, `review-char2/c/const-wide-loop.maxon`, is refused: throwing function requires try: 'get'.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Low.minus
+
+function main() returns ExitCode
+	var i = 3 as Word
+	while i > K 'l'
+		print("{four().get(i as ElementIndex)}\n")
+		i = i - 1
+	end 'l'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-wide-loop.maxon:48:21: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
+```
+
+<!-- test: error.const-wrong-dead -->
+A program of the review of constant fits, `review-char2/c/const-wrong-dead.maxon`, is refused: 'xs.get(n)' needs n < xs.count(), which is not known here: guard it with 'if n < xs.count()', or check it with 'try xs.get(n) otherwise …'.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Wide.big
+
+function f(n Count, xs Words) returns Word
+	if n < K 'x'
+		return xs.get(n)
+	end 'x'
+	return 0
+end 'f'
+
+function main() returns ExitCode
+	print("{f(50, xs: [1 as Word, 2])}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-wrong-dead.maxon:47:16: 'xs.get(n)' needs n < xs.count(), which is not known here: guard it with 'if n < xs.count()', or check it with 'try xs.get(n) otherwise …'
+```
+
+<!-- test: error.const-accumulate -->
+A program of the review of constant fits, `review-char2/f/const-accumulate.maxon`, is refused: throwing function requires try: 'get'.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Wide.big
+
+function main() returns ExitCode
+	var t = 0 as Count
+	for i in 0 upto 2 'l'
+		t = t + K
+	end 'l'
+	print("{four().get(t as ElementIndex)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-accumulate.maxon:50:20: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
+```
+
+<!-- test: error.const-array-gap -->
+A program of the review of constant fits, `review-char2/f/const-array-gap.maxon`, is refused: 'xs.get(n + K)' needs n + K < xs.count(), which is not known here: guard it with 'if n + K < xs.count()', or check it with 'try xs.get(n + K) otherwise …'.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Wide.big
+
+function f(n Count, xs Words) returns Word
+	if n < xs.count() then return xs.get(n + K)
+	return 0
+end 'f'
+
+function main() returns ExitCode
+	print("{f(0, xs: [1 as Word])}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-array-gap.maxon:46:38: 'xs.get(n + K)' needs n + K < xs.count(), which is not known here: guard it with 'if n + K < xs.count()', or check it with 'try xs.get(n + K) otherwise …'
+```
+
+<!-- test: error.const-counter -->
+A program of the review of constant fits, `review-char2/f/const-counter.maxon`, is refused: throwing function requires try: 'get'.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Wide.big
+
+function main() returns ExitCode
+	var i = 0 as Count
+	while i < 4 'l'
+		i = i + K
+	end 'l'
+	print("{four().get(try (i - 1) as ElementIndex otherwise 0)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-counter.maxon:50:20: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
+```
+
+<!-- test: error.const-relation-index -->
+A program of the review of constant fits, `review-char2/f/const-relation-index.maxon`, is refused: throwing function requires try: 'get'.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+let K = Wide.big
+
+function f(n Count, t Four) returns Count
+	if n < 4 then return t.get((n + K) as ElementIndex)
+	return 0
+end 'f'
+
+function main() returns ExitCode
+	print("{f(0, t: four())}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.const-relation-index.maxon:46:28: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
+```
+
+<!-- test: error.tri-closure-capture -->
+A program of the review of constant fits, `review-char2/f/tri-closure-capture.maxon`, is refused: throwing function requires try: 'get'.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Byt = int(0 to 255)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+enum Wide
+	zero = 0
+	big = 98
+end 'Wide'
+
+enum Low
+	minus = -1
+	zero = 0
+end 'Low'
+
+enum Small
+	two = 2
+	three = 3
+end 'Small'
+
+function four() returns Four
+	return Four.create(value: 7)
+end 'four'
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function wideOf(n Word) returns Wide
+	return Wide.big if n > 0 else Wide.zero
+end 'wideOf'
+
+function main() returns ExitCode
+	var w = wideOf(0)
+	if w > 3 then return 1
+	let f = function() gives four().get((w * 1) as ElementIndex)
+	print("{f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/top-level-let/error.tri-closure-capture.maxon:46:37: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
+```
+
+<!-- test: l1 -->
+A program of the review of constant fits, `review-num/l1.maxon`: it compiles, and runs as the interpreter runs it.
+```maxon
+typealias Full = int(0 to u64.max)
+
+enum Huge
+	top = 18446744073709551518
+	one = 18446744073709551515
+end 'Huge'
+
+let Top = Huge.top
+
+let Big = u64.max - 2
+
+function count(from Huge) returns Full
+	var n = 0 as Full
+	for k in from.rawValue to Huge.top.rawValue 'e'
+		n = try n + 1 otherwise 0
+	end 'e'
+	return n
+end 'count'
+
+function countConst() returns Full
+	var n = 0 as Full
+	for k in Huge.one.rawValue to Top.rawValue 'e'
+		n = try n + 1 otherwise 0
+	end 'e'
+	return n
+end 'countConst'
+
+function countFull(f Full) returns Full
+	var n = 0 as Full
+	for k in f upto Big 'e'
+		n = try n + 1 otherwise 0
+	end 'e'
+	return n
+end 'countFull'
+
+function main() returns ExitCode
+	print("{count(Huge.one)} {countConst()} {countFull(u64.max - 5)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+4 4 3
+```
+
+<!-- test: l2 -->
+A program of the review of constant fits, `review-num/l2.maxon`: it compiles, and runs as the interpreter runs it.
+```maxon
+typealias Full = int(0 to u64.max)
+
+let Big = u64.max - 5
+
+function main() returns ExitCode
+	var n = 0 as Full
+	for i in Big to u64.max 'e'
+		n = try n + 1 otherwise 0
+	end 'e'
+	print("{n}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+6
+```

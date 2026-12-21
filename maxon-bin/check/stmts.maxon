@@ -10,9 +10,12 @@ function failAtStart(c Checker, p ast.Project, ms ast.ModuleState, node ast.Node
 end 'failAtStart'
 
 function failOutOfRange(mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, value String, target ast.TypeID, site RangeSite, mutates errs diag.ErrorList)
-	let message = valueOutOfRange(p, ms: ms, value: value, target: target, site: site, targetReads: c.reads)
-	failAt(c, p: p, ms: ms, node: node, code: diag.errTypeMismatch, msg: message, errs: errs)
+	failOutOfRangeAt(c, p: p, ms: ms, at: offsetOf(c, p: p, ms: ms, node: node), value: value, target: target, site: site, errs: errs)
 end 'failOutOfRange'
+
+function failOutOfRangeAt(mutates c Checker, p ast.Project, ms ast.ModuleState, at diag.U32, value String, target ast.TypeID, site RangeSite, mutates errs diag.ErrorList)
+	checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: valueOutOfRange(p, ms: ms, value: value, target: target, site: site, targetReads: c.reads), errs: errs)
+end 'failOutOfRangeAt'
 
 // endsInEndlessLoop is whether the last statement of a body is a `while true` loop that no break leaves, as maxon has it: its
 // only ways out are a return, a throw or a panic inside it, so the end of the body is never reached. The jumps of the body
@@ -1167,10 +1170,10 @@ function forVariableType(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if typeIsNamedInt(ms.types, reads: p.types, t: lowerTy) or typeIsNamedInt(ms.types, reads: p.types, t: upperTy) 'named'
 		return unifyInts(c, p: p, ms: ms, off: off, clash: Clash.other, l: lowerTy, r: upperTy, errs: errs)
 	end 'named'
-	let lowerOff = offsetOf(c, p: p, ms: ms, node: ast.forStmtFrom(ms.tree(), id: s))
-	if not requireSigned64(c, off: lowerOff, t: lowerTy, p: p, ms: ms, errs: errs) then return ast.noType
+	if not literalIsSigned(c, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s), t: lowerTy, errs: errs) then return ast.noType
 	let upperOff = offsetOf(c, p: p, ms: ms, node: ast.forStmtTo(ms.tree(), id: s))
-	if not requireSigned64(c, off: upperOff, t: upperTy, p: p, ms: ms, errs: errs) then return ast.noType
+	if not literalIsSigned(c, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: s), t: upperTy, errs: errs) then return ast.noType
+	if wordOf(c, p: p, ms: ms, off: upperOff, l: lowerTy, r: upperTy, errs: errs) == ast.noType then return ast.noType
 	let lo = heldLo(ms.types, reads: p.types, t: lowerTy)
 	var hi = heldHi(ms.types, reads: p.types, t: upperTy)
 	if not ast.forStmtInclusive(ms.tree(), id: s) then hi = hi.sub(ast.I128.one())
@@ -1220,12 +1223,11 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		return
 	end 'badInit'
 	let t = varAlias(c, p: p, ms: ms, isVar: isVar, initNode: initNode, t: checked, errs: errs)
-	let initOff = exprOffset(c, p: p, ms: ms, node: initNode)
 	// A let is a constant that each use fits, so one above i64.max waits for its uses: a literal written so needs one that
 	// admits it (refuseUnadmittedLets), and any other constant, folded from smaller ones, is refused where a use does not
 	// hold it.
 	let wide = not isVar and isConstInt(p, ms: ms, t: t) and heldLo(ms.types, reads: p.types, t: t).gt(ast.I128.i64Max())
-	if not wide and not requireSigned64(c, off: initOff, t: t, p: p, ms: ms, errs: errs) 'wide'
+	if not wide and not literalIsSigned(c, p: p, ms: ms, e: initNode, t: t, errs: errs) 'wide'
 		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
 		return
 	end 'wide'
@@ -1547,13 +1549,53 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let placeBrand = brandOf(c, p: p, ms: ms, e: targetNode)
 	let value = checkExpecting(c, p: p, ms: ms, e: valueNode, want: target, errs: errs, brand: placeBrand)
 	if value == ast.noType then return
-	if k == ast.NodeKind.nameExpr and not namesAssignable(c, node: targetNode) then return
 	let at = ms.tree().nameExprStart(targetNode) if deferredField else placeOffset(c, p: p, ms: ms, place: targetNode)
-	if not coerce(c, p: p, ms: ms, node: valueNode, at: at, src: value, target: target, wrong: wrong, errs: errs, brand: placeBrand) 'refused'
-		return
-	end 'refused'
-	_ = refusesAssignedBrand(c, p: p, ms: ms, target: targetNode, value: valueNode, wrong: wrong, at: at, errs: errs)
+	let held = k == ast.NodeKind.nameExpr and not namesAssignable(c, node: targetNode)
+	var misfits = diag.ErrorList.create(0)
+	if coerce(c, p: p, ms: ms, node: valueNode, at: at, src: value, target: target, wrong: wrong, errs: misfits, brand: placeBrand) 'typed'
+		_ = refusesAssignedBrand(c, p: p, ms: ms, target: targetNode, value: valueNode, wrong: wrong, at: at, errs: misfits)
+	end 'typed'
+	if held 'held'
+		c.heldMisfits.push(HeldMisfits.make(c.fn, at: at, errs: misfits))
+	end 'held' else 'reported'
+		errs.append(misfits)
+	end 'reported'
 end 'checkAssign'
+
+// HeldMisfits are the errors of the value that fn assigns, at the offset at, to a name that is no variable of its own. The
+// ownership pass refuses such an assignment, and that refusal is the one reported, unless the name is the element that a
+// loop lends to be changed: the pass then reports these (reportHeldMisfits).
+type HeldMisfits
+	var fn as ast.FuncID
+	var at as diag.U32
+	var errs as diag.ErrorList
+
+	static function make(fn ast.FuncID, at diag.U32, consumes errs diag.ErrorList) returns Self
+		return Self{fn: fn, at: at, errs: errs}
+	end 'make'
+end 'HeldMisfits'
+
+typealias HeldMisfitsList = Array with HeldMisfits
+
+// holdVerifiedMisfits moves the errors of errs after mark that stand at a held assignment, what the verify found of a check
+// that its value left for it, to those held for the assignment.
+function holdVerifiedMisfits(mutates c Checker, mutates errs diag.ErrorList, mark Count)
+	if c.heldMisfits.count() == 0 or errs.count() == mark then return
+	var kept = diag.ErrorList.create(0)
+	for i in mark upto errs.count() 'each'
+		let err = errs.get(i).clone()
+		var holder = Option.none as Option with ElementIndex
+		for (h, held) in c.heldMisfits.enumerated() 'held'
+			if err.site.module == c.modID and err.site.offset == held.at then holder = Option.some(h)
+		end 'held'
+		match holder 'holder'
+			some(h) then (try c.heldMisfits.get(h) otherwise panic("check: no element {h} in heldMisfits")).errs.push(err)
+			none then kept.push(err)
+		end 'holder'
+	end 'each'
+	errs.truncate(mark)
+	errs.append(kept)
+end 'holdVerifiedMisfits'
 
 // storesThroughDeclaredType is whether the head of a store's target is a name of a type whose members its declaration gives,
 // not one whose surface the compiler owns.
@@ -1586,7 +1628,8 @@ function checkTryTarget(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	return target
 end 'checkTryTarget'
 
-// namesAssignable is whether the name that an assignment targets may be reassigned. When it may not, the value is not held to the\n// name's type, since the refusal is the assignment's, which the ownership pass reports.
+// namesAssignable is whether the name that an assignment targets is a variable of its own. The element that a loop lends is
+// none, although it may be assigned: the ownership pass says where (HeldMisfits).
 function namesAssignable(c Checker, node ast.NodeID) returns bool
 	let info = nameInfoOf(c.typing, node: node)
 	return match info.kind 'k'

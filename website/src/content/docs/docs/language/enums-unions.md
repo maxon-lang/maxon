@@ -97,7 +97,7 @@ Every enum case has:
 |----------|--------|
 | `.name` | the case name as a `String` |
 | `.ordinal` | the zero-based declaration position, an `ElementIndex` |
-| `.rawValue` | the case's raw value (the ordinal when none is declared), of the backing type — a `FullRangeInt` for an integer backing |
+| `.rawValue` | the case's raw value (the ordinal when none is declared), of the backing type — for an integer backing a `Count`, or a `FullRangeInt` where a case is negative |
 
 and every enum type has:
 
@@ -106,7 +106,7 @@ and every enum type has:
 | `Type.allCases` | an `Array` of every case, in declaration order |
 | `Type.allCaseNames` | an `Array with String` of every case name |
 | `Type.fromName(name)` | the case with that name; throws `noSuchCaseName` when none matches |
-| `Type.fromRawValue(raw)` | the case with that raw value; throws `noSuchRawValue` when none matches |
+| `Type.fromRawValue(raw)` | the case with that raw value; throws `noSuchRawValue` when none matches. An integer is compared as a number, so -1 is never the case of `u64.max` |
 
 `fromName` (on every enum and union) and `fromRawValue` are built in: a method or a static let of either name
 that the enum declares, in its body or in an extension, is **E3006**.
@@ -296,6 +296,10 @@ end 'Escape'
 
 `.rawValue` has the backing type — `ContentType.json.rawValue` is the `String` `"application/json"`.
 
+One integer type holds the integer raw values of all the cases, so they lie all within `i64.min to i64.max` or all within
+`0 to u64.max`, whether they are written, named, computed or counted up. A negative one beside one above `i64.max`, and a
+case that counts up past `u64.max`, is **E3032** at the case that makes it so.
+
 A raw value of an integer, float, string or character backing may be a named constant instead of a literal, and has every
 rule a literal has: two cases whose constants hold the same value are a duplicate (**E3031**), a constant `"x"` beside a
 literal `"x"` too; `fromRawValue` finds the case; and interpolating it writes the raw value.
@@ -451,7 +455,7 @@ end 'TokenKind'
 |------|-------|
 | E3030 | duplicate case name |
 | E3031 | duplicate raw value |
-| E3032 | raw values of different backing types in one enum |
+| E3032 | raw values of different backing types in one enum, or integers that no one 64-bit integer type holds |
 | E3034 | an unknown case (`Color.purple`), or a literal `fromName`/`fromRawValue` argument that matches no case |
 | *(refused)* | comparing `.rawValue` with `==` |
 
@@ -564,7 +568,8 @@ A union value has `.name`, `.ordinal` and `.rawValue`, and a union type has `Typ
 There is no `.allCases`, because a payload case has no single value — use `.unionCases` below.
 
 A case can declare an explicit integer tag, which becomes its `.rawValue` (the `.ordinal` is still the
-declaration position):
+declaration position). One integer type holds all the tags, as it does an enum's integer raw values
+([Backing Types](#backing-types)):
 
 ```maxon
 typealias Id = int(0 to 255)

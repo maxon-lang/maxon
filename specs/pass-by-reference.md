@@ -397,6 +397,29 @@ end 'main'
 error E2013: specs/pass-by-reference/pass-by-reference.let-to-mutating-param-error.maxon:11:2: 'n' is a let and cannot be passed to the `mutates` parameter 'x'; bind it to a `var`
 ```
 
+<!-- test: pass-by-reference.a-loop-variable-of-another-type-is-a-mismatch -->
+A loop's variable is no let to be bound to a `var`: passed to a `mutates` parameter of another type, it is refused as an
+argument of that type.
+```maxon
+
+typealias Integer = int(i64.min to i64.max)
+
+function setTo99(mutates x Integer)
+	x = 99
+end 'setTo99'
+
+function main() returns ExitCode
+	var words = ["one", "two"]
+	for word in words 'each'
+		setTo99(word)
+	end 'each'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/pass-by-reference/pass-by-reference.a-loop-variable-of-another-type-is-a-mismatch.maxon:12:3: argument type mismatch for 'x': expected 'Integer', got 'String'
+```
+
 <!-- test: pass-by-reference.captured-let-to-mutating-param-error -->
 ```maxon
 
@@ -1949,4 +1972,125 @@ end 'main'
 ```
 ```exitcode
 6
+```
+
+<!-- test: error.an-integer-of-another-type-is-no-place-for-a-mutates-parameter -->
+A `mutates` parameter writes the place it is given, which a cast does not make: an integer of another type is refused with
+the place's own fix, a variable of the parameter's type.
+```maxon
+typealias Word = int(i64.min to i64.max)
+
+typealias Small = int(0 to 10)
+
+function setTo99(mutates x Word)
+	x = 99
+end 'setTo99'
+
+function main() returns ExitCode
+	for i in 0 to 3 'each'
+		setTo99(i)
+	end 'each'
+	var s = 3 as Small
+	setTo99(s)
+	print("{s}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/pass-by-reference/error.an-integer-of-another-type-is-no-place-for-a-mutates-parameter.maxon:12:3: argument type mismatch for 'x': expected 'Word', got 'int(0 to 3)': the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as Word, or pass a Word variable and copy it back
+error E3005: specs/pass-by-reference/error.an-integer-of-another-type-is-no-place-for-a-mutates-parameter.maxon:15:2: argument type mismatch for 'x': expected 'Word', got 'Small': the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as Word, or pass a Word variable and copy it back
+```
+
+### Programs of the adversarial reviews
+
+<!-- test: error.r09-letlocal -->
+A program of the review of constant fits, `review-num2/r09_letlocal.maxon`, is refused: argument type mismatch for 'x': expected 'Word', got 'int(0 to 3)': the parameter writes the place it is given, which a cast does not make.
+```maxon
+typealias Word = int(i64.min to i64.max)
+
+typealias Small = int(0 to 10)
+
+function setTo99(mutates x Word)
+	x = 99
+end 'setTo99'
+
+function pair() returns (Small, Small)
+	return (1, 2)
+end 'pair'
+
+function maybe() returns Option with Small
+	return Option.some(3)
+end 'maybe'
+
+function main() returns ExitCode
+	for i in 0 to 3 'each'
+		setTo99(i)
+	end 'each'
+	let (a, b) = pair()
+	setTo99(a)
+	match maybe() 'm'
+		some(v) then setTo99(v)
+		none then print("none\n")
+	end 'm'
+	let arr = [1 as Small, 2 as Small]
+	for e in arr 'walk'
+		setTo99(e)
+	end 'walk'
+	print("{b}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/pass-by-reference/error.r09-letlocal.maxon:20:3: argument type mismatch for 'x': expected 'Word', got 'int(0 to 3)': the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as Word, or pass a Word variable and copy it back
+error E2013: specs/pass-by-reference/error.r09-letlocal.maxon:23:2: 'a' is a let and cannot be passed to the `mutates` parameter 'x'; bind it to a `var`
+error E3005: specs/pass-by-reference/error.r09-letlocal.maxon:25:16: argument type mismatch for 'x': expected 'Word', got 'Small': the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as Word, or pass a Word variable and copy it back
+error E3005: specs/pass-by-reference/error.r09-letlocal.maxon:30:3: argument type mismatch for 'x': expected 'Word', got 'Small': the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as Word, or pass a Word variable and copy it back
+```
+
+<!-- test: error.r10-letlocal-same -->
+A program of the review of constant fits, `review-num2/r10_letlocal_same.maxon`, is refused: cannot pass 'a' to a function that writes parameter 'x' in a closure: the closure holds its own copy of 'a', so a write through 'x' cannot reach the original.
+```maxon
+typealias Word = int(i64.min to i64.max)
+
+typealias Small = int(0 to 10)
+
+function setIt(mutates x Word) returns Word
+	x = 99
+	return x
+end 'setIt'
+
+function pair() returns (Small, Small)
+	return (1, 2)
+end 'pair'
+
+function maybe() returns Option with Small
+	return Option.some(3)
+end 'maybe'
+
+typealias Maker = function() returns Word
+
+function run(f Maker) returns Word
+	return f()
+end 'run'
+
+function main() returns ExitCode
+	let (a, b) = pair()
+	let f = function() gives setIt(a)
+	print("{f()} {a} {b}\n")
+	let arr = [1 as Small, 2 as Small]
+	for e in arr 'walk'
+		let g = function() gives setIt(e)
+		print("{g()} {e}\n")
+	end 'walk'
+	match maybe() 'm'
+		some(v) then print("{run(function() gives setIt(v))} {v}\n")
+		none then print("none\n")
+	end 'm'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/pass-by-reference/error.r10-letlocal-same.maxon:27:27: cannot pass 'a' to a function that writes parameter 'x' in a closure: the closure holds its own copy of 'a', so a write through 'x' cannot reach the original; pass a clone()
+error E3005: specs/pass-by-reference/error.r10-letlocal-same.maxon:31:28: argument type mismatch for 'x': expected 'Word', got 'Small': the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as Word, or pass a Word variable and copy it back
+error E3005: specs/pass-by-reference/error.r10-letlocal-same.maxon:35:45: argument type mismatch for 'x': expected 'Word', got 'Small': the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as Word, or pass a Word variable and copy it back
 ```

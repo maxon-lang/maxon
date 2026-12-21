@@ -4479,7 +4479,7 @@ end 'main'
 ```maxoncstderr
 error E3900: specs/model-regions/model-hand-fa24-a1-for-cond-path-elem-write.maxon:18:19: 'xs' is borrowed, not owned, so it cannot be moved into field 'xs'; 'Array with Tk' cannot be copied ('Array with Tk' holds 'Tk' as its elements; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
 error E2013: specs/model-regions/model-hand-fa24-a1-for-cond-path-elem-write.maxon:25:4: 'h.xs' cannot be changed because 'h' is a let; declare it with 'var'
-error E2013: specs/model-regions/model-hand-fa24-a1-for-cond-path-elem-write.maxon:27:3: 'e.n' is a part of 'e', the variable of a plain for, which lends each element read-only; write 'for mutates' to change the elements
+error E2013: specs/model-regions/model-hand-fa24-a1-for-cond-path-elem-write.maxon:27:3: 'e.n' is a part of 'e', the variable of a plain for, which lends each element read-only, and 'for mutates' walks only an Array place the function may change; change the collection through its own methods
 ```
 
 <!-- test: model-hand-fa24-a3-for-cond-locals-unrelated-write -->
@@ -4523,5 +4523,5 @@ end 'main'
 error E3900: specs/model-regions/model-hand-fa24-a3-for-cond-locals-unrelated-write.maxon:19:19: 'xs' is borrowed, not owned, so it cannot be moved into field 'xs'; 'Array with Tk' cannot be copied ('Array with Tk' holds 'Tk' as its elements; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
 error E2013: specs/model-regions/model-hand-fa24-a3-for-cond-locals-unrelated-write.maxon:27:4: 'h.xs' cannot be changed because 'h' is a let; declare it with 'var'
 error E2013: specs/model-regions/model-hand-fa24-a3-for-cond-locals-unrelated-write.maxon:29:3: 'o.c' cannot be changed because 'o' is a let; declare it with 'var'
-error E2013: specs/model-regions/model-hand-fa24-a3-for-cond-locals-unrelated-write.maxon:30:3: 'e.n' is a part of 'e', the variable of a plain for, which lends each element read-only; write 'for mutates' to change the elements
+error E2013: specs/model-regions/model-hand-fa24-a3-for-cond-locals-unrelated-write.maxon:30:3: 'e.n' is a part of 'e', the variable of a plain for, which lends each element read-only, and 'for mutates' walks only an Array place the function may change; change the collection through its own methods
 ```

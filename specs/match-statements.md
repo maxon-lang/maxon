@@ -2250,3 +2250,190 @@ end 'main'
 error E2001: specs/match-statements/error.match-arm-and-end-on-one-line.maxon:12:17: Expected newline after match arm, got 'end'
 ```
 
+<!-- test: error.match-range.review3-h01 -->
+A range arm whose bounds are negative, over a 64-bit pattern, is refused at each bound as a literal arm of that value is: no value of the pattern is a negative number, and an arm that matched the pattern's signed reading let u64.max in as -1.
+```maxon
+typealias Index = int(0 to 3)
+typealias Four = FixedArray with 4 Count
+
+// A range arm of negative bounds over a 64-bit pattern: the arm matches the pattern by its signed reading, and the range
+// analysis narrows the pattern to the arm's numbers.
+function g(x Word64) returns Index
+	return match x 'm'
+		-3 to -1 gives x as Index
+		default gives 0
+	end 'm'
+end 'g'
+
+function k(x Word64) returns Index
+	requires x <= -1
+
+	return x as Index
+end 'k'
+
+function viaK(x Word64) returns Index
+	return match x 'm'
+		-3 to -1 gives k(x)
+		default gives 0
+	end 'm'
+end 'viaK'
+
+function main() returns ExitCode
+	var t = Four.create(value: 7)
+	let i = g(18446744073709551615 as Word64)
+	let j = viaK(18446744073709551614 as Word64)
+	print("{i} {j}\n")
+	print("{t.get(i as ElementIndex)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/match-statements/error.match-range.review3-h01.maxon:9:3: Value -3 is outside the range of 'Word64' (bits(64))
+error E3005: specs/match-statements/error.match-range.review3-h01.maxon:9:9: Value -1 is outside the range of 'Word64' (bits(64))
+error E3005: specs/match-statements/error.match-range.review3-h01.maxon:22:3: Value -3 is outside the range of 'Word64' (bits(64))
+error E3005: specs/match-statements/error.match-range.review3-h01.maxon:22:9: Value -1 is outside the range of 'Word64' (bits(64))
+```
+
+<!-- test: error.match-range.review3-h01b -->
+A range arm that starts below zero, over a 64-bit pattern alias, is refused at its bound as a literal arm of that value is.
+```maxon
+typealias Index = int(0 to 3)
+typealias Four = FixedArray with 4 Count
+typealias B64 = bits(64)
+
+// A range arm that straddles zero over a 64-bit pattern: the pattern with every bit set is -1 to the arm and passes into
+// the arm's 0 to 2.
+function g(x B64) returns Index
+	return match x 'm'
+		-1 to 2 gives x as Index
+		default gives 3
+	end 'm'
+end 'g'
+
+function main() returns ExitCode
+	var t = Four.create(value: 7)
+	let i = g(18446744073709551615 as B64)
+	print("{i}\n")
+	print("{t.get(i as ElementIndex)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/match-statements/error.match-range.review3-h01b.maxon:10:3: Value -1 is outside the range of 'B64' (bits(64))
+```
+
+<!-- test: error.match-range.review3-h01c -->
+Every form of a range arm holds its bounds to the subject's type, a 64-bit pattern.
+```maxon
+typealias Index = int(0 to 3)
+
+let NegOne = -1
+let NegThree = -3
+
+
+
+function upto(x Word64) returns Index
+	return match x 'm'
+		-3 upto 0 gives x as Index
+		default gives 0
+	end 'm'
+end 'upto'
+
+function main() returns ExitCode
+	print("{upto(18446744073709551615 as Word64)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/match-statements/error.match-range.review3-h01c.maxon:11:3: Value -3 is outside the range of 'Word64' (bits(64))
+```
+
+<!-- test: error.match-range.review3-h01d -->
+A range arm whose bounds are negative, over int(0 to u64.max), is refused at each bound as a literal arm of that value is.
+```maxon
+typealias Index = int(0 to 3)
+typealias Four = FixedArray with 4 Count
+typealias Full = int(0 to u64.max)
+
+// A range arm of negative bounds over an unsigned range (no pattern).
+function g(x Full) returns Index
+	return match x 'm'
+		-3 to -1 gives x as Index
+		default gives 0
+	end 'm'
+end 'g'
+
+function main() returns ExitCode
+	var t = Four.create(value: 7)
+	let i = g(18446744073709551615 as Full)
+	print("{i}\n")
+	print("{t.get(i as ElementIndex)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/match-statements/error.match-range.review3-h01d.maxon:9:3: Value -3 is outside the range of 'Full' (int(0 to 18446744073709551615))
+error E3005: specs/match-statements/error.match-range.review3-h01d.maxon:9:9: Value -1 is outside the range of 'Full' (int(0 to 18446744073709551615))
+```
+
+<!-- test: error.match-range.review3-h02 -->
+A range arm from -1 to 2, over a 64-bit pattern or int(0 to u64.max), is refused at its low bound: compared in the subject's unsigned word, -1 is u64.max and the arm matched neither 0 nor 1.
+```maxon
+typealias Index = int(0 to 3)
+typealias Full = int(0 to u64.max)
+typealias B64 = bits(64)
+
+// A range arm whose low end is negative over a subject held in the unsigned word: the numbers 0 to 2 lie in the arm.
+function g(x B64) returns Index
+	return match x 'm'
+		-1 to 2 gives x as Index
+		default gives 3
+	end 'm'
+end 'g'
+
+function h(x Full) returns Index
+	return match x 'm'
+		-1 to 2 gives x as Index
+		default gives 3
+	end 'm'
+end 'h'
+
+function main() returns ExitCode
+	print("{g(1 as B64)} {g(0 as B64)} {h(1 as Full)} {h(0 as Full)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/match-statements/error.match-range.review3-h02.maxon:9:3: Value -1 is outside the range of 'B64' (bits(64))
+error E3005: specs/match-statements/error.match-range.review3-h02.maxon:16:3: Value -1 is outside the range of 'Full' (int(0 to 18446744073709551615))
+```
+
+<!-- test: error.match-range.bound-past-subject -->
+A range arm's bound that the subject's type does not hold is refused as a literal arm of that value is, with the same code and message.
+```maxon
+typealias Small = int(0 to 10)
+
+function band(x Small) returns Small
+	return match x 'arm'
+		0 to 4 gives 1
+		5 to 20 gives 2
+		default gives 0
+	end 'arm'
+end 'band'
+
+function exact(x Small) returns Small
+	return match x 'arm'
+		20 gives 1
+		default gives 0
+	end 'arm'
+end 'exact'
+
+function main() returns ExitCode
+	print("{band(7)} {exact(7)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/match-statements/error.match-range.bound-past-subject.maxon:7:8: Value 20 is outside the range of 'Small' (int(0 to 10))
+error E3005: specs/match-statements/error.match-range.bound-past-subject.maxon:14:3: Value 20 is outside the range of 'Small' (int(0 to 10))
+```

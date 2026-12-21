@@ -926,9 +926,12 @@ export type RequireTerm
 	export var y as RequireSide
 	export var text as String
 	export var lineText as String
+	// integers are the constants that a character literal stands beside in the comparison, which had no type when the line was
+	// lowered: the literal is its code point, and the comparison one of numbers, only where each is an integer.
+	export var integers as DeclRefList
 
-	export static function make(line Count, consumes x RequireSide, consumes op String, consumes y RequireSide, consumes text String, consumes lineText String) returns RequireTerm
-		return RequireTerm{line: line, x: x, op: op, y: y, text: text, lineText: lineText}
+	export static function make(line Count, consumes x RequireSide, consumes op String, consumes y RequireSide, consumes text String, consumes lineText String, consumes integers DeclRefList) returns RequireTerm
+		return RequireTerm{line: line, x: x, op: op, y: y, text: text, lineText: lineText, integers: integers}
 	end 'make'
 end 'RequireTerm'
 
@@ -2858,12 +2861,15 @@ export function selfPermits(tt TypeSlot, reads TypeTable, t TypeID, use SelfUse)
 	return isIntegerSelf(tt, reads: reads, t: t) and selfAllows(use)
 end 'selfPermits'
 
-// concreteType is the type that a value of the type t is held as where a type must be chosen for it: the integer family's own
-// type for an integer constant, which an interface value's table and the `Self` of a member of an extension of the integers
-// both take, and t itself for any other.
+// concreteType is the type that a value of the type t is held as where a type must be chosen for it, which a receiver, an
+// interface value's table and the `Self` of a member of an extension of a family all take: an integer constant is a value of
+// the 64-bit word its number takes, as a bare number in a literal is, a float constant one of the float, and any other value
+// one of t itself.
 export function concreteType(b Builtins, tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
-	if typeKind(tt, reads: reads, t: t) == TypeKind.constInt then return b.anon64Ty
-	return t
+	if typeKind(tt, reads: reads, t: t) == TypeKind.constFloat then return b.anonFloatTy
+	if typeKind(tt, reads: reads, t: t) != TypeKind.constInt then return t
+	if needsUnsignedWord(tt, reads: reads, l: t, r: t) then return b.anonU64Ty
+	return b.anon64Ty
 end 'concreteType'
 
 export function isIntType(tt TypeSlot, reads TypeTable, t TypeID) returns bool
@@ -2906,8 +2912,28 @@ end 'readsPatternSigned'
 
 function widePatternBesideNegative(tt TypeSlot, reads TypeTable, pattern TypeID, other TypeID) returns bool
 	if not isBitPattern(tt, reads: reads, t: pattern) or not typeEntry(tt, reads: reads, t: pattern).someTargetMax.gt(I128.i64Max()) then return false
-	return typeKind(tt, reads: reads, t: other) == TypeKind.constInt and typeEntry(tt, reads: reads, t: other).someTargetMin.isNeg()
+	return isNegativeConstant(tt, reads: reads, t: other)
 end 'widePatternBesideNegative'
+
+export function isNegativeConstant(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return typeKind(tt, reads: reads, t: t) == TypeKind.constInt and typeEntry(tt, reads: reads, t: t).someTargetMin.isNeg()
+end 'isNegativeConstant'
+
+// holdsOfNumbers is whether `l op r`, where it holds, holds of the numbers that values of the types l and r are, which the range
+// analysis takes as a fact. It does for two integers that the comparison reads as numbers. Beside a negative constant, a 64-bit
+// pattern is read as a signed word (readsPatternSigned), and so is the `Self` of a member of an extension of the integers at an
+// instance that is such a pattern: there only a relation that puts the other side above the constant, or apart from it, holds of
+// its number, since every number such a pattern is lies above a negative one.
+export function holdsOfNumbers(tt TypeSlot, reads TypeTable, l TypeID, op String, r TypeID) returns bool
+	if not isIntegerFor(tt, reads: reads, t: l, use: SelfUse.comparison) or not isIntegerFor(tt, reads: reads, t: r, use: SelfUse.comparison) then return false
+	if readsSignedBeside(tt, reads: reads, wide: l, constant: r) then return op == ">" or op == ">=" or op == "!="
+	if readsSignedBeside(tt, reads: reads, wide: r, constant: l) then return op == "<" or op == "<=" or op == "!="
+	return true
+end 'holdsOfNumbers'
+
+function readsSignedBeside(tt TypeSlot, reads TypeTable, wide TypeID, constant TypeID) returns bool
+	return widePatternBesideNegative(tt, reads: reads, pattern: wide, other: constant) or (isIntegerSelf(tt, reads: reads, t: wide) and isNegativeConstant(tt, reads: reads, t: constant))
+end 'readsSignedBeside'
 
 // comparesUnsigned is whether a comparison of the integer types l and r is made in the unsigned word, the one rule of the
 // comparison of integers, whichever types the operands are held as.
@@ -2928,9 +2954,10 @@ export function isUnionError(tt TypeSlot, reads TypeTable, t TypeID) returns boo
 	return typeKind(tt, reads: reads, t: t) == TypeKind.unionTy
 end 'isUnionError'
 
+// isUnsignedInt is whether the word of a value of the type t, a range or a constant, is read as the unsigned number its bits
+// make: the one place that says how a value of an integer type is printed, compared and converted.
 export function isUnsignedInt(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	if t == noType then return false
-	if typeKind(tt, reads: reads, t: t) != TypeKind.intRange then return false
+	if not isIntType(tt, reads: reads, t: t) then return false
 	return isUnsignedRange(typeEntry(tt, reads: reads, t: t).minVal, hi: typeEntry(tt, reads: reads, t: t).maxVal)
 end 'isUnsignedInt'
 

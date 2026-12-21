@@ -61,7 +61,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/regions-byref-types/a-wide-variable-at-a-narrower-mutable-parameter-is-refused.maxon:12:2: argument type mismatch for 'n': expected 'Narrow', got 'Wide' — cast the argument with 'as Narrow'
+error E3005: specs/regions-byref-types/a-wide-variable-at-a-narrower-mutable-parameter-is-refused.maxon:12:2: argument type mismatch for 'n': expected 'Narrow', got 'Wide': the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as Narrow, or pass a Narrow variable and copy it back
 ```
 
 <!-- test: a-narrow-variable-at-a-wider-mutable-parameter-of-a-method-is-refused -->
@@ -804,7 +804,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/regions-byref-types/a-narrow-variable-at-a-mutable-exitcode-is-refused.maxon:12:2: argument type mismatch for 'code': expected 'ExitCode', got 'Narrow' — cast the argument with 'as ExitCode'
+error E3005: specs/regions-byref-types/a-narrow-variable-at-a-mutable-exitcode-is-refused.maxon:12:2: argument type mismatch for 'code': expected 'ExitCode', got 'Narrow': the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as ExitCode, or pass a ExitCode variable and copy it back
 ```
 
 <!-- test: a-generic-and-a-non-generic-function-of-one-name-bind-in-their-own-directories -->

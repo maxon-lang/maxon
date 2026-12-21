@@ -206,7 +206,9 @@ the place.
 
 `for x in xs` lends each element read-only, its fields included: changing `x` or a field of it in place is **E2013**,
 whose message says the variable is a plain `for`'s and to write `for mutates`; assigning `x` itself is `'x' is a let and
-cannot be reassigned`. `for mutates x in xs` lends each element to be changed in place, with no copy. The array must be a
+cannot be reassigned`. `for mutates x in xs` lends each element to be changed in place, with no copy. A value assigned to
+`x` is held to the element's type and converted to it as for a `var` of that type, here and in a `parallel` loop, so one that
+does not fit is **E3005**. The array must be a
 place the function may change (a `var`, a `mutates` parameter or a field of a mutable `self`); the marker on a range,
 a view, a `String` or a temporary is **E3990**. The loop holds the array while its body runs, so a body that changes the
 array itself is **E3186**.
@@ -410,7 +412,8 @@ a different type from `T`:
 The contents are lent, never given: reading a field, calling a method with a read-only receiver, reading an element,
 matching, interpolating and passing the value to a `let` parameter of type `T` all see the contents. Assigning
 through it, passing it `mutates` or `consumes`, or calling a `mutates self` or `consumes self` method is **E3197**,
-whose message says to change a copy made by `thaw`. A `T` where a `frozen with T` is wanted, or the reverse, is
+whose message says to change a copy made by `thaw`. The same holds for its elements, however they are reached: a `for
+mutates` over it, a change through a loop's variable, and a change of what `get` lends from it are **E3197**. A `T` where a `frozen with T` is wanted, or the reverse, is
 **E3005**, as is a conditional or match that joins frozen and fresh data. `clone()` of a frozen value is a `share`, not
 a new value.
 

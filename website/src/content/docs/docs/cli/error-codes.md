@@ -244,7 +244,7 @@ The compiler reports it as:
 - `Unsupported: 'and fallthrough' into the payload-binding arm '{caseName}' of '{kindWord} {typeName}' — the preceding arm matched a DIFFERENT case, so on that edge these bindings would destructure a case the value does not hold (reading another case's slots, or a slot that arm already moved out and nulled). Fall through into a payload-free arm, or give this arm its own body`
 - `'async' must be applied to a call — 'async f(…)' or 'async Type.staticMethod(…)' (got '{got}')`
 - `'async {base}.…' spawns a method on a VALUE, and a spawn has no receiver: it starts a linked function by address on the argument words it is handed, and nothing carries a receiver or its ownership across the green-thread boundary. Spawn a free function or a 'Type.staticMethod(…)' that takes the value as an argument`
-- `'async {callee}(…)' must return a value the green thread can carry in R8, or void — a 'float' result is returned in XMM0, which the hand-assembled trampoline never captures, and a result held at an interface type or an opaque type parameter is released through a companion the green-thread struct does not carry. A managed String/struct/array result is accepted: it is one heap pointer, and the await takes the thread's reference`
+- `'async {callee}(…)' must return a value the green thread can carry in its one result word, or void — a 'float' result comes back in a floating-point register, which the start of a green thread never keeps, and a result held at an interface type or an opaque type parameter is released through a companion the green-thread struct does not carry. A managed String/struct/array result is accepted: it is one heap pointer, and the await takes the thread's reference`
 - `an 'async' call takes only a local variable by reference, and '{root}' is not one: the coroutine writes it while the caller is free to run, and only a local can be lent until the promise is awaited. Copy it into a local 'var'`
 - `'async {callee}(…)' — '{callee}' is a runtime intrinsic the compiler lowers in place, so it names no function a green thread could start at; call it directly, or spawn a function that calls it`
 - `Unsupported: a counted 'for … in <lo> to|upto <hi>' range needs INTEGER bounds — got a '{kind}'. The loop variable is a counter stepped by 1, which no other domain has a meaning for; iterate a 'float'/'String' by indexing an 'Array' over it`
@@ -261,7 +261,7 @@ The compiler reports it as:
 - `Unsupported: 'zeroed:' takes the literal 'true' or 'false' — whether a type has a zero value is decided where 'create' is written`
 - `Unsupported: a method of the generic type '{typeName}' declaring type parameters of its own — declare it as a 'static function' or on a type with no 'uses' list`
 - `Unsupported: '{typeName}' member '{member}' — the compiler provides {roster}; that list IS the surface, so nothing else is served here`
-- `Unsupported: '{typeName}' has no method named '{method}' — a builtin-typed receiver supplies 'hash', 'equals', 'compare', 'toString', 'clone'`
+- `Unsupported: '{typeName}' has no method named '{method}': the methods of '{typeName}' are the members that the standard library's and the program's 'extension {typeName}' declare`
 - `Unsupported: a field access through '{fieldName}', which is a struct-typed FIELD of the enclosing type (its box has to be loaded out of the receiver before it can be addressed)`
 - `Unsupported: the value of '{message}' sent as a MESSAGE — it returns nothing and throws nothing, so it carries no reply slot and a send of it delivers no value. Send it as a statement, 'try <handle>.{member}(…) otherwise …', or give it a 'returns' clause or a 'throws' clause and 'try await <handle>.{member}(…)' resolves through a reply cell`
 - `Unsupported: the value of '{typeName}.shutdown()' — 'shutdown' is the HANDLE's own method and not a message of '{typeName}', so no declaration says what it hands back and an expression has nothing to bind. Write '<handle>.shutdown()' as a statement: it closes the mailbox once everything already queued has run, and dropping the last handle does the same`
@@ -583,6 +583,9 @@ The compiler reports it as:
 - `type mismatch: '{name}' declares no return type, so it cannot return a value`
 - `Value {value} is outside the range of '{alias}' (float({low} to {high}))`
 - `Value {value} is outside the range of '{alias}' (int({low} to {high}))`
+- `The constant receiver '{constant}' of '{method}' takes the signed word int({low} to {high}), which binds 'Self', and the argument '{argument}' of '{param}' is outside it; cast the receiver to a type that holds both, as '({constant} as Full).{method}({argument})' with 'typealias Full = int(0 to u64.max)' does`
+- `The constant receiver '{constant}' of '{method}' takes the word int({low} to {high}), which binds 'Self', and the argument '{argument}' of '{param}' is outside it; no integer type holds both a negative number and one above i64.max, so no 'Self' takes both: compare them with an operator, which takes each as its own number`
+- `The constant receiver '{constant}' of '{method}' is an integer, which binds 'Self' to the signed word int({low} to {high}), and the argument '{argument}' of '{param}' is a float; give the receiver a float type, as a float literal or a cast to a float typealias does`
 - `The result of {operation} is outside the range of '{alias}' (int({low} to {high}))`
 - `Value {value} is outside the range of '{alias}' (bits({width}))`
 - `otherwise value {value} is outside the range of '{alias}' (int({low} to {high}))`
@@ -725,11 +728,13 @@ The compiler reports it as:
 
 ### E3032 — `enumRawValueTypeMismatch`
 
-The raw values of an enum or a union are not all of one kind: integers, floats, strings, characters or values of one type.
+The raw values of an enum or a union are not all of one kind (integers, floats, strings, characters or values of one type), or are integers that no one 64-bit integer type holds.
 
 The compiler reports it as:
 
 - `raw value type mismatch: 'expected {expected}, got {got}'`
+- `raw value type mismatch: no 64-bit integer type holds both {low} of '{lowCase}' and {high} of '{highCase}'; change one, so that every raw value is within i64.min to i64.max or every one is within 0 to u64.max`
+- `raw value type mismatch: '{caseName}' counts up to {value}, which is above u64.max; write its raw value`
 
 ### E3034 — `enumUnknownCase`
 
@@ -1558,7 +1563,7 @@ A 'requires' line stands anywhere but before every other statement of a function
 
 ### E3975 — `requiresForm`
 
-A function's 'requires' line is not a conjunction of comparisons of its parameters, their fields and counts, and constants, each side one of them moved by a constant or not.
+A function's 'requires' line is not a conjunction of comparisons of its integer parameters, their integer fields and counts, and integer constants, each side one of them moved by a constant or not.
 
 ### E3976 — `requiresUnproven`
 

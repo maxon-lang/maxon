@@ -259,6 +259,9 @@ that admits it receives it: an `as` cast, a typed parameter, field, return or sl
 beside an alias that admits it, a merge arm or `otherwise` fallback of such a type, or a float slot. Anywhere
 else it is **E2011** (`Integer literal '9223372036854775808' is above i64.max, so it needs an alias whose
 range admits it: write '9223372036854775808 as <alias>'`); into a signed or narrower alias it is **E3005**.
+A constant folded above `i64.max` (`let big = u64.max - 5`) is no literal: it bounds a counted `for` as it is, and
+where a type receives it, it fits or is **E3005**. A `match` holds a constant subject to the signed 64-bit integer its
+patterns are, so one above `i64.max` is **E3005** there.
 
 ### Float Literals
 
@@ -296,7 +299,11 @@ end 'main'
 ```
 
 An empty literal `''`, or one holding two characters, is **E2016**. A character literal beside an integer
-operand is its codepoint, a `Codepoint` (`cp - '0'`).
+operand is its codepoint, an integer constant (`cp - '0'`, `cp >= 'a'`, a side of a `requires` line), and so is one where
+a `return`, an assignment or an element of an integer collection (`bytes.push('x')`) expects an integer. An operator with
+no integer beside it, and a cast, take the `Character` itself, which is no number: `-'a'` and `'a' * 1.5` are **E2004**,
+`'b' - 'a'` is **E3005** (**E3975** in a `requires` line) and `'a' as Codepoint` is **E3009**. Write the number there, or
+`c.codepoint()`.
 
 A `Character` is made of Unicode scalar values, U+0000 to U+D7FF and U+E000 to U+10FFFF. The surrogate block
 U+D800 to U+DFFF has no UTF-8 spelling, so a character or string literal that spells one (`'\uD800'`) or holds
