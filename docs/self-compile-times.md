@@ -1100,6 +1100,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-21 | 80f6941e | A family Self of an extension int matches and bounds a range as its own type | 307957 | 6553 | 6703 | 6671 | 13687868 | 1218.9 | — | cloud x64-linux |  | 3103 | 86808 | 21.9 | 4.7 | 0.6 | 14410 | 2.2 |
 | 2026-12-21 | 882cc4b9 | A Self passed where an integer type is expected names the conversion | 307993 | 6945 | 6966 | 6805 | 13689532 | 1223.0 | — | cloud x64-linux |  | 3445 | 86808 | 9.4 | 9.0 | 1.5 | 15032 | 4.4 |
 | 2026-12-21 | e5390a3a | A constant past i64.max is its number as a receiver, in a box and in a raw value, and every door a constant fits through holds the same range facts | 310077 | 6436 | 6684 | 6797 | 13830244 | 1268.3 | 1319.9 | eric-pc x64-windows | busy machine | 4291 | 87355 | 18.0 | 25.7 | 1.5 | 13617 | 12.4 |
+| 2026-12-21 | f02285f1 | A corpus run's own directory never takes the path of an executable beside it | 310081 | 4995 | 5287 | 5191 | 13830308 | 1277.3 | 1331.4 | desky x64-windows | busy machine | 2757 | 87355 | 62.7 | 4.1 | 1.1 | 16039 | 56.1 |
 
 ## Growth with the size of a program
 
@@ -1358,6 +1359,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-21 | 80f6941e | cloud x64-linux | 6 | 69308916 | 10326.8 | 11387 | 1126.5 | 2.025 | 2.38 | 1.97 | — | 51166378 | 2.032 |
 | 2026-12-21 | 882cc4b9 | cloud x64-linux | 6 | 69308916 | 10326.8 | 11371 | 1125.0 | 2.025 | 2.07 | 1.91 | — | 51166378 | 2.032 |
 | 2026-12-21 | e5390a3a | eric-pc x64-windows | 6 | 70766289 | 10386.4 | 11453 | 1123.5 | 2.025 | 2.01 | 1.82 | — | 52188946 | 2.031 |
+| 2026-12-21 | f02285f1 | desky x64-windows | 6 | 70766289 | 10386.4 | 8812 | 1124.8 | 2.025 | 2.05 | 1.83 | — | 52188946 | 2.031 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
