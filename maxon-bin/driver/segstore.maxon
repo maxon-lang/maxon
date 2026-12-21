@@ -500,12 +500,22 @@ let storeHeldLine = "store: held before indexing "
 let storeSettledLine = "store: settled holding "
 
 function storeHoldAsked() returns Option with Count
-	let text = try Process.environmentVariable(storeHoldVariable) otherwise return Option.none
+	return countVariable(storeHoldVariable, unit: "records")
+end 'storeHoldAsked'
+
+// storeDelayVariable delays every append of the store, a testing aid: set to n, the store waits n milliseconds before it writes
+// each, so that what a process does meanwhile, as the removal of a run's scratch that holds its cache, comes first.
+let storeDelayVariable = "MAXON_STORE_DELAY"
+
+// countVariable is the count that the environment variable name holds, none where it is unset; a value that is no count is an
+// internal error naming its unit.
+function countVariable(name String, unit String) returns Option with Count
+	let text = try Process.environmentVariable(name) otherwise return Option.none
 	return match consumes parseCount(trimSpace(text)) 'count'
 		some(n) gives Option.some(n)
-		none gives panic("driver: {storeHoldVariable} is '{text}', which is no count of records")
+		none gives panic("driver: {name} is '{text}', which is no count of {unit}")
 	end 'count'
-end 'storeHoldAsked'
+end 'countVariable'
 
 typealias SegmentWriters = Array with SegmentWriter
 
@@ -666,9 +676,10 @@ end 'boundedStore'
 export service SegmentStore implements scratch.Settler
 	var writers as SegmentWriters
 	var wrote as bool
+	var delayMs as Option with Count
 
 	export static function create() returns Self
-		return Self{writers: SegmentWriters.create(0), wrote: false}
+		return Self{writers: SegmentWriters.create(0), wrote: false, delayMs: countVariable(storeDelayVariable, unit: "milliseconds")}
 	end 'create'
 
 	// checkBound holds the store of the cache root root to the bound of limit and target bytes (boundedStore), once a writer has
@@ -688,6 +699,10 @@ export service SegmentStore implements scratch.Settler
 			some(k) gives k
 			none panic("driver: the store's writer is sent the kind {kind}, which is none")
 		end 'kind'
+		match self.delayMs 'delay'
+			some(ms) then sleep(ms as Milliseconds)
+			none then break
+		end 'delay'
 		self.wrote = true
 		let at = writerAt(self.writers, dir: dir)
 		var writer = (try self.writers.get(at) otherwise panic("driver: the store's writer {at} is gone")).clone()
@@ -845,9 +860,16 @@ type SegmentWriter
 		if length > 0 and finish > segmentRollBytes then self.nextSegment()
 		try self.appendRecord(record) otherwise 'unwritten'
 			// No lock lives in the cache: a trim deletes the directory once no entry fills it. The writer makes it again, once, as
-			// the compile that took it did.
+			// the compile that took it did, and never the directory it lies in: a cache removed with that, as a run's scratch is
+			// (specCacheDirectory), was removed by its owner, and is written no more.
 			if project.isDirectoryPath(dir) then throw FileAccessError.failed
-			try project.makeDirectories(dir) otherwise throw FileAccessError.failed
+			let path = try FilePath.from(dir) otherwise throw FileAccessError.failed
+			match consumes ast.makeOne(path) 'made'
+				made then break
+				parentless or
+				parentDenied then throw FileAccessError.failed
+				refused(_) then throw FileAccessError.failed
+			end 'made'
 			try self.appendRecord(record)
 		end 'unwritten'
 		let offset = length

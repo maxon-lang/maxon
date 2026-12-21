@@ -8,13 +8,14 @@ type Scratch
 	var suffix as String
 	var made as Count
 	var scratches as scratch.Registry.handle
+	var store as Option with SegmentStore.handle
 
 	// make is the scratch of a run of a kind of tests whose executables' names end with suffix, their target's: an empty
 	// directory of its own, which scratches holds, made after the directories that runs of the kind which have ended left are
-	// removed.
-	static function make(scratches scratch.Registry.handle, kind String, suffix String) returns Scratch throws ast.OutputRefusal
+	// removed. store is the process's writer of the build cache, which finish waits for.
+	static function make(scratches scratch.Registry.handle, store Option with SegmentStore.handle, kind String, suffix String) returns Scratch throws ast.OutputRefusal
 		let directory = try madeInTemporaryFolder(scratches, prefix: "minimaxon-{kind}-", command: kind)
-		return Scratch{kind: kind.clone(), directory: directory, suffix: suffix.clone(), made: 0, scratches: scratches.clone()}
+		return Scratch{kind: kind.clone(), directory: directory, suffix: suffix.clone(), made: 0, scratches: scratches.clone(), store: store.clone()}
 	end 'make'
 
 	// nextExecutable is the path of an executable that no other test of this run, and no other run, builds to.
@@ -36,8 +37,13 @@ type Scratch
 	end 'sanitizedExecutableAt'
 
 	// finish removes the run's directory, naming each entry that stays on standard error, and is how many stayed: what a run
-	// leaves in its own directory fails it.
+	// leaves in its own directory fails it. It waits first until the store has written every append sent to it, since the
+	// run's build cache may lie in the directory (specCacheDirectory), so a service, which cannot wait, never finishes one.
 	function finish() returns Count
+		match store 'store'
+			some(writer) then _ = await (try writer.settled() otherwise panic("driver: the writer of the build cache ended before its process"))
+			none then break
+		end 'store'
 		return removeNamingStuck(scratches, directory: FilePath.init(directory), command: kind, where: "in the run's temporary directory").count()
 	end 'finish'
 end 'Scratch'

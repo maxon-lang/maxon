@@ -777,15 +777,13 @@ service Board
 		end 'tally'
 	end 'takeResult'
 
-	// finishRun prints the summary, removes the run's scratch directory, keeps the code the process exits with, which a run
-	// that could not remove its own directory ends with an error, and wakes every lane that rests, which then ends.
+	// finishRun prints the summary, keeps the code the process exits with and wakes every lane that rests, which then ends.
 	function finishRun(mutates self)
 		match consumes exchange(tally, value: Tally.none) 'tally'
 			none then panic("test: the run ends with its tally out")
 			corpus(value) then code = value.finish()
 			spec(value) then code = specsEnded(value)
 		end 'tally'
-		if scratch.finish() > 0 then code = diagnosticsExitCode
 		resting.wakeAll()
 	end 'finishRun'
 end 'Board'
@@ -890,8 +888,10 @@ function probedHonours(options CorpusOptions, jobs Jobs, shared SharedRuntime) r
 end 'probedHonours'
 
 // runJobs runs the jobs on the lanes of a parallel loop, files being the spec files they are tests of, and gives the code the
-// process exits with, which the last result the board took in left, once every lane and the board have ended.
+// process exits with, which the last result the board took in left, once every lane and the board have ended, and which a run
+// that could not remove its own scratch directory ends with an error.
 function runJobs(consumes runtimes RunRuntimes, consumes jobs Jobs, consumes files SpecFiles, consumes corpus CorpusOptions, verbose bool, consumes scratch Scratch, width RunWidth, consumes tally Tally) returns ExitCode
+	let run = scratch.clone()
 	let board = spawn Board.create(jobs.count(), tally: tally, scratch: scratch.clone())
 	let lanes = width.window
 	let bench = freeze(Bench.make(runtimes, jobs: jobs, files: files, corpus: corpus, verbose: verbose, scratch: scratch, width: width, board: board.handle))
@@ -902,6 +902,7 @@ function runJobs(consumes runtimes RunRuntimes, consumes jobs Jobs, consumes fil
 	let code = await (try board.exitCode() otherwise panic("test: the board ended before the run"))
 	board.handle.shutdown()
 	board.wait()
+	if run.finish() > 0 then return diagnosticsExitCode
 	return code
 end 'runJobs'
 

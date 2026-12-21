@@ -4,6 +4,16 @@ let NeverReadsTempDirName = "mcp-spec-test-never-reads-temp"
 
 let NothingSelectedPattern = "nosuch/"
 
+let SlowStoreCaseDirName = "mcp-spec-test-slow-store"
+
+let SlowStoreTempDirName = "mcp-spec-test-slow-store-temp"
+
+// StoreDelayVariable delays each append of the build cache's store (MAXON_STORE_DELAY), so that a run's end comes while appends
+// to the cache in its scratch are queued.
+let StoreDelayVariable = "MAXON_STORE_DELAY"
+
+let StoreDelayMs = "300"
+
 test 'spec_test refuses a filter matching nothing with no counts and leaves no results file in scratch'
 	let dir = harness.freshOutsideCheckoutDir(NeverReadsAnotherCaseDirName)
 	_ = harness.stageSpecFile(dir, specName: "kept", cases: [harness.passingSpecCase("holds")])
@@ -29,3 +39,22 @@ test 'spec_test refuses a filter matching nothing with no counts and leaves no r
 	try Expect.equal(leftAfterRan, expected: 0, message: "the results file outlived the call's answer in the server's scratch directory")
 	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
 end 'spec_test refuses a filter matching nothing with no counts and leaves no results file in scratch'
+
+test 'a spec_test call whose build cache is written late leaves nothing in the scratch directory of the server'
+	let dir = harness.freshOutsideCheckoutDir(SlowStoreCaseDirName)
+	_ = harness.stageSpecFile(dir, specName: "kept", cases: [harness.passingSpecCase("holds")])
+	let temp = harness.freshCaseDir(SlowStoreTempDirName)
+	var environment = EnvMap.create()
+	harness.nameTemporaryArea(environment, dir: temp)
+	environment.upsert(StoreDelayVariable, value: StoreDelayMs)
+	var session = McpSession.start(environment: Environment.inheritUpdating(environment))
+	session.handshake()
+	let ran = session.call(2, tool: SpecTestTool, argumentsJson: specTestArguments(dir))
+	let left = harness.filesUnder(temp).count()
+	let code = session.close()
+	harness.discardStagedDir(temp)
+	harness.discardStagedDir(dir)
+	try Expect.isFalse(toolCallIsError(ran), message: "the staged passing case failed: {toolCallText(ran)}")
+	try Expect.equal(left, expected: 0, message: "the run's build cache outlived the call's answer in the server's scratch directory")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a spec_test call whose build cache is written late leaves nothing in the scratch directory of the server'

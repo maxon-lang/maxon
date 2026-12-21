@@ -162,7 +162,6 @@ service FixBoard
 			ended = true
 			printFixSummary(tally, checkOnly: bench.checkOnly, unit: bench.unit)
 			code = fixExitCode(tally, checkOnly: bench.checkOnly)
-			if scratch.finish() > 0 then code = diagnosticsExitCode
 			if writeRefused then code = ast.refusedCode(code)
 			resting.wakeAll()
 		end 'last'
@@ -226,7 +225,8 @@ function runFixes(paths ast.StringList, checkOnly bool, options Options, choices
 	end 'paths'
 	var window = 0 as Count
 	window = try runWorkers() * testsPerWorker otherwise panic("fix: more workers than memory")
-	let scratch = try Scratch.make(options.scratches, kind: "fix", suffix: executableExtension(hostTarget()))
+	let scratch = try Scratch.make(options.scratches, store: options.store, kind: "fix", suffix: executableExtension(hostTarget()))
+	let run = scratch.clone()
 	let board = spawn FixBoard.create(jobs.count(), scratch: scratch.clone())
 	let bench = freeze(FixBench.make(options.clone(), shared: prepareSharedRuntimes(needed, given: options), libraries: prepareFixLibraries(checked, programs: jobs.count(), given: options), skips: codeSkipTable(), files: files, jobs: jobs, checkOnly: checkOnly, choices: choices, unit: unit, scratch: scratch, window: window, board: board.handle))
 	try board.start(share(bench)) otherwise panic("fix: the board ended before the run")
@@ -236,6 +236,7 @@ function runFixes(paths ast.StringList, checkOnly bool, options Options, choices
 	let code = await (try board.exitCode() otherwise panic("fix: the board ended before the run"))
 	board.handle.shutdown()
 	board.wait()
+	if run.finish() > 0 then return diagnosticsExitCode
 	return code
 end 'runFixes'
 
