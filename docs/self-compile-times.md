@@ -1109,6 +1109,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-21 | 74565a04 | A shutdown and a cancel let go a sender that backpressure slowed | 310179 | 5810 | 6804 | 6214 | 13838308 | 1267.1 | 1318.9 | eric-pc x64-windows | busy machine | 3698 | 87615 | 20.7 | 11.6 | 1.2 | 12714 | 1.0 |
 | 2026-12-21 | 41776633 | A clock's read enters no blocking bracket, and a connect's deadline is held on every target | 310191 | 4579 | 5043 | 5045 | 13838948 | 1264.0 | 1317.0 | desky x64-windows |  | 2740 | 87632 | 2.0 | 3.8 | 2.0 | 10826 | 1.2 |
 | 2026-12-21 | c421a51f | The relay starts again, on a doubling pause, a compiler that something else ended | 310281 | 10282 | 10478 | 10809 | 13452204 | 1282.8 | — | joyces-macbook-pro.local arm64-macos | busy machine | 4581 | 87575 | 89.0 | 14.4 | 1.6 | 17710 | 11.5 |
+| 2026-12-21 | b293672d | A tick's owed turn lasts until the creditor ticks or gives up the processor, and the deadline test judges a lost wake by state | 310315 | 3384 | 3574 | 3575 | 13452716 | 1282.3 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1755 | 87575 | 7.1 | 1.7 | 0.3 | 6398 | 0.5 |
 
 ## Growth with the size of a program
 
@@ -1376,6 +1377,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-21 | 74565a04 | eric-pc x64-windows | 6 | 70781404 | 10387.4 | 11296 | 1127.8 | 2.025 | 2.26 | 1.90 | — | 52189641 | 2.031 |
 | 2026-12-21 | 41776633 | desky x64-windows | 6 | 70777326 | 10380.0 | 8609 | 1118.7 | 2.025 | 1.96 | 1.82 | — | 52186358 | 2.031 |
 | 2026-12-21 | c421a51f | joyces-macbook-pro.local arm64-macos | 6 | 70393143 | 10409.1 | 8939 | 1130.7 | 2.025 | 1.87 | 1.80 | — | 52184368 | 2.031 |
+| 2026-12-21 | b293672d | joyces-macbook-pro.local arm64-macos | 6 | 70393309 | 10407.3 | 5664 | 1135.3 | 2.025 | 2.23 | 1.92 | — | 52184352 | 2.031 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
