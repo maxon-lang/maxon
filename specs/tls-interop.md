@@ -2682,7 +2682,6 @@ untrusted root: error tlsFailed(certificateRejected(unknownAuthority))
 ```
 
 <!-- test: tls-interop.http-server-against-openssl-s_client -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- procs: 1 -->
 `HttpServer.bindTls` answers a live `openssl s_client` that sends a raw request, in TLS 1.3 and TLS 1.2, with a POST, with and without ALPN `http/1.1`, and with a client that offers only `h2` (the handshake is refused and the server goes on). A server that requires client certificates reads the chain `s_client` presents from `exchange.security()`, refuses the client that has none, and serves the next one. `s_client` verifies the server's chain and the name `localhost`.
 ```maxon
@@ -2690,18 +2689,18 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -2711,7 +2710,7 @@ end 'fromHex'
 function toHex(bytes ByteArray) returns String
 	var text = ""
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
 	return text
 end 'toHex'
@@ -2746,7 +2745,7 @@ end 'describe'
 
 function alpnName(protocol TlsApplicationProtocol) returns String
 	return match protocol 'protocol'
-		negotiated(name) gives name
+		negotiated(name) gives name.clone()
 		unnegotiated gives "none"
 	end 'protocol'
 end 'alpnName'
@@ -2756,7 +2755,7 @@ function identityOf(chainHex String, keyHex String) returns TlsIdentity
 end 'identityOf'
 
 function serverOptions() returns TlsServerOptions
-	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
+	var options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
 	return options
 end 'serverOptions'
@@ -2855,45 +2854,36 @@ type InteropHandler implements HttpHandler
 		return InteropHandler{}
 	end 'create'
 
-	function handle(mutates exchange HttpExchange) throws HttpServerError
-		let request = exchange.request()
-		let query = try request.url().query() otherwise "-"
-		let connection = match exchange.security() 'security'
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		let security = live.security()
+		let scheme = match security 'scheme'
+			plaintext gives "http"
+			tls(_, _, _, _) gives "https"
+		end 'scheme'
+		let connection = match security 'security'
 			plaintext gives "plaintext"
 			tls(protocol, _, alpn, chain) gives "{protocol.name} alpn={alpnName(alpn)} {chainSummary(chain)}"
 		end 'security'
-		let summary = "{request.method().name} {request.url().path}?{query} body={request.body()} {connection}\n"
-		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
+		let authority = match live.request.field(HttpFieldName.host) 'authority'
+			found(value) gives value.clone()
+			absent gives "-"
+		end 'authority'
+		let address = try URL.parse("{scheme}://{authority}{live.request.target()}") otherwise return live.fail(StatusCode.badRequest)
+		let query = try address.query() otherwise "-"
+		let summary = "{live.request.method.name} {address.path}?{query} body={String.from(live.requestBody)} {connection}\n"
+		return live.respondWith(StatusCode.ok, body: summary, contentType: HttpFieldValue.plainText)
 	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		if not peerLeft(fault) 'unexpected'
-			print("faulted {fault.describe()}\n")
-		end 'unexpected'
-	end 'faulted'
 end 'InteropHandler'
 
-function peerLeft(fault HttpHandlerFault) returns bool
-	return match fault 'which'
-		threwAfterAFailedResponse gives true
-		threw or
-		threwAfterResponding or
-		threwWithoutAnyAnswer or
-		threwAfterDeferring or
-		returnedWithoutResponding or
-		returnedWithoutAnyAnswer or
-		acceptInterrupted gives false
-	end 'which'
-end 'peerLeft'
-
-function serveInterop(server HttpServer) returns HttpServeEnd
-	return server.serve(InteropHandler.create())
+function serveInterop(consumes server HttpServer) returns HttpServing
+	return server.serve(freeze(InteropHandler.create()))
 end 'serveInterop'
 
 function lineContaining(lines StringArray, text String) returns String
 	for line in lines 'eachLine'
 		if line.contains(text) 'found'
-			return line
+			return line.clone()
 		end 'found'
 	end 'eachLine'
 	return "-"
@@ -2905,19 +2895,19 @@ union ClientOutcome
 end 'ClientOutcome'
 
 function attemptClient(directory String, port NetworkPort, request String, options StringArray) returns ClientOutcome
-	let arguments = ["s_client", "-connect", "127.0.0.1:{port}", "-servername", "localhost", "-CAfile", "{directory}/root.pem", "-verify_return_error", "-verify_hostname", "localhost", "-attime", "{verificationTime}", "-ign_eof"]
+	var arguments = ["s_client", "-connect", "127.0.0.1:{port}", "-servername", "localhost", "-CAfile", "{directory}/root.pem", "-verify_return_error", "-verify_hostname", "localhost", "-attime", "{verificationTime}", "-ign_eof"]
 	for option in options 'eachOption'
-		arguments.push(option)
+		arguments.push(option.clone())
 	end 'eachOption'
-	let configuration = Configuration.create(opensslExecutable(), deadline: probeTimeoutMs)
+	var configuration = Configuration.create(opensslExecutable(), deadline: probeTimeoutMs)
 	configuration.arguments = arguments
-	configuration.standardInput = InputSource.bytes(request)
+	configuration.standardInput = InputSource.bytes(request.clone())
 	let result = try configuration.run() otherwise (error) 'failed'
 		return ClientOutcome.observed("s_client: {error.displayReason()}")
 	end 'failed'
-	let lines = StringArray.create(0)
+	var lines = StringArray.create(0)
 	for line in result.stdout.split("\n") 'eachLine'
-		lines.push(line.trim())
+		lines.push(line.trim().clone())
 	end 'eachLine'
 	let status = valueAfter(lines, prefix: "HTTP/1.1 ")
 	let answer = lineContaining(lines, text: " body=")
@@ -2933,7 +2923,7 @@ end 'attemptClient'
 function runClient(directory String, port NetworkPort, request String, options StringArray) returns String
 	for _ in 0 upto maxClientAttempts 'attempts'
 		match attemptClient(directory, port: port, request: request, options: options) 'attempt'
-			observed(report) then return report
+			observed(report) then return report.clone()
 			abandoned then continue
 		end 'attempt'
 	end 'attempts'
@@ -2950,22 +2940,21 @@ type ClientRun
 	export let flags as StringArray
 
 	static function create(name String, request String, flags StringArray) returns ClientRun
-		return ClientRun{name: name, request: request, flags: flags}
+		return ClientRun{name: name.clone(), request: request.clone(), flags: flags.clone()}
 	end 'create'
 end 'ClientRun'
 
 typealias ClientRunArray = Array with ClientRun
 
-function runAll(server HttpServer, label String, directory String, runs ClientRunArray) returns String
+function runAll(consumes server HttpServer, label String, directory String, runs ClientRunArray) returns String
 	let boundPort = server.port()
-	let peer = async serveInterop(server)
+	let peer = serveInterop(server)
 	var report = ""
 	report = "{report}{label}\n"
 	for run in runs 'eachRun'
 		report = "{report}  {run.name}: {runClient(directory, port: boundPort, request: run.request, options: run.flags)}\n"
 	end 'eachRun'
-	peer.cancel()
-	server.close()
+	peer.stop(1000)
 	return report
 end 'runAll'
 
@@ -2980,15 +2969,15 @@ function main() returns ExitCode
 	let directory = workspace()
 	let post = "POST /submit HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\nConnection: close\r\n\r\nname=maxon"
 	let clientCertificate = ["-tls1_3", "-cert", "{directory}/client.pem", "-key", "{directory}/client.key"]
-	let mutual = serverOptions()
+	var mutual = serverOptions()
 	try mutual.requireClientCertificates(RootCertificates from [fromHex(clientRootHex)]) otherwise return 1
-	let plainRuns = ClientRunArray.create(0)
+	var plainRuns = ClientRunArray.create(0)
 	plainRuns.push(ClientRun.create("tls1.3 GET", request: getRequest("/hello?x=1"), flags: ["-tls1_3"]))
 	plainRuns.push(ClientRun.create("tls1.2 GET with ALPN", request: getRequest("/old"), flags: ["-tls1_2", "-alpn", "http/1.1"]))
 	plainRuns.push(ClientRun.create("tls1.3 POST", request: post, flags: ["-tls1_3"]))
 	plainRuns.push(ClientRun.create("ALPN h2 only", request: getRequest("/never"), flags: ["-alpn", "h2"]))
 	plainRuns.push(ClientRun.create("a good one after", request: getRequest("/last"), flags: ["-tls1_3"]))
-	let mutualRuns = ClientRunArray.create(0)
+	var mutualRuns = ClientRunArray.create(0)
 	mutualRuns.push(ClientRun.create("with a certificate", request: getRequest("/who"), flags: clientCertificate))
 	mutualRuns.push(ClientRun.create("without one", request: getRequest("/nobody"), flags: ["-tls1_3"]))
 	mutualRuns.push(ClientRun.create("with a certificate again", request: getRequest("/who"), flags: clientCertificate))

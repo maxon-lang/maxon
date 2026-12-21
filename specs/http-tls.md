@@ -24,38 +24,39 @@ sent with `Connection: close`, over `https` as over `http`.
 
 **The server.** `HttpServer.bindTls(host, port:, options:)` takes `TlsServerOptions` (the identity, the TLS versions, client
 authentication) and offers the ALPN protocol `http/1.1`. The handshake of each connection runs when its request is
-first read; a connection whose handshake fails is `HttpServerError.tlsFailed(error)` from `accept`, and `serve`,
-which serves each connection in its own coroutine, goes on accepting. The request's `url()` is built as `https://<Host><target>`, and an absolute-form target
-must be `https://`. `HttpExchange.security()` tells a handler whether the request arrived over TLS, with which
-protocol and cipher suite, which ALPN protocol, and the client's certificate chain when client authentication is on.
+first read; a connection whose handshake fails is closed, and `serve`, which serves each connection in a service of its
+own, goes on accepting. The server hands a handler the request's target as sent, an absolute-form one included.
+`HttpExchange.security()` tells a handler whether the request arrived over TLS, with which protocol and cipher suite,
+which ALPN protocol, and the client's certificate chain when client authentication is on; it is what tells a handler that
+the request's URL, built from `exchange.request`, is `https://<Host><target>`, and a handler refuses a target whose scheme
+disagrees with it.
 
-Every case runs a server on an `async` green thread bound to a port the kernel chose and the real client on the main
+Every case runs a server, served by `serve` on a port the kernel chose, and the real client on the main
 thread. The certificates are a P-256 root and a leaf for `localhost` and `127.0.0.1` made for these cases, and canra's
 `tls-handshake` PKI (a leaf for `example.com`, a second root, a client root with a client leaf), as hex.
 
 ## Tests
 
 <!-- test: http-tls.get-and-post-round-trip -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- procs: 1 -->
-An `HttpServer` bound with TLS options answers the real `HttpClient` over `https://`: a GET with a query, a POST with a body and a GET by IP address, each against a client that trusts the case's root. The URL's host is the name the certificate is verified for (`localhost` and `127.0.0.1` are in its SAN), the handler sees `https` in `request.url()` and `HttpConnectionSecurity.tls` from `exchange.security()` with TLS 1.3 and the ALPN protocol `http/1.1`, and the response carries `Connection: close`.
+An `HttpServer` bound with TLS options answers the real `HttpClient` over `https://`: a GET with a query, a POST with a body and a GET by IP address, each against a client that trusts the case's root. The URL's host is the name the certificate is verified for (`localhost` and `127.0.0.1` are in its SAN), the handler sees `https` in the URL it builds from its request and `HttpConnectionSecurity.tls` from `exchange.security()` with TLS 1.3 and the ALPN protocol `http/1.1`, and the response carries `Connection: close`.
 ```maxon
 function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -106,7 +107,7 @@ end 'describeHttp'
 
 function alpnName(protocol TlsApplicationProtocol) returns String
 	return match protocol 'protocol'
-		negotiated(name) gives name
+		negotiated(name) gives name.clone()
 		unnegotiated gives "none"
 	end 'protocol'
 end 'alpnName'
@@ -123,13 +124,13 @@ function identityOf(chainHex String, keyHex String) returns TlsIdentity
 end 'identityOf'
 
 function serverOptions() returns TlsServerOptions
-	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
+	var options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
 	return options
 end 'serverOptions'
 
 function clientOptions() returns TlsClientOptions
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
 	return options
@@ -148,25 +149,38 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(mutates exchange HttpExchange) throws HttpServerError
-		let request = exchange.request()
-		let query = try request.url().query() otherwise "-"
-		let host = try request.url().host() otherwise "-"
-		let summary = "{request.method().name} {request.url().scheme}://{host}{request.url().path}?{query} body={request.body().byteLength()} {describeSecurity(exchange.security())}"
-		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		let security = live.security()
+		let summary = try describeRequest(live.request, body: live.requestBody, security: security) otherwise return live.fail(StatusCode.badRequest)
+		return live.respondWith(StatusCode.ok, body: summary, contentType: HttpFieldValue.plainText)
 	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		print("faulted {fault.describe()}\n")
-	end 'faulted'
 end 'EchoHandler'
 
-function serving(server HttpServer) returns HttpServeEnd
-	return server.serve(EchoHandler.create())
+function describeRequest(request RequestHead, body ByteArray, security HttpConnectionSecurity) returns String throws URLError
+	let scheme = match security 'scheme'
+		plaintext gives "http"
+		tls(_, _, _, _) gives "https"
+	end 'scheme'
+	let authority = match request.field(HttpFieldName.host) 'authority'
+		found(value) gives value.clone()
+		absent gives "-"
+	end 'authority'
+	let target = request.target()
+	let absolute = target.startsWith("https://") or target.startsWith("http://")
+	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
+	if address.scheme != scheme then throw URLError.invalidScheme
+	let query = try address.query() otherwise "-"
+	let host = try address.host() otherwise "-"
+	return "{request.method.name} {address.scheme}://{host}{address.path}?{query} body={body.count()} {describeSecurity(security)}"
+end 'describeRequest'
+
+function serving(consumes server HttpServer) returns HttpServing
+	return server.serve(freeze(EchoHandler.create()))
 end 'serving'
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
-	let request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
+	var request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
 	request.setBody(body)
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
@@ -175,14 +189,13 @@ function fetch(method HttpMethod, url String, body String, options TlsClientOpti
 	return "{response.statusCode().number()} connection={connection} [{response.body()}]"
 end 'fetch'
 
-function exchangeOver(server HttpServer) returns ExitCode
+function exchangeOver(consumes server HttpServer) returns ExitCode
 	let port = server.port()
-	let peer = async serving(server)
+	let peer = serving(server)
 	print("get: {fetch(HttpMethod.get, url: "https://localhost:{port}/hello?q=1", body: "", options: clientOptions())}\n")
 	print("post: {fetch(HttpMethod.post, url: "https://localhost:{port}/submit", body: "name=maxon", options: clientOptions())}\n")
 	print("ip: {fetch(HttpMethod.get, url: "https://127.0.0.1:{port}/ip", body: "", options: clientOptions())}\n")
-	peer.cancel()
-	server.close()
+	peer.stop(1000)
 	return 0
 end 'exchangeOver'
 
@@ -201,7 +214,6 @@ ip: 200 connection=close [get https://127.0.0.1/ip?- body=0 tls13 alpn=http/1.1 
 ```
 
 <!-- test: http-tls.tls12-and-tls13 -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- procs: 1 -->
 Client and server restricted to one TLS version each negotiate that version, and the handler reports it. A client that supports only TLS 1.2 against a server that supports only TLS 1.3, and the reverse, fail with the typed `HttpError.tlsFailed`, while the server keeps serving until it is closed.
 ```maxon
@@ -209,18 +221,18 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -271,7 +283,7 @@ end 'describeHttp'
 
 function alpnName(protocol TlsApplicationProtocol) returns String
 	return match protocol 'protocol'
-		negotiated(name) gives name
+		negotiated(name) gives name.clone()
 		unnegotiated gives "none"
 	end 'protocol'
 end 'alpnName'
@@ -288,13 +300,13 @@ function identityOf(chainHex String, keyHex String) returns TlsIdentity
 end 'identityOf'
 
 function serverOptions() returns TlsServerOptions
-	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
+	var options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
 	return options
 end 'serverOptions'
 
 function clientOptions() returns TlsClientOptions
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
 	return options
@@ -313,25 +325,38 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(mutates exchange HttpExchange) throws HttpServerError
-		let request = exchange.request()
-		let query = try request.url().query() otherwise "-"
-		let host = try request.url().host() otherwise "-"
-		let summary = "{request.method().name} {request.url().scheme}://{host}{request.url().path}?{query} body={request.body().byteLength()} {describeSecurity(exchange.security())}"
-		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		let security = live.security()
+		let summary = try describeRequest(live.request, body: live.requestBody, security: security) otherwise return live.fail(StatusCode.badRequest)
+		return live.respondWith(StatusCode.ok, body: summary, contentType: HttpFieldValue.plainText)
 	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		print("faulted {fault.describe()}\n")
-	end 'faulted'
 end 'EchoHandler'
 
-function serving(server HttpServer) returns HttpServeEnd
-	return server.serve(EchoHandler.create())
+function describeRequest(request RequestHead, body ByteArray, security HttpConnectionSecurity) returns String throws URLError
+	let scheme = match security 'scheme'
+		plaintext gives "http"
+		tls(_, _, _, _) gives "https"
+	end 'scheme'
+	let authority = match request.field(HttpFieldName.host) 'authority'
+		found(value) gives value.clone()
+		absent gives "-"
+	end 'authority'
+	let target = request.target()
+	let absolute = target.startsWith("https://") or target.startsWith("http://")
+	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
+	if address.scheme != scheme then throw URLError.invalidScheme
+	let query = try address.query() otherwise "-"
+	let host = try address.host() otherwise "-"
+	return "{request.method.name} {address.scheme}://{host}{address.path}?{query} body={body.count()} {describeSecurity(security)}"
+end 'describeRequest'
+
+function serving(consumes server HttpServer) returns HttpServing
+	return server.serve(freeze(EchoHandler.create()))
 end 'serving'
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
-	let request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
+	var request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
 	request.setBody(body)
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
@@ -340,21 +365,23 @@ function fetch(method HttpMethod, url String, body String, options TlsClientOpti
 	return "{response.statusCode().number()} connection={connection} [{response.body()}]"
 end 'fetch'
 
-function fetchOver(server HttpServer, client TlsClientOptions) returns String
+function fetchOver(consumes server HttpServer, client TlsClientOptions) returns String
 	let boundPort = server.port()
-	let peer = async serving(server)
+	let peer = serving(server)
 	let result = fetch(HttpMethod.get, url: "https://localhost:{boundPort}/v", body: "", options: client)
-	peer.cancel()
-	server.close()
+	peer.stop(1000)
 	return result
 end 'fetchOver'
 
 function scenario(label String, serverProtocol TlsProtocol, clientProtocol TlsProtocol) returns String
-	let options = serverOptions()
+	var options = serverOptions()
 	try options.setProtocols(TlsProtocolArray from [serverProtocol]) otherwise return "{label}: the server protocols were refused"
 	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: options) otherwise return "{label}: bind failed"
-	let client = clientOptions()
-	try client.setProtocols(TlsProtocolArray from [clientProtocol]) otherwise return "{label}: the client protocols were refused"
+	var client = clientOptions()
+	try client.setProtocols(TlsProtocolArray from [clientProtocol]) otherwise 'serverEnded'
+		server.close()
+		return "{label}: the client protocols were refused"
+	end 'serverEnded'
 	return "{label}: {fetchOver(server, client: client)}"
 end 'scenario'
 
@@ -377,7 +404,6 @@ server 1.2, client 1.3: error tlsFailed(peerAlert(protocolVersion))
 ```
 
 <!-- test: http-tls.a-large-body-round-trips -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- procs: 1 -->
 <!-- runs: alone -->
 A 2 MiB request body goes through TLS to a handler that echoes it, and the 2 MiB response comes back byte for byte: the server's caps are raised for the body and the client's budget for the time the pure-Maxon record protection takes.
@@ -386,18 +412,18 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -451,13 +477,13 @@ function identityOf(chainHex String, keyHex String) returns TlsIdentity
 end 'identityOf'
 
 function serverOptions() returns TlsServerOptions
-	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
+	var options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
 	return options
 end 'serverOptions'
 
 function clientOptions() returns TlsClientOptions
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
 	return options
@@ -478,13 +504,10 @@ type BodyEchoHandler implements HttpHandler
 		return BodyEchoHandler{}
 	end 'create'
 
-	function handle(mutates exchange HttpExchange) throws HttpServerError
-		try exchange.respondWith(StatusCode.ok, body: exchange.request().body(), contentType: "application/octet-stream")
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		let body = String.from(exchange.requestBody)
+		return exchange.respondWith(StatusCode.ok, body: body, contentType: HttpFieldValue.octetStream)
 	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		print("faulted {fault.describe()}\n")
-	end 'faulted'
 end 'BodyEchoHandler'
 
 function payload() returns String
@@ -495,40 +518,38 @@ function payload() returns String
 	return text
 end 'payload'
 
-function serveEcho(server HttpServer) returns HttpServeEnd
-	return server.serve(BodyEchoHandler.create())
+function serveEcho(consumes server HttpServer) returns HttpServing
+	var config = ServerConfig.create()
+	config.maxBodyBytes = 8388608
+	config.headDeadlineMs = 110000
+	config.bodyDeadlineMs = 110000
+	config.writeDeadlineMs = 110000
+	return server.serve(freeze(BodyEchoHandler.create()), config: config)
 end 'serveEcho'
 
-function exchangeOver(server HttpServer) returns ExitCode
+function exchangeOver(consumes server HttpServer) returns ExitCode
 	let boundPort = server.port()
-	let peer = async serveEcho(server)
+	let peer = serveEcho(server)
 	let sent = payload()
-	let request = try HttpRequest.create(HttpMethod.post, url: "https://localhost:{boundPort}/echo") otherwise 'refused2x158'
-		peer.cancel()
+	var request = try HttpRequest.create(HttpMethod.post, url: "https://localhost:{boundPort}/echo") otherwise 'refused2x158'
+		peer.stop(1000)
 		return 2
 	end 'refused2x158'
 	request.setBody(sent)
-	let limits = HttpClientLimits.create()
+	var limits = HttpClientLimits.create()
 	limits.timeoutMs = 110000
 	let response = try HttpClient.send(request, limits: limits, tls: clientOptions()) otherwise (error) 'failed'
 		print("error {describeHttp(error)}\n")
-		peer.cancel()
-		server.close()
+		peer.stop(1000)
 		return 3
 	end 'failed'
-	peer.cancel()
-	server.close()
+	peer.stop(1000)
 	print("status={response.statusCode().number()} sent={sent.byteLength()} received={response.body().byteLength()} identical={response.body() == sent}\n")
 	return 0
 end 'exchangeOver'
 
 function main() returns ExitCode
 	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: serverOptions()) otherwise return 1
-	let limits = HttpServerLimits.create()
-	limits.maxBodyBytes = 8388608
-	limits.readDeadlineMs = 110000
-	limits.writeDeadlineMs = 110000
-	server.setLimits(limits)
 	return exchangeOver(server)
 end 'main'
 ```
@@ -540,7 +561,6 @@ status=200 sent=2359296 received=2359296 identical=true
 ```
 
 <!-- test: http-tls.several-requests-are-served -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- procs: 1 -->
 Five requests in a row are each a connection and a handshake of their own, since the server and the client send `Connection: close` over TLS as over plain TCP: each answers `connection=close` and the server serves them all until it is closed.
 ```maxon
@@ -548,18 +568,18 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -610,7 +630,7 @@ end 'describeHttp'
 
 function alpnName(protocol TlsApplicationProtocol) returns String
 	return match protocol 'protocol'
-		negotiated(name) gives name
+		negotiated(name) gives name.clone()
 		unnegotiated gives "none"
 	end 'protocol'
 end 'alpnName'
@@ -627,13 +647,13 @@ function identityOf(chainHex String, keyHex String) returns TlsIdentity
 end 'identityOf'
 
 function serverOptions() returns TlsServerOptions
-	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
+	var options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
 	return options
 end 'serverOptions'
 
 function clientOptions() returns TlsClientOptions
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
 	return options
@@ -652,25 +672,38 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(mutates exchange HttpExchange) throws HttpServerError
-		let request = exchange.request()
-		let query = try request.url().query() otherwise "-"
-		let host = try request.url().host() otherwise "-"
-		let summary = "{request.method().name} {request.url().scheme}://{host}{request.url().path}?{query} body={request.body().byteLength()} {describeSecurity(exchange.security())}"
-		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		let security = live.security()
+		let summary = try describeRequest(live.request, body: live.requestBody, security: security) otherwise return live.fail(StatusCode.badRequest)
+		return live.respondWith(StatusCode.ok, body: summary, contentType: HttpFieldValue.plainText)
 	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		print("faulted {fault.describe()}\n")
-	end 'faulted'
 end 'EchoHandler'
 
-function serving(server HttpServer) returns HttpServeEnd
-	return server.serve(EchoHandler.create())
+function describeRequest(request RequestHead, body ByteArray, security HttpConnectionSecurity) returns String throws URLError
+	let scheme = match security 'scheme'
+		plaintext gives "http"
+		tls(_, _, _, _) gives "https"
+	end 'scheme'
+	let authority = match request.field(HttpFieldName.host) 'authority'
+		found(value) gives value.clone()
+		absent gives "-"
+	end 'authority'
+	let target = request.target()
+	let absolute = target.startsWith("https://") or target.startsWith("http://")
+	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
+	if address.scheme != scheme then throw URLError.invalidScheme
+	let query = try address.query() otherwise "-"
+	let host = try address.host() otherwise "-"
+	return "{request.method.name} {address.scheme}://{host}{address.path}?{query} body={body.count()} {describeSecurity(security)}"
+end 'describeRequest'
+
+function serving(consumes server HttpServer) returns HttpServing
+	return server.serve(freeze(EchoHandler.create()))
 end 'serving'
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
-	let request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
+	var request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
 	request.setBody(body)
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
@@ -679,14 +712,13 @@ function fetch(method HttpMethod, url String, body String, options TlsClientOpti
 	return "{response.statusCode().number()} connection={connection} [{response.body()}]"
 end 'fetch'
 
-function exchangeOver(server HttpServer) returns ExitCode
+function exchangeOver(consumes server HttpServer) returns ExitCode
 	let port = server.port()
-	let peer = async serving(server)
+	let peer = serving(server)
 	for number in 1 to 5 'eachRequest'
 		print("{number}: {fetch(HttpMethod.get, url: "https://localhost:{port}/n?{number}", body: "", options: clientOptions())}\n")
 	end 'eachRequest'
-	peer.cancel()
-	server.close()
+	peer.stop(1000)
 	return 0
 end 'exchangeOver'
 
@@ -707,7 +739,6 @@ end 'main'
 ```
 
 <!-- test: http-tls.mutual-tls -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- procs: 1 -->
 With `requireClientCertificates` a client that presents no certificate is refused (the typed `tlsFailed` carries the alert), the server goes on, and a client with the case's client certificate is served: the handler reads the client's chain from `exchange.security()` and finds alice's leaf. With `requestClientCertificates` the anonymous client is served too, and the handler sees an empty chain.
 ```maxon
@@ -715,18 +746,18 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -736,7 +767,7 @@ end 'fromHex'
 function toHex(bytes ByteArray) returns String
 	var text = ""
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
 	return text
 end 'toHex'
@@ -788,13 +819,13 @@ function identityOf(chainHex String, keyHex String) returns TlsIdentity
 end 'identityOf'
 
 function serverOptions() returns TlsServerOptions
-	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
+	var options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
 	return options
 end 'serverOptions'
 
 function clientOptions() returns TlsClientOptions
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
 	return options
@@ -815,7 +846,7 @@ let clientKeyHex = "3041020100301306072a8648ce3d020106082a8648ce3d03010704273025
 let verificationTime = 1767225600
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
-	let request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
+	var request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
 	request.setBody(body)
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
@@ -836,46 +867,45 @@ type ChainHandler implements HttpHandler
 		return ChainHandler{}
 	end 'create'
 
-	function handle(mutates exchange HttpExchange) throws HttpServerError
-		let body = match exchange.security() 'security'
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		let body = match live.security() 'security'
 			plaintext gives "plaintext"
 			tls(_, _, _, chain) gives chainSummary(chain)
 		end 'security'
-		try exchange.respondWith(StatusCode.ok, body: body, contentType: "text/plain")
+		return live.respondWith(StatusCode.ok, body: body, contentType: HttpFieldValue.plainText)
 	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		print("faulted {fault.describe()}\n")
-	end 'faulted'
 end 'ChainHandler'
 
-function serveChains(server HttpServer) returns HttpServeEnd
-	return server.serve(ChainHandler.create())
+function serveChains(consumes server HttpServer) returns HttpServing
+	return server.serve(freeze(ChainHandler.create()))
 end 'serveChains'
 
 function clientWithCertificate() returns TlsClientOptions
-	let options = clientOptions()
+	var options = clientOptions()
 	options.setIdentity(identityOf(clientLeafHex, keyHex: clientKeyHex))
 	return options
 end 'clientWithCertificate'
 
-function scenario(label String, server HttpServer) returns String
+function scenario(label String, consumes server HttpServer) returns String
 	let port = server.port()
-	let peer = async serveChains(server)
+	let peer = serveChains(server)
 	let anonymous = fetch(HttpMethod.get, url: "https://localhost:{port}/who", body: "", options: clientOptions())
 	let certified = fetch(HttpMethod.get, url: "https://localhost:{port}/who", body: "", options: clientWithCertificate())
-	peer.cancel()
-	server.close()
+	peer.stop(1000)
 	return "{label}\n  anonymous client: {anonymous}\n  client with a certificate: {certified}"
 end 'scenario'
 
 function main() returns ExitCode
-	let required = serverOptions()
+	var required = serverOptions()
 	try required.requireClientCertificates(RootCertificates from [fromHex(clientRootHex)]) otherwise return 1
-	let requested = serverOptions()
+	var requested = serverOptions()
 	try requested.requestClientCertificates(RootCertificates from [fromHex(clientRootHex)]) otherwise return 2
 	let requiredServer = try HttpServer.bindTls("127.0.0.1", port: 0, options: required) otherwise return 3
-	let requestedServer = try HttpServer.bindTls("127.0.0.1", port: 0, options: requested) otherwise return 4
+	let requestedServer = try HttpServer.bindTls("127.0.0.1", port: 0, options: requested) otherwise 'requiredServerEnded'
+		requiredServer.close()
+		return 4
+	end 'requiredServerEnded'
 	print("{scenario("required", server: requiredServer)}\n")
 	print("{scenario("requested", server: requestedServer)}\n")
 	return 0
@@ -894,7 +924,6 @@ requested
 ```
 
 <!-- test: http-tls.untrusted-misnamed-and-expired-certificates-are-refused -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- procs: 1 -->
 A client refuses a server certificate its roots do not lead to (`unknownAuthority`), one issued for another name (`hostnameMismatch`, from the options' server name, and from the URL's host when the certificate has only a DNS name) and one that has expired at the verification time (`expired`), each as `HttpError.tlsFailed(certificateRejected(reason))`. The server survives each refused handshake and serves the trusted client that follows.
 ```maxon
@@ -902,18 +931,18 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -964,7 +993,7 @@ end 'describeHttp'
 
 function alpnName(protocol TlsApplicationProtocol) returns String
 	return match protocol 'protocol'
-		negotiated(name) gives name
+		negotiated(name) gives name.clone()
 		unnegotiated gives "none"
 	end 'protocol'
 end 'alpnName'
@@ -981,13 +1010,13 @@ function identityOf(chainHex String, keyHex String) returns TlsIdentity
 end 'identityOf'
 
 function serverOptions() returns TlsServerOptions
-	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
+	var options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
 	return options
 end 'serverOptions'
 
 function clientOptions() returns TlsClientOptions
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
 	return options
@@ -1014,25 +1043,38 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(mutates exchange HttpExchange) throws HttpServerError
-		let request = exchange.request()
-		let query = try request.url().query() otherwise "-"
-		let host = try request.url().host() otherwise "-"
-		let summary = "{request.method().name} {request.url().scheme}://{host}{request.url().path}?{query} body={request.body().byteLength()} {describeSecurity(exchange.security())}"
-		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		let security = live.security()
+		let summary = try describeRequest(live.request, body: live.requestBody, security: security) otherwise return live.fail(StatusCode.badRequest)
+		return live.respondWith(StatusCode.ok, body: summary, contentType: HttpFieldValue.plainText)
 	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		print("faulted {fault.describe()}\n")
-	end 'faulted'
 end 'EchoHandler'
 
-function serving(server HttpServer) returns HttpServeEnd
-	return server.serve(EchoHandler.create())
+function describeRequest(request RequestHead, body ByteArray, security HttpConnectionSecurity) returns String throws URLError
+	let scheme = match security 'scheme'
+		plaintext gives "http"
+		tls(_, _, _, _) gives "https"
+	end 'scheme'
+	let authority = match request.field(HttpFieldName.host) 'authority'
+		found(value) gives value.clone()
+		absent gives "-"
+	end 'authority'
+	let target = request.target()
+	let absolute = target.startsWith("https://") or target.startsWith("http://")
+	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
+	if address.scheme != scheme then throw URLError.invalidScheme
+	let query = try address.query() otherwise "-"
+	let host = try address.host() otherwise "-"
+	return "{request.method.name} {address.scheme}://{host}{address.path}?{query} body={body.count()} {describeSecurity(security)}"
+end 'describeRequest'
+
+function serving(consumes server HttpServer) returns HttpServing
+	return server.serve(freeze(EchoHandler.create()))
 end 'serving'
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
-	let request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
+	var request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
 	request.setBody(body)
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
@@ -1042,20 +1084,20 @@ function fetch(method HttpMethod, url String, body String, options TlsClientOpti
 end 'fetch'
 
 function untrustingClient() returns TlsClientOptions
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(otherRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
 	return options
 end 'untrustingClient'
 
 function misnamingClient() returns TlsClientOptions
-	let options = clientOptions()
+	var options = clientOptions()
 	try options.setServerName("other.example") otherwise panic("the case's name was refused")
 	return options
 end 'misnamingClient'
 
 function lateClient() returns TlsClientOptions
-	let options = clientOptions()
+	var options = clientOptions()
 	options.setVerificationTime(1800000000)
 	return options
 end 'lateClient'
@@ -1065,21 +1107,20 @@ function exampleOptions() returns TlsServerOptions
 end 'exampleOptions'
 
 function exampleClient() returns TlsClientOptions
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(exampleRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
 	return options
 end 'exampleClient'
 
-function exchangeOver(server HttpServer) returns ExitCode
+function exchangeOver(consumes server HttpServer) returns ExitCode
 	let port = server.port()
-	let peer = async serving(server)
+	let peer = serving(server)
 	print("untrusted root: {fetch(HttpMethod.get, url: "https://localhost:{port}/", body: "", options: untrustingClient())}\n")
 	print("another name: {fetch(HttpMethod.get, url: "https://localhost:{port}/", body: "", options: misnamingClient())}\n")
 	print("after the certificate expired: {fetch(HttpMethod.get, url: "https://localhost:{port}/", body: "", options: lateClient())}\n")
 	print("trusted: {fetch(HttpMethod.get, url: "https://localhost:{port}/", body: "", options: clientOptions())}\n")
-	peer.cancel()
-	server.close()
+	peer.stop(1000)
 	return 0
 end 'exchangeOver'
 
@@ -1088,27 +1129,24 @@ function nameFromTheUrl() returns ExitCode
 	return namedExchange(server)
 end 'nameFromTheUrl'
 
-function namedExchange(server HttpServer) returns ExitCode
+function namedExchange(consumes server HttpServer) returns ExitCode
 	let port = server.port()
-	let peer = async serving(server)
+	let peer = serving(server)
 	print("host from the url: {fetch(HttpMethod.get, url: "https://127.0.0.1:{port}/", body: "", options: exampleClient())}\n")
-	let named = exampleClient()
+	var named = exampleClient()
 	try named.setServerName("example.com") otherwise 'refused3x226'
-		peer.cancel()
+		peer.stop(1000)
 		return 3
 	end 'refused3x226'
 	print("named in the options: {fetch(HttpMethod.get, url: "https://127.0.0.1:{port}/", body: "", options: named)}\n")
-	peer.cancel()
-	server.close()
+	peer.stop(1000)
 	return 0
 end 'namedExchange'
 
 function main() returns ExitCode
 	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: serverOptions()) otherwise return 1
 	let first = exchangeOver(server)
-	if first != 0 'failed'
-		return first
-	end 'failed'
+	if first != 0 then return first
 	return nameFromTheUrl()
 end 'main'
 ```
@@ -1245,21 +1283,34 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(mutates exchange HttpExchange) throws HttpServerError
-		let request = exchange.request()
-		let query = try request.url().query() otherwise "-"
-		let host = try request.url().host() otherwise "-"
-		let summary = "{request.method().name} {request.url().scheme}://{host}{request.url().path}?{query} body={request.body().byteLength()} {describeSecurity(exchange.security())}"
-		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		let security = live.security()
+		let summary = try describeRequest(live.request, body: live.requestBody, security: security) otherwise return live.fail(StatusCode.badRequest)
+		return live.respondWith(StatusCode.ok, body: summary, contentType: HttpFieldValue.plainText)
 	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		print("faulted {fault.describe()}\n")
-	end 'faulted'
 end 'EchoHandler'
 
-function serving(server HttpServer) returns HttpServeEnd
-	return server.serve(EchoHandler.create())
+function describeRequest(request RequestHead, body ByteArray, security HttpConnectionSecurity) returns String throws URLError
+	let scheme = match security 'scheme'
+		plaintext gives "http"
+		tls(_, _, _, _) gives "https"
+	end 'scheme'
+	let authority = match request.field(HttpFieldName.host) 'authority'
+		found(value) gives value.clone()
+		absent gives "-"
+	end 'authority'
+	let target = request.target()
+	let absolute = target.startsWith("https://") or target.startsWith("http://")
+	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
+	if address.scheme != scheme then throw URLError.invalidScheme
+	let query = try address.query() otherwise "-"
+	let host = try address.host() otherwise "-"
+	return "{request.method.name} {address.scheme}://{host}{address.path}?{query} body={body.count()} {describeSecurity(security)}"
+end 'describeRequest'
+
+function serving(consumes server HttpServer) returns HttpServing
+	return server.serve(freeze(EchoHandler.create()))
 end 'serving'
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
@@ -1312,42 +1363,38 @@ function plainClientOnTheTlsPort() returns ExitCode
 	return plainExchange(server)
 end 'plainClientOnTheTlsPort'
 
-function plainExchange(server HttpServer) returns ExitCode
+function plainExchange(consumes server HttpServer) returns ExitCode
 	let port = server.port()
-	let peer = async serving(server)
+	let peer = serving(server)
 	print("raw plain bytes: {plainBytesHeard(port)}\n")
 	let plain = try HttpClient.post("http://127.0.0.1:{port}/", body: filler()) otherwise (error) 'refused'
 		print("HttpClient over http: error {describeHttp(error)}\n")
 		print("then over https: {fetch(HttpMethod.get, url: "https://localhost:{port}/after", body: "", options: clientOptions())}\n")
-		peer.cancel()
-		server.close()
+		peer.stop(1000)
 		return 0
 	end 'refused'
 	print("a plain client was answered {plain.statusCode().number()}\n")
-	peer.cancel()
-	server.close()
+	peer.stop(1000)
 	return 4
 end 'plainExchange'
 
 function tlsClientOnThePlainPort() returns ExitCode
 	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise return 1
-	let limits = HttpServerLimits.create()
-	limits.maxHeaderBytes = 64
-	server.setLimits(limits)
 	return secureExchange(server)
 end 'tlsClientOnThePlainPort'
 
-function secureExchange(server HttpServer) returns ExitCode
+function secureExchange(consumes server HttpServer) returns ExitCode
 	let port = server.port()
-	let peer = async serving(server)
+	var config = ServerConfig.create()
+	config.maxHeadBytes = 64
+	let peer = server.serve(freeze(EchoHandler.create()), config: config)
 	print("HttpClient over https to a plain server: {fetch(HttpMethod.get, url: "https://127.0.0.1:{port}/", body: "", options: clientOptions())}\n")
 	let plain = try HttpClient.get("http://127.0.0.1:{port}/still") otherwise 'refused2x240'
-		peer.cancel()
+		peer.stop(1000)
 		return 2
 	end 'refused2x240'
 	print("then over http: {plain.statusCode().number()} [{plain.body()}]\n")
-	peer.cancel()
-	server.close()
+	peer.stop(1000)
 	return 0
 end 'secureExchange'
 
@@ -1371,7 +1418,6 @@ then over http: 200 [get http://127.0.0.1/still?- body=0 plaintext]
 ```
 
 <!-- test: http-tls.a-redirect-to-https-is-returned-as-is -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- procs: 1 -->
 `HttpClient` does not follow redirects, so a plain server's `301` to the TLS server's URL is returned as the response, with its `Location`; fetching that location is a second request that gets the TLS server's answer.
 ```maxon
@@ -1379,18 +1425,18 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -1441,7 +1487,7 @@ end 'describeHttp'
 
 function alpnName(protocol TlsApplicationProtocol) returns String
 	return match protocol 'protocol'
-		negotiated(name) gives name
+		negotiated(name) gives name.clone()
 		unnegotiated gives "none"
 	end 'protocol'
 end 'alpnName'
@@ -1458,13 +1504,13 @@ function identityOf(chainHex String, keyHex String) returns TlsIdentity
 end 'identityOf'
 
 function serverOptions() returns TlsServerOptions
-	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
+	var options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
 	return options
 end 'serverOptions'
 
 function clientOptions() returns TlsClientOptions
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
 	return options
@@ -1483,25 +1529,38 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(mutates exchange HttpExchange) throws HttpServerError
-		let request = exchange.request()
-		let query = try request.url().query() otherwise "-"
-		let host = try request.url().host() otherwise "-"
-		let summary = "{request.method().name} {request.url().scheme}://{host}{request.url().path}?{query} body={request.body().byteLength()} {describeSecurity(exchange.security())}"
-		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		let security = live.security()
+		let summary = try describeRequest(live.request, body: live.requestBody, security: security) otherwise return live.fail(StatusCode.badRequest)
+		return live.respondWith(StatusCode.ok, body: summary, contentType: HttpFieldValue.plainText)
 	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		print("faulted {fault.describe()}\n")
-	end 'faulted'
 end 'EchoHandler'
 
-function serving(server HttpServer) returns HttpServeEnd
-	return server.serve(EchoHandler.create())
+function describeRequest(request RequestHead, body ByteArray, security HttpConnectionSecurity) returns String throws URLError
+	let scheme = match security 'scheme'
+		plaintext gives "http"
+		tls(_, _, _, _) gives "https"
+	end 'scheme'
+	let authority = match request.field(HttpFieldName.host) 'authority'
+		found(value) gives value.clone()
+		absent gives "-"
+	end 'authority'
+	let target = request.target()
+	let absolute = target.startsWith("https://") or target.startsWith("http://")
+	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
+	if address.scheme != scheme then throw URLError.invalidScheme
+	let query = try address.query() otherwise "-"
+	let host = try address.host() otherwise "-"
+	return "{request.method.name} {address.scheme}://{host}{address.path}?{query} body={body.count()} {describeSecurity(security)}"
+end 'describeRequest'
+
+function serving(consumes server HttpServer) returns HttpServing
+	return server.serve(freeze(EchoHandler.create()))
 end 'serving'
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
-	let request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
+	var request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
 	request.setBody(body)
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
@@ -1514,48 +1573,46 @@ type RedirectHandler implements HttpHandler
 	let location as String
 
 	static function create(location String) returns RedirectHandler
-		return RedirectHandler{location: location}
+		return RedirectHandler{location: location.clone()}
 	end 'create'
 
-	function handle(mutates exchange HttpExchange) throws HttpServerError
-		let headers = HttpHeaders.create()
-		headers.set("location", value: self.location)
-		try exchange.respond(HttpResponse.create(StatusCode.movedPermanently, reasonPhrase: "Moved Permanently", responseHeaders: headers, responseBody: ""))
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var fields = HttpFields.create()
+		let value = try HttpFieldValue.of(self.location) otherwise return exchange.fail(StatusCode.internalServerError)
+		try fields.add(HttpFieldName.location, value: value) otherwise return exchange.fail(StatusCode.internalServerError)
+		return exchange.respond(HttpAnswer.create(StatusCode.movedPermanently, fields: fields, body: ""))
 	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		print("faulted {fault.describe()}\n")
-	end 'faulted'
 end 'RedirectHandler'
 
-function redirecting(server HttpServer, location String) returns HttpServeEnd
-	return server.serve(RedirectHandler.create(location))
+function redirecting(consumes server HttpServer, location String) returns HttpServing
+	return server.serve(freeze(RedirectHandler.create(location)))
 end 'redirecting'
 
 function main() returns ExitCode
 	let secure = try HttpServer.bindTls("127.0.0.1", port: 0, options: serverOptions()) otherwise return 1
-	let plain = try HttpServer.bind("127.0.0.1", port: 0) otherwise return 2
+	let plain = try HttpServer.bind("127.0.0.1", port: 0) otherwise 'secureEnded'
+		secure.close()
+		return 2
+	end 'secureEnded'
 	return exchangeOver(secure, plain: plain)
 end 'main'
 
-function exchangeOver(secure HttpServer, plain HttpServer) returns ExitCode
+function exchangeOver(consumes secure HttpServer, consumes plain HttpServer) returns ExitCode
 	let securePort = secure.port()
 	let plainPort = plain.port()
-	let securePeer = async serving(secure)
+	let securePeer = serving(secure)
 	let location = "https://localhost:{securePort}/moved"
-	let plainPeer = async redirecting(plain, location: location)
+	let plainPeer = redirecting(plain, location: location)
 	let redirect = try HttpClient.get("http://127.0.0.1:{plainPort}/") otherwise 'refused3x192'
-		plainPeer.cancel()
-		securePeer.cancel()
+		plainPeer.stop(1000)
+		securePeer.stop(1000)
 		return 3
 	end 'refused3x192'
 	let target = try redirect.header("location") otherwise "absent"
 	print("plain server: {redirect.statusCode().number()} location matches={target == location} body={redirect.body().byteLength()} bytes\n")
 	print("the location, fetched: {fetch(HttpMethod.get, url: target, body: "", options: clientOptions())}\n")
-	plainPeer.cancel()
-	securePeer.cancel()
-	plain.close()
-	secure.close()
+	plainPeer.stop(1000)
+	securePeer.stop(1000)
 	return 0
 end 'exchangeOver'
 ```
@@ -1568,26 +1625,25 @@ the location, fetched: 200 connection=close [get https://localhost/moved?- body=
 ```
 
 <!-- test: http-tls.stalled-handshakes-are-bounded -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- procs: 1 -->
-A server that accepts the connection and never answers the ClientHello makes `HttpClient.send` throw `timedOut` once `HttpClientLimits.timeoutMs` has passed, and the server sees the client leave. A client that connects to the TLS server and sends nothing holds only its own connection: with no handshake deadline, so that nothing but the client's own `close()` can end it, the server serves the next request beside it. The accept deadline, set before `serve` starts, ends `serve` as `acceptDeadlinePassed` once no further connection arrives within it; a stalled handshake before it does not.
+A server that accepts the connection and never answers the ClientHello makes `HttpClient.send` throw `timedOut` once `HttpClientLimits.timeoutMs` has passed, and the server sees the client leave. A client that connects to the TLS server and sends nothing holds only its own connection: with no handshake deadline, so that nothing but the client's own `close()` can end it, the server serves the next request beside it.
 ```maxon
 function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -1638,7 +1694,7 @@ end 'describeHttp'
 
 function alpnName(protocol TlsApplicationProtocol) returns String
 	return match protocol 'protocol'
-		negotiated(name) gives name
+		negotiated(name) gives name.clone()
 		unnegotiated gives "none"
 	end 'protocol'
 end 'alpnName'
@@ -1655,13 +1711,13 @@ function identityOf(chainHex String, keyHex String) returns TlsIdentity
 end 'identityOf'
 
 function serverOptions() returns TlsServerOptions
-	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
+	var options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
 	return options
 end 'serverOptions'
 
 function clientOptions() returns TlsClientOptions
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
 	return options
@@ -1680,25 +1736,38 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(mutates exchange HttpExchange) throws HttpServerError
-		let request = exchange.request()
-		let query = try request.url().query() otherwise "-"
-		let host = try request.url().host() otherwise "-"
-		let summary = "{request.method().name} {request.url().scheme}://{host}{request.url().path}?{query} body={request.body().byteLength()} {describeSecurity(exchange.security())}"
-		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		let security = live.security()
+		let summary = try describeRequest(live.request, body: live.requestBody, security: security) otherwise return live.fail(StatusCode.badRequest)
+		return live.respondWith(StatusCode.ok, body: summary, contentType: HttpFieldValue.plainText)
 	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		print("faulted {fault.describe()}\n")
-	end 'faulted'
 end 'EchoHandler'
 
-function serving(server HttpServer) returns HttpServeEnd
-	return server.serve(EchoHandler.create())
+function describeRequest(request RequestHead, body ByteArray, security HttpConnectionSecurity) returns String throws URLError
+	let scheme = match security 'scheme'
+		plaintext gives "http"
+		tls(_, _, _, _) gives "https"
+	end 'scheme'
+	let authority = match request.field(HttpFieldName.host) 'authority'
+		found(value) gives value.clone()
+		absent gives "-"
+	end 'authority'
+	let target = request.target()
+	let absolute = target.startsWith("https://") or target.startsWith("http://")
+	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
+	if address.scheme != scheme then throw URLError.invalidScheme
+	let query = try address.query() otherwise "-"
+	let host = try address.host() otherwise "-"
+	return "{request.method.name} {address.scheme}://{host}{address.path}?{query} body={body.count()} {describeSecurity(security)}"
+end 'describeRequest'
+
+function serving(consumes server HttpServer) returns HttpServing
+	return server.serve(freeze(EchoHandler.create()))
 end 'serving'
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
-	let request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
+	var request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
 	request.setBody(body)
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
@@ -1711,43 +1780,46 @@ let ClientBudgetMs = 600
 
 let RequestBytes = 65536
 
-let AcceptWindowMs = 500
-
 function holdOpen(mutates listener TcpListener) returns String
-	let connection = try listener.accept() otherwise return "accept failed"
+	var connection = try listener.accept() otherwise return "accept failed"
 	while true 'held'
 		let chunk = try connection.readSome(RequestBytes) otherwise (cause) 'left'
+			try connection.close() otherwise ignore
 			return cause.name
 		end 'left'
 		if chunk.isEmpty() 'ended'
+			try connection.close() otherwise ignore
 			return "ended"
 		end 'ended'
 	end 'held'
 end 'holdOpen'
 
 function stalledServer() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let listenerPort = listener.port()
 	let peer = async holdOpen(listener)
 	let request = try HttpRequest.create(HttpMethod.get, url: "https://127.0.0.1:{listenerPort}/") otherwise 'refused2x178'
 		peer.cancel()
+		try listener.close() otherwise ignore
 		return 2
 	end 'refused2x178'
-	let limits = HttpClientLimits.create()
+	var limits = HttpClientLimits.create()
 	limits.timeoutMs = ClientBudgetMs
 	let response = try HttpClient.send(request, limits: limits, tls: clientOptions()) otherwise (error) 'failed'
 		print("a server that never answers the hello: error {describeHttp(error)}\n")
 		let left = await peer
 		print("the peer saw the client leave: {left}\n")
+		try listener.close() otherwise ignore
 		return 0
 	end 'failed'
 	print("a stalled server was answered {response.statusCode().number()}\n")
 	_ = await peer
+	try listener.close() otherwise ignore
 	return 3
 end 'stalledServer'
 
 function patientServerOptions() returns TlsServerOptions
-	let options = serverOptions()
+	var options = serverOptions()
 	options.setHandshakeDeadline(0)
 	return options
 end 'patientServerOptions'
@@ -1757,84 +1829,54 @@ function stalledClient() returns ExitCode
 	return silentExchange(server)
 end 'stalledClient'
 
-function silentExchange(server HttpServer) returns ExitCode
+function silentExchange(consumes server HttpServer) returns ExitCode
 	let port = server.port()
-	let peer = async serving(server)
-	let silent = try TcpClient.connect("127.0.0.1", port: port) otherwise 'refused5x212'
-		peer.cancel()
+	let peer = serving(server)
+	var silent = try TcpClient.connect("127.0.0.1", port: port) otherwise 'refused5x212'
+		peer.stop(1000)
 		return 5
 	end 'refused5x212'
 	print("after a client that sends nothing: {fetch(HttpMethod.get, url: "https://localhost:{port}/after", body: "", options: clientOptions())}\n")
 	try silent.close() otherwise ignore
-	peer.cancel()
-	server.close()
+	peer.stop(1000)
 	return 0
 end 'silentExchange'
 
-function acceptDeadline() returns ExitCode
-	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: patientServerOptions()) otherwise return 6
-	return deadlineExchange(server)
-end 'acceptDeadline'
-
-function deadlineExchange(server HttpServer) returns ExitCode
-	let port = server.port()
-	try server.setAcceptDeadline(AcceptWindowMs) otherwise return 7
-	let peer = async serving(server)
-	let silent = try TcpClient.connect("127.0.0.1", port: port) otherwise 'refused8x229'
-		peer.cancel()
-		return 8
-	end 'refused8x229'
-	print("a stalled handshake, then a request: {fetch(HttpMethod.get, url: "https://localhost:{port}/after", body: "", options: clientOptions())}\n")
-	try silent.close() otherwise ignore
-	let ended = await peer
-	print("with no more connections serve ended: {ended.name}\n")
-	return 0
-end 'deadlineExchange'
-
 function main() returns ExitCode
 	let first = stalledServer()
-	if first != 0 'failed'
-		return first
-	end 'failed'
-	let second = stalledClient()
-	if second != 0 'secondFailed'
-		return second
-	end 'secondFailed'
-	return acceptDeadline()
+	if first != 0 then return first
+	return stalledClient()
 end 'main'
 ```
 ```stdout
 a server that never answers the hello: error timedOut
 the peer saw the client leave: ended
 after a client that sends nothing: 200 connection=close [get https://localhost/after?- body=0 tls13 alpn=http/1.1 peers=0]
-a stalled handshake, then a request: 200 connection=close [get https://localhost/after?- body=0 tls13 alpn=http/1.1 peers=0]
-with no more connections serve ended: acceptDeadlinePassed
 ```
 ```exitcode
 0
 ```
 
 <!-- test: http-tls.alpn-and-the-request-target-follow-the-protocol -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- procs: 1 -->
-A `TlsClient` talking HTTP to the server by hand: ALPN `http/1.1` is negotiated when offered, nothing is negotiated when nothing is offered, `h2` alone is refused by the handshake, and the absolute-form request target must name `https` (an `http://` target is a `400`).
+A `TlsClient` talking HTTP to the server by hand: ALPN `http/1.1` is negotiated when offered, nothing is negotiated when nothing is offered, `h2` alone is refused by the handshake, and the server hands the handler an absolute-form request target as sent. The handler takes the scheme `https` from `exchange.security()` and answers `400` to a target whose scheme disagrees with it: an `https://` target is served and an `http://` one is refused by the handler.
 ```maxon
 function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -1871,7 +1913,7 @@ end 'describe'
 
 function alpnName(protocol TlsApplicationProtocol) returns String
 	return match protocol 'protocol'
-		negotiated(name) gives name
+		negotiated(name) gives name.clone()
 		unnegotiated gives "none"
 	end 'protocol'
 end 'alpnName'
@@ -1888,13 +1930,13 @@ function identityOf(chainHex String, keyHex String) returns TlsIdentity
 end 'identityOf'
 
 function serverOptions() returns TlsServerOptions
-	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
+	var options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
 	return options
 end 'serverOptions'
 
 function clientOptions() returns TlsClientOptions
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
 	return options
@@ -1913,30 +1955,44 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(mutates exchange HttpExchange) throws HttpServerError
-		let request = exchange.request()
-		let query = try request.url().query() otherwise "-"
-		let host = try request.url().host() otherwise "-"
-		let summary = "{request.method().name} {request.url().scheme}://{host}{request.url().path}?{query} body={request.body().byteLength()} {describeSecurity(exchange.security())}"
-		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		let security = live.security()
+		let summary = try describeRequest(live.request, body: live.requestBody, security: security) otherwise return live.fail(StatusCode.badRequest)
+		return live.respondWith(StatusCode.ok, body: summary, contentType: HttpFieldValue.plainText)
 	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		print("faulted {fault.describe()}\n")
-	end 'faulted'
 end 'EchoHandler'
 
-function serving(server HttpServer) returns HttpServeEnd
-	return server.serve(EchoHandler.create())
+function describeRequest(request RequestHead, body ByteArray, security HttpConnectionSecurity) returns String throws URLError
+	let scheme = match security 'scheme'
+		plaintext gives "http"
+		tls(_, _, _, _) gives "https"
+	end 'scheme'
+	let authority = match request.field(HttpFieldName.host) 'authority'
+		found(value) gives value.clone()
+		absent gives "-"
+	end 'authority'
+	let target = request.target()
+	let absolute = target.startsWith("https://") or target.startsWith("http://")
+	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
+	if address.scheme != scheme then throw URLError.invalidScheme
+	let query = try address.query() otherwise "-"
+	let host = try address.host() otherwise "-"
+	return "{request.method.name} {address.scheme}://{host}{address.path}?{query} body={body.count()} {describeSecurity(security)}"
+end 'describeRequest'
+
+function serving(consumes server HttpServer) returns HttpServing
+	return server.serve(freeze(EchoHandler.create()))
 end 'serving'
 
 function rawExchange(port NetworkPort, protocols StringArray, request String) returns String
-	let options = clientOptions()
+	var options = clientOptions()
 	try options.setApplicationProtocols(protocols) otherwise return "protocols refused"
-	let stream = try TlsClient.connect("localhost", port: port, options: options) otherwise (error) 'refused'
+	var stream = try TlsClient.connect("localhost", port: port, options: options) otherwise (error) 'refused'
 		return "connect: {describe(error)}"
 	end 'refused'
 	_ = try stream.send(request) otherwise (error) 'unsent'
+		stream.close()
 		return "send: {describe(error)}"
 	end 'unsent'
 	var heard = ""
@@ -1945,21 +2001,23 @@ function rawExchange(port NetworkPort, protocols StringArray, request String) re
 		if chunk.isEmpty() 'ended'
 			break
 		end 'ended'
-		heard.append(String.from(chunk))
+		heard = "{heard}{String.from(chunk)}"
 	end 'reading'
 	let lines = heard.split("\r\n")
 	let status = try lines.first() otherwise "-"
 	let parts = heard.split("\r\n\r\n")
 	let body = try parts.get(parts.count() - 1) otherwise "-"
 	let alpn = try stream.applicationProtocol() otherwise (error) 'unnegotiated'
+		stream.close()
 		return "alpn: {describe(error)}"
 	end 'unnegotiated'
+	stream.close()
 	return "alpn={alpnName(alpn)} {status} | {body}"
 end 'rawExchange'
 
-function exchangeOver(server HttpServer) returns ExitCode
+function exchangeOver(consumes server HttpServer) returns ExitCode
 	let port = server.port()
-	let peer = async serving(server)
+	let peer = serving(server)
 	let plainRequest = "GET /raw HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
 	print("offering http/1.1: {rawExchange(port, protocols: ["http/1.1"], request: plainRequest)}\n")
 	print("offering nothing: {rawExchange(port, protocols: StringArray.create(0), request: plainRequest)}\n")
@@ -1967,8 +2025,7 @@ function exchangeOver(server HttpServer) returns ExitCode
 	print("offering only h2: {rawExchange(port, protocols: ["h2"], request: plainRequest)}\n")
 	print("absolute-form https: {rawExchange(port, protocols: ["http/1.1"], request: "GET https://origin.example/p?x=1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")}\n")
 	print("absolute-form http: {rawExchange(port, protocols: ["http/1.1"], request: "GET http://origin.example/p HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")}\n")
-	peer.cancel()
-	server.close()
+	peer.stop(1000)
 	return 0
 end 'exchangeOver'
 
@@ -1989,31 +2046,77 @@ absolute-form http: alpn=http/1.1 HTTP/1.1 400 Bad Request |
 0
 ```
 
+<!-- test: http-tls.a-plain-server-reports-plaintext-security -->
+<!-- procs: 1 -->
+A handler served by `HttpServer.bind`, which has no TLS, reads `plaintext` from `exchange.security()`, where the TLS server's handlers read `tls(...)`: the real `HttpClient` fetches an `http://` URL and the body is what the handler's `security()` gave.
+```maxon
+type SecurityHandler implements HttpHandler
+	static function create() returns SecurityHandler
+		return SecurityHandler{}
+	end 'create'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		let body = match live.security() 'security'
+			plaintext gives "plaintext"
+			tls(_, _, _, _) gives "tls"
+		end 'security'
+		return live.respondWith(StatusCode.ok, body: body, contentType: HttpFieldValue.plainText)
+	end 'handle'
+end 'SecurityHandler'
+
+function serving(consumes server HttpServer) returns HttpServing
+	return server.serve(freeze(SecurityHandler.create()))
+end 'serving'
+
+function exchangeOver(consumes server HttpServer) returns ExitCode
+	let port = server.port()
+	let peer = serving(server)
+	let response = try HttpClient.get("http://127.0.0.1:{port}/who") otherwise 'refused'
+		peer.stop(1000)
+		return 1
+	end 'refused'
+	print("plain server: {response.statusCode().number()} [{response.body()}]\n")
+	peer.stop(1000)
+	return 0
+end 'exchangeOver'
+
+function main() returns ExitCode
+	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise return 2
+	return exchangeOver(server)
+end 'main'
+```
+```stdout
+plain server: 200 [plaintext]
+```
+```exitcode
+0
+```
+
 <!-- test: http-tls.an-ipv6-loopback-server-is-reached-over-https -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- procs: 1 -->
 <!-- host: ipv6 -->
 An `https://[::1]:<port>/` URL reaches a TLS server bound on the IPv6 loopback: the client dials the bare `::1`, runs the
 handshake with `::1` as the name the certificate must match (a leaf of its own, a CA-flagged P-256 certificate trusted as
 its own root, whose SAN holds `localhost`, `127.0.0.1` and `::1`), and the handler sees the bracketed authority in
-`request.url()`. The control trusts the case set's other root, so the handshake runs and the chain is refused.
+the URL it builds from its request. The control trusts the case set's other root, so the handshake runs and the chain is refused.
 ```maxon
 function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -2067,31 +2170,36 @@ type EchoHandler implements HttpHandler
 		return EchoHandler{}
 	end 'create'
 
-	function handle(mutates exchange HttpExchange) throws HttpServerError
-		let url = exchange.request().url()
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		let scheme = match live.security() 'security'
+			plaintext gives "http"
+			tls(_, _, _, _) gives "https"
+		end 'security'
+		let authority = match live.request.field(HttpFieldName.host) 'authority'
+			found(value) gives value.clone()
+			absent gives "-"
+		end 'authority'
+		let url = try URL.parse("{scheme}://{authority}{live.request.target()}") otherwise return live.fail(StatusCode.badRequest)
 		let host = try url.host() otherwise "-"
 		let authorityHost = try url.authorityHost() otherwise "-"
 		let summary = "{url.scheme} host={host} authorityHost={authorityHost} path={url.path}"
-		try exchange.respondWith(StatusCode.ok, body: summary, contentType: "text/plain")
+		return live.respondWith(StatusCode.ok, body: summary, contentType: HttpFieldValue.plainText)
 	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		print("faulted {fault.describe()}\n")
-	end 'faulted'
 end 'EchoHandler'
 
-function serving(server HttpServer) returns HttpServeEnd
-	return server.serve(EchoHandler.create())
+function serving(consumes server HttpServer) returns HttpServing
+	return server.serve(freeze(EchoHandler.create()))
 end 'serving'
 
 function serverOptions() returns TlsServerOptions
-	let options = TlsServerOptions.create(try TlsIdentity.fromDer(ByteArrays from [fromHex(ipv6LeafHex)], key: fromHex(ipv6KeyHex)) otherwise panic("the case's identity was refused"))
+	var options = TlsServerOptions.create(try TlsIdentity.fromDer(ByteArrays from [fromHex(ipv6LeafHex)], key: fromHex(ipv6KeyHex)) otherwise panic("the case's identity was refused"))
 	options.setVerificationTime(verificationTime)
 	return options
 end 'serverOptions'
 
 function clientTrusting(rootHex String) returns TlsClientOptions
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(rootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
 	return options
@@ -2105,13 +2213,12 @@ function fetch(url String, options TlsClientOptions) returns String
 	return "{response.statusCode().number()} [{response.body()}]"
 end 'fetch'
 
-function exchangeOver(server HttpServer) returns ExitCode
+function exchangeOver(consumes server HttpServer) returns ExitCode
 	let port = server.port()
-	let peer = async serving(server)
+	let peer = serving(server)
 	print("trusted: {fetch("https://[::1]:{port}/hello", options: clientTrusting(ipv6LeafHex))}\n")
 	print("untrusted: {fetch("https://[::1]:{port}/hello", options: clientTrusting(otherRootHex))}\n")
-	peer.cancel()
-	server.close()
+	peer.stop(1000)
 	return 0
 end 'exchangeOver'
 
@@ -2225,26 +2332,25 @@ a second bind on the same port: bindFailed
 ```
 
 <!-- test: http-tls.a-silent-client-does-not-delay-another-clients-request -->
-<!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
 <!-- procs: 1 -->
-`HttpServer.serve` serves each connection in its own coroutine, so a client that connects to a TLS server and never sends its ClientHello holds only its own connection: with no handshake deadline, so that nothing but the client's own `close()` can end the silent connection, a request made beside it is still answered, and `serve` goes on until `close()`.
+`HttpServer.serve` serves each connection in its own coroutine, so a client that connects to a TLS server and never sends its ClientHello holds only its own connection: with no handshake deadline, so that nothing but the client's own `close()` can end the silent connection, a request made beside it is still answered, and `serve` goes on until `stop`.
 ```maxon
 function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -2298,13 +2404,13 @@ function identityOf(chainHex String, keyHex String) returns TlsIdentity
 end 'identityOf'
 
 function serverOptions() returns TlsServerOptions
-	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
+	var options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
 	return options
 end 'serverOptions'
 
 function clientOptions() returns TlsClientOptions
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
 	return options
@@ -2323,17 +2429,13 @@ type AnswerHandler implements HttpHandler
 		return AnswerHandler{}
 	end 'create'
 
-	function handle(mutates exchange HttpExchange) throws HttpServerError
-		try exchange.respondWith(StatusCode.ok, body: "answered", contentType: "text/plain")
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		return exchange.respondWith(StatusCode.ok, body: "answered", contentType: HttpFieldValue.plainText)
 	end 'handle'
-
-	function faulted(fault HttpHandlerFault)
-		print("faulted {fault.describe()}\n")
-	end 'faulted'
 end 'AnswerHandler'
 
-function serveAnswers(server HttpServer) returns HttpServeEnd
-	return server.serve(AnswerHandler.create())
+function serveAnswers(consumes server HttpServer) returns HttpServing
+	return server.serve(freeze(AnswerHandler.create()))
 end 'serveAnswers'
 
 function fetchOnce(url String, options TlsClientOptions) returns String
@@ -2345,23 +2447,22 @@ function fetchOnce(url String, options TlsClientOptions) returns String
 end 'fetchOnce'
 
 function main() returns ExitCode
-	let options = serverOptions()
+	var options = serverOptions()
 	options.setHandshakeDeadline(0)
 	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: options) otherwise return 1
 	return exchangeOver(server)
 end 'main'
 
-function exchangeOver(server HttpServer) returns ExitCode
+function exchangeOver(consumes server HttpServer) returns ExitCode
 	let port = server.port()
-	let peer = async serveAnswers(server)
-	let silent = try TcpClient.connect("127.0.0.1", port: port) otherwise 'refused2x160'
-		peer.cancel()
+	let peer = serveAnswers(server)
+	var silent = try TcpClient.connect("127.0.0.1", port: port) otherwise 'refused2x160'
+		peer.stop(1000)
 		return 2
 	end 'refused2x160'
 	print("a request beside a silent client: {fetchOnce("https://localhost:{port}/after", options: clientOptions())}\n")
 	try silent.close() otherwise ignore
-	peer.cancel()
-	server.close()
+	peer.stop(1000)
 	return 0
 end 'exchangeOver'
 ```

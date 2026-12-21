@@ -138,6 +138,39 @@ export type TlsConnection
 		return endpoint.session().hasPeerClosed()
 	end 'hasPeerClosed'
 
+	// The readers of what the handshake settled are the one place a connection's negotiated values are read, for a stream and
+	// for the HTTP server's connection alike. Each throws handshakePending until the handshake has ended.
+	export function protocol(mutates self) returns TlsProtocol throws tlserror.TlsError
+		let suite = try cipherSuite()
+		return match suite 'suite'
+			tls13 gives TlsProtocol.tls13
+			tls12 gives TlsProtocol.tls12
+		end 'suite'
+	end 'protocol'
+
+	export function cipherSuite(mutates self) returns TlsCipherSuite throws tlserror.TlsError
+		if not isEstablished() then throw tlserror.TlsError.handshakePending
+		return try endpoint.session().negotiatedCipherSuite() otherwise panic("TlsConnection.cipherSuite: a completed handshake negotiated a suite")
+	end 'cipherSuite'
+
+	export function applicationProtocol(mutates self) returns TlsApplicationProtocol throws tlserror.TlsError
+		if not isEstablished() then throw tlserror.TlsError.handshakePending
+		return match endpoint.session().alpn 'alpn'
+			negotiated(name) gives TlsApplicationProtocol.negotiated(String.from(name))
+			absent gives TlsApplicationProtocol.unnegotiated
+		end 'alpn'
+	end 'applicationProtocol'
+
+	export function peerCertificates(mutates self) returns ByteArrays throws tlserror.TlsError
+		if not isEstablished() then throw tlserror.TlsError.handshakePending
+		return endpoint.session().peerChain.clone()
+	end 'peerCertificates'
+
+	// negotiated is every value the handshake settled, read at once.
+	export function negotiated(mutates self) returns TlsSettled throws tlserror.TlsError
+		return TlsSettled.of(try protocol(), cipherSuite: try cipherSuite(), applicationProtocol: try applicationProtocol(), peerCertificates: try peerCertificates())
+	end 'negotiated'
+
 	export function session(mutates self) returns borrowed TlsSession
 		return endpoint.session()
 	end 'session'
@@ -180,6 +213,18 @@ export type TlsConnection
 		return tlsPublicFailure(failure, session: endpoint.session(), refusal: refusal)
 	end 'fail'
 end 'TlsConnection'
+
+// TlsSettled is what a completed handshake negotiated and the peer presented.
+export type TlsSettled
+	export var protocol as TlsProtocol
+	export var cipherSuite as TlsCipherSuite
+	export var applicationProtocol as TlsApplicationProtocol
+	export var peerCertificates as ByteArrays
+
+	export static function of(protocol TlsProtocol, consumes cipherSuite TlsCipherSuite, consumes applicationProtocol TlsApplicationProtocol, consumes peerCertificates ByteArrays) returns TlsSettled
+		return Self{protocol: protocol, cipherSuite: cipherSuite, applicationProtocol: applicationProtocol, peerCertificates: peerCertificates}
+	end 'of'
+end 'TlsSettled'
 
 // TlsEstablishedEndpoint is the endpoint of a connection whose handshake has ended (TlsConnection.settle): its session, and
 // what may come after a handshake, as the handshakes answer it once connected: under TLS 1.3 a KeyUpdate, and the server's

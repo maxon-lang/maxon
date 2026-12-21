@@ -2864,7 +2864,7 @@
   drops what its client still sends, for at most `lingerMs` and `lingerBytes`, so the close does not reset the answer before
   the client reads it. There is no drain of an unread body after an answer kept alive, and so no setting for one: every body
   is read whole before the handler is called and a refusal from the head closes, so no answer leaves a body unread; the drain
-  comes with bodies streamed to the handler. maxon's `accept()`, `HttpServerLimits` and `HttpServeEnd` are not provided; the spec tests of maxon's server
+  comes with bodies streamed to the handler. maxon's `accept()`, `HttpServerLimits`, `HttpServeEnd` and accept deadline (`setAcceptDeadline`, ending `serve` as `acceptDeadlinePassed`) are not provided; the spec tests of maxon's server
   and responder (`http-server.md`, `http-responder.md`), which are written to its handler, are skipped with this reason.
 - **The HTTP server's deferred speed-ups** (the vDSO clock read, a byte-view append, further allocation work, `zeroRange` removal) are not made (#435).
 - **Where RFC 9110 and RFC 9112 say SHOULD or MAY, the server's choices** (the cases Http11Probe and h1spec raised; every
@@ -2909,9 +2909,18 @@
   one `HttpAnswered`, linear, which only the library makes, and from which the connection takes the `Wire` back. So
   answering twice is a use after a move (`E3102`), and a handler that does not answer has no value to return: maxon's
   run-time stage checks (`alreadyResponded`), its 500 in the handler's place and its report of an unanswered request are not
-  here. An answer is a parking send under the write deadline that throws nothing: a failed send is the connection's, which
-  closes. The connection states each answer's length and its `Connection` field, as its keep-alive says. **An answer is
-  sendable by the types of its parts** (`stdlib/net/http/answer.maxon`), so answering has no failure of its own and maxon's
+  here. A handler reads the request from `exchange.request` (`method`, `target()`, `field(name)`) and `exchange.requestBody`,
+  where maxon's is `exchange.request()` with `url()`, `method()` and `body()`: there is no `url()`, and a handler that wants
+  one builds it from the `Host` field, `target()` and the scheme `security()` gives. **`security()` reads what the
+  connection settled** (`HttpConnectionSecurity`, public: `plaintext`, or `tls(protocol, cipherSuite, applicationProtocol,
+  peerCertificates)`): `public function security(mutates self) returns HttpConnectionSecurity`, which throws nothing, as
+  maxon's does not (a request is read only once the handshake has completed), and which is `mutates self` where maxon's is
+  not, for the reason `HttpTransport.security()` is (the settled values are read from the connection's TLS session, which
+  the connection gives only `mutates`): a handler reads it from an exchange it holds in a `var`, before it answers, since an
+  answer consumes the exchange. A plain connection gives `plaintext`, as maxon's does. An answer is a parking send under
+  the write deadline that throws nothing: a failed send is the connection's, which closes. The connection states each
+  answer's length and its `Connection` field, as its keep-alive says. **An answer is sendable by the types of its parts**
+  (`stdlib/net/http/answer.maxon`), so answering has no failure of its own and maxon's
   `invalidResponse` throw is gone: `respond` takes an `HttpAnswer` (a status, `HttpFields` and a body), the server's own,
   where maxon's takes the client's `HttpResponse`, which the client keeps. A field's name is an `HttpFieldName`, a union of
   a case for each common name (`accept`, `acceptEncoding`, `acceptLanguage`, `authorization`, `cacheControl`, `connection`,

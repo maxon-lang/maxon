@@ -238,6 +238,22 @@ type Wire
 		return self.shutdownSocket()
 	end 'shutdownSecure'
 
+	// security is what the connection's handshake settled; a plain link has none, and a secure one has completed its handshake
+	// by the time a request was read through it.
+	function security(mutates self) returns HttpConnectionSecurity
+		match consumes exchange(self.link, value: WireLink.plain) 'link'
+			plain then return HttpConnectionSecurity.plaintext
+			secure(connection) then return self.settledSecurity(connection)
+		end 'link'
+	end 'security'
+
+	function settledSecurity(mutates self, consumes connection tls.TlsConnection) returns HttpConnectionSecurity
+		var tls = connection
+		let security = securityOf(try tls.negotiated() otherwise panic("HttpExchange.security: the request arrived over a connection whose handshake completed"))
+		self.link = WireLink.secure(tls)
+		return security
+	end 'settledSecurity'
+
 	function shutdownSocket(mutates self) returns bool
 		try self.client.shutdownWrite() otherwise return false
 		return true
@@ -382,6 +398,13 @@ public type HttpExchange
 	static function over(consumes wire Wire, consumes own OwnHandle, consumes head RequestHead, consumes body ByteArray, answering Answering) returns HttpExchange
 		return HttpExchange{request: head, requestBody: body, held: wire, own: own, answering: answering.clone()}
 	end 'over'
+
+	/// What the connection this request arrived on settled: `HttpConnectionSecurity.plaintext` over a plain connection, and over
+	/// TLS the protocol and cipher suite negotiated, the ALPN protocol, and the chain the client presented (empty when it
+	/// presented none). It reads the exchange without answering it.
+	public function security(mutates self) returns HttpConnectionSecurity
+		return self.held.security()
+	end 'security'
 
 	/// Answer with `answer`: its status, with the status's reason, its fields and its body. The connection states the body's
 	/// length and whether the connection is kept. A body on a status that has none (204, 304) is left out, as the answer to a

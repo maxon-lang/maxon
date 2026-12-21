@@ -5986,7 +5986,8 @@ end 'ConnectionCap'
 certificate (`requestClientCertificates`) or must present one (`requireClientCertificates`). The server offers the ALPN
 protocol `http/1.1` whatever `options` lists, so a client that offers only other protocols (`h2`) is refused by the
 handshake, and a client that offers none is served. The handshake runs under the head deadline, a failure sends its alert
-and closes, and a peer's close_notify is the end of the connection.
+and closes, and a peer's close_notify is the end of the connection. A handler reads what the handshake settled, and the chain
+a client presented, from [`exchange.security()`](#httpexchange).
 
 ### Requests
 
@@ -6071,12 +6072,29 @@ throws nothing.
 |--------|---------|-------------|
 | `request` | `RequestHead` | The request's head. |
 | `requestBody` | `ByteArray` | The request's body, whole, read up to `ServerConfig.maxBodyBytes`. |
+| `security(mutates self)` | `HttpConnectionSecurity` | What the connection the request arrived on settled: `plaintext` over a plain connection, and over TLS the protocol and cipher suite negotiated, the ALPN protocol and the chain the client presented. It reads the exchange without answering it, and throws nothing: the handshake has completed by the time a request is read. |
 | `respond(consumes self, answer HttpAnswer)` | `HttpAnswered` | Answer with `answer`: its status, with the status's reason, its fields and its body. The connection states the body's length and whether the connection is kept. A body on a status that has none (204, 304) is left out, as the answer to a `HEAD` leaves out every body. |
 | `respondWith(consumes self, code StatusCode, body String, contentType HttpFieldValue)` | `HttpAnswered` | Answer with `code`, its reason phrase and `body` of the type `contentType`. |
 | `fail(consumes self, code StatusCode)` | `HttpAnswered` | Answer with `code` and no body: `return exchange.fail(StatusCode.internalServerError)`. |
 | `respondFile(consumes self, consumes opened FileStreamReader, contentType HttpFieldValue)` | `HttpAnswered` | Answer 200 with the rest of an open file, sent by the system's file send, its length read from the open file. The file is closed within the call. |
 | `abandon(consumes self)` | `HttpAnswered` | Close the connection with no answer. |
 | `respondLater(consumes self)` | `(HttpResponder, HttpAnswered)` | Defer the answer: the handler returns the `HttpAnswered`, and whoever holds the `HttpResponder` answers later. The connection reads nothing more until then. |
+
+### HttpConnectionSecurity
+
+What a handler can tell of the connection a request arrived on, from `exchange.security()`.
+
+```maxon fragment
+public union HttpConnectionSecurity
+	plaintext
+	tls(protocol TlsProtocol, cipherSuite TlsCipherSuite, applicationProtocol TlsApplicationProtocol, peerCertificates ByteArrays)
+end 'HttpConnectionSecurity'
+```
+
+| Case | Meaning |
+|------|---------|
+| `plaintext` | The request arrived over a plain connection. |
+| `tls(protocol, cipherSuite, applicationProtocol, peerCertificates)` | The request arrived over TLS: the [`TlsProtocol`](#tlsprotocol) and [`TlsCipherSuite`](#tlsciphersuite) negotiated, the ALPN protocol (`TlsApplicationProtocol`: `negotiated(name)` or `unnegotiated`), and the DER chain the client presented in the order sent, empty for a client that presented none. |
 
 ### HttpAnswer
 
