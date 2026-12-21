@@ -30,15 +30,17 @@ The rule is uniform over the whole postfix family:
 | `try f(g())` | `f` — `g` is an ARGUMENT, evaluated before the call `try` guards |
 | `try obj.field.method()` | `method` |
 
-Because the binding is to the outermost call, the non-throwing check (**E3055**)
-asks about *that* call. `try make().count()` is rejected — `count` cannot fail —
-even though `make` is chained in front of it, and `try th().count()` is rejected
-even though `th` throws, because the `try` does not guard `th`.
+A `try` that covers nothing that can fail is **E3944**, and the check asks about
+the whole expression. `try make().count()` is refused — neither `count` nor
+`make` can fail — while `try th().count()` is accepted when `th` throws, since
+the `try` covers every call of its expression that can fail.
 
-A builtin (`count`, `capacity`, `isEmpty`, `push`, `print`, `String.append`, …)
-cannot fail either, so a `try` on one is E3055 exactly as a `try` on a
-non-throwing user function is. Only a `throws` function and the bounds-checked
-array accessors (`get`/`set`/`first`/`last`/`pop`/`remove`/`slice`) can be tried.
+A call that cannot fail (`count`, `capacity`, `isEmpty`, `push`, `print`, a
+constructor such as `Array.create`, or a non-throwing user function) gives a `try`
+around it nothing to handle, so that `try` is E3944. Only a `throws` function and
+the bounds-checked array accessors (`get`/`set`/`first`/`last`/`pop`/`remove`/`slice`)
+can fail, and an accessor whose index the range analysis proves inside the array
+cannot fail either.
 
 ### Ownership on the error edge
 
@@ -47,14 +49,12 @@ that the `try` does NOT own: it is the receiver, and it belongs to the enclosing
 statement. It must be released exactly once whichever edge is taken, including
 the error edge, where the `try`'s own result register is null.
 
-### One `try`, one throwing call
+### One `try`, one error type
 
-A `try` opens exactly ONE error edge, so exactly one call in its chain may throw
-— the outermost one. A chain with a throwing call *before* the tail
-(`try a.slice(…).get(…)`) is rejected with **E3057** against that inner call: its
-error flag has nowhere to go, and reading its null result is a use of memory the
-throw never produced. (Accepted, that program would segfault on the inner throw,
-dereferencing the null record `slice` left behind.)
+A `try` covers every call of its chain that can fail, and they all fail with one
+error type. `try a.slice(…).get(…)` takes the failure of `slice` and that of `get`
+to the same `otherwise`; a chain whose calls fail with two error types is refused
+(**E3991**).
 
 ## Tests
 
@@ -384,7 +384,6 @@ error E3057: specs/try-postfix-target/error.two-throwing-calls-in-one-chain.maxo
 ```
 
 <!-- test: error.chained-non-throwing-method -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -398,15 +397,14 @@ end 'make'
 
 function main() returns ExitCode
 	let n = try make().count() otherwise return 9
-	return n
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3055: specs/try-postfix-target/error.chained-non-throwing-method.maxon:12:10: try requires a throwing function: this builtin call cannot fail
+error E3944: <fragment>:13:10: 'make().count()' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
 ```
 
 <!-- test: error.non-throwing-array-accessor -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -416,23 +414,21 @@ function main() returns ExitCode
 	var arr = IntArray.create(0)
 	arr.push(10)
 	let n = try arr.count() otherwise return 9
-	return n
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3055: specs/try-postfix-target/error.non-throwing-array-accessor.maxon:8:10: try requires a throwing function: this builtin call cannot fail
+error E3944: <fragment>:9:10: 'arr.count()' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
 ```
 
 <!-- test: error.non-throwing-builtin-static-constructor -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 
-`Array.create(0)` cannot fail, so `try` on it is E3055 exactly as `try arr.count()`
-is. ⚠ Accepted, this program would be WRONG: a `tryCall` on a callee that never
+`Array.create(0)` cannot fail, so `try` on it is E3944 exactly as `try arr.count()`
+is. Accepted, this program would be WRONG: a `tryCall` on a callee that never
 writes an error flag reads whatever the ABI left in the flag register, and takes
-the ERROR path — returning 9 where the only correct answer is 0. An E3055 check
-can miss it because a synthesized
-constructor is absent from the function registry, which is the very blind spot
-this rule closes. The compiler rejecting it is the deliberate divergence.
+the error path, returning 9 where the only correct answer is 0. A synthesized
+constructor is absent from the function registry, so the check names it by its
+call.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -441,28 +437,17 @@ typealias IntArray = Array with Integer
 
 function main() returns ExitCode
 	let a = try IntArray.create(0) otherwise return 9
-	return a.count()
+	return try a.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3055: specs/try-postfix-target/error.non-throwing-builtin-static-constructor.maxon:6:10: try requires a throwing function: this builtin call cannot fail
+error E3944: <fragment>:7:10: 'IntArray.create(0)' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
 ```
 
 <!-- test: error.non-throwing-stdlib-print -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 
-⚠ **THE PRODUCER IS THE ORDINARY NON-THROWING RULE.** `print` is an ordinary call to
-`stdlib/Print.maxon`'s `print(value String)`, not a compiler-recognized BARE NAME, so the program meets the
-ORDINARY non-throwing rule (E3055) and is told which function does not throw. A compiler that carried a
-bare-name `print` would answer *"this builtin call cannot fail"* and fail here.
-
-⚠⚠ **THE BARE/QUALIFIED CALLEE SPELLING IS HALF SPLIT, WHICH IS WHY THIS FILE PINS BOTH SPELLINGS.** The
-compiler names a callee it has RESOLVED by its module — `error.two-throwing-calls-in-one-chain` above
-expects `'stdlib.Array.slice'` — because `specs/testing-assertions.md`'s `error.forgotten-try` demands it.
-That is wired to **E3057 alone**, so this E3055 case expects the bare `'print'`. The same rule puts E3055,
-E3008 and E3036 on the qualified side, and moving them rewrites ~50 committed expectations;
-`ProgramSignatures.diagnosticCalleeSpelling` carries the argument. Read the two cases together: the pair is
-the current state of the divergence, not an inconsistency nobody noticed.
+`print` is an ordinary call to the library's `print(value String)`, which does not throw, so a `try` around it
+handles a failure that never happens and is E3944, which names the call it covers.
 ```maxon
 function main() returns ExitCode
 	try print("x\n") otherwise ignore
@@ -470,11 +455,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3055: specs/try-postfix-target/error.non-throwing-stdlib-print.maxon:3:2: try requires a throwing function: 'print' does not throw'
+error E3944: <fragment>:3:2: 'print("x\n")' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
 ```
 
 <!-- test: error.throwing-argument-non-throwing-callee -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -487,20 +471,21 @@ function g() returns Integer throws MyError
 end 'g'
 
 function f(x Integer) returns Integer
-	return x + 1
+	return try x + 1 otherwise panic("out of range")
 end 'f'
 
 function main() returns ExitCode
 	let n = try f(try g() otherwise 0) otherwise return 9
-	return n
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3055: specs/try-postfix-target/error.throwing-argument-non-throwing-callee.maxon:17:10: try requires a throwing function: 'f' does not throw'
+error E3944: <fragment>:17:10: 'f(try g() otherwise 0)' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
 ```
 
-<!-- test: error.chained-non-throwing-after-throwing -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
+<!-- test: a-throwing-receiver-of-a-non-throwing-call-is-covered-by-the-try -->
+`th` throws, `count` does not: the `try` around `th().count()` takes `th`'s failure to its `otherwise`, and the array `th` built is released on that edge.
+
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -518,11 +503,11 @@ end 'th'
 
 function main() returns ExitCode
 	let n = try th().count() otherwise return 9
-	return n
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3055: specs/try-postfix-target/error.chained-non-throwing-after-throwing.maxon:16:10: try requires a throwing function: this builtin call cannot fail
+```exitcode
+9
 ```
 
 <!-- test: a-parenthesized-receiver-calls-a-method-as-a-statement -->
@@ -560,8 +545,9 @@ bumped to 3
 ```
 
 <!-- test: a-parenthesized-try-receiver-reaches-a-method-through-a-field-as-a-statement -->
-<!-- skip: language difference: a read of an element lends it, so a method that changes what a get lends would change the element where it lies, which the read lends only to be read, where maxon's get copies the element and the change goes to the copy (docs/DIFFERENCES.md: A read of an element lends it) -->
-`(try boxes.get(i) otherwise fallback).inner.note()` takes the element `try` yields, reads a field of it and calls a method of that, all as one statement.
+`(try boxes.get(i) otherwise fallback).inner.note()` takes the element `try` yields, reads a field of it and calls a
+method of that, all as one statement. The element a `get` yields is lent to be read, so `note` reads its value and
+changes nothing: the first statement reaches the element's `inner` and the second reaches the fallback's.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -571,12 +557,11 @@ typealias Boxes = Array with Box
 type Inner
 	var n as Integer
 
-	static function create() returns Self
-		return Self{n: 0}
+	static function create(n Integer) returns Self
+		return Self{n: n}
 	end 'create'
 
 	function note()
-		self.n = self.n + 1
 		print("noted {self.n}\n")
 	end 'note'
 end 'Inner'
@@ -584,17 +569,21 @@ end 'Inner'
 type Box
 	export var inner as Inner
 
-	static function create() returns Self
-		return Self{inner: Inner.create()}
+	static function create(n Integer) returns Self
+		return Self{inner: Inner.create(n)}
 	end 'create'
 end 'Box'
 
+function probe(boxes Boxes, i ElementIndex, fallback Box)
+	(try boxes.get(i) otherwise fallback).inner.note()
+end 'probe'
+
 function main() returns ExitCode
-	let fallback = Box.create()
-	let boxes = Boxes.create(0)
-	boxes.push(Box.create())
-	(try boxes.get(0) otherwise fallback).inner.note()
-	(try boxes.get(5) otherwise fallback).inner.note()
+	let fallback = Box.create(9)
+	var boxes = Boxes.create(0)
+	boxes.push(Box.create(7))
+	probe(boxes, i: 0, fallback: fallback)
+	probe(boxes, i: 5, fallback: fallback)
 	return 0
 end 'main'
 ```
@@ -602,8 +591,8 @@ end 'main'
 0
 ```
 ```stdout
-noted 1
-noted 1
+noted 7
+noted 9
 ```
 
 <!-- test: error.a-parenthesized-field-read-is-not-a-statement -->

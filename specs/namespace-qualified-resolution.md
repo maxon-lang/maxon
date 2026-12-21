@@ -24,12 +24,12 @@ DISCRIMINATE:
   starts (E3182);
 - the qualifier is a NAME LOOKUP and never a visibility bypass — `export`, `public` and unmarked each
   answer at the qualified spelling exactly as they answer at the bare one;
-- a bare name declared as a free function in several directories means the one declaration the caller
-  may name — a declaration it cannot see never counts toward ambiguity, and two visible ones are E3095;
-- a bare TYPE name means the one AUTHOR declaration the reading file may name; two visible author
-  declarations are E3063 in every file, including a file that declares one of them, whose remedy is to rename
-  its own. The candidate list names each by its qualified spelling. The standard library's declarations never
-  count toward that ambiguity: beside one, a visible author declaration is what the bare name means;
+- a bare name means a declaration of the reading file's own module: another module's names are always
+  qualified by its path, so a bare call to a free function that other modules declare is E3004, a bare read of
+  one as a value is E2004, and a bare type name is E3011, each naming every module that declares it, sorted, the
+  unmarked ones included. A call inside the declaring module means its own declaration, however many other
+  modules declare the name. The standard library's declarations never contest an author's: beside the
+  library's `Byte`, the root's alias is `export.Byte` and the library's is `stdlib.Byte`;
 - a typealias's identity is its DECLARATION: two aliases of one spelling declared in two places are two
   types even over one range, so a value of one reaches the other (an operator, an argument, a return, a
   store, an `if` or `match` join) only through a cast, and E3005 otherwise;
@@ -44,7 +44,6 @@ DISCRIMINATE:
 ## Tests
 
 <!-- test: namespace-qualified-void-call-statement -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A qualified call written as a STATEMENT — the only position a `void` function can be called from.
 Both segment counts are exercised, because they reach the parser through different lookaheads: the
 statement door's bare-call arm tests `identifier (`, which a qualifier's `.` fails, so without a
@@ -52,19 +51,19 @@ qualified arm of its own a namespaced module could declare a void function that 
 directory could ever call.
 ```maxon
 // --- file: lib/inner/deep.maxon
-export typealias Integer = int(0 to 125)
+public typealias Integer = int(0 to 125)
 
-export function bump(v Integer) returns Integer
-	return v + 1
+public function bump(v Integer) returns Integer
+	return try v + 1 otherwise panic("out of range")
 end 'bump'
 
-export function shout()
+public function shout()
 	print("shouted")
 end 'shout'
 
 // --- file: lib/top.maxon
-export function twice(v Integer) returns Integer
-	return v + v
+export function twice(v lib.inner.Integer) returns lib.inner.Integer
+	return try v + v otherwise panic("out of range")
 end 'twice'
 
 // --- file: app/main.maxon
@@ -159,7 +158,6 @@ error E3005: app/specs/namespace-qualified-resolution/error.a-qualified-alias-be
 
 
 <!-- test: qualified-alias-in-signature-positions -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A qualified alias is a TYPE, so it is legal wherever a type name is — a parameter and a return
 clause, not only an `as` cast target. The call in the same program is qualified through a
 multi-segment directory chain AND names a function declared with a keyword (`from`), which the
@@ -167,12 +165,12 @@ declaration rules admit and which a qualifier walk that demanded plain identifie
 unreachable.
 ```maxon
 // --- file: lib/inner/deep.maxon
-export function from(v api.Score) returns api.Score
-	return v + 1
+public function from(v api.Score) returns api.Score
+	return try v + 1 otherwise panic("out of range")
 end 'from'
 
 // --- file: api/types.maxon
-export typealias Score = int(0 to 100)
+public typealias Score = int(0 to 100)
 
 // --- file: app/main.maxon
 function take(v api.Score) returns api.Score
@@ -219,13 +217,12 @@ end 'main'
 ```
 
 
-<!-- test: keyword-named-directory-segment-resolves-in-both-positions -->
-<!-- skip: language difference: a word the grammar uses is reserved, so a directory named by one cannot be written as a qualifier (E3182), where maxon reads it as a name there (docs/DIFFERENCES.md: The reserved words are exactly the keywords the grammar uses) -->
-A namespace segment whose name is a KEYWORD (`lib/from/`). A directory name is a FILESYSTEM name and owes
-the grammar nothing, so the two positions that walk a dotted chain — the call door and the type door —
-must admit the same segments. A type door that refused `5 as lib.from.Score` with
-`E3011: Unknown type 'lib'` would be a wrong rejection quoting a fragment of the name the author
-wrote, for a declaration filed under exactly that key. Both spellings appear here, in one program.
+<!-- test: error.a-keyword-named-directory-segment-is-refused-in-both-positions -->
+A namespace segment whose name is a KEYWORD (`lib/from/`) cannot be written as a qualifier, in any
+segment of the path and not only the first: the directory is refused when the program is loaded (E3182).
+The two positions that walk a dotted chain — the call door and the type door — read the same segments:
+the type door refuses `lib.from.Score` at the keyword, a syntax error, as it refuses any word the grammar
+uses where a name is wanted. Both spellings appear here, in one program.
 ```maxon
 // --- file: lib/from/h.maxon
 export typealias Integer = int(0 to 125)
@@ -242,21 +239,21 @@ function main() returns ExitCode
 	return ((lib.from.helper() as lib.from.Score) + s) as ExitCode
 end 'main'
 ```
-```exitcode
-12
+```maxoncstderr
+error E2010: app/<fragment>:14:36: Expected 'Self', 'int' or a name but got 'from'
+error E3182: <project>/lib/from:1:1: the directory 'from' cannot be written as a qualifier; rename it to an identifier that is not reserved
 ```
 
 
 <!-- test: a-nested-directory-types-static-is-called-by-its-qualified-name -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A static of a type declared two directories down is called through the whole chain: `outer.inner` is the
 directory, `Calc` the type in it, and `make` its static.
 ```maxon
 // --- file: outer/inner/calc.maxon
-export type Calc
-	export let v as ExitCode
+public type Calc
+	public let v as ExitCode
 
-	export static function make() returns Calc
+	public static function make() returns Calc
 		return Calc{v: 9}
 	end 'make'
 end 'Calc'
@@ -600,21 +597,20 @@ end 'main'
 error E3008: app/specs/namespace-qualified-resolution/error.a-hidden-qualified-type-as-a-static-call-head-is-refused-once.maxon:17:10: 'Hidden' is not exported from module lib: mark it 'export' to use it from module app
 ```
 
-<!-- test: error.a-hidden-type-reached-without-being-written-is-refused-at-its-member -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
-A file that never writes the hidden type's name has no refusal of it to rely on, so the first use of a value of
-that type is the refusal.
+<!-- test: a-hidden-type-reached-without-being-written-has-its-member-read -->
+A function may return a type that has no modifier, and a file that never writes the hidden type's name holds
+the value and reads its member: the type is named nowhere in that file, so no name is refused.
 ```maxon
 // --- file: lib/box.maxon
 type Box uses T
 	export var v as T
 
-	static function make(v T) returns Self
+	static function make(consumes v T) returns Self
 		return Self{v: v}
 	end 'make'
 end 'Box'
 
-export typealias StrBox = Box with String
+typealias StrBox = Box with String
 
 export function made() returns StrBox
 	return StrBox.make("boxed")
@@ -627,51 +623,17 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3008: app/specs/namespace-qualified-resolution/error.a-hidden-type-reached-without-being-written-is-refused-at-its-member.maxon:20:12: type 'Box' is not exported
-error E3167: lib/specs/namespace-qualified-resolution/error.a-hidden-type-reached-without-being-written-is-refused-at-its-member.maxon:11:18: exported typealias 'lib.StrBox' names unexported type 'Box' in its target
-error E3167: lib/specs/namespace-qualified-resolution/error.a-hidden-type-reached-without-being-written-is-refused-at-its-member.maxon:13:17: exported function 'lib.made' names unexported type 'Box' in its return type
+```exitcode
+0
 ```
-
-<!-- test: error.a-refused-member-of-a-hidden-type-leaves-its-later-uses-unreported -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
-A file that reaches a hidden type without writing its name has its member read refused, and that refusal
-stands. A top-level binding it loses is no fresh error where another file uses it.
-```maxon
-// --- file: lib/box.maxon
-type Box uses T
-	export var v as T
-
-	static function make(v T) returns Self
-		return Self{v: v}
-	end 'make'
-end 'Box'
-
-export typealias StrBox = Box with String
-
-export function made() returns StrBox
-	return StrBox.make("boxed")
-end 'made'
-
-// --- file: app/first.maxon
-export let n = lib.made().v
-
-// --- file: app/main.maxon
-function main() returns ExitCode
-	print("{n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3008: app/specs/namespace-qualified-resolution/error.a-refused-member-of-a-hidden-type-leaves-its-later-uses-unreported.maxon:18:27: type 'Box' is not exported
-error E3167: lib/specs/namespace-qualified-resolution/error.a-refused-member-of-a-hidden-type-leaves-its-later-uses-unreported.maxon:11:18: exported typealias 'lib.StrBox' names unexported type 'Box' in its target
-error E3167: lib/specs/namespace-qualified-resolution/error.a-refused-member-of-a-hidden-type-leaves-its-later-uses-unreported.maxon:13:17: exported function 'lib.made' names unexported type 'Box' in its return type
+```stdout
+boxed
 ```
 
 <!-- test: error.a-written-hidden-name-does-not-explain-another-hidden-type-reached-without-being-written -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 The file writes the hidden `Item` in a parameter and reaches the hidden `Box` through an exported function's
-result. Only `Item` has a written refusal, so the member read of `Box` is refused as well.
+result. Only `Item` has a written refusal, and the member read of `Box`, whose name the file never writes, is
+accepted: a written hidden name explains nothing but itself.
 ```maxon
 // --- file: lib/box.maxon
 type Item
@@ -681,12 +643,12 @@ end 'Item'
 type Box uses T
 	export var v as T
 
-	static function make(v T) returns Self
+	static function make(consumes v T) returns Self
 		return Self{v: v}
 	end 'make'
 end 'Box'
 
-export typealias StrBox = Box with String
+typealias StrBox = Box with String
 
 export function made() returns StrBox
 	return StrBox.make("boxed")
@@ -704,16 +666,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/specs/namespace-qualified-resolution/error.a-written-hidden-name-does-not-explain-another-hidden-type-reached-without-being-written.maxon:22:21: type 'lib.Item' is not exported
-error E3008: app/specs/namespace-qualified-resolution/error.a-written-hidden-name-does-not-explain-another-hidden-type-reached-without-being-written.maxon:28:12: type 'Box' is not exported
-error E3167: lib/specs/namespace-qualified-resolution/error.a-written-hidden-name-does-not-explain-another-hidden-type-reached-without-being-written.maxon:15:18: exported typealias 'lib.StrBox' names unexported type 'Box' in its target
-error E3167: lib/specs/namespace-qualified-resolution/error.a-written-hidden-name-does-not-explain-another-hidden-type-reached-without-being-written.maxon:17:17: exported function 'lib.made' names unexported type 'Box' in its return type
+error E3008: app/<fragment>:22:21: 'Item' is not exported from module lib: mark it 'export' to use it from module app
 ```
 
 <!-- test: error.a-written-hidden-name-explains-only-its-own-files-member-reads -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 `first.maxon` writes the hidden `Box`; `second.maxon` reaches it without writing it. The refusal of the name is
-`first.maxon`'s, so the member read in `second.maxon` is refused on its own.
+`first.maxon`'s alone, and the member read in `second.maxon` is accepted.
 ```maxon
 // --- file: lib/box.maxon
 type Box
@@ -741,9 +699,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/specs/namespace-qualified-resolution/error.a-written-hidden-name-explains-only-its-own-files-member-reads.maxon:16:18: type 'lib.Box' is not exported
-error E3008: app/specs/namespace-qualified-resolution/error.a-written-hidden-name-explains-only-its-own-files-member-reads.maxon:23:12: type 'Box' is not exported
-error E3167: lib/specs/namespace-qualified-resolution/error.a-written-hidden-name-explains-only-its-own-files-member-reads.maxon:11:17: exported function 'lib.made' names unexported type 'Box' in its return type
+error E3008: app/<fragment>:16:18: 'Box' is not exported from module lib: mark it 'export' to use it from module app
 ```
 
 <!-- test: error.a-written-hidden-typealias-explains-the-member-reads-of-the-type-it-denotes -->
@@ -834,7 +790,7 @@ end 'main'
 "Local namespace wins": once a name is contested, a file that declares one of the competitors goes
 on calling it UNQUALIFIED and means its own. Without this tier a directory would be forced to
 qualify its own declarations the moment an unrelated directory happened to pick the same name — and
-the diagnostic it would get instead is E3095, an ambiguity that is not one.
+it would be refused for a call that names its own declaration.
 
 Same 3/5/35 discrimination as the case above, reached through a bare call in each declaring file.
 ```maxon
@@ -1050,31 +1006,29 @@ end 'main'
 
 
 <!-- test: contested-free-function-nested-directory-qualifier -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 **A CONTESTED FREE FUNCTION IN A NESTED DIRECTORY, CALLED THROUGH ITS MULTI-SEGMENT QUALIFIER.**
-The `declaresCallee` veto in `resolvesAsNamespaceQualifiedFunction` means "a `type lib.inner` already
-wears this key, so the TYPE reading wins" — but a contested free function is registered under its own
-directory-qualified spelling, so `declaresCallee("lib.inner.pick")` is true OF THE FREE FUNCTION
-ITSELF, and the veto must not fire against the one name the call can reach.
+Two directories declare a free `pick`, and the one two directories down is called as `lib.inner.pick()`:
+the qualifier names the directory chain, and the reading of `lib.inner` as a type of that name does not
+claim a call that only a free function can answer.
 
-The one-dot spelling cannot show this, because `parseQualifiedCall`'s static arm builds the same
-string and finds the same declaration, so the two-dot shape is the one pinned.
+The one-dot spelling cannot show this, because a static call `Type.make()` reads the same way, so the
+two-dot shape is the one pinned.
 ```maxon
 // --- file: lib/inner/x.maxon
-export typealias Integer = int(0 to 125)
+public typealias Integer = int(0 to 125)
 
-export function pick() returns Integer
+public function pick() returns Integer
 	return 3
 end 'pick'
 
 // --- file: beta/y.maxon
-export function pick() returns Integer
+export function pick() returns lib.inner.Integer
 	return 5
 end 'pick'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return (lib.inner.pick() * 10 + beta.pick()) as ExitCode
+	return try (lib.inner.pick() * 10 + beta.pick()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1379,10 +1333,9 @@ main 2
 ```
 
 
-<!-- test: contested-bare-call-resolves-to-the-roots-unmarked-declaration -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-A ROOT declaration keeps the bare key, and an unmarked one is visible from every directory, so from `app/`
-the bare call means the root's `helper` and not beta's `public` one.
+<!-- test: contested-bare-call-in-the-root-means-the-roots-own-declaration -->
+A ROOT declaration is its module's own, so inside the root the bare `helper()` means the root's unmarked
+`helper` and not beta's `public` one; from `app/` each is reached through its module, the root as `export`.
 ```maxon
 // --- file: r.maxon
 public typealias Integer = int(0 to 125)
@@ -1396,17 +1349,17 @@ public function useRoot() returns Integer
 end 'useRoot'
 
 // --- file: beta/b.maxon
-public function helper() returns Integer
+public function helper() returns export.Integer
 	return 7
 end 'helper'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return (useRoot() * 10 + helper()) as ExitCode
+	return try (export.useRoot() * 10 + beta.helper()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
-33
+37
 ```
 
 
@@ -1523,42 +1476,6 @@ end 'main'
 37
 ```
 
-<!-- test: error.an-ambiguous-let-initializer-call-is-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-Two sibling directories export `make` and the `let` initializer names neither, so it is ambiguous as a body call
-would be.
-```maxon
-// --- file: r.maxon
-public typealias Integer = int(0 to 125)
-
-public type Box
-	export var n as Integer
-
-	export static function create(n Integer) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-// --- file: alpha/a.maxon
-export function make(n Integer) returns Box
-	return Box.create(n + 2)
-end 'make'
-
-// --- file: beta/b.maxon
-export function make(n Integer) returns Box
-	return Box.create(n)
-end 'make'
-
-// --- file: app/main.maxon
-function main() returns ExitCode
-	let G = make(7)
-	return G.n as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3095: app/<fragment>:25:10: Ambiguous bare-name call to 'make': more than one visible declaration matches it. Qualify it as one of: alpha.make, beta.make
-```
-
 <!-- test: error.an-undeclared-let-initializer-call-is-refused-as-a-body-call-is -->
 A `let` initializer calling a function nobody declares is refused as a body call naming it is.
 ```maxon
@@ -1573,6 +1490,41 @@ end 'main'
 error E3004: <fragment>:5:10: call to undefined function 'nothere'
 ```
 
+
+<!-- test: error.a-let-initializer-call-to-a-name-two-modules-export-is-refused -->
+Two sibling directories export `make` and the `let` initializer names neither: a bare name never finds another
+module's declaration, so the initializer is refused as a body call naming it is, and the refusal lists both.
+```maxon
+// --- file: r.maxon
+public typealias Integer = int(0 to 125)
+
+public type Box
+	export var n as Integer
+
+	export static function create(n Integer) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Box'
+
+// --- file: alpha/a.maxon
+export function make(n export.Integer) returns export.Box
+	return export.Box.create(try n + 2 otherwise panic("out of range"))
+end 'make'
+
+// --- file: beta/b.maxon
+export function make(n export.Integer) returns export.Box
+	return export.Box.create(n)
+end 'make'
+
+// --- file: app/main.maxon
+function main() returns ExitCode
+	let G = make(7)
+	return G.n as ExitCode
+end 'main'
+```
+```maxoncstderr
+error E3004: app/<fragment>:25:10: call to undefined function 'make': a declaration of another module is named with its module, as 'alpha.make' or 'beta.make'
+```
 
 <!-- test: error.a-let-initializer-call-to-a-name-only-invisible-declarations-carry -->
 `gamma`'s and `alpha`'s `make` are both unmarked, so `app/` can name neither; the `let` initializer is
@@ -1605,7 +1557,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3004: app/specs/namespace-qualified-resolution/error.a-let-initializer-call-to-a-name-only-invisible-declarations-carry.maxon:24:10: call to undefined function 'make': a declaration of another module is named with its module, as 'alpha.make' or 'gamma.make'
+error E3004: app/specs/namespace-qualified-resolution/error.a-let-initializer-call-to-a-name-only-invisible-declarations-carry.maxon:24:10: call to undefined function 'make': 'make' is not exported from module alpha: mark it 'export' to use it from module app; 'make' is not exported from module gamma: mark it 'export' to use it from module app
 ```
 
 
@@ -1677,20 +1629,19 @@ true 8
 
 
 <!-- test: error.contested-bare-function-value-with-two-visible-candidates -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-A function value is refused for the ambiguity a call is refused for, rather than bound to either
-declaration.
+A function value is refused as a call is refused, rather than bound to either declaration: a bare name
+never finds another module's function, and the refusal names both candidates.
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(0 to 125)
 
 export function helper(raw Integer) returns Integer
-	return raw + 3
+	return try raw + 3 otherwise panic("out of range")
 end 'helper'
 
 // --- file: beta/b.maxon
-export function helper(raw Integer) returns Integer
-	return raw + 7
+export function helper(raw alpha.Integer) returns alpha.Integer
+	return try raw + 7 otherwise panic("out of range")
 end 'helper'
 
 // --- file: app/main.maxon
@@ -1700,12 +1651,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3095: app/<fragment>:16:10: Ambiguous bare function name 'helper' used as a value: more than one visible declaration matches it. Qualify it as one of: alpha.helper, beta.helper
+error E2004: app/<fragment>:16:10: Undefined variable 'helper': a declaration of another module is named with its module, as 'alpha.helper' or 'beta.helper'
 ```
 
 
 <!-- test: contested-function-value-named-by-its-directory -->
-The remedy E3095 names is writable at the value door: a directory-qualified name read as a value binds the
+The remedy the refusal of a bare name gives is writable at the value door: a directory-qualified name read as a value binds the
 declaration that directory holds, exactly as a qualified call does.
 ```maxon
 // --- file: alpha/a.maxon
@@ -1786,10 +1737,10 @@ error E3101: app/specs/namespace-qualified-resolution/error.a-directory-qualifie
 ```
 
 
-<!-- test: two-subdirectory-candidates-are-no-ambiguity-beside-the-roots-unmarked-declaration -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-An unmarked ROOT declaration keeps the bare key and is visible from `app/`, so the call means it: the two
-subdirectory declarations visible beside it do not make the call ambiguous.
+<!-- test: a-root-and-two-subdirectories-declaring-one-name-are-each-called-through-their-module -->
+An unmarked ROOT `pick` and two subdirectories' `public` ones are three declarations of one name, and each
+call names its module: `export.useRoot()` reaches the root's, `alpha.pick()` and `zulu.pick()` theirs, so
+none of the three makes another's call ambiguous. Positional digits (100/10/1) keep the three apart.
 ```maxon
 // --- file: r.maxon
 public typealias Integer = int(0 to 125)
@@ -1803,29 +1754,29 @@ public function useRoot() returns Integer
 end 'useRoot'
 
 // --- file: alpha/f.maxon
-public function pick() returns Integer
+public function pick() returns export.Integer
 	return 2
 end 'pick'
 
 // --- file: zulu/f.maxon
-public function pick() returns Integer
+public function pick() returns export.Integer
 	return 4
 end 'pick'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return (pick() + useRoot()) as ExitCode
+	return try (export.useRoot() * 100 + alpha.pick() * 10 + zulu.pick()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
-2
+124
 ```
 
 
-<!-- test: error.two-visible-candidates-are-ambiguous-under-try -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-A `try` over the contested bare call gets the same ambiguity. Both candidates throw, so no claim about
-whether "the" function throws can be made before the call is resolved.
+<!-- test: error.a-bare-call-two-modules-declare-is-refused-under-try -->
+A `try` over a bare call to a name two other modules declare gets the same refusal: the call names nothing,
+and both candidates are listed. Both candidates throw, so no claim about whether "the" function throws is
+made for a call that resolves to neither.
 ```maxon
 // --- file: r.maxon
 public enum Oops implements Error
@@ -1835,13 +1786,13 @@ end 'Oops'
 public typealias Integer = int(0 to 125)
 
 // --- file: alpha/f.maxon
-export function pick() returns Integer throws Oops
-	throw Oops.bad
+export function pick() returns export.Integer throws export.Oops
+	throw export.Oops.bad
 end 'pick'
 
 // --- file: zulu/f.maxon
-export function pick() returns Integer throws Oops
-	return try int.fromString("4") otherwise throw Oops.bad
+export function pick() returns export.Integer throws export.Oops
+	return try export.Integer.fromString("4") otherwise throw export.Oops.bad
 end 'pick'
 
 // --- file: app/main.maxon
@@ -1851,14 +1802,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3095: app/<fragment>:21:14: Ambiguous bare-name call to 'pick': more than one visible declaration matches it. Qualify it as one of: alpha.pick, zulu.pick
+error E3004: app/<fragment>:21:14: call to undefined function 'pick': a declaration of another module is named with its module, as 'alpha.pick' or 'zulu.pick'
 ```
 
 
-<!-- test: error.two-visible-candidates-with-different-results-are-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-The candidates disagree about the result, so the call's result is not typed from either of them ahead of
-the ambiguity.
+<!-- test: error.a-bare-call-two-modules-declare-with-different-results-is-refused -->
+The candidates disagree about the result, so the call's result is typed from neither of them: the refusal
+of the bare call is the only error, and the read of `v.byteLength()` after it adds none.
 ```maxon
 // --- file: r.maxon
 public enum Oops implements Error
@@ -1868,7 +1818,7 @@ end 'Oops'
 public typealias Integer = int(0 to 125)
 
 // --- file: alpha/f.maxon
-export function pick() returns Integer
+export function pick() returns export.Integer
 	return 3
 end 'pick'
 
@@ -1884,13 +1834,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3095: app/<fragment>:21:10: Ambiguous bare-name call to 'pick': more than one visible declaration matches it. Qualify it as one of: alpha.pick, zulu.pick
+error E3004: app/<fragment>:21:10: call to undefined function 'pick': a declaration of another module is named with its module, as 'alpha.pick' or 'zulu.pick'
 ```
 
 
-<!-- test: error.two-visible-candidates-are-ambiguous-under-if-try -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-An `if let … = try` over the contested bare call gets the ambiguity.
+<!-- test: error.a-bare-call-two-modules-declare-is-refused-under-if-try -->
+An `if let … = try` over a bare call to a name two other modules declare gets the same refusal.
 ```maxon
 // --- file: r.maxon
 public enum Oops implements Error
@@ -1900,13 +1849,13 @@ end 'Oops'
 public typealias Integer = int(0 to 125)
 
 // --- file: alpha/f.maxon
-export function pick() returns Integer throws Oops
-	throw Oops.bad
+export function pick() returns export.Integer throws export.Oops
+	throw export.Oops.bad
 end 'pick'
 
 // --- file: zulu/f.maxon
-export function pick() returns Integer throws Oops
-	return try int.fromString("4") otherwise throw Oops.bad
+export function pick() returns export.Integer throws export.Oops
+	return try export.Integer.fromString("4") otherwise throw export.Oops.bad
 end 'pick'
 
 // --- file: app/main.maxon
@@ -1918,13 +1867,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3095: app/<fragment>:21:17: Ambiguous bare-name call to 'pick': more than one visible declaration matches it. Qualify it as one of: alpha.pick, zulu.pick
+error E3004: app/<fragment>:21:17: call to undefined function 'pick': a declaration of another module is named with its module, as 'alpha.pick' or 'zulu.pick'
 ```
 
 
-<!-- test: error.two-visible-candidates-are-ambiguous-when-spawned-and-awaited-under-try -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-A spawn of the contested bare call gets the ambiguity, not a claim about whether its promise throws.
+<!-- test: error.a-bare-call-two-modules-declare-is-refused-when-spawned-and-awaited-under-try -->
+A spawn of a bare call to a name two other modules declare gets the refusal, not a claim about whether its
+promise throws.
 ```maxon
 // --- file: r.maxon
 public enum Oops implements Error
@@ -1934,13 +1883,13 @@ end 'Oops'
 public typealias Integer = int(0 to 125)
 
 // --- file: alpha/f.maxon
-export function pick() returns Integer throws Oops
-	throw Oops.bad
+export function pick() returns export.Integer throws export.Oops
+	throw export.Oops.bad
 end 'pick'
 
 // --- file: zulu/f.maxon
-export function pick() returns Integer throws Oops
-	return try int.fromString("4") otherwise throw Oops.bad
+export function pick() returns export.Integer throws export.Oops
+	return try export.Integer.fromString("4") otherwise throw export.Oops.bad
 end 'pick'
 
 // --- file: app/main.maxon
@@ -1951,13 +1900,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3095: app/<fragment>:21:16: Ambiguous bare-name call to 'pick': more than one visible declaration matches it. Qualify it as one of: alpha.pick, zulu.pick
+error E3004: app/<fragment>:21:16: call to undefined function 'pick': a declaration of another module is named with its module, as 'alpha.pick' or 'zulu.pick'
 ```
 
 
-<!-- test: error.two-visible-candidates-are-ambiguous-when-spawned-inside-try-await -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-The same spawn written inside the `try await` gets the ambiguity.
+<!-- test: error.a-bare-call-two-modules-declare-is-refused-when-spawned-inside-try-await -->
+The same spawn written inside the `try await` gets the same refusal.
 ```maxon
 // --- file: r.maxon
 public enum Oops implements Error
@@ -1967,13 +1915,13 @@ end 'Oops'
 public typealias Integer = int(0 to 125)
 
 // --- file: alpha/f.maxon
-export function pick() returns Integer throws Oops
-	throw Oops.bad
+export function pick() returns export.Integer throws export.Oops
+	throw export.Oops.bad
 end 'pick'
 
 // --- file: zulu/f.maxon
-export function pick() returns Integer throws Oops
-	return try int.fromString("4") otherwise throw Oops.bad
+export function pick() returns export.Integer throws export.Oops
+	return try export.Integer.fromString("4") otherwise throw export.Oops.bad
 end 'pick'
 
 // --- file: app/main.maxon
@@ -1983,13 +1931,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3095: app/<fragment>:21:26: Ambiguous bare-name call to 'pick': more than one visible declaration matches it. Qualify it as one of: alpha.pick, zulu.pick
+error E3004: app/<fragment>:21:26: call to undefined function 'pick': a declaration of another module is named with its module, as 'alpha.pick' or 'zulu.pick'
 ```
 
 
-<!-- test: error.two-visible-candidates-are-ambiguous-when-a-spawn-is-stored -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-Storing the spawn's promise gets the ambiguity, not a mismatch with the storage's throws clause.
+<!-- test: error.a-bare-call-two-modules-declare-is-refused-when-a-spawn-is-stored -->
+Storing the spawn's promise gets the refusal of the call, not a mismatch with the storage's throws clause.
 ```maxon
 // --- file: r.maxon
 public enum Oops implements Error
@@ -1999,13 +1946,13 @@ end 'Oops'
 public typealias Integer = int(0 to 125)
 
 // --- file: alpha/f.maxon
-export function pick() returns Integer throws Oops
-	throw Oops.bad
+export function pick() returns export.Integer throws export.Oops
+	throw export.Oops.bad
 end 'pick'
 
 // --- file: zulu/f.maxon
-export function pick() returns Integer throws Oops
-	return try int.fromString("4") otherwise throw Oops.bad
+export function pick() returns export.Integer throws export.Oops
+	return try export.Integer.fromString("4") otherwise throw export.Oops.bad
 end 'pick'
 
 // --- file: app/main.maxon
@@ -2017,12 +1964,12 @@ function main() returns ExitCode
 	return v as ExitCode
 end 'main'
 
-typealias IntPromise = Promise with (Integer, Oops)
+typealias IntPromise = Promise with (export.Integer, export.Oops)
 
 typealias IntPromises = Array with IntPromise
 ```
 ```maxoncstderr
-error E3095: app/<fragment>:22:16: Ambiguous bare-name call to 'pick': more than one visible declaration matches it. Qualify it as one of: alpha.pick, zulu.pick
+error E3004: app/<fragment>:22:16: call to undefined function 'pick': a declaration of another module is named with its module, as 'alpha.pick' or 'zulu.pick'
 ```
 
 
@@ -2102,42 +2049,6 @@ after
 ```
 ```exitcode
 0
-```
-
-
-<!-- test: error.two-visible-candidates-are-ambiguous-past-an-invisible-third -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-Two VISIBLE declarations are still an ambiguity, and the invisible third is neither what makes it one
-nor offered as a way out of it.
-```maxon
-// --- file: alpha/f.maxon
-export typealias Integer = int(0 to 125)
-
-export function pick() returns Integer
-	return 1
-end 'pick'
-
-// --- file: mid/f.maxon
-function pick() returns Integer
-	return 2
-end 'pick'
-
-export function useMid() returns Integer
-	return pick()
-end 'useMid'
-
-// --- file: zulu/f.maxon
-export function pick() returns Integer
-	return 4
-end 'pick'
-
-// --- file: app/main.maxon
-function main() returns ExitCode
-	return (pick() + mid.useMid()) as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3095: app/<fragment>:25:10: Ambiguous bare-name call to 'pick': more than one visible declaration matches it. Qualify it as one of: alpha.pick, zulu.pick
 ```
 
 
@@ -2311,13 +2222,11 @@ end 'main'
 
 
 
-<!-- test: error.three-way-ambiguous-bare-call -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-E3095's candidate list with THREE competitors, declared in an order the sorted output does not
-preserve (`zulu`, `alpha`, `mid`). The list is rendered lexicographically because the compiler's `Map` is
-open-addressed and its iteration is SLOT order — a function of two file paths' hashes — so an
-unsorted list would reorder itself on a rename, on table growth, or on a host whose paths hash
-differently, against a message pinned by this case's `maxoncstderr` block. Sorting is what makes the message reproducible.
+<!-- test: error.a-bare-call-three-modules-declare-names-them-in-sorted-order -->
+The refusal of a bare call to a name THREE other modules declare lists all three, declared in an order the
+sorted output does not preserve (`zulu`, `alpha`, `mid`). The list is rendered lexicographically so the
+message does not reorder itself on a rename or on a host whose paths hash differently. The list names every
+module that declares the name, whether the declaration is exported or unmarked.
 ```maxon
 // --- file: zulu/f.maxon
 export typealias Integer = int(0 to 125)
@@ -2327,12 +2236,12 @@ export function pick() returns Integer
 end 'pick'
 
 // --- file: alpha/f.maxon
-export function pick() returns Integer
+export function pick() returns zulu.Integer
 	return 2
 end 'pick'
 
 // --- file: mid/f.maxon
-export function pick() returns Integer
+export function pick() returns zulu.Integer
 	return 4
 end 'pick'
 
@@ -2342,9 +2251,43 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3095: app/specs/namespace-qualified-resolution/error.three-way-ambiguous-bare-call.maxon:21:9: Ambiguous bare-name call to 'pick': more than one visible declaration matches it. Qualify it as one of: alpha.pick, mid.pick, zulu.pick
+error E3004: app/<fragment>:21:9: call to undefined function 'pick': a declaration of another module is named with its module, as 'alpha.pick' or 'mid.pick' or 'zulu.pick'
 ```
 
+
+<!-- test: error.a-bare-call-two-modules-export-names-a-third-that-only-declares-it-unmarked -->
+Two modules export `pick` and a third declares it unmarked. A bare call names none of them, and the refusal lists
+all three: the third is a module that declares the name, whether or not it is exported.
+```maxon
+// --- file: alpha/f.maxon
+export typealias Integer = int(0 to 125)
+
+export function pick() returns Integer
+	return 1
+end 'pick'
+
+// --- file: mid/f.maxon
+function pick() returns alpha.Integer
+	return 2
+end 'pick'
+
+export function useMid() returns alpha.Integer
+	return pick()
+end 'useMid'
+
+// --- file: zulu/f.maxon
+export function pick() returns alpha.Integer
+	return 4
+end 'pick'
+
+// --- file: app/main.maxon
+function main() returns ExitCode
+	return (pick() + mid.useMid()) as ExitCode
+end 'main'
+```
+```maxoncstderr
+error E3004: app/specs/namespace-qualified-resolution/error.a-bare-call-two-modules-export-names-a-third-that-only-declares-it-unmarked.maxon:25:10: call to undefined function 'pick': a declaration of another module is named with its module, as 'alpha.pick' or 'zulu.pick'; 'pick' is not exported from module mid: mark it 'export' to use it from module app
+```
 
 <!-- test: error.contested-free-function-default-is-not-inherited -->
 ⛔⛔ **A CONTESTANT'S PARAMETER DEFAULT BELONGS TO ITS OWN DECLARATION, NEVER TO WHICHEVER FILE FOLDED
@@ -2419,12 +2362,10 @@ error E3036: app/specs/namespace-qualified-resolution/error.a-root-contestant-do
 
 
 <!-- test: error.a-root-contestant-does-not-inherit-a-subdirectorys-throws -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-⛔ **THE SAME HOLE ON THE `throws` REGISTRY.** `error.contested-free-function-throws-is-not-inherited`
-below is this program with the second contestant in `beta/` instead of at the root — and that one passes
-whether or not the by-name clear runs, for the reason above. Without the clear this program would
-**compile and answer 5**, a `try` accepted over a root `pick` that declares no `throws`, where the
-correct answer is the E3055 below. Its twin fold order (root file first) refuses either way.
+⛔ **THE SAME HOLE ON THE `throws` CLAUSE.** `error.contested-free-function-throws-is-not-inherited`
+below is this program with the second contestant in `beta/` instead of at the root. Without the root's own
+signature this program would **compile and answer 5**, a `try` accepted over a root `pick` that declares no
+`throws`, where the correct answer is the refusal below: `try` over a call that cannot fail is E3944.
 ```maxon
 // --- file: alpha/a.maxon
 export enum Boom
@@ -2435,19 +2376,19 @@ export function pick() returns Integer throws Boom
 	throw Boom.bad
 end 'pick'
 
-export typealias Integer = int(i64.min to i64.max)
+export typealias Integer = int(0 to 125)
 // --- file: rootpick.maxon
-export function pick() returns Integer
+export function pick() returns alpha.Integer
 	return 5
 end 'pick'
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let v = try pick() otherwise 0
+	let v = try export.pick() otherwise 0
 	return v as ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3055: app/<fragment>:18:10: try requires a throwing function: 'pick' does not throw'
+error E3944: app/<fragment>:18:10: 'export.pick()' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
 ```
 
 
@@ -2482,30 +2423,25 @@ end 'main'
 
 
 <!-- test: error.contested-free-function-throws-is-not-inherited -->
-<!-- skip: language difference: a word the grammar uses is reserved, so it names no function, case or type, where maxon reads it as a name there (docs/DIFFERENCES.md: The reserved words are exactly the keywords the grammar uses) -->
-**THE SAME BORROWED FACT ON THE `throws` REGISTRY.** The six
-facts the SELF refile moves travel together, so the `throws` clause could be inherited exactly as the
-parameter default could — and it IS read: `Parser.requireThrowingNamedTryTarget` asks
-`ProgramSignatures.throwsOf(callee)` to refuse a `try` on a callee that cannot throw.
+**THE SAME BORROWED FACT ON THE `throws` CLAUSE.** Two directories declare a `pick`, and only alpha's
+`throws`. A `try` over `beta.pick()` is judged by beta's own declaration, which has no `throws` clause.
 
-⛔ Inherited, it would let `try beta.pick() otherwise 0` compile clean, against a `beta.pick` whose
+⛔ Inherited, the clause would let `try beta.pick() otherwise 0` compile clean, against a `beta.pick` whose
 declaration has no `throws` clause. The control — the same program with alpha's `throws Boom`
-removed — reports exactly the refusal below. *(E3057, the other direction, is NOT affected:
-`SemanticCheck.buildThrowsMap` rebuilds its map from the checked IR functions rather than from the
-sweep, so a call that omits a needed `try` is never decided by this registry.)*
+removed — reports exactly the refusal below: a `try` over a call that cannot fail is E3944.
 ```maxon
 // --- file: alpha/a.maxon
 export enum Boom
-	case bad
+	bad
 end 'Boom'
 
 export function pick() returns Integer throws Boom
 	throw Boom.bad
 end 'pick'
 
-export typealias Integer = int(i64.min to i64.max)
+export typealias Integer = int(0 to 125)
 // --- file: beta/b.maxon
-export function pick() returns Integer
+export function pick() returns alpha.Integer
 	return 5
 end 'pick'
 // --- file: app/main.maxon
@@ -2515,7 +2451,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3055: app/specs/namespace-qualified-resolution/error.contested-free-function-throws-is-not-inherited.maxon:18:10: try requires a throwing function: 'beta.pick' does not throw'
+error E3944: app/<fragment>:18:10: 'beta.pick()' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
 ```
 
 
@@ -2621,7 +2557,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/<fragment>:25:10: argument type mismatch for 'f': expected 'Score (declared in the module api)', got 'Score (declared in the module legacy)'
+error E3005: app/<fragment>:25:10: argument type mismatch for 'f': expected 'api.Score', got 'legacy.Score'
 ```
 
 <!-- test: two-directories-export-one-alias-over-two-primitives-and-both-stand -->
@@ -2666,27 +2602,6 @@ end 'main'
 80
 ```
 
-<!-- test: error.an-unmarked-and-an-exported-alias-in-one-directory-are-a-duplicate -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-Two declarations of one name in one directory are a duplicate at the second declaration, whatever tiers
-they were written at.
-```maxon
-// --- file: api/a.maxon
-typealias Score = int(0 to 100)
-
-// --- file: api/b.maxon
-export typealias Score = int(0 to 100)
-
-// --- file: app/main.maxon
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3062: api/<fragment>:3:11: unused typealias: 'Score'
-error E3061: api/<fragment>:6:18: Duplicate typealias 'Score'
-```
-
 <!-- test: error.a-file-private-alias-beside-its-directorys-exported-one-is-a-duplicate -->
 A directory declares a name once, whatever the visibility of its declarations: the unmarked alias that one file
 reads beside the directory's exported one is a duplicate at the second declaration. The remedy is to rename it.
@@ -2710,17 +2625,19 @@ end 'main'
 error E3061: api/<fragment>:10:18: Duplicate typealias 'Score'
 ```
 
-<!-- test: a-root-export-beside-the-librarys-alias-is-what-the-bare-name-means -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-The standard library never takes part in ambiguity: beside the library's `Byte`, the bare `Byte` is the root's
-alias, whose range admits 500.
+<!-- test: a-root-export-beside-the-librarys-alias-is-named-by-export -->
+The standard library never takes part in ambiguity: beside the library's `Byte`, the root's alias is
+`export.Byte`, whose range admits 500, and the library's is `stdlib.Byte`, each its own declaration.
 ```maxon
 // --- file: wide.maxon
-typealias Byte = int(0 to 1000)
+public typealias Byte = int(0 to 1000)
 // --- file: app/main.maxon
+typealias Signed = int(i64.min to i64.max)
+
 function main() returns ExitCode
-	let b = 500 as Byte
-	return (b - 458) as ExitCode
+	let wide = 500 as export.Byte
+	let narrow = 200 as stdlib.Byte
+	return (wide as Signed) - (narrow as Signed) - 258
 end 'main'
 ```
 ```exitcode
@@ -2728,38 +2645,37 @@ end 'main'
 ```
 
 <!-- test: the-root-namespace-is-named-by-export -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 `export.X` reaches a root declaration of every kind a directory qualifier reaches — an alias as a cast target
 and an argument to a root function declared over the bare name, a type as a parameter and a static call's base,
 and a free function called, called as a statement, and read as a value (5 + 3 + 3 + 1).
 ```maxon
 // --- file: root.maxon
-type Point
-	var x as Integer
+public type Point
+	public var x as Integer
 
-	static function make() returns Point
+	public static function make() returns Point
 		return Point{x: 5}
 	end 'make'
 end 'Point'
 
-function pick() returns Integer
+public function pick() returns Integer
 	return 3
 end 'pick'
 
-function shout()
+public function shout()
 	print("root")
 end 'shout'
 
-typealias Integer = int(i64.min to i64.max)
+public typealias Integer = int(0 to 1000)
 
-typealias Byte = int(0 to 1000)
+public typealias Byte = int(0 to 1000)
 
-function widen(b Byte) returns Integer
-	return b - 499
+public function widen(b Byte) returns Integer
+	return try b - 499 otherwise panic("out of range")
 end 'widen'
 // --- file: app/main.maxon
 function take(p export.Point) returns ExitCode
-	return p.x as ExitCode
+	return try p.x as ExitCode otherwise panic("out of range")
 end 'take'
 
 function seed() returns export.Integer
@@ -2770,7 +2686,7 @@ function main() returns ExitCode
 	let f = export.pick
 	export.shout()
 	let b = seed() as export.Byte
-	return take(export.Point.make()) + (export.pick() as ExitCode) + (f() as ExitCode) + (widen(b) as ExitCode)
+	return try take(export.Point.make()) + (export.pick() as ExitCode) + (f() as ExitCode) + (export.widen(b) as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2781,19 +2697,18 @@ root
 ```
 
 <!-- test: a-root-types-statics-are-called-through-export -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A static of a root type is called through `export` both as a statement, the `void` `ping`, and as a value,
 `make`.
 ```maxon
 // --- file: root.maxon
-type Calc
-	export let v as ExitCode
+public type Calc
+	public let v as ExitCode
 
-	static function make() returns Calc
+	public static function make() returns Calc
 		return Calc{v: 13}
 	end 'make'
 
-	static function ping()
+	public static function ping()
 		print("ping\n")
 	end 'ping'
 end 'Calc'
@@ -2917,15 +2832,14 @@ end 'main'
 ```
 
 <!-- test: export-qualified-type-reaches-the-roots-declaration-past-the-readers-own-alias -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The same rule through the root qualifier: `export.Foo` is the root directory's struct in a parameter type and a
 static call's base, beside the reading file's own ranged alias.
 ```maxon
 // --- file: r.maxon
-type Foo
-	export let v as ExitCode
+public type Foo
+	public let v as ExitCode
 
-	static function make() returns Foo
+	public static function make() returns Foo
 		return Foo{v: 42}
 	end 'make'
 end 'Foo'
@@ -2943,7 +2857,7 @@ end 'seed'
 
 function main() returns ExitCode
 	let local = seed()
-	return take(export.Foo.make()) + (local as ExitCode)
+	return try take(export.Foo.make()) + (local as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3212,8 +3126,8 @@ end 'main'
 
 <!-- test: error.a-keyword-named-directory-cannot-be-a-namespace -->
 A directory named with a keyword cannot begin a qualified name, so nothing in it could ever be named by
-qualification; it is refused when the program is loaded. A keyword is still a legal LATER segment
-(`lib/from/`).
+qualification; it is refused when the program is loaded. A keyword is as refused as a LATER segment
+(`lib/from/`): see `error.a-keyword-named-directory-segment-is-refused-in-both-positions`.
 ```maxon
 // --- file: from/h.maxon
 export typealias Score = int(0 to 100)

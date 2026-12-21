@@ -1,0 +1,60 @@
+// HeapStats' thread figures are the calling green thread's, whichever thread of the system ran it: a service that allocates
+// while main waits for its reply is billed to its own green thread, though it may run on the thread main ran on, and while
+// main runs alone its figures move as the process's do.
+// native-only: heapCounts
+typealias Byte = int(0 to u8.max)
+
+typealias Bytes = Array with Byte
+
+service Churn
+	var rounds as Count
+
+	static function create() returns Self
+		return Self{rounds: 0}
+	end 'create'
+
+	export function ready() returns Count
+		return self.rounds
+	end 'ready'
+
+	export function churn(mutates self, n Count) returns Count
+		var buf = Bytes.create(0)
+		for _ in 0 upto n 'push'
+			buf.push(3)
+		end 'push'
+		self.rounds = try self.rounds + 1 otherwise panic("a count of rounds past the range")
+		return buf.count()
+	end 'churn'
+end 'Churn'
+
+function gap(after HeapCount, before HeapCount) returns HeapCount
+	return try after - before otherwise panic("a cumulative counter falls")
+end 'gap'
+
+function main() returns ExitCode
+	let h = spawn Churn.create()
+	_ = try await h.ready() otherwise panic("an open mailbox takes the send")
+	let serialThreadBefore = HeapStats.threadAllocations()
+	let serialProcessBefore = HeapStats.processAllocations()
+	var warm = Bytes.create(0)
+	for _ in 0 upto 64 'warm'
+		warm.push(1)
+	end 'warm'
+	let serialThread = gap(HeapStats.threadAllocations(), before: serialThreadBefore)
+	let serialProcess = gap(HeapStats.processAllocations(), before: serialProcessBefore)
+	let busyThreadBefore = HeapStats.threadAllocations()
+	let busyProcessBefore = HeapStats.processAllocations()
+	let made = try await h.churn(4096) otherwise panic("an open mailbox takes the send")
+	let busyThread = gap(HeapStats.threadAllocations(), before: busyThreadBefore)
+	let busyProcess = gap(HeapStats.processAllocations(), before: busyProcessBefore)
+	h.handle.shutdown()
+	h.wait()
+	print("serial figures agree: {serialThread > 0 and serialThread == serialProcess}\n")
+	print("the service is not billed to main: {busyProcess > busyThread}\n")
+	print("made {made} and warmed {warm.count()}\n")
+	return 0
+end 'main'
+
+//> serial figures agree: true
+//> the service is not billed to main: true
+//> made 4096 and warmed 64

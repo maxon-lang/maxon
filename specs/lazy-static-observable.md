@@ -1,7 +1,7 @@
 ---
 feature: lazy-static-observable
 status: experimental
-keywords: [static, initializer, call-free, dependency-order, cycle, library-static]
+keywords: [static, initializer, literal-factory, dependency-order, cycle, library-static]
 category: language
 ---
 
@@ -9,8 +9,9 @@ category: language
 
 ## Documentation
 
-A `static let` initializer calls no function (E3220), so no initializer has a side effect: nothing prints, opens or
-allocates on the program's behalf before `main`, and the value a slot holds is a function of the program text
+A `static let` initializer calls nothing but a literal factory (a static `create`-style function whose body is one `return Self{...}`),
+`create` of an Array or a FixedArray, or a case of a union (any other call is E3220), so no initializer has a side effect:
+nothing prints, opens or allocates on the program's behalf before `main`, and the value a slot holds is a function of the program text
 alone. A slot nothing reads is still built, and it is released with the rest of the program's globals.
 
 **⛔ A COMPUTED VALUE CANNOT SEE WHEN ITS INITIALIZER RAN.** A case that reads a static and prints what it
@@ -20,7 +21,7 @@ between initializers, whose order is implied by what they read.
 
 ### The scope of the declaration does not change the rule
 
-A `static` member and a module-level `let` agree: a call in either initializer is E3220.
+A `static` member and a module-level `let` agree: a call to anything but a literal factory in either initializer is E3220.
 
 ### A LIBRARY declaration is the one exception to "every slot is kept", and it is a COST rule
 
@@ -86,7 +87,6 @@ main
 ```
 
 <!-- test: error.a-call-in-a-static-initializer-is-refused -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 ### A call in a static initializer is refused
 
 ```maxon
@@ -112,11 +112,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:5:21: the initializer of 'Late.value' calls 'Late.build': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:5:21: the initializer of 'Late.value' calls 'Late.build': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.a-call-in-a-module-level-let-initializer-is-refused -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 ### A call in a module-level `let` initializer is refused
 
 ```maxon
@@ -139,7 +138,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:13:21: the initializer of 'cached' calls 'Counter.createInstance': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:13:21: the initializer of 'cached' calls 'Counter.createInstance': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: many-accesses-answer-with-one-value -->

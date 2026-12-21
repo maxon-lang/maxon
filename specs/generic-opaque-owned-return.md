@@ -1,7 +1,7 @@
 ---
 feature: generic-opaque-owned-return
 status: stable
-keywords: [generics, type-parameter, ownership, layout-descriptor, retain, return, dictionary]
+keywords: [generics, type-parameter, ownership, return]
 category: type-system
 ---
 
@@ -9,39 +9,30 @@ category: type-system
 
 ## Documentation
 
-A shared generic body is compiled ONCE for every instantiation, so a `returns T` hand-off has to obey
-ONE convention whatever the body happens to return — the caller reads the DECLARED return type and can
-see nothing of the body.
+A shared generic body is checked ONCE against its bounds, whatever it is instantiated with, and the caller reads the DECLARED
+return type, never the body. A body declared `returns <type parameter>` therefore returns a value of the parameter's own type:
+a concrete `String` or `int` named at its `return` is claimed of every instantiation and is refused (`E3005`), in a generic
+type's method, in a throwing one and in an interface extension alike, and the borrowed `self.value` or `self.held` it might
+return instead cannot be moved into the return value (`E3900`).
 
-The convention is the same one every other managed return in the language already uses: **the callee
-hands the caller a `+1`, and the caller drops it exactly once.** A body that returns a value it already
-owns — a freshly built `String`, an element moved out of an `Array with T` field by `pop`/`remove` —
-simply hands that reference over. A body that returns a BORROW — `return self.value`, `return v` for a
-borrowed `T` parameter — owes the reference, and takes it through the enclosing instance's layout
-descriptor: `__retain_type_param` reads `retainFunc@64` and dispatches (`__str_clone` for a byte record,
-`__mm_retain` for a managed aggregate, nothing at all for a trivial instantiation, whose word is 0).
-
-**The alternative convention cannot be satisfied.** If a `returns T` body handed back a BORROW and the
-caller took its own reference afterwards, a body returning a freshly created value would have nowhere to
-put the reference it already holds: releasing it before the `ret` frees the record the caller is about to
-retain, and keeping it leaks one record per call. Ownership of a returned value is therefore a property
-of the CALLEE and is settled inside the callee, exactly as it is for a `returns String` function.
+What a `returns T` body can hand over is a value it owns: an element moved out of an `Array with T` field by `pop`, or a copy
+(`self.value.clone()` where the parameter is `Copyable`). The caller owns what it is given and drops it once, as it drops any
+managed return. A trivial instantiation behaves the same way.
 
 ## Tests
 
-### A freshly created owned value returned through an opaque `T`
+### A concrete `String` returned through an opaque `T`
 
-The body returns a value it OWNS through a return type the shared body cannot classify. Handing it back
-as a borrow and letting the caller take its own reference leaks the body's — one record per call, which
-the leak gate reports as exit 101 while the program still prints the right answer.
+`remade` is declared `returns Element` and returns `fresh()`, a `String`. One body serves every instantiation of `Holder`, so
+a concrete type named at its `return` is claimed of every `with` in the program, and the `return` is refused (`E3005`).
+Another `Holder with Integer` would have been given a `String`.
 
-<!-- test: fresh-owned-value-returned-through-an-opaque-return -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
+<!-- test: a-concrete-string-returned-through-an-opaque-return-is-refused -->
 ```maxon
 type Holder uses Element
 	export var value as Element
 
-	static function create(v Element) returns Self
+	static function create(consumes v Element) returns Self
 		return Self{value: v}
 	end 'create'
 
@@ -63,39 +54,32 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-a fresh string long enough to force a heap allocation
+```maxoncstderr
+error E3005: <fragment>:10:3: Cannot return 'String' from function declared to return 'Element': one body serves every instantiation, so a concrete type named here is claimed of every 'with' in the program — true of at most one of them. Pass a value of the parameter's own type, or make the call from a concrete instantiation, where the type argument is known
 ```
 
-### The caller drops the returned value immediately
+### An element MOVED OUT of an opaque `Array with T` field is returned
 
-The result is never bound. A statement-position call still owns the `+1` the body handed over, so the
-statement's temporary drop is the one that frees it — a hundred times, which makes both a missed drop
-(exit 101) and a doubled one (a poison fault) loud.
+`pop` hands back an element the body OWNS — the array released it. Returning it transfers that one
+reference to the caller, whose `let` binding drops it at scope exit. The container still holds the other
+element, and drops it when the container does.
 
 <!-- test: opaque-owned-return-dropped-by-the-caller-immediately -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
+`remade` returns a copy of the held value as an owned `Element`, and the caller reads its length in a condition and never binds it, so each of the hundred results is dropped at once; the program leaks none.
 ```maxon
 type Holder uses Element
 	export var value as Element
 
-	static function create(v Element) returns Self
-		return Self{value: v}
+	static function create(v Element) returns Self where Element implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 
-	function remade() returns Element
-		return fresh()
+	function remade() returns Element where Element implements Copyable
+		return self.value.clone()
 	end 'remade'
 end 'Holder'
 
 typealias TextHolder = Holder with String
-
-function fresh() returns String
-	return "a fresh string long enough to force a heap allocation"
-end 'fresh'
 
 function main() returns ExitCode
 	let t = TextHolder.create("a held string long enough to force a heap allocation")
@@ -116,12 +100,6 @@ end 'main'
 ```stdout
 done
 ```
-
-### An element MOVED OUT of an opaque `Array with T` field is returned
-
-`pop` hands back an element the body OWNS — the array released it. Returning it transfers that one
-reference to the caller, whose `let` binding drops it at scope exit. The container still holds the other
-element, and drops it when the container does.
 
 <!-- test: opaque-array-element-moved-out-and-returned -->
 ```maxon
@@ -160,13 +138,12 @@ end 'main'
 beta string long enough to force a heap allocation
 ```
 
-### An owned value returned through a THROWING edge
+### A concrete `String` returned from a THROWING body declared `returns Element`
 
-The ok edge carries the `+1`; the error edge carries no value at all. A hand-off emitted on the wrong
-edge either frees a register the throw zeroed or leaves the reference untaken, so both edges are run.
+`remadeOrThrow` throws on one path and returns `fresh()`, a `String`, on the other; the body is checked once for every
+instantiation, so the `return` is refused (`E3005`) whatever the throw does.
 
-<!-- test: opaque-owned-return-through-a-throwing-edge -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
+<!-- test: a-concrete-string-returned-from-a-throwing-opaque-return-is-refused -->
 ```maxon
 enum MakeError
 	refused
@@ -175,7 +152,7 @@ end 'MakeError'
 type Holder uses Element
 	export var value as Element
 
-	static function create(v Element) returns Self
+	static function create(consumes v Element) returns Self
 		return Self{value: v}
 	end 'create'
 
@@ -202,22 +179,17 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-a fresh string long enough to force a heap allocation
-fallback
+```maxoncstderr
+error E3005: <fragment>:17:3: Cannot return 'String' from function declared to return 'Element': one body serves every instantiation, so a concrete type named here is claimed of every 'with' in the program — true of at most one of them. Pass a value of the parameter's own type, or make the call from a concrete instantiation, where the type argument is known
 ```
 
-### An owned value returned out of an INTERFACE EXTENSION body
+### A concrete `String` returned out of an INTERFACE EXTENSION body
 
-An extension over an interface is the other shared body with an opaque return: it is compiled once for
-every conformer and its `Item` is the conformer's associated type. The value it builds is owned there for
-the same reason it is owned in a generic type's own method.
+An extension over an interface is the other shared body with an opaque return: it is checked once for every conformer and
+its `Item` is the conformer's associated type. `remade` returns the `String` that `fresh()` gives, which is not `Item` for
+every conformer, so it is refused (`E3005`); `TextHolder.get` returns a copy of `self.held`, so the refusal is the only error.
 
-<!-- test: opaque-owned-return-from-an-interface-extension -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
+<!-- test: a-concrete-string-returned-out-of-an-interface-extension-is-refused -->
 ```maxon
 interface Holder uses Item
 	function get() returns Item
@@ -232,12 +204,12 @@ end 'Holder'
 type TextHolder implements Holder with String
 	let held as String
 
-	static function create(held String) returns Self
+	static function create(consumes held String) returns Self
 		return Self{held: held}
 	end 'create'
 
 	function get() returns String
-		return self.held
+		return self.held.clone()
 	end 'get'
 end 'TextHolder'
 
@@ -252,11 +224,47 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
+```maxoncstderr
+error E3005: <fragment>:8:3: Cannot return 'String' from function declared to return 'Item': one body serves every instantiation, so a concrete type named here is claimed of every 'with' in the program — true of at most one of them. Pass a value of the parameter's own type, or make the call from a concrete instantiation, where the type argument is known
+```
+
+<!-- test: an-owned-result-runs-out-of-an-interface-extension -->
+An extension member of an interface hands back the owned result of the conformer's `get`, which returns a copy of what the type holds: the caller binds it, prints it, and the held string is untouched and released once.
+```maxon
+interface Holder uses Item
+	function get() returns Item
+end 'Holder'
+
+extension Holder
+	function again() returns Item
+		return self.get()
+	end 'again'
+end 'Holder'
+
+type TextHolder implements Holder with String
+	let held as String
+
+	static function create(consumes held String) returns Self
+		return Self{held: held}
+	end 'create'
+
+	function get() returns String
+		return self.held.clone()
+	end 'get'
+end 'TextHolder'
+
+function main() returns ExitCode
+	let h = TextHolder.create("a held string long enough to force a heap allocation")
+	let got = h.again()
+	print("{got} {h.get().byteLength()}\n")
+	return 0
+end 'main'
+```
 ```exitcode
 0
 ```
 ```stdout
-a fresh string long enough to force a heap allocation
+a held string long enough to force a heap allocation 52
 ```
 
 ### CONTROL — a BORROWED opaque return still hands back exactly one reference
@@ -301,20 +309,19 @@ a held string long enough to force a heap allocationa held string long enough to
 
 ```
 
-### CONTROL — a TRIVIAL instantiation returns a raw scalar and allocates nothing
+### CONTROL — a TRIVIAL instantiation: a concrete `int` returned through an opaque return, and a borrowed `self.value`
 
-`retainFunc@64` is 0 for an instantiation whose argument owns no record, so the hand-off is inert and the
-emitted code for `Holder with Integer` is a bare move. Both provenances are exercised on it.
+`remade` returns the literal `7` from a body declared `returns Element`, which one body serves for every instantiation, so it is
+refused (`E3005`); `get` returns the borrowed `self.value`, which cannot be moved into the return value (`E3900`).
 
-<!-- test: trivial-instantiation-opaque-return-is-inert -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
+<!-- test: a-concrete-int-returned-through-an-opaque-return-is-refused -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Holder uses Element
 	export var value as Element
 
-	static function create(v Element) returns Self
+	static function create(consumes v Element) returns Self
 		return Self{value: v}
 	end 'create'
 
@@ -335,11 +342,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-5 7
+```maxoncstderr
+error E3900: <fragment>:12:15: 'self.value' is borrowed, not owned, so it cannot be moved into the return value; use 'self.value.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3005: <fragment>:16:3: Cannot return 'int' from function declared to return 'Element': one body serves every instantiation, so a concrete type named here is claimed of every 'with' in the program — true of at most one of them. Pass a value of the parameter's own type, or make the call from a concrete instantiation, where the type argument is known
 ```
 
 ### COVERAGE — `Iterable.map` over an `Array with String`

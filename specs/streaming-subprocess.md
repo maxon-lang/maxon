@@ -1,7 +1,7 @@
 ---
 feature: streaming-subprocess
 status: experimental
-keywords: [subprocess, streaming, stdio, pipe, readLine, writeLine, handle-table, async, await, yield, iocp, overlapped, green-threads, concurrency]
+keywords: [subprocess, streaming, stdio, pipe, readLine, writeStdinLine, handle-table, async, await, yield, iocp, overlapped, green-threads, concurrency]
 category: concurrency
 ---
 
@@ -9,804 +9,450 @@ category: concurrency
 
 ## Documentation
 
-The streaming subprocess builtins expose a long-lived child whose stdin / stdout / stderr the caller
-drives by hand, one line at a time. They generalize the one-shot `spawnReadLine` probe into a
-real handle-table API: a spawn creates THREE pipes — one outbound for stdin that the parent writes, two
-inbound that the parent reads — hands back a non-negative integer handle that packs a runtime table slot
-with the slot's GENERATION (the slot index in the low part, the generation above it; `-1` is the
-failure answer), and every later call names that handle. A handle therefore names a CHILD, not a slot:
-once released it answers as a released handle for all time, and the slot's next occupant is unreachable
-through it (`a-released-handle-never-reaches-the-slots-next-child`).
+A `StreamingSubprocess` is a long-lived child whose stdin, stdout and stderr the caller drives by hand, one line at a time.
+`StreamingSubprocess.spawn(executable, arguments:)` creates three pipes, one outbound for stdin that the parent writes and two
+inbound that the parent reads, and hands back the child. Its handle into the runtime packs a table slot with the slot's
+GENERATION (the slot index in the low part, the generation above it), so the handle names a CHILD, not a slot: once released it
+answers as a released handle for all time, and the slot's next occupant is unreachable through it
+(`a-released-handle-never-reaches-the-slots-next-child`).
 
-⚠ **WHICH LANES RUN THESE, AND HOW EACH PARKS A READER, IS THE *Targets* SECTION BELOW.** The mechanism
-differs — Windows hands the two inbound pipes to the scheduler's poller and parks the reader on the READ
-itself; the POSIX lane makes the read end non-blocking and parks it on the DESCRIPTOR — and that difference
-is a measured property with cases pinning it, not an aside.
+⚠ **WHICH LANES RUN THESE, AND HOW EACH PARKS A READER, IS THE *Targets* SECTION BELOW.** The mechanism differs — Windows hands
+the two inbound pipes to the scheduler's poller and parks the reader on the READ itself; the POSIX lanes make the read end
+non-blocking and park it on the DESCRIPTOR — and that difference is a measured property with cases pinning it, not an aside.
 
-- `subpSpawn(cmd)` spawns the child named by the command `String` with all three std streams redirected to
-  pipes, and returns the handle (or `-1` on spawn failure). The command reaches `CreateProcessW` on
-  Windows and `/bin/sh -c` on the POSIX lane, which is why each subject carries a `posix-…` sibling.
-- `subpReadLine(h)` reads one line from the child's stdout, INCLUDING the trailing `\n` (so a caller can
-  distinguish a blank line from EOF by length). ⛔ **IT YIELDS ON EVERY LANE AND ONLY THE MECHANISM DIFFERS**,
-  which is the lane difference above: on Windows the read is in flight and the green thread parks on its
-  own poll source; on the POSIX lane the read end is non-blocking and the green thread parks on its poll
-  descriptor. Both are resumed by the poller. Other green threads make progress either
-  way. Returns an empty `String` on EOF, and the EOF is latched. `subpReadErrLine(h)` is the
-  stderr twin (post-exit use only in the harness).
-- `subpWriteLine(h, line: s)` writes `s + "\n"` to the child's stdin, synchronously, returning
-  `0` on success or non-zero on a broken pipe.
-- `subpCloseStdin(h)` closes the parent's write end of stdin, so the child sees EOF.
-- `subpWait(h)` blocks until the child exits and returns its exit code, `-4` when another process took the child's exit status, or `-1` for a handle naming no live child.
-- `subpRelease(h)` closes every OS handle the child owns and marks the table slot free for reuse. The
-  slot's reusable line buffers persist across spawn/release cycles, so a spawn+read+release loop is
-  memory-bounded rather than leaking a fresh buffer per iteration.
+- `takeStdout()` and `takeStderr()` hand out the readers of the child's output. `readLine()` of one reads a line WITHOUT its
+  terminator, and answers `ended` once the stream has ended, where a blank line is `line("")`. ⛔ **IT YIELDS ON EVERY LANE AND
+  ONLY THE MECHANISM DIFFERS**: on Windows the read is in flight and the green thread parks on its own poll source; on the POSIX
+  lanes the read end is non-blocking and the green thread parks on its poll descriptor. Both are resumed by the poller. Other
+  green threads make progress either way. The end of the stream is latched.
+- `writeStdinLine(line)` writes the line and a line break to the child's stdin, synchronously, and throws when the pipe is
+  broken.
+- `closeStdin()` closes the parent's write end of stdin, so the child sees the end of its input.
+- `wait()` blocks until the child exits and returns its exit code.
+- `release()` closes every operating-system handle the child owns and marks the table slot free for reuse. The slot's reusable
+  line buffers persist across spawn and release cycles, so a spawn, read and release loop is memory-bounded rather than leaking
+  a fresh buffer per iteration.
 
-**Releasing a handle out from under a parked reader is SAFE.** Each table slot carries a GENERATION that
-`subpSpawn` bumps when it claims the slot, and the handle it returns packs that generation above the slot
-index, so a `(slot, generation)` pair names one handle for all time. Every entry that takes a handle
-checks "in range, live, AND the same generation" before touching the slot, which is what makes a handle
-kept past its `subpRelease` — or a second copy of one — answer exactly as a dead handle does (`-1` from
-the integer entries, an empty string from the readers, a void no-op from release and closeStdin) rather
-than reaching whatever child now owns the slot. The one window that check cannot cover is a park: a
-reader passes the entry check, sleeps, and the slot may be released and reused while it sleeps. So a
-reader also captures the generation at park time and re-reads it on resume: if a `subpRelease(h)` freed
-the slot and a later `subpSpawn` reused that index while the reader slept, the generations differ, so
-the stale reader returns its own empty/EOF result (correct — its handle is gone) and writes NO slot
-state back, leaving the new handle's stream untouched. Without it the resumed reader would stamp its EOF
-into whatever handle now owns the slot, silently making the NEW handle read EOF — memory-safe, but a
-cross-handle wrong answer.
+**Releasing a child out from under a parked reader is SAFE.** Each table slot carries a GENERATION that a spawn bumps when it
+claims the slot. Every entry that takes the handle checks "in range, live, AND the same generation" before touching the slot,
+which is what makes a reader kept past its child's `release()` answer as the reader of a released child rather than reaching
+whatever child now owns the slot. The one window that check cannot cover is a park: a reader passes the entry check, parks,
+and the slot may be released and reused while it parks. So a reader also captures the generation at park time and re-reads it
+on resume: if a `release()` freed the slot and a later spawn reused that index while the reader was parked, the generations
+differ, so the stale reader answers for its own child and writes NO slot state back, leaving the new child's stream untouched.
+Without it the resumed reader would stamp its end into whatever child now owns the slot, silently making the NEW child read as
+ended — memory-safe, but a cross-child wrong answer.
 
-The read line-buffers per handle: each stdout/stderr stream carries a growable byte buffer that a read
-appends into; the reader scans for `\n`, returns everything through the first one, and keeps the tail
-buffered for the next call. `cmd /c echo hello` writes `hello\r\n` = 7 bytes.
+The read line-buffers per child: each stdout and stderr stream carries a growable byte buffer that a read appends into; the
+reader scans for the line break, returns everything before the first one, and keeps the tail buffered for the next call.
 
-**Targets — the green-thread substrate gate; see `async-scheduler.md`'s *Targets* section for the one
-statement of it.** The streaming reader parks its green thread, which wasm32-wasi does not lower.
+**Targets — the green-thread substrate gate; see `async-scheduler.md`'s *Targets* section for the one statement of it.** The
+streaming reader parks its green thread, which wasm32-wasi does not lower.
 
-### ⭐ arm64-macOS RUNS THESE BUILTINS, AND THE READ IS WHERE THE TWO LANES GENUINELY PART
+### ⭐ The read is where the two lanes genuinely part
 
-`TargetFacilities` answers `subprocess gives true` for arm64-macOS, so all seven bare-name `subp*`
-builtins compile and run there. The programs above cannot be widened — they spawn `cmd`, and
-`subpSpawn(cmd)` reaches `/bin/sh -c` on that lane rather than `CreateProcessW` — so each subject
-this lane can express carries a `posix-…` sibling marked `arm64-macos`, following
-`subprocess-builtins.md`'s pattern.
+Each case runs the shell of its lane, `cmd` on Windows and `sh` elsewhere, through an `#if os(Windows)`, so one program serves
+every lane that runs them.
 
-⚠ **A READ PARKS HERE TOO, ON A POLL DESCRIPTOR RATHER THAN AN OVERLAPPED.** The pipe's read end is
-non-blocking and carries a poll source, so `subpReadLine` gives its machine up until the poller
-reports the descriptor ready. `posix-a-parked-line-read-needs-no-rescue` measures exactly that: across
-one `subpReadLine` whose child delays a second, no bracketed kernel call is entered and no processor is
-retaken, so the machine was released deliberately rather than rescued out of a blocking call.
-
-⛔ **THREE WINDOWS CASES BELOW HAVE NO SIBLING, AND THAT IS A GAP RATHER THAN A LANE FACT.**
-`interleave-with-sleep`, `drop-reader-then-reread` and `release-while-parked-then-reuse-slot`
-each assert something about a reader that is PARKED — a concurrent sleeper making progress, a drop
-cancelling a read in flight, a generation guard catching a resume after the slot was reused. Their
-subject exists on these lanes; the ports are unwritten.
+⚠ **A READ PARKS ON THE POSIX LANES TOO, ON A POLL DESCRIPTOR RATHER THAN AN OVERLAPPED READ.** The pipe's read end is
+non-blocking and carries a poll source, so `readLine` gives its machine up until the poller reports the descriptor ready.
+`a-parked-line-read-needs-no-rescue` measures exactly that: across one `readLine` whose child delays, no processor is retaken,
+so the machine was released deliberately rather than rescued out of a blocking call, and
+`a-parked-line-read-is-on-the-poller` that the read is counted as a park on the poller.
 
 ## Tests
 
-<!-- test: streaming-subprocess.echo-read -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-`main` spawns `cmd /c echo hello`, reads its one stdout line (`hello\r\n`, 7 bytes), waits, and releases.
-The read parks `main` until the poller readies it. The line's byte length (7) is returned.
-```maxon
-function main() returns ExitCode
-	let h = subpSpawn("cmd /c echo hello")
-	let line = subpReadLine(h)
-	let n = line.byteLength()
-	let code = subpWait(h)
-	print("{code}")
-	subpRelease(h)
-	return n as ExitCode
-end 'main'
-```
-```exitcode
-7
-```
-```stdout
-0
-
-```
-
-<!-- test: streaming-subprocess.posix-echo-read -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-windows -->
-`echo-read`'s subject on the POSIX lane, and the case that proves the seven bare-name `subp*` builtins run
-here at all. `main` spawns `echo hello`, reads its one stdout line, waits, and releases; the line's byte
-length (`hello\n`, SIX — an LF where `cmd /c echo` writes CRLF) is returned.
-
-⛔⛔ **A SEGFAULT HERE IS SOMETHING NOTHING ELSE REFUSES.** `subpSpawn(cmd)` is one of three doors that
-take a whole command LINE, and each routes it through `emitSubpCommandFromLine` (`SubprocessCommandShape`),
-because the core, under `argumentVector`, reads the spawn request's command field as a
-`char *const argv[]`. Raw bytes stored there would have the first eight ASCII bytes of `"echo hello"`
-dereferenced as `argv[0]`: **exit 139 (SIGSEGV) at the spawn itself**, in a program that compiles clean —
-the facility table says `subprocess gives true` here, so the E3104 gate that covers a target with no
-substrate correctly does not fire. `__gt_process_run` and `__gt_io_read` are the other two doors.
-
-⚠ **THE READ YIELDS ON THIS LANE, ON A POLL DESCRIPTOR RATHER THAN AN OVERLAPPED — BUT NOT MEASURABLY
-HERE.** `echo hello` races the parent to the pipe, so whether this read finds its line already waiting or
-parks for it is not decidable from the answer. `posix-a-parked-line-read-needs-no-rescue` puts a
-one-second delay under the child so the park is certain, and measures where the machine went.
-```maxon
-function main() returns ExitCode
-	let h = subpSpawn("echo hello")
-	let line = subpReadLine(h)
-	let n = line.byteLength()
-	let code = subpWait(h)
-	print("{code}")
-	subpRelease(h)
-	return n as ExitCode
-end 'main'
-```
-```exitcode
-6
-```
-```stdout
-0
-
-```
-
-<!-- test: streaming-subprocess.posix-a-parked-line-read-needs-no-rescue -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-windows -->
+<!-- test: streaming-subprocess.a-parked-line-read-needs-no-rescue -->
 <!-- procs: 1 -->
-⭐ **THE READ PARKS, AND THE SYSTEM MONITOR NEVER HAS TO TAKE THE PROCESSOR BACK FOR IT.** This is the
-witness `spawn-read-line.posix-a-parked-line-read-yields-to-a-sleeper` cannot carry: `spawnReadLine` spawns
-AND reads in one call, so a bracket around it counts the SPAWN — `osProcessSpawn` is
-`SyscallClass.blocking`, and at ONE processor the machine inside `clone`+`execve` holds the only P, so
-`__sched_retake`'s `(nmspinning + npidle) > 0` term is zero and the retake always fires. That retake is
-correct; it is what lets anything else run while a child is being spawned. Here the two are SEPARATE calls,
-so `before` … `after` brackets `subpReadLine` ALONE and the spawn's retake falls outside it. The idiom is
-`netpoll-socket`'s verbatim.
+⭐ **THE READ PARKS, AND THE SYSTEM MONITOR NEVER HAS TO TAKE THE PROCESSOR BACK FOR IT.** Each attempt spawns the child first
+and reads second, so `before` … `after` holds `readLine` alone and the retake that the spawn itself causes falls outside it. The
+child delays before its line (a second on POSIX, about two on Windows, where the overlapped `ReadFile` answers `ERROR_IO_PENDING`
+at once and the thread parks on the completion port), so the read is certainly outstanding when the scheduler runs out of other
+work. `rescued=false` then says the reader went onto its poll source and gave the machine up deliberately, rather than sitting
+inside a kernel call for `__sysmon` to rescue. The line's length is the exit code, so a read that returned nothing cannot pass.
 
-The child delays a second before its line, so the read is certainly outstanding when the scheduler runs out
-of other work. `rescued=false` then says the reader went onto its poll descriptor and gave the machine up
-deliberately, rather than sitting inside `read(2)` for `__sysmon` to rescue. The line's byte length is the
-exit code (`hello\n`, SIX), so a read that returned nothing cannot pass the case.
-
-⭐⭐ **`brackets=0` IS WHAT MAKES `rescued=false` A FACT RATHER THAN A LIKELIHOOD.** The read issues two
-`read(2)`s on its non-blocking descriptor — the one that answers `EAGAIN` and the one after the poller's wake —
-and neither may wait, so neither is a bracketed call (`StdDialect.stdOpSyscallClassOf`). A bracketed call, however
-short, is one `__sysmon` takes the only processor out of whenever two of its laps land inside it, which a
-loaded host makes rare rather than impossible. With no bracket in the window there is nothing to retake.
-
-⚠ **A READ THAT BLOCKED ITS MACHINE WOULD MOVE BOTH.** Blocked inside `read(2)`, `subpReadLine` would enter a
-bracketed call and be observed by `__sysmon` twice in it, and the processor taken back. Both witnesses are
-EXACTLY ZERO for the reason `netpoll-socket`'s `stuck=` witness is: a tolerance would admit precisely the
-arrangement the case exists to refuse.
+⚠ **THE START OF A READ IS A BRACKETED CALL ON PURPOSE, SO ONE ATTEMPT OWNS ITS DISTURBANCE.** A pipe's read is started inside
+the blocking bracket, as a socket's transfers are and as Go brackets `syscall.Read`, so that a program that reads a ready pipe
+again and again without parking can be retaken out of it; and `Scheduler.counters().syscalls` counts the brackets of every
+thread, so the ones other threads enter while the read is parked say nothing of the read. A bracketed call, however short, is
+one `__sysmon` takes the only processor out of when the host holds the process off its core for two of its laps, which a loaded
+host makes rare rather than impossible. So an attempt that the monitor disturbed is discarded and made again, up to
+`attemptCap` times, as `netpoll-socket`'s `n-concurrent-reads-do-not-serialise` does, and only an attempt with EXACTLY ZERO
+retakes prints. A read that sat in the kernel for the child's delay is retaken on every attempt, so that defect fails each one
+and exhausting the cap prints the `rescued=true` it would. A host stalled for longer than the delay finds the line already there
+and completes the read at once, which retakes nothing either, so the delay can only weaken the case.
 ```maxon
-function main() returns ExitCode
-	let h = subpSpawn("sleep 1; echo hello")
+typealias Tally = int(0 to 9)
+
+let attemptCap = 3 as Tally
+
+// lineAfterADelay reads the line of a child that writes it after a delay, and gives the line's length and whether the monitor
+// retook the processor while the read was outstanding.
+function lineAfterADelay() returns (ExitCode, bool)
+	var argv = StringArray.create(0)
+	#if os(Windows)
+		argv.push("/c")
+		argv.push("ping -n 3 127.0.0.1 >nul & echo hi")
+		let shell = Executable.name("cmd")
+	#else
+		argv.push("-c")
+		argv.push("sleep 1; echo hi")
+		let shell = Executable.name("sh")
+	#endif
+	var child = try StreamingSubprocess.spawn(shell, arguments: argv) otherwise panic("the shell starts")
+	var out = try child.takeStdout() otherwise panic("a piped child has a stdout")
 	let before = Scheduler.counters()
-	let line = subpReadLine(h)
+	let read = try out.readLine() otherwise panic("the child's line is read")
 	let after = Scheduler.counters()
 	let rescued = after.retakes > before.retakes
-	let brackets = after.syscalls - before.syscalls
-	let n = line.byteLength()
-	print("rescued={rescued} brackets={brackets}\n")
-	_ = subpWait(h)
-	subpRelease(h)
-	return n as ExitCode
-end 'main'
-```
-```exitcode
-6
-```
-```stdout
-rescued=false brackets=0
-```
-
-<!-- test: streaming-subprocess.posix-a-drained-child-costs-no-timer-scan -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-windows -->
-<!-- procs: 1 -->
-⭐ **DRAINING A CHILD MUST NOT COST ANYTHING PER LIVE SLEEPER, AND `Scheduler.counters().timerScanSteps` IS THE ONLY
-READING THAT CAN SAY SO.** Disarming a deadline is a LINEAR walk of the live timer heap under `__sched_lock`
-(`GtRuntime.emitGtTimerStoreRemove`), and a `(gt, tag)` that is not on the heap walks to its END. A child
-exit and a pipe-read readiness arm NO deadline, and between them they are the highest-frequency wakes the
-runtime has — one per child and one per chunk boundary of everything a child writes. So the cancel side asks
-exactly what the arm side asked: `emitNetpollDisarmDeadline` branches on the same `deadline != 0` word that
-`__np_pd_commit`'s publish arm branches on before it adds an entry, and a cancel with nothing to find never
-starts the walk.
-
-The counter reports entries INSPECTED rather than cancels attempted, which is the whole point — a count of
-CALLS reads the same whether a cancel walked one entry or a thousand. Eight sleepers hold eight entries on
-the heap (`Scheduler.yield()` puts them all there before the bracket opens), then twenty `echo`s are drained
-line by line inside it. Every readiness in that loop, and the child's exit, is a turned-away cancel over a
-NON-EMPTY heap, so the guard is under load rather than under a heap that is trivially short. The twenty
-lines are one length each (`line-a\n`, 7 bytes), so the 140 in the exit code cannot be reached by a short
-read. The sleepers sleep without end (`ForeverMs`), so no stall of the host can run a deadline out and empty the
-heap before the window closes; they are never awaited, and their promises are dropped with the array after the
-reading, each drop being a cancel of its own.
-
-⚠ **`cancelWalked=true` IS THE CONTROL, AND WITHOUT IT `scanned=0` WOULD BE A GATE THAT CANNOT FAIL.** A
-counter that never moved at all would satisfy the first witness perfectly. So the same program then performs
-the ONE cancel in it that really does have an entry to find: `dropAParkedSleeper` drops a promise parked on
-an unending deadline, in `parked-timer-drop-cancel`'s exact shape — bound to a name, and `await`ing a `fast`
-sibling first so the victim has run and armed its timer (the `isComplete()` peek adds `0`, which is that
-thread saying it is still parked). That cancel walks a heap of nine, so the counter is live, and the `0`
-above is a measurement rather than a silence.
-
-⛔ **THIS CASE IS A GUARD, NOT A REPRODUCTION.** No unguarded number is claimed here. What it pins is the
-shape — with a guarded cancel the delta is 0 for any heap length and any number of wakes, so what it
-catches is undeadlined traffic routed back through the scan, at a cost of one heap length per wake.
-```maxon
-typealias SleeperPromise = Promise with Integer
-
-typealias SleeperPromiseArray = Array with SleeperPromise
-
-function sleeper() returns Integer
-	sleep(ForeverMs)
-	return 1
-end 'sleeper'
-
-function fast() returns Integer
-	Scheduler.yield()
-	return 42
-end 'fast'
-
-function dropAParkedSleeper() returns Integer
-	let victim = async sleeper()
-	let q = async fast()
-	let r = await q
-	let done = 1 if victim.isComplete() else 0
-	victim.cancel()
-	return r + done
-end 'dropAParkedSleeper'
+	let n = match read 'read'
+		line(text) gives text.byteLength()
+		ended gives 0
+	end 'read'
+	_ = try child.wait() otherwise panic("the child ends after its line")
+	child.release()
+	return (try n as ExitCode otherwise panic("a line of a few bytes fits an exit code"), rescued)
+end 'lineAfterADelay'
 
 function main() returns ExitCode
-	let sleepers = SleeperPromiseArray.create(0)
-	for _ in 0 upto 8 'parkEach'
-		sleepers.push(async sleeper())
-	end 'parkEach'
-	Scheduler.yield()
-	let h = subpSpawn("for i in a b c d e f g h i j k l m n o p q r s t; do echo line-$i; done")
-	let before = Scheduler.counters().timerScanSteps
-	var total = 0 as BytePos
-	var line = subpReadLine(h)
-	while line.byteLength() > 0 'drain'
-		total = total + line.byteLength()
-		line = subpReadLine(h)
-	end 'drain'
-	let scanned = Scheduler.counters().timerScanSteps - before
-	_ = subpWait(h)
-	subpRelease(h)
-	let beforeCancel = Scheduler.counters().timerScanSteps
-	_ = dropAParkedSleeper()
-	let walked = Scheduler.counters().timerScanSteps - beforeCancel
-	print("scanned={scanned} cancelWalked={walked > 0} parked={sleepers.count()}\n")
-	return total as ExitCode
+	var tries = 0 as Tally
+	while tries < attemptCap 'attempts'
+		tries = tries + 1
+		let outcome = lineAfterADelay()
+		if outcome.1 then continue
+		print("rescued=false\n")
+		return outcome.0
+	end 'attempts'
+	print("rescued=true\n")
+	return 0
 end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-140
 ```
 ```stdout
-scanned=0 cancelWalked=true parked=8
+rescued=false
+```
+```exitcode
+2
 ```
 
 <!-- test: streaming-subprocess.eof-latched -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-After the single line, a second read returns EOF (empty string, length 0), and a third read stays EOF
-(latched). Returns line1 length (7) plus 10× the EOF length (0) — so any non-empty EOF line would show.
+After the single line, the next read answers the end of the stream and a read after that answers it again: the end is latched, and
+a read on a closed pipe is not issued a second time. The child writes `hello` and a line break; the reads are the line, then
+`ended`, then `ended`.
 ```maxon
-function main() returns ExitCode
-	let h = subpSpawn("cmd /c echo hello")
-	let line1 = subpReadLine(h)
-	let eof1 = subpReadLine(h)
-	let eof2 = subpReadLine(h)
-	let code = subpWait(h)
-	print("{code}")
-	subpRelease(h)
-	return (line1.byteLength() + eof1.byteLength() * 10 + eof2.byteLength() * 10) as ExitCode
-end 'main'
-```
-```exitcode
-7
-```
-```stdout
-0
-
-```
-
-<!-- test: streaming-subprocess.posix-read-to-eof-latched -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-windows -->
-⭐ **THE EOF EDGE, WHICH IS THE ONE MOST LIKELY TO HANG ON THIS LANE.** `poll` on a pipe whose writer has
-closed reports `POLLIN|POLLHUP` and SUCCEEDS, so the peek says "readable", the read answers 0, and the
-reader must latch EOF from that zero rather than from the poll. A reader that took the successful poll as
-"there are bytes" and looped would spin here for ever, and one that never latched would re-issue a read on
-a closed pipe on every call. After the single line, a second read returns EOF (an empty String, length 0)
-and a third stays EOF.
-
-The return is `line1 + 10 * eof1 + 10 * eof2`, so a non-empty "EOF" line of any length shows up as a
-different number rather than as a near miss.
-```maxon
-function main() returns ExitCode
-	let h = subpSpawn("echo hello")
-	let line1 = subpReadLine(h)
-	let eof1 = subpReadLine(h)
-	let eof2 = subpReadLine(h)
-	let code = subpWait(h)
-	print("{code}")
-	subpRelease(h)
-	return (line1.byteLength() + eof1.byteLength() * 10 + eof2.byteLength() * 10) as ExitCode
-end 'main'
-```
-```exitcode
-6
-```
-```stdout
-0
-
-```
-
-<!-- test: streaming-subprocess.spawned-reader -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-The read runs inside an `async` coroutine rather than in `main`, so its resume is a cross-thread ready of a
-coroutine: the machine draining the poller readies the reader onto `main`'s strand queue under that
-strand's own lock, and the machine that takes the strand switches back into it.
-The reader returns the line's byte length (7); `main` awaits it.
-```maxon
-function reader() returns Integer
-	let h = subpSpawn("cmd /c echo hello")
-	let line = subpReadLine(h)
-	let n = line.byteLength()
-	let code = subpWait(h)
-	print("{code}")
-	subpRelease(h)
-	return n
-end 'reader'
+function describe(read LineOrEnd) returns String
+	return match read 'read'
+		line(text) gives "line {text.byteLength()}"
+		ended gives "ended"
+	end 'read'
+end 'describe'
 
 function main() returns ExitCode
-	let r = async reader()
-	let n = await r
-	return n as ExitCode
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-7
-```
-```stdout
-0
-
-```
-
-<!-- test: streaming-subprocess.interleave-with-sleep -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-A concurrent `async sleep` runs while the streaming read is in flight, PROVING the read yields: if the read
-blocked the single M, the sleeper could not run. The read (7 bytes) plus the sleeper's `1` sum to 8.
-```maxon
-function reader() returns Integer
-	let h = subpSpawn("cmd /c echo hello")
-	let line = subpReadLine(h)
-	let n = line.byteLength()
-	let code = subpWait(h)
-	print("{code}")
-	subpRelease(h)
-	return n
-end 'reader'
-
-function napper() returns Integer
-	sleep(50)
-	return 1
-end 'napper'
-
-function main() returns ExitCode
-	let s = async napper()
-	let r = async reader()
-	let a = await s
-	let n = await r
-	return (n + a) as ExitCode
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-8
-```
-```stdout
-0
-
-```
-
-<!-- test: streaming-subprocess.two-lines -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-A child prints two lines (`a\r\n` then `b\r\n`, 3 bytes each). Both are read across the buffered line reader
-(the second line arriving in the same or a later chunk than the first). Returns the summed byte length (6).
-```maxon
-function main() returns ExitCode
-	let h = subpSpawn("cmd /c (echo a& echo b)")
-	let l1 = subpReadLine(h)
-	let l2 = subpReadLine(h)
-	let code = subpWait(h)
-	print("{code}")
-	subpRelease(h)
-	return (l1.byteLength() + l2.byteLength()) as ExitCode
+	var argv = StringArray.create(0)
+	#if os(Windows)
+		argv.push("/c")
+		argv.push("echo hello")
+		let shell = Executable.name("cmd")
+	#else
+		argv.push("-c")
+		argv.push("echo hello")
+		let shell = Executable.name("sh")
+	#endif
+	var child = try StreamingSubprocess.spawn(shell, arguments: argv) otherwise return 3
+	var out = try child.takeStdout() otherwise return 4
+	let first = describe(try out.readLine() otherwise return 5)
+	let second = describe(try out.readLine() otherwise return 5)
+	let third = describe(try out.readLine() otherwise return 5)
+	_ = try child.wait() otherwise return 6
+	child.release()
+	print("{first}, {second}, {third}\n")
+	return 0
 end 'main'
 ```
-```exitcode
-6
-```
 ```stdout
-0
-
-```
-
-<!-- test: streaming-subprocess.write-echo -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-A `sort` child echoes stdin after EOF, sorted. The parent writes `22` then `1`, closes stdin, then reads
-the sorted output back: `sort` orders them lexicographically, so the shorter `1` line returns before the longer
-`22` line. The test asserts the line-terminator-INVARIANT round-trip facts — both writes succeeded (`w1==w2==0`),
-the round trip delivered a non-empty first line, and it is SHORTER than the second (`1`-before-`22`) — not exact
-byte counts, because the line ending `sort` emits is environment-dependent (LF under some consoles, CRLF under
-others: `1\n`/`22\n` are 2/3 bytes, `1\r\n`/`22\r\n` are 3/4 — `first < second` holds either way). An unsorted,
-dropped, or failed-write outcome breaks at least one clause. Returns `23` on a good round trip.
-```maxon
-function main() returns ExitCode
-	let h = subpSpawn("cmd /c sort")
-	let w1 = subpWriteLine(h, line: "22")
-	let w2 = subpWriteLine(h, line: "1")
-	subpCloseStdin(h)
-	let first = subpReadLine(h)
-	let second = subpReadLine(h)
-	let code = subpWait(h)
-	print("{code}")
-	subpRelease(h)
-	var result = 0 as FullRangeInt
-	if w1 == 0 and w2 == 0 and first.byteLength() > 0 and first.byteLength() < second.byteLength() 'roundtrip'
-		result = 23
-	end 'roundtrip'
-	return result as ExitCode
-end 'main'
+line 5, ended, ended
 ```
 ```exitcode
-23
-```
-```stdout
 0
-
-```
-
-<!-- test: streaming-subprocess.posix-write-echo -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-windows -->
-`write-echo`'s round trip on this lane: the parent WRITES two lines into the child's stdin, closes the
-write end so the child sees EOF, and reads the sorted output back. `sort` orders `1` before `22`
-lexicographically, so the first line back is the SHORTER one. The three clauses — both writes succeeded, a
-non-empty first line came back, and it is shorter than the second — are the same line-terminator-invariant
-facts the Windows sibling asserts, for the same reason: `1\n` / `22\n` here and `1\r\n` / `22\r\n`
-there both satisfy `first < second`.
-
-⚠ **`subpCloseStdin` IS LOAD-BEARING AND ITS ABSENCE IS A HANG, NOT A WRONG ANSWER.** `sort` cannot emit
-its first byte until it has read EOF, so a close that closed the wrong descriptor, or closed nothing, parks
-this program for ever rather than failing it.
-```maxon
-function main() returns ExitCode
-	let h = subpSpawn("sort")
-	let w1 = subpWriteLine(h, line: "22")
-	let w2 = subpWriteLine(h, line: "1")
-	subpCloseStdin(h)
-	let first = subpReadLine(h)
-	let second = subpReadLine(h)
-	let code = subpWait(h)
-	print("{code}")
-	subpRelease(h)
-	var result = 0 as FullRangeInt
-	if w1 == 0 and w2 == 0 and first.byteLength() > 0 and first.byteLength() < second.byteLength() 'roundtrip'
-		result = 23
-	end 'roundtrip'
-	return result as ExitCode
-end 'main'
-```
-```exitcode
-23
-```
-```stdout
-0
-
 ```
 
 <!-- test: streaming-subprocess.drop-reader-then-reread -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-A streaming reader is DROPPED mid-read, then the SAME handle is re-read and must still work. `reader(h)` runs
-`subpReadLine(h)` in an `async` GT; the child (`set /p` then `echo hi`) writes nothing until the parent sends
-it a line, so the reader parks on the overlapped read with no data however slow the host is. `dropIt` sleeps
-200 ms to give the reader its turn (a sleep that is too short only weakens the case: the child cannot write
-before the parent releases it) then returns, DROPPING the un-awaited promise. Because the read pipe is
-TABLE-owned (not the GT's), the drop cancels the READ and must NOT close the pipe — so once the parent has
-released the child, the follow-up `subpReadLine(h)` on the same handle re-issues a fresh read and gets
-`hi\r\n` (4 bytes), and `subpRelease` is the sole pipe-closer (no double-close). A drop that closed the shared
-pipe would make this return 0 (EOF forever).
+A read in flight is cancelled and the same stream is then read again, and still works. The child writes nothing until the
+parent sends it a line, so a coroutine that reads its output parks with no data however slow the host is. The coroutine is
+lent the reader; `main` sleeps 200 ms to give it its turn (a sleep that is too short only weakens the case: the child cannot
+write before the parent sends its line) and cancels it. The cancelled read does not close the pipe, so once the parent has sent
+its line the follow-up read on the same reader gets `hi`. A cancel that closed the pipe would make the follow-up read answer
+the end of the stream for ever.
 ```maxon
-function reader(h FullRangeInt) returns Integer
-	let line = subpReadLine(h)
-	return line.byteLength()
-end 'reader'
+function shown(read LineOrEnd) returns String
+	return match read 'read'
+		line(text) gives "line {text}"
+		ended gives "ended"
+	end 'read'
+end 'shown'
 
-function dropIt(h FullRangeInt) returns Integer
-	let p = async reader(h)
-	sleep(200)
-	p.cancel()
-	return 0
-end 'dropIt'
+function readOne(mutates reader ChildOutputReader) returns Integer
+	let read = try reader.readLine() otherwise return 0
+	return match read 'read'
+		line(text) gives text.byteLength()
+		ended gives 0
+	end 'read'
+end 'readOne'
 
 function main() returns ExitCode
-	let h = subpSpawn("cmd /c set /p released=& echo hi")
-	_ = dropIt(h)
-	let released = subpWriteLine(h, line: "go")
-	if released != 0 'broken'
-		return 9
-	end 'broken'
-	let line = subpReadLine(h)
-	let n = line.byteLength()
-	_ = subpWait(h)
-	subpRelease(h)
-	return n as ExitCode
+	var argv = StringArray.create(0)
+	#if os(Windows)
+		argv.push("/c")
+		argv.push("set /p released=& echo hi")
+		let shell = Executable.name("cmd")
+	#else
+		argv.push("-c")
+		argv.push("read released; echo hi")
+		let shell = Executable.name("sh")
+	#endif
+	var child = try StreamingSubprocess.spawn(shell, arguments: argv) otherwise return 3
+	var out = try child.takeStdout() otherwise return 4
+	let reading = async readOne(out)
+	sleep(200)
+	reading.cancel()
+	try child.writeStdinLine("go") otherwise panic("a live child takes a line on its stdin")
+	let again = shown(try out.readLine() otherwise panic("the pipe survived the cancelled read"))
+	_ = try child.wait() otherwise return 6
+	child.release()
+	print("reread: {again}\n")
+	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
+```stdout
+reread: line hi
+```
 ```exitcode
-4
+0
 ```
 
 <!-- test: streaming-subprocess.release-while-parked-then-reuse-slot -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-`subpRelease(h)` runs while an `async` reader is still PARKED on `h`, and the freed slot is then immediately
-reused by a new `subpSpawn` — the new handle must read correctly. The reader parks on a child that writes
-nothing until it is sent a line (`set /p` then `echo hi`) and is never sent one, so it stays parked however slow
-the host is; `subpRelease(h)` frees the slot out from under it; `subpSpawn` reuses that index
-for `h2` and BUMPS the slot generation. When the stale reader resumes it sees the generation changed, returns an
-empty line (0) and writes NOTHING back — so `h2` still reads `second\r\n` (8 bytes). Returns `n2*10 + rn` =
-8×10 + 0 = 80. Without the generation guard the stale reader would stamp its EOF into `h2`'s stream and
-this would return 0.
+A child is released while a coroutine is still parked reading it, and the slot it frees is reused at once by a new spawn: the
+new child reads correctly, and the stale reader, when it resumes, answers for its own child and touches nothing of the new
+one. The reader parks on a child that writes nothing until it is sent a line and is never sent one, so it stays parked however
+slow the host is. `release()` ends the child under it, the new child's line is read, and then the stale reader is awaited.
 ```maxon
-function reader(h FullRangeInt) returns Integer
-	let line = subpReadLine(h)
-	return line.byteLength()
-end 'reader'
+type Carried
+	export var reader as ChildOutputReader
+	export let heard as String
+
+	static function create(consumes reader ChildOutputReader, heard String) returns Self
+		return Self{reader: reader, heard: heard.clone()}
+	end 'create'
+end 'Carried'
+
+function shown(read LineOrEnd) returns String
+	return match read 'read'
+		line(text) gives "line {text}"
+		ended gives "ended"
+	end 'read'
+end 'shown'
+
+function readOne(consumes out ChildOutputReader) returns Carried
+	var reader = out
+	let read = try reader.readLine() otherwise (e) 'failed'
+		return Carried.create(reader, heard: "failed")
+	end 'failed'
+	return Carried.create(reader, heard: shown(read))
+end 'readOne'
+
+function shellArguments(script String) returns StringArray
+	var argv = StringArray.create(0)
+	#if os(Windows)
+		argv.push("/c")
+	#else
+		argv.push("-c")
+	#endif
+	argv.push(script.clone())
+	return argv
+end 'shellArguments'
 
 function main() returns ExitCode
-	let h = subpSpawn("cmd /c set /p released=& echo hi")
-	let r = async reader(h)
+	#if os(Windows)
+		let shell = Executable.name("cmd")
+		let gated = "set /p released=& echo hi"
+	#else
+		let shell = Executable.name("sh")
+		let gated = "read released; echo hi"
+	#endif
+	var first = try StreamingSubprocess.spawn(shell, arguments: shellArguments(gated)) otherwise panic("the shell starts")
+	let firstOut = try first.takeStdout() otherwise panic("a piped child has a stdout")
+	let stale = async readOne(firstOut)
 	sleep(300)
-	subpRelease(h)
-	let h2 = subpSpawn("cmd /c echo second")
-	let rn = await r
-	let l2 = subpReadLine(h2)
-	let n2 = l2.byteLength()
-	let c2 = subpWait(h2)
-	print("{c2}")
-	subpRelease(h2)
-	return ((n2 as Integer) * 10 + rn) as ExitCode
+	first.release()
+	var second = try StreamingSubprocess.spawn(shell, arguments: shellArguments("echo second")) otherwise panic("the shell starts")
+	var secondOut = try second.takeStdout() otherwise panic("a piped child has a stdout")
+	let fresh = shown(try secondOut.readLine() otherwise panic("the new child's line is read"))
+	_ = try second.wait() otherwise panic("the new child ends")
+	second.release()
+	let carried = await stale
+	print("stale reader: {carried.heard}, new child: {fresh}\n")
+	return 0
 end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-80
 ```
 ```stdout
+stale reader: failed, new child: line second
+```
+```exitcode
 0
-
 ```
 
 <!-- test: streaming-subprocess.spawn-release-loop -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-Twelve spawn+read+release cycles reuse the same table slot (and its line buffer) each iteration, proving no
-OS-handle leak and no per-iteration buffer leak across a many-iteration loop. Each iteration reads `hello\r\n`
-(7 bytes); the accumulator returns 12×7 mod 256 = 84.
+Twelve spawn, read, wait and release cycles run one after another, which reuse the runtime's table slot and its line buffer each
+time: no operating-system handle and no per-iteration buffer is left behind. Each iteration reads `hello`, five bytes, so the
+count is 60.
 ```maxon
 function main() returns ExitCode
 	var total = 0 as BytePos
 	var i = 0 as FullRangeInt
 	while i < 12 'loop'
-		let h = subpSpawn("cmd /c echo hello")
-		let line = subpReadLine(h)
-		total = total + line.byteLength()
-		_ = subpWait(h)
-		subpRelease(h)
+		var argv = StringArray.create(0)
+		#if os(Windows)
+			argv.push("/c")
+			argv.push("echo hello")
+			let shell = Executable.name("cmd")
+		#else
+			argv.push("-c")
+			argv.push("echo hello")
+			let shell = Executable.name("sh")
+		#endif
+		var child = try StreamingSubprocess.spawn(shell, arguments: argv) otherwise return 3
+		var out = try child.takeStdout() otherwise return 4
+		let read = try out.readLine() otherwise return 5
+		match read 'read'
+			line(text) then total = try total + text.byteLength() otherwise panic("out of range")
+			ended then return 6
+		end 'read'
+		_ = try child.wait() otherwise return 7
+		child.release()
 		i = i + 1
 	end 'loop'
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
-84
+60
 ```
-
-<!-- test: streaming-subprocess.posix-spawn-release-loop -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-windows -->
-`spawn-release-loop` on this lane: twelve spawn+read+release cycles reuse the same table slot (and its line
-buffer) each iteration, proving no descriptor leak and no per-iteration buffer leak across a many-iteration
-loop. ⚠ It is a sharper check here than on Windows, because every cycle also allocates the
-`/bin/sh -c <line>` argument vector and the two `posix_spawn_file_actions` this lane's spawn needs; twelve
-of those going unreleased is what the leak gate (exit **101**) would catch. Each iteration reads `hello\n`
-(6 bytes), so the accumulator returns 12x6 = 72.
-```maxon
-function main() returns ExitCode
-	var total = 0 as BytePos
-	var i = 0 as FullRangeInt
-	while i < 12 'loop'
-		let h = subpSpawn("echo hello")
-		let line = subpReadLine(h)
-		total = total + line.byteLength()
-		_ = subpWait(h)
-		subpRelease(h)
-		i = i + 1
-	end 'loop'
-	return total as ExitCode
-end 'main'
-```
-```exitcode
-72
-```
-
 
 <!-- test: streaming-subprocess.a-released-handle-never-reaches-the-slots-next-child -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-⭐ **A HANDLE NAMES A CHILD, NOT A SLOT.** The `(slot, generation)` pair IS the handle from the spawn
-on — the generation sits above the index in the integer `subpSpawn` returns — so a released handle
-answers as a released handle for all time, and the slot's next occupant is unreachable through it. The
-runtime's per-entry check ("in range, live, AND the same generation") is what makes a copied-and-released
-handle safe; the per-copy `requireLive()` bool in the stdlib wrapper cannot be, because a second copy of
-the handle never sees the first copy's release.
+⭐ **A READER NAMES A CHILD, NOT A SLOT.** The reader that `takeStdout()` hands out keeps naming the child it was taken from:
+after that child is waited for and released, and the next child has taken the freed slot, the old reader answers as the reader
+of a released child, a refusal, and the slot's new occupant is unreachable through it.
 
-Child A (`echo first&exit 3`) is waited to completion — nothing is parked, so the parked reader's
-generation re-read never enters — and released; child B (`echo second&exit 7`) then takes the freed
-slot. The STALE `h1` is driven first: `subpWait(h1)` answers `-1` and `subpReadLine(h1)` an empty
-string, exactly the dead-handle answers `subprocess-builtins.handle-guards-streaming` pins. Only then
-does the fresh `h2` collect B's `second\r\n` (8 bytes) and its exit code 7 — read BEFORE the wait, as
-`spawn-release-loop` does. Were the handle the bare slot index, the stale wait would reap B and answer 7
-and the stale read would steal `second`, leaving the fresh handle with nothing.
+Child A is waited to completion — nothing is parked — and released; child B then takes the freed slot. The STALE reader of A is
+driven first and is refused; only then does B's reader collect B's `second` and its exit code 7. Were the reader the bare slot
+index, the stale read would steal `second` and leave B's reader with nothing.
 ```maxon
+function shellArguments(script String) returns StringArray
+	var argv = StringArray.create(0)
+	#if os(Windows)
+		argv.push("/c")
+	#else
+		argv.push("-c")
+	#endif
+	argv.push(script.clone())
+	return argv
+end 'shellArguments'
+
+function describe(read LineOrEnd) returns String
+	return match read 'read'
+		line(text) gives "line {text}"
+		ended gives "ended"
+	end 'read'
+end 'describe'
+
+function attempt(mutates out ChildOutputReader) returns String
+	let read = try out.readLine() otherwise return "refused"
+	return describe(read)
+end 'attempt'
+
 function main() returns ExitCode
-	let h1 = subpSpawn("cmd /c echo first&exit 3")
-	let firstLine = subpReadLine(h1)
-	let first = subpWait(h1)
-	subpRelease(h1)
-	let h2 = subpSpawn("cmd /c echo second&exit 7")
-	let stale = subpWait(h1)
-	let staleLine = subpReadLine(h1).byteLength()
-	let freshLine = subpReadLine(h2).byteLength()
-	let fresh = subpWait(h2)
-	subpRelease(h2)
-	print("first={first} firstLine={firstLine.byteLength()} stale={stale} staleLine={staleLine} fresh={fresh} freshLine={freshLine}\n")
+	#if os(Windows)
+		let shell = Executable.name("cmd")
+		let firstScript = "echo first&exit 3"
+		let secondScript = "echo second&exit 7"
+	#else
+		let shell = Executable.name("sh")
+		let firstScript = "echo first; exit 3"
+		let secondScript = "echo second; exit 7"
+	#endif
+	var childA = try StreamingSubprocess.spawn(shell, arguments: shellArguments(firstScript)) otherwise return 3
+	var outA = try childA.takeStdout() otherwise return 4
+	let firstLine = describe(try outA.readLine() otherwise return 5)
+	let firstCode = try childA.wait() otherwise return 6
+	childA.release()
+	var childB = try StreamingSubprocess.spawn(shell, arguments: shellArguments(secondScript)) otherwise return 7
+	var outB = try childB.takeStdout() otherwise return 8
+	let staleRead = attempt(outA)
+	let freshLine = describe(try outB.readLine() otherwise return 9)
+	let freshCode = try childB.wait() otherwise return 10
+	childB.release()
+	print("first={firstCode} {firstLine} stale={staleRead} fresh={freshCode} {freshLine}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-first=3 firstLine=7 stale=-1 staleLine=0 fresh=7 freshLine=8
+first=3 line first stale=refused fresh=7 line second
 ```
 ```exitcode
 0
 ```
 
-<!-- test: streaming-subprocess.posix-a-released-handle-never-reaches-the-slots-next-child -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-windows -->
-`a-released-handle-never-reaches-the-slots-next-child` on this lane, where the command reaches
-`/bin/sh -c` and the lines end in a bare LF (`first\n` = 6 bytes, `second\n` = 7). The handle is the
-same packed `(slot, generation)` integer on every lane, so a released `h1` answers `-1` from the wait
-and an empty string from the read no matter that child B now owns its slot, and B's line and exit code
-7 reach only the fresh `h2` — the stale wait cannot reap B and answer 7, and the stale read cannot steal
-`second`.
-```maxon
-function main() returns ExitCode
-	let h1 = subpSpawn("echo first; exit 3")
-	let firstLine = subpReadLine(h1)
-	let first = subpWait(h1)
-	subpRelease(h1)
-	let h2 = subpSpawn("echo second; exit 7")
-	let stale = subpWait(h1)
-	let staleLine = subpReadLine(h1).byteLength()
-	let freshLine = subpReadLine(h2).byteLength()
-	let fresh = subpWait(h2)
-	subpRelease(h2)
-	print("first={first} firstLine={firstLine.byteLength()} stale={stale} staleLine={staleLine} fresh={fresh} freshLine={freshLine}\n")
-	return 0
-end 'main'
-```
-```stdout
-first=3 firstLine=6 stale=-1 staleLine=0 fresh=7 freshLine=7
-```
-```exitcode
-0
-```
-
-<!-- test: streaming-subprocess.windows-a-parked-line-read-is-on-the-poller -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+<!-- test: streaming-subprocess.a-parked-line-read-is-on-the-poller -->
 <!-- procs: 1 -->
-⭐ **A PIPE READ THAT WAITS MUST WAIT ON THE SCHEDULER'S POLLER, AND `Scheduler.counters().netpollBlocks` IS WHAT
-SAYS SO.** A read parked anywhere else is a wait the scheduler cannot see: it does not count toward
-`__np_waiters`, the deadlock census cannot reason about it, and a second completion port needs a thread of
-its own to drain it. The counter is stepped by `__np_pd_commit` alone, so a non-zero delta across the read
-means the green thread published itself on a poll descriptor and nothing else can produce it.
+⭐ **A PIPE READ THAT WAITS MUST WAIT ON THE SCHEDULER'S POLLER, AND `Scheduler.counters().netpollBlocks` IS WHAT SAYS SO.** A
+read parked anywhere else is a wait the scheduler cannot see: it does not count toward the waiters, the deadlock census cannot
+reason about it, and a second completion port needs a thread of its own to drain it. The counter is stepped when a green
+thread publishes itself on a poll descriptor and by nothing else, so a non-zero delta across the read means the read parked
+there.
 
-⚠ **THE WINDOW BRACKETS THE READ AND NOT THE SPAWN.** `subpSpawn` is `SyscallClass.blocking` and has
-parks of its own that have nothing to do with this subject, so the reading opens after the child exists.
-The child writes nothing until it is sent a line, and `main` is the one that sends it, from a coroutine that
-runs only once the read has parked `main`: that is what guarantees the read finds nothing ready and has to wait
-however slow the host is — a read satisfied inline completes without ever reaching the poller, correctly, and
-would witness nothing.
+⚠ **THE WINDOW BRACKETS THE READ AND NOT THE SPAWN.** Spawning is a blocking call and has parks of its own that have nothing to
+do with this subject, so the reading opens after the child exists. The child writes nothing until it is sent a line, and the
+coroutine that sends it runs only once the read has parked `main`: that is what guarantees the read finds nothing ready and
+has to wait however slow the host is — a read satisfied inline completes without ever reaching the poller, correctly, and would
+witness nothing.
 ```maxon
-function release(h FullRangeInt) returns FullRangeInt
-	return subpWriteLine(h, line: "go")
-end 'release'
+function sendGo(child StreamingSubprocess)
+	try child.writeStdinLine("go") otherwise panic("a live child takes a line on its stdin")
+end 'sendGo'
 
 function main() returns ExitCode
-	let h = subpSpawn("cmd /c set /p released=& echo hi")
+	var argv = StringArray.create(0)
+	#if os(Windows)
+		argv.push("/c")
+		argv.push("set /p released=& echo hi")
+		let shell = Executable.name("cmd")
+	#else
+		argv.push("-c")
+		argv.push("read released; echo hi")
+		let shell = Executable.name("sh")
+	#endif
+	var child = try StreamingSubprocess.spawn(shell, arguments: argv) otherwise panic("the shell starts")
+	var out = try child.takeStdout() otherwise panic("a piped child has a stdout")
 	let before = Scheduler.counters().netpollBlocks
-	let releaser = async release(h)
-	let line = subpReadLine(h)
-	let parks = Scheduler.counters().netpollBlocks - before
+	let releaser = async sendGo(child)
+	let read = try out.readLine() otherwise panic("the pipe of a live child reads")
+	let parks = try Scheduler.counters().netpollBlocks - before otherwise panic("the counters only grow")
 	_ = await releaser
-	let n = line.byteLength()
-	_ = subpWait(h)
-	subpRelease(h)
+	let n = match read 'read'
+		line(text) gives text.byteLength()
+		ended gives 0
+	end 'read'
+	_ = try child.wait() otherwise panic("the child ends")
+	child.release()
 	print("n={n} polled={parks >= 1}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-n=4 polled=true
+n=2 polled=true
 ```
 ```exitcode
 0
 ```
 
-<!-- test: streaming-subprocess.windows-a-parked-line-read-needs-no-rescue -->
-<!-- skip: language difference: maxon's bare-name process builtins, spawnReadLine and the seven subp* (subpSpawn, subpReadLine, subpReadErrLine, subpWriteLine, subpCloseStdin, subpWait, subpRelease), which each take a whole command line, are not provided: a program runs a streaming child through StreamingSubprocess over the __Builtins.subprocess rows (docs/DIFFERENCES.md: maxon's Subprocess is the library's MxSubprocess) -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-<!-- procs: 1 -->
-⭐ **THE OVERLAPPED PIPE READ IS NOT A BRACKETED KERNEL CALL, SO THE SYSTEM MONITOR HAS NOTHING TO RETAKE.**
-This is `posix-a-parked-line-read-needs-no-rescue` on the lane whose read is an overlapped `ReadFile`: it
-answers `ERROR_IO_PENDING` at once and the thread parks on the completion port, so the call never waits and
-must not be wrapped in the syscall bracket. The synchronous `ReadFile` that reads standard input shares the
-function but not the import slot, and stays bracketed.
-
-The child delays about two seconds (`ping -n 3`), so on a host that issues the read promptly the read is
-outstanding when the scheduler runs out of other work. A host stalled for longer finds the line already there
-and completes the read inline, which brackets nothing and retakes nothing either, so the delay can only
-weaken the case and never fail it. The child is not released by the parent because a parent write inside the
-window would be a bracketed call of its own. The window brackets `subpReadLine` alone so the spawn's own
-retake falls outside it. Both witnesses are EXACTLY ZERO: a bracketed call, however short, is one `__sysmon` takes the only
-processor out of whenever two of its laps land inside it, and a tolerance would admit that arrangement.
-```maxon
-function main() returns ExitCode
-	let h = subpSpawn("cmd /c ping -n 3 127.0.0.1 >nul & echo hi")
-	let before = Scheduler.counters()
-	let line = subpReadLine(h)
-	let after = Scheduler.counters()
-	let rescued = after.retakes > before.retakes
-	let brackets = after.syscalls - before.syscalls
-	let n = line.byteLength()
-	print("rescued={rescued} brackets={brackets}\n")
-	_ = subpWait(h)
-	subpRelease(h)
-	return n as ExitCode
-end 'main'
-```
-```exitcode
-4
-```
-```stdout
-rescued=false brackets=0
-```

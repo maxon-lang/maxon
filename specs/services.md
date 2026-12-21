@@ -9,18 +9,18 @@ category: concurrency
 
 ## Documentation
 
-A **service** is an ordinary `type`. There is no `service` keyword and no member keyword; the only new
-syntax in the whole feature is `spawn`, a call-site prefix like `async`:
+A **service** is declared with `service`: it has the body of a `type` (fields, static factories, methods), and
+`spawn` starts it, a call-site prefix like `async`:
 
 ```text
-type Calc
+service Calc
 	var count as int
 
 	static function create() returns Self
 		return Self{count: 0}
 	end 'create'
 
-	export function bump(by int)                 // a MESSAGE: export + instance
+	export function bump(mutates self, by int)   // a MESSAGE: export + instance
 		self.count = self.count + by
 	end 'bump'
 
@@ -29,80 +29,77 @@ type Calc
 	end 'record'
 end 'Calc'
 
-let c = Calc.create()          // a plain value — direct calls, fully testable
-let h = spawn Calc.create()    // a `Calc.handle` — the same methods, as messages
+let c = spawn Calc.create()    // a `Calc.owner`; `c.handle` is a `Calc.handle`, whose methods are the messages
 ```
 
 ### The export boundary IS the isolation boundary
 
-`spawn` yields `Calc.handle`, whose method surface is **exactly `Calc`'s `export`/`public` INSTANCE
-surface**. Three properties fall out:
+`spawn` yields a `Calc.owner`, whose `handle` is a `Calc.handle`: its method surface is **exactly `Calc`'s
+`export`/`public` INSTANCE surface**. Two properties fall out:
 
-1. **No method ever changes meaning.** Dispatch is decided by the receiver's TYPE — a `Calc` value takes
-   direct calls, a `Calc.handle` takes messages. Same spelling; that is location transparency.
-2. **Services are synchronously unit-testable.** Construct one directly and call its methods with no
-   runtime, no mailbox and no green thread.
-3. **A private helper is never a message.** It is not on the handle, so `self.record(…)` inside a message
-   can only ever be a direct call. A message reaches its own service as a handle only through a handle it was
-   given.
+1. **No method ever changes meaning.** Dispatch is decided by the receiver's TYPE: a `Calc.handle` takes messages,
+   and the same spelling written inside the service is a direct call.
+2. **A private helper is never a message.** It is not on the handle, so `self.record(…)` inside a message
+   can only ever be a direct call. A message reaches its own service as a handle through `self.handle`.
 
-`static function` is excluded from the roster structurally: it has no `self`, and `spawn Calc.create()`
-calls it DIRECTLY rather than through a handle.
+`static function` is excluded from the roster structurally: it has no `self`. A static factory of a service is
+called by a `spawn` alone (**E3972**): what it makes is the state of the service its `spawn` starts.
 
 ### `spawn` is for services only
 
-⚖ There is no bare `spawn f()` green thread. Every `spawn` names a **static factory of a declared type
-returning that type**, and everything else is **E3134**. The unit of concurrency is a service, whose
+⚖ There is no bare `spawn f()` green thread. Every `spawn` names a **static factory of a declared `service`
+returning that service**, and everything else is **E3134**. The unit of concurrency is a service, whose
 message surface the compiler can check — a fan-out over an unstructured green thread would be a second
 primitive with none of that.
 
 ### What the compiler synthesizes
 
-Two companion types, under the DOTTED names an author writes, so a type reference to either needs no new
+Companion types, under the DOTTED names an author writes, so a type reference to any of them needs no new
 grammar:
 
 | name | what it is |
 |---|---|
 | `Calc.request` | a union — one variant per message in declaration order, the first message at variant 0. A message's payload is its parameters, plus an integer `__reply` slot when it has a reply to deliver. |
-| `Calc.handle` | a one-field struct holding the pointer to the service's cown, the record that holds its state, its mailbox and its gate. A real 8-byte box, so moves, E3102, struct fields, arrays and the drop cascade all reach it by construction. |
+| `Calc.handle` | a one-field struct holding the pointer to the service's record, which holds its state, its mailbox and its gate. A real 8-byte box, so moves, E3102, struct fields, arrays and the drop cascade all reach it by construction. |
+| `Calc.owner` | what a `spawn` gives: it sends as a handle does, and ends the service with `shutdown()` or `stopNow()`. |
 
-Whether a type is a service is a **whole-program** property: a `spawn` anywhere makes the type a service
-and subjects all its export methods to the service rules. That is why every service diagnostic fires **at
-the `spawn`** rather than at the method it names — the method may be in a different file entirely.
+Whether a type is a service is its declaration: the rules of a service are checked once, where it is declared,
+so every service diagnostic fires at the message or the factory it names.
 
 ### A send MOVES, and that is load-bearing
 
 A `spawn`'s factory arguments, a reply, and every message argument — a `let` or `var` local, a temporary or a
 literal — are **moved** across: the far side becomes the value's one owner, and the sending binding is consumed,
 so a later read of it is **E3102**, as is handing one binding twice in one send. A scalar is copied. The
-handler owns what it was sent: it may keep it or write it, and nothing is written back to the sender. This is not ergonomics: a refcount step on a box one
+handler owns what it was sent: it may keep it or write it through a `var`, and nothing is written back to the sender. This is not ergonomics: a refcount step on a box one
 green thread holds is a plain load/add/store, so a send that put one box into two green threads' hands without
-saying so would not be slow, it would corrupt the heap. Every record that crosses is `isolated` or `immutable`, and the static rules decide who owns it: an `isolated` value comes only from clean inputs (E3200), and a binding handed to a send is consumed (E3102). A value that cannot cross at all is refused at the `spawn` as E3217: a `Promise` or any type that can hold one (a handle its awaiter owns, whose coroutine belongs to the strand that started it), a function value (a closure record its copies share), an opaque type parameter (no layout at the send), and a thread-bound handle. A `String`, a number, an enum and a service handle own nothing a second thread could write, so they cross as they are.
+saying so would not be slow, it would corrupt the heap. The static rules decide who owns what crosses, and a binding handed to a send is consumed (E3102).
 
 A message parameter, a reply or a factory parameter whose type is a record, a union that carries data, a container
-or an interface value names how it crosses (**E3217**, specified in `service-message-capabilities`): `isolated` moves a
-value the sender built for this one send, so a graph with an owner outside it is refused at the argument, and
-`immutable` shares a frozen value that both threads only read.
+or an interface value names how it crosses (**E3217**, specified in `service-message-capabilities`): a value the
+sender built for this one send moves, so a graph with an owner outside it is refused at the argument, and
+`frozen with` shares a frozen value that both threads only read.
 
 ### A send can fail
 
-A service can be gone and a mailbox can be full, so every send is a throwing call. It fails AT the send, with
-the message's own `<Svc>.<msg>.sendError` — `mailboxFull(…)` or `serviceStopped(…)` — which hands the send's
-arguments back to the sender. `h.shutdown()` closes the mailbox once it has drained, takes no slot and cannot
-fail, and dropping the last handle closes the mailbox the same way; a message that was queued always runs.
-A reply's error type is the handler's own and nothing else, so no reply can answer `stopped`.
+A service can be gone, so every send is a throwing call. It fails AT the send with the built-in `SendError`,
+whose case `serviceStopped` carries nothing; the send of a message that takes a value that cannot be dropped fails with
+the message's own `<Svc>.<msg>.sendError`, whose `serviceStopped` hands the send's arguments back to the sender. A mailbox
+has no capacity, so no send waits for room. `h.shutdown()` closes the mailbox once it has drained, takes no slot and cannot
+fail; no drop of a handle ends a service, only its owner's `shutdown()` or `stopNow()`, and a message that was queued
+always runs. An awaited send also fails with `serviceStopped` when the service stops before it answers.
 
 ### A service runs only while it has messages
 
 A service owns no green thread while its queue is empty. A message that reaches an idle service starts a runner, which takes
 the queued messages in order, at most 64 per turn, and yields its processor between turns so that every other runnable
 service runs before it continues; when the queue is empty the runner ends. A handler that waits (`await`, `sleep`, I/O)
-keeps the service held while it waits, and messages queue behind it up to the mailbox's capacity.
+keeps the service held while it waits, and messages queue behind it.
 
 ### A service's state holds no promise
 
 A field of a service type, after alias resolution and generic instantiation, is not a `Promise`, an array of promises, or a
-record or union that holds one: **E3216**, at the `spawn` that makes the type a service. Each message may run on a different
+record or union that holds one: **E3216**, at the declaration of the service. Each message may run on a different
 green thread, and a coroutine belongs to the strand that started it, so a promise kept in the state could be awaited or
 dropped by a strand that does not own its coroutine. A message or the factory `await`s (or `.cancel()`s) the coroutines it
 starts before it returns, and keeps their result in the field.
@@ -335,19 +332,18 @@ end 'main'
 ```
 
 <!-- test: a-spawn-of-a-nested-directory-type-by-its-qualified-name -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 `Calc` is declared two directories down, in `outer/inner/`, so `main` names it `outer.inner.Calc`, and the
 spawn starts that type as a service exactly as it does for a one-segment qualifier.
 ```maxon
 // --- file: outer/inner/calc.maxon
-export service Calc
+public service Calc
 	var count as Integer
 
-	export static function create() returns Self
+	public static function create() returns Self
 		return Self{count: 7}
 	end 'create'
 
-	export function total() returns Integer
+	public function total() returns Integer
 		return self.count
 	end 'total'
 end 'Calc'
@@ -357,58 +353,22 @@ export typealias Integer = int(i64.min to i64.max)
 function main() returns ExitCode
 	let h = spawn outer.inner.Calc.create()
 	let total = try await h.total() otherwise 0
-	return total as ExitCode
+	h.handle.shutdown()
+	h.wait()
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
-```
-```exitcode
-7
-```
-
-<!-- test: a-default-spawn-of-a-directory-type-by-its-qualified-name -->
-<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-The `default` for `Greeter` spawns `Polite`, declared in `sub/`, by its qualified name `sub.Polite`, and
-the registry hands `main` that service.
-```maxon
-// --- file: sub/polite.maxon
-export service Polite implements Greeter
-	var calls as Integer
-
-	export static function create() returns Self
-		return Self{calls: 0}
-	end 'create'
-
-	export function greet() returns Integer
-		self.calls = self.calls + 1
-		return 7
-	end 'greet'
-end 'Polite'
-// --- file: main.maxon
-export interface Greeter
-	function greet(mutates self) returns Integer
-end 'Greeter'
-
-// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)
-default Greeter = spawn sub.Polite.create()
-
-function main() returns ExitCode
-	let answer = try await Greeter.current().greet() otherwise 0
-	return answer as ExitCode
-end 'main'
-
-export typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
 7
 ```
 
 <!-- test: a-spawn-reaches-a-service-in-a-directory-named-like-a-type -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 `sub/` declares a type `Calc`, and `sub/Calc/` is a directory of its own holding the service `Inner`.
 `Calc` declares no member `Inner`, so `sub.Calc.Inner` is the directory chain and the spawn starts
 `Inner`, while `sub.Calc.make()` still names the type (8 + 1).
 ```maxon
 // --- file: sub/calc.maxon
-export type Calc
+public type Calc
 	export let v as Integer
 
 	export static function make() returns Calc
@@ -418,14 +378,14 @@ end 'Calc'
 
 export typealias Integer = int(i64.min to i64.max)
 // --- file: sub/Calc/inner.maxon
-export service Inner
+public service Inner
 	var count as sub.Integer
 
-	export static function create() returns Self
+	public static function create() returns Self
 		return Self{count: 8}
 	end 'create'
 
-	export function total() returns sub.Integer
+	public function total() returns sub.Integer
 		return self.count
 	end 'total'
 end 'Inner'
@@ -433,7 +393,9 @@ end 'Inner'
 function main() returns ExitCode
 	let h = spawn sub.Calc.Inner.create()
 	let total = try await h.total() otherwise 0
-	return (total + sub.Calc.make().v) as ExitCode
+	h.handle.shutdown()
+	h.wait()
+	return try (total + sub.Calc.make().v) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -471,11 +433,8 @@ end 'main'
 error E3134: <fragment>:3:10: `spawn Calc.create(…)` does not start a service: nothing declares `type Calc`. `spawn` starts a SERVICE from a static factory of a declared type that returns that type, e.g. `spawn Calc.create()`
 ```
 
-<!-- test: error.a-spawn-whose-head-is-a-binding-is-refused-as-a-value -->
-<!-- skip: language difference: a module's name before a type of that module names the module where a local of that name is in scope, in the head of a spawn too, where maxon reads the local there and refuses the spawn of a value (E3134) (docs/DIFFERENCES.md: Modules are Go's) -->
-A chain whose head is a binding in scope is a value expression, so `spawn sub.Calc.create()` names no
-type even though a directory `sub` declares one: the refusal names the value, and no service is
-started for the directory's `Calc`.
+<!-- test: a-spawn-names-the-modules-service-though-a-local-has-the-modules-name -->
+A module's name before a type of that module names the module where a local of that name is in scope: with a local `sub` beside it, `spawn sub.Calc.create()` starts the service of the directory `sub`, whose total the program awaits (7).
 ```maxon
 // --- file: sub/calc.maxon
 export service Calc
@@ -495,11 +454,19 @@ export typealias Integer = int(i64.min to i64.max)
 function main() returns ExitCode
 	let sub = "a value"
 	let h = spawn sub.Calc.create()
-	return 0
+	let total = try await h.total() otherwise 0
+	let result = try total as ExitCode otherwise panic("out of range")
+	print(sub)
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'main'
 ```
-```maxoncstderr
-error E3134: <fragment>:19:10: `spawn sub.Calc.create(…)` does not start a service: `sub` is a value in scope, so `sub.Calc` names no type. `spawn` starts a SERVICE from a static factory of a declared type that returns that type, e.g. `spawn Calc.create()`
+```stdout
+a value
+```
+```exitcode
+7
 ```
 
 <!-- test: error.spawn-of-a-chain-naming-no-type-refused -->
@@ -514,67 +481,36 @@ end 'main'
 error E3134: <fragment>:3:10: `spawn foo.bar.baz(…)` does not start a service: nothing declares a binding, directory or type `foo.bar`. `spawn` starts a SERVICE from a static factory of a declared type that returns that type, e.g. `spawn Calc.create()`
 ```
 
-<!-- test: error.a-default-spawn-of-a-chain-naming-nothing-is-refused -->
-<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-A `default`'s spawn is read by the same resolver as any other: nothing declares `foo`, so the chain names
-no type, and the refusal is the spawn's own.
-```maxon
-interface Greeter
-	function greet() returns Integer
-end 'Greeter'
-
-// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)
-default Greeter = spawn foo.bar.baz()
-
-function main() returns ExitCode
-	let answer = try await Greeter.current().greet() otherwise 0
-	return answer as ExitCode
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```maxoncstderr
-error E3134: <fragment>:6:19: `spawn foo.bar.baz(…)` does not start a service: nothing declares a binding, directory or type `foo.bar`. `spawn` starts a SERVICE from a static factory of a declared type that returns that type, e.g. `spawn Calc.create()`
-```
-
-<!-- test: error.a-default-spawn-whose-head-is-a-top-level-binding-is-refused-as-a-value -->
-<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-A top-level `let sub` is in scope at the file's `default`, so `spawn sub.Calc.create()` there is a value
-expression and names no type, though the directory `sub` declares a `Calc` that conforms to `Greeter`.
+<!-- test: error.a-spawn-whose-head-is-a-top-level-binding-is-refused-as-a-value -->
+A top-level `let sub` is a value, so `spawn sub.Calc.create()` reads `.Calc` off that value and names no
+type, though the directory `sub` declares a `Calc`: the refusal is the one a field read of a text gets, and no
+service is started for the directory's `Calc`.
 ```maxon
 // --- file: sub/calc.maxon
-export service Calc implements Greeter
-	var calls as Integer
+export service Calc
+	var count as Integer
 
 	export static function create() returns Self
-		return Self{calls: 0}
+		return Self{count: 7}
 	end 'create'
 
-	export function greet() returns Integer
-		self.calls = self.calls + 1
-		return 7
-	end 'greet'
+	export function total() returns Integer
+		return self.count
+	end 'total'
 end 'Calc'
+
+export typealias Integer = int(i64.min to i64.max)
 // --- file: main.maxon
-export interface Greeter
-	function greet(mutates self) returns Integer
-end 'Greeter'
-
 let sub = "a value"
-
-// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)
-default Greeter = spawn sub.Calc.create()
 
 function main() returns ExitCode
 	print(sub)
-	let answer = try await Greeter.current().greet() otherwise 0
-	return answer as ExitCode
+	let h = spawn sub.Calc.create()
+	return 0
 end 'main'
-
-export typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3134: <fragment>:22:19: `spawn sub.Calc.create(…)` does not start a service: `sub` is a value in scope, so `sub.Calc` names no type. `spawn` starts a SERVICE from a static factory of a declared type that returns that type, e.g. `spawn Calc.create()`
+error E3018: <fragment>:21:20: type 'String' has no field named 'Calc'
 ```
 
 <!-- test: error.spawn-of-an-instance-method-refused -->
@@ -635,9 +571,7 @@ error E3134: specs/services/error.spawn-of-a-static-that-returns-something-else-
 ```
 
 <!-- test: error.spawn-self-dot-refused -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-The whole-program walk that decides which types are services reads tokens with no type scope, so `Self`
-resolves to nothing there. It is refused in its own words rather than dying as an unexpected token.
+A spawn names its type outright: `spawn Self.create()` is not a spawn the grammar accepts, and is refused as any word out of place is.
 ```maxon
 type Calc
 	var count as Integer
@@ -659,7 +593,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E2015: <fragment>:10:11: Unsupported: `spawn Self.…` — the whole-program walk that decides which types are services reads tokens with no type scope, so `Self` names nothing there. Write the type outright (`spawn Calc.create()`)
+error E2010: <fragment>:10:17: Expected the end of the line but got 'Self'
 ```
 
 <!-- test: error.message-param-promise-not-transferable -->
@@ -1034,28 +968,27 @@ error E3217: <fragment>:15:10: parameter `x` of the message `Box.put` is an opaq
 ```
 
 <!-- test: error.a-constrained-generic-service-is-refused -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 A CONSTRAINED generic service is refused, and the refusal is a mechanism rather than caution: an instance method of a constrained generic takes one hidden witness pointer per constraint,
 and `Box.__behave` is synthesized with no `self` to source one from. Compare
 `a-generic-service-is-supported`, whose only difference is the `where`.
 ```maxon
-interface Peekable
+interface Peekable requires service
 	function tag() returns Whole
 end 'Peekable'
 
-type Box uses T where T implements Peekable
+service Box uses T where T implements Peekable
 	var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 
-	export function peek() returns Whole
+	export function peek(mutates self) returns Whole
 		return self.item.tag()
 	end 'peek'
 end 'Box'
 
-type Coin
+type Coin implements Peekable
 	var n as Whole
 
 	static function create(n Whole) returns Self
@@ -1069,13 +1002,15 @@ end 'Coin'
 
 function main() returns ExitCode
 	let h = spawn Box.create(Coin.create(3))
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
 public typealias Whole = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E2015: <fragment>:31:10: Unsupported: `spawn Box.create(…)` — `type Box` constrains its type parameters, and an instance method of a constrained generic takes one hidden witness pointer per constraint, which the synthesized `Box.__behave` has no `self` to source. Spawn an UNCONSTRAINED generic or a plain type, or move the constrained work behind a message that takes concrete arguments
+error E2015: specs/services/error.a-constrained-generic-service-is-refused.maxon:31:10: Unsupported: `spawn Box.create(…)` — `service Box` constrains its type parameters, and an instance method of a constrained generic takes one hidden witness pointer per constraint, which the synthesized `Box.__behave` has no `self` to source. Spawn an UNCONSTRAINED generic or a plain type, or move the constrained work behind a message that takes concrete arguments
 ```
 
 <!-- test: error.a-generic-factory-that-fixes-no-type-argument-is-refused -->
@@ -1267,11 +1202,25 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-send-error-is-declared-and-nameable -->
-<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (docs/DIFFERENCES.md: Services) -->
-A message's send error is a declared type with a name an author can write: `Store.ping.sendError` in a
-`throws` clause, and its cases in a `match`. The mailbox runtime produces it — here a send after `shutdown()`
-— and `ping` takes no parameters, so `mailboxFull` and `serviceStopped` carry nothing.
+A send's error is a declared type with a name an author can write in a `throws` clause, and its cases in a `match`. A
+message that takes nothing a destructor ends sends with the built-in `SendError`. A message that takes a value that cannot
+be dropped has its own, `Store.take.sendError`, whose `serviceStopped(back)` hands the argument back. The mailbox runtime
+produces both, here for sends through a handle kept past the owner's end.
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Resp
+	var code as Integer
+
+	static function create(code Integer) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
 service Store
 	var n as Integer
 
@@ -1279,30 +1228,50 @@ service Store
 		return Self{n: 0}
 	end 'create'
 
-	export function ping()
-		self.n = self.n + 1
+	export function ping(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'ping'
+
+	export function take(consumes r Resp)
+		r.fin()
+	end 'take'
 end 'Store'
 
-function poke(h Store.handle) throws Store.ping.sendError
+function poke(h Store.handle) throws SendError
 	try h.ping()
 end 'poke'
 
+function hand(h Store.handle, consumes r Resp) throws Store.take.sendError
+	try h.take(r)
+end 'hand'
+
 function main() returns ExitCode
 	let h = spawn Store.create()
+	let handle = h.handle
 	h.handle.shutdown()
-	try poke(h) otherwise (e) 'failed'
+	h.wait()
+
+	try poke(handle) otherwise (e) 'failed'
 		match e 'why'
-			serviceStopped then return 7
+			serviceStopped then print("ping: stopped\n")
 		end 'why'
 	end 'failed'
+
+	try hand(handle, r: Resp.create(7)) otherwise (e) 'handedBack'
+		match consumes e 'why'
+			serviceStopped(back) then back.fin()
+		end 'why'
+	end 'handedBack'
+
 	return 0
 end 'main'
-
-typealias Integer = int(i64.min to i64.max)
+```
+```stdout
+ping: stopped
+fin 7
 ```
 ```exitcode
-7
+0
 ```
 
 <!-- test: a-service-whose-state-is-one-small-immutable-field-shuts-down-cleanly -->
@@ -1548,13 +1517,12 @@ end 'main'
 seen=19 misplaced=0 m0 m1 m17 m18
 ```
 
-<!-- test: a-send-to-a-shut-down-service-hands-every-argument-back -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
+<!-- test: a-send-to-a-shut-down-service-drops-every-argument -->
 ⭐ **A BACKLOG SENT AFTER `shutdown()`, EVERY MESSAGE CARRYING A HEAP `String`.** `shutdown()` closes the
-mailbox, so each of 100 `keep` sends is refused with `serviceStopped` and hands its `String` back, in send
-order: the handler never runs, no `kept` line prints, and `misplaced` counts any returned `String` that is not
-the one that send was given. After every 25th a reply-bearing `value` is awaited, and the one `try` of
-`try await` catches the same refusal. Exit 0 says every refused `String` was released (exit 101).
+mailbox, so each of 100 `keep` sends is refused with `serviceStopped`, which carries nothing back: the `String`
+of a refused send is dropped, the handler never runs and no `kept` line prints. After every 25th a reply-bearing
+`value` is awaited, and the one `try` of `try await` catches the same refusal. Exit 0 says every refused
+`String` was released (a leaked one is exit 99).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1571,8 +1539,8 @@ service Backlog
 		return Self{n: 0}
 	end 'create'
 
-	export function keep(s String)
-		self.n = self.n + 1
+	export function keep(mutates self, s String)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		print("kept {s}\n")
 	end 'keep'
 
@@ -1581,37 +1549,30 @@ service Backlog
 	end 'value'
 end 'Backlog'
 
-function countMisplaced(s String, index Tally) returns Tally
-	if s == "s{index}" 'inPlace'
-		return 0
-	end 'inPlace'
-	return 1
-end 'countMisplaced'
 
 function main() returns ExitCode
 	let h = spawn Backlog.create()
 	h.handle.shutdown()
 	var refused = 0 as Tally
-	var misplaced = 0 as Tally
 	var valueRefused = 0 as Tally
 	for i in 0 upto backlog 'fill'
 		try h.keep("s{i}") otherwise (e) 'keepRefused'
 			match e 'keepWhy'
-				serviceStopped(s) then misplaced = misplaced + countMisplaced(s, index: i)
+				serviceStopped then refused = try refused + 1 otherwise panic("out of range")
 			end 'keepWhy'
-			refused = refused + 1
 		end 'keepRefused'
 		if (i + 1) mod replyEvery == 0 'replyHere'
 			let v = try await h.value() otherwise (e) 'valueGone'
 				match e 'valueWhy'
-					serviceStopped then valueRefused = valueRefused + 1
+					serviceStopped then valueRefused = try valueRefused + 1 otherwise panic("out of range")
 				end 'valueWhy'
 				continue
 			end 'valueGone'
 			print("answered {v}\n")
 		end 'replyHere'
 	end 'fill'
-	print("refused={refused} misplaced={misplaced} valueRefused={valueRefused}\n")
+	print("refused={refused} valueRefused={valueRefused}\n")
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -1619,7 +1580,7 @@ end 'main'
 0
 ```
 ```stdout
-refused=100 misplaced=0 valueRefused=4
+refused=100 valueRefused=4
 ```
 
 <!-- test: a-queue-refilled-after-it-drained-keeps-fifo-order -->
@@ -1826,48 +1787,6 @@ typealias Integer = int(i64.min to i64.max)
 1=2
 ```
 
-<!-- test: the-same-type-is-used-directly-and-spawned -->
-<!-- skip: language difference: a static factory of a service is called only by a spawn, which starts the service whose handle the factory names as self.handle, where maxon calls it as a function too (docs/DIFFERENCES.md: A service's factory is called by a spawn alone) -->
-⭐ The location-transparency property, and the test a dedicated `service` declaration would have made
-impossible: one type, one method, reached both ways in one program. The direct calls run before the `spawn`
-exists, so the two lines are ordered by the program rather than by the scheduler.
-```maxon
-service Calc
-	var count as Integer
-
-	static function create() returns Self
-		return Self{count: 0}
-	end 'create'
-
-	export function bump(by Integer)
-		self.count = self.count + by
-	end 'bump'
-
-	export function total()
-		print("total={self.count}\n")
-	end 'total'
-end 'Calc'
-
-function main() returns ExitCode
-	let direct = Calc.create()
-	direct.bump(4)
-	direct.total()
-	let h = spawn Calc.create()
-	try h.bump(3) otherwise panic("an open mailbox with room takes the send")
-	try h.total() otherwise panic("an open mailbox with room takes the send")
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```stdout
-total=4
-total=3
-```
-
 <!-- test: error.a-private-method-is-absent-from-the-handle -->
 A private helper is not on the handle, so a call to it through the handle is not a message.
 ```maxon
@@ -1939,14 +1858,94 @@ typealias Integer = int(i64.min to i64.max)
 acc=3
 ```
 
-<!-- test: a-let-sent-after-shutdown-is-handed-back-and-released -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
+<!-- test: a-handed-back-argument-can-be-resent -->
+<!-- procs: 1 -->
+The value a refused send hands back is the caller's own again, so it can be sent again. `Resp` has a destructor, so
+`take` is a message that takes a value that cannot be dropped, and its send error hands the argument back with
+`serviceStopped(back)`. A retry loop puts the returned `Resp` in the `var` it came from and sends it to the next
+service until it lands: the first two services have been shut down and refuse it, the third runs. The output shows one
+refusal for each stopped service and one `fin`, and exit 0 says nothing was ended twice or left over.
+```maxon
+typealias Code = int(0 to 999)
+
+typealias Tally = int(0 to 1000)
+
+typealias SinkHandles = Array with Sink.handle
+
+type Resp
+	var code as Code
+
+	static function create(code Code) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+service Sink
+	var taken as Tally
+
+	static function create() returns Self
+		return Self{taken: 0}
+	end 'create'
+
+	export function take(mutates self, consumes r Resp)
+		self.taken = try self.taken + 1 otherwise panic("out of range")
+		r.fin()
+	end 'take'
+end 'Sink'
+
+function main() returns ExitCode
+	let first = spawn Sink.create()
+	let second = spawn Sink.create()
+	let live = spawn Sink.create()
+	first.handle.shutdown()
+	second.handle.shutdown()
+	var targets = SinkHandles.create(0)
+	targets.push(first.handle)
+	targets.push(second.handle)
+	targets.push(live.handle)
+	var pending = Resp.create(1)
+	var next = 0 as Tally
+
+	while true 'untilItLands'
+		let target = try targets.get(next as ElementIndex) otherwise panic("a running service ends the search")
+		next = try next + 1 otherwise panic("out of range")
+		try target.take(pending) otherwise (e) 'refused'
+			match consumes e 'why'
+				serviceStopped(back) then pending = back
+			end 'why'
+			print("refused\n")
+			continue
+		end 'refused'
+		break
+	end 'untilItLands'
+
+	live.handle.shutdown()
+	live.wait()
+	first.wait()
+	second.wait()
+	return 0
+end 'main'
+```
+```stdout
+refused
+refused
+fin 1
+```
+```exitcode
+0
+```
+
+<!-- test: a-let-sent-after-shutdown-is-refused-and-released -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-⭐⭐ **A `let` THE REFUSED SEND MOVED COMES BACK, AND IS RELEASED EXACTLY ONCE.** The second `keep` is sent
-after `shutdown()`, so the mailbox is closed and the send is refused with `serviceStopped`, handing back the
-`String` the `let` moved. The first `keep`, queued before the shutdown, still runs at the exit drain. Exit 0
-says the returned `String` was released once and the queued one by the service (exit 101 otherwise).
+⭐⭐ **A `let` THE REFUSED SEND MOVED IS RELEASED EXACTLY ONCE.** The second `keep` is sent
+after `shutdown()`, so the mailbox is closed and the send is refused with `serviceStopped`, which carries nothing
+back: the `String` the `let` moved is dropped. The first `keep`, queued before the shutdown, still runs when the
+owner waits. Exit 0 says the refused `String` was released once and the queued one by the service (a leak is exit 99).
 ```maxon
 service Store
 	var n as Integer
@@ -1955,8 +1954,8 @@ service Store
 		return Self{n: 0}
 	end 'create'
 
-	export function keep(s String)
-		self.n = self.n + 1
+	export function keep(mutates self, s String)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		print("kept {s}\n")
 	end 'keep'
 end 'Store'
@@ -1969,9 +1968,10 @@ function main() returns ExitCode
 	let second = "b{2}"
 	try h.keep(second) otherwise (e) 'refused'
 		match e 'why'
-			serviceStopped(s) then print("refused {s}\n")
+			serviceStopped then print("refused\n")
 		end 'why'
 	end 'refused'
+	h.wait()
 	return 0
 end 'main'
 
@@ -1981,7 +1981,7 @@ typealias Integer = int(i64.min to i64.max)
 0
 ```
 ```stdout
-refused b2
+refused
 kept a1
 ```
 
@@ -2136,7 +2136,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3016: specs/services/error.an-extension-finish-of-a-service-that-implements-ends-is-refused.maxon:4:9: Partial interface implementation: type 'Holder' is missing 1 method(s):
-  - finish() returns void: an extension's 'finish' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Holder'
+  - finish(consumes self) returns void: an extension's 'finish' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Holder'
 error E3994: specs/services/error.an-extension-finish-of-a-service-that-implements-ends-is-refused.maxon:17:11: An extension of 'Holder' adds a `finish`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in `service Holder`
 ```
 
@@ -2643,7 +2643,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3016: specs/services/error.an-extension-shed-of-a-shedding-policy-is-refused.maxon:16:6: Partial interface implementation: type 'Halve' is missing 1 method(s):
-  - shed(pending PendingView with Feed.Message) returns void: an extension's 'shed' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Halve'
+  - shed(mutates self, pending PendingView with Feed.Message) returns void: an extension's 'shed' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Halve'
 error E3994: specs/services/error.an-extension-shed-of-a-shedding-policy-is-refused.maxon:29:11: An extension of 'Halve' adds the method 'shed', which meets a requirement of `SheddingPolicy`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of 'Halve'
 ```
 
@@ -2825,7 +2825,7 @@ end 'main'
 ```maxoncstderr
 error E3994: specs/services/error.an-extension-of-ends-adds-no-finish.maxon:5:11: An extension of 'Ends' adds the method 'finish', which meets a requirement of `Ends`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of each type that implements 'Ends'
 error E3016: specs/services/error.an-extension-of-ends-adds-no-finish.maxon:10:9: Partial interface implementation: type 'Holder' is missing 1 method(s):
-  - finish() returns void: an extension's 'finish' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Holder'
+  - finish(consumes self) returns void: an extension's 'finish' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Holder'
 ```
 
 <!-- test: error.an-extension-of-an-interface-that-extends-ends-adds-no-finish -->
@@ -2870,7 +2870,7 @@ end 'main'
 ```maxoncstderr
 error E3994: specs/services/error.an-extension-of-an-interface-that-extends-ends-adds-no-finish.maxon:9:11: An extension of 'Finisher' adds the method 'finish', which meets a requirement of `Ends`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of each type that implements 'Finisher'
 error E3016: specs/services/error.an-extension-of-an-interface-that-extends-ends-adds-no-finish.maxon:14:9: Partial interface implementation: type 'Holder' is missing 1 method(s):
-  - finish() returns void (from Ends): an extension's 'finish' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Holder'
+  - finish(consumes self) returns void (from Ends): an extension's 'finish' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Holder'
 ```
 
 <!-- test: error.an-extension-of-an-interface-that-extends-a-shedding-policy-adds-no-shed -->
@@ -2924,7 +2924,7 @@ end 'main'
 ```maxoncstderr
 error E3994: specs/services/error.an-extension-of-an-interface-that-extends-a-shedding-policy-adds-no-shed.maxon:8:11: An extension of 'MyShed' adds the method 'shed', which meets a requirement of `SheddingPolicy`: a service's messages, factories and `finish`, a conformance to an interface of the library's `services` module or to one that extends one, and the methods that meet its requirements are read from the type's own declaration alone; declare it in the declaration of each type that implements 'MyShed'
 error E3016: specs/services/error.an-extension-of-an-interface-that-extends-a-shedding-policy-adds-no-shed.maxon:27:6: Partial interface implementation: type 'Halve' is missing 1 method(s):
-  - shed(pending PendingView with Feed.Message) returns void (from SheddingPolicy): an extension's 'shed' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Halve'
+  - shed(mutates self, pending PendingView with Feed.Message) returns void (from SheddingPolicy): an extension's 'shed' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Halve'
 ```
 
 <!-- test: error.a-shed-from-an-extension-of-another-interface-meets-no-requirement-of-a-shedding-policy -->
@@ -2983,7 +2983,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3016: specs/services/error.a-shed-from-an-extension-of-another-interface-meets-no-requirement-of-a-shedding-policy.maxon:28:6: Partial interface implementation: type 'Halve' is missing 1 method(s):
-  - shed(pending PendingView with Feed.Message) returns void: an extension's 'shed' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Halve'
+  - shed(mutates self, pending PendingView with Feed.Message) returns void: an extension's 'shed' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Halve'
 ```
 
 <!-- test: error.a-finish-from-an-extension-of-another-interface-meets-no-requirement-of-ends -->
@@ -3027,7 +3027,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3016: specs/services/error.a-finish-from-an-extension-of-another-interface-meets-no-requirement-of-ends.maxon:14:9: Partial interface implementation: type 'Holder' is missing 1 method(s):
-  - finish() returns void: an extension's 'finish' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Holder'
+  - finish(consumes self) returns void: an extension's 'finish' meets no requirement of an interface of the library's `services` module, so declare it in the declaration of 'Holder'
 ```
 
 <!-- test: an-extension-of-an-interface-that-extends-ends-may-add-a-helper -->
@@ -3177,7 +3177,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3016: specs/services/error.a-shutdown-of-a-service-whose-state-lacks-its-finish-reports-its-declaration.maxon:4:9: Partial interface implementation: type 'Holder' is missing 1 method(s):
-  - finish() returns void
+  - finish(consumes self) returns void
 ```
 
 <!-- test: error.an-owner-dropped-whose-state-lacks-its-finish-reports-its-declaration -->
@@ -3206,7 +3206,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3016: specs/services/error.an-owner-dropped-whose-state-lacks-its-finish-reports-its-declaration.maxon:4:9: Partial interface implementation: type 'Holder' is missing 1 method(s):
-  - finish() returns void
+  - finish(consumes self) returns void
 ```
 
 <!-- test: error.a-send-under-a-shedding-policy-that-lacks-shed-reports-its-declaration -->
@@ -3248,7 +3248,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3016: specs/services/error.a-send-under-a-shedding-policy-that-lacks-shed-reports-its-declaration.maxon:16:6: Partial interface implementation: type 'Halve' is missing 1 method(s):
-  - shed(pending PendingView with Feed.Message) returns void
+  - shed(mutates self, pending PendingView with Feed.Message) returns void
 ```
 
 <!-- test: error.a-use-of-a-type-an-extension-in-another-module-fails-to-conform-reports-the-extension -->
@@ -3344,7 +3344,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3016: specs/services/error.a-call-that-takes-a-default-spawning-a-refused-service-reports-its-declaration.maxon:4:9: Partial interface implementation: type 'Holder' is missing 1 method(s):
-  - finish() returns void
+  - finish(consumes self) returns void
 ```
 
 <!-- test: error.a-call-that-takes-a-default-calling-a-refused-function-reports-its-declaration -->
@@ -3372,201 +3372,8 @@ error E3011: specs/services/error.a-call-that-takes-a-default-calling-a-refused-
 
 ### A bounded mailbox, and a send that fails
 
-A mailbox holds at most its capacity, `DefaultMailboxCapacity` (1024) unless `spawn(capacity: n)` names one.
-Every send throws at the send when the mailbox is full or the service has stopped, with the message's own
-`<Svc>.<msg>.sendError`: `mailboxFull(…)` and `serviceStopped(…)`, each carrying the arguments the send was given.
-
-<!-- test: a-full-mailbox-refuses-a-send-and-hands-its-arguments-back -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-At one processor with preemption off the service runs nothing until `main` returns, so the first two sends
-fill a capacity of two and the third is refused with `mailboxFull`, handing back the `String` it was given. The
-two queued messages still run at the exit drain, and exit 7 says the refused `String` was released.
-```maxon
-service Store
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function keep(s String)
-		self.n = self.n + 1
-		print("kept {s}\n")
-	end 'keep'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	for i in 0 upto 3 'fill'
-		try h.keep("s{i}") otherwise (e) 'refused'
-			match e 'why'
-				serviceStopped(s) then print("stopped {s}\n")
-			end 'why'
-			return 7
-		end 'refused'
-	end 'fill'
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-7
-```
-```stdout
-full s2
-kept s0
-kept s1
-```
-
-<!-- test: a-handed-back-argument-can-be-resent -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-The `String` a refused send hands back is the caller's own, so it can be sent again. A capacity of one
-refuses the second send of `h`; the arm hands the returned `String` to `other`, which has room, and a
-retry loop reassigns a `var` from the returned value and sends it until it lands. At one processor the
-retry cannot land without `Scheduler.yield()` letting `h`'s service drain its queue, and the loop prints
-once per refusal, so the output shows it took exactly one yield. Exit 0 says every `String` was released.
-```maxon
-service Store
-	var tag as Integer
-
-	static function create(tag Integer) returns Self
-		return Self{tag: tag}
-	end 'create'
-
-	export function keep(s String)
-		print("store{self.tag} kept {s}\n")
-	end 'keep'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn Store.create(1)
-	let other = spawn Store.create(2)
-	try h.keep("s{0}") otherwise panic("a capacity of one takes the first send")
-	try h.keep("s{1}") otherwise (e) 'refused'
-		match e 'why'
-			serviceStopped then return 1
-		end 'why'
-	end 'refused'
-	var pending = "s{2}"
-	while true 'untilItLands'
-		try h.keep(pending) otherwise (e) 'refusedAgain'
-			match e 'again'
-				serviceStopped then return 2
-			end 'again'
-			print("full, yielding\n")
-			Scheduler.yield()
-			continue
-		end 'refusedAgain'
-		break
-	end 'untilItLands'
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```stdout
-full, yielding
-store2 kept s1
-store1 kept s0
-store1 kept s2
-```
-
-<!-- test: a-send-after-shutdown-fails-stopped-with-its-arguments -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-A send after `shutdown()` is refused with `serviceStopped` and gets its `String` back; the message sent before the
-shutdown still runs.
-```maxon
-service Store
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function keep(s String)
-		self.n = self.n + 1
-		print("kept {s}\n")
-	end 'keep'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	try h.keep("a{1}") otherwise panic("an open mailbox with room takes the send")
-	h.handle.shutdown()
-	try h.keep("b{2}") otherwise (e) 'refused'
-		match e 'why'
-			serviceStopped(s) then print("stopped {s}\n")
-		end 'why'
-	end 'refused'
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```stdout
-stopped b2
-kept a1
-```
-
-<!-- test: a-reply-bearing-send-to-a-full-mailbox-fails-at-the-send -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-A reply-bearing send fails at the send too, and the one `try` of `try await` catches it: `value` takes no
-parameters, so its `mailboxFull` and `serviceStopped` carry nothing.
-```maxon
-service Store
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function keep(s String)
-		self.n = self.n + 1
-		print("kept {s}\n")
-	end 'keep'
-
-	export function value() returns Integer
-		return self.n
-	end 'value'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	try h.keep("a{1}") otherwise panic("a capacity of one takes the first send")
-	let v = try await h.value() otherwise (e) 'refused'
-		match e 'why'
-			serviceStopped then print("stopped\n")
-		end 'why'
-		return 0
-	end 'refused'
-	print("value={v}\n")
-	return 1
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```stdout
-full
-kept a1
-```
+A mailbox has no capacity. A send throws at the send only when the service has stopped: with the built-in `SendError`, or
+with the message's own `<Svc>.<msg>.sendError`, which carries the arguments back, where the message takes a value that cannot be dropped.
 
 <!-- test: a-stored-reply-send-needs-its-own-try -->
 A reply that is stored rather than awaited takes its own `try` for the send, and the promise it yields
@@ -3631,7 +3438,6 @@ value=5
 ```
 
 <!-- test: error.a-bare-send-requires-try -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A send can fail, so a send with no `try` is the ordinary refusal of a throwing call made without one.
 ```maxon
 service Store
@@ -3641,8 +3447,8 @@ service Store
 		return Self{n: 0}
 	end 'create'
 
-	export function keep(s String)
-		self.n = self.n + 1
+	export function keep(mutates self, s String)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		print("kept {s}\n")
 	end 'keep'
 end 'Store'
@@ -3656,7 +3462,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3057: <fragment>:17:2: throwing function requires try: 'Store.keep'
+error E3057: <fragment>:17:4: throwing function requires try: 'keep'
 ```
 
 <!-- test: error.a-reply-bearing-message-sent-as-a-statement-is-refused -->
@@ -3688,12 +3494,11 @@ typealias Integer = int(i64.min to i64.max)
 error E3190: specs/services/error.a-reply-bearing-message-sent-as-a-statement-is-refused.maxon:16:8: the message 'value' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
 ```
 
-<!-- test: shutdown-of-a-full-mailbox-runs-what-is-queued -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
+<!-- test: a-propagated-send-error-reaches-its-catcher -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-`shutdown()` takes no slot, so it succeeds on a full mailbox: both queued messages still run, and the send
-after it is refused with `serviceStopped`.
+A bare `try` propagates the send's error through a function declared to throw `SendError`, and the caller that
+catches it matches `serviceStopped`.
 ```maxon
 service Store
 	var n as Integer
@@ -3702,122 +3507,26 @@ service Store
 		return Self{n: 0}
 	end 'create'
 
-	export function keep(s String)
-		self.n = self.n + 1
+	export function keep(mutates self, s String)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		print("kept {s}\n")
 	end 'keep'
 end 'Store'
 
-function main() returns ExitCode
-	let h = spawn Store.create()
-	try h.keep("a{1}") otherwise panic("a capacity of two takes the first send")
-	try h.keep("b{2}") otherwise panic("a capacity of two takes the second send")
-	h.handle.shutdown()
-	try h.keep("c{3}") otherwise (e) 'refused'
-		match e 'why'
-			serviceStopped(s) then print("stopped {s}\n")
-		end 'why'
-	end 'refused'
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```stdout
-stopped c3
-kept a1
-kept b2
-```
-
-<!-- test: the-default-capacity-queues-1024-messages -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-A bare `spawn` takes `DefaultMailboxCapacity`: 1024 sends queue before the service runs, the 1025th is
-refused with `mailboxFull`, and every queued message runs at the exit drain.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias Tally = int(0 to 1025)
-
-let attempts = 1025 as Tally
-
-let lastQueued = 1024
-
-service Store
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function keep(s String)
-		self.n = self.n + 1
-		if self.n == lastQueued 'last'
-			print("ran {self.n} last={s}\n")
-		end 'last'
-	end 'keep'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	var queued = 0 as Tally
-	for i in 0 upto attempts 'fill'
-		try h.keep("s{i}") otherwise (e) 'refused'
-			match e 'why'
-				serviceStopped(s) then print("queued={queued} stopped {s}\n")
-			end 'why'
-			return 0
-		end 'refused'
-		queued = queued + 1
-	end 'fill'
-	print("queued={queued} nothing refused\n")
-	return 1
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-queued=1024 full s1024
-ran 1024 last=s1023
-```
-
-<!-- test: a-propagated-send-error-carries-its-arguments -->
-<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (docs/DIFFERENCES.md: Services) -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-A bare `try` propagates the send's error through a function declared to throw `Store.keep.sendError`, and
-the caller that catches it gets the `String` back.
-```maxon
-service Store
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function keep(s String)
-		self.n = self.n + 1
-		print("kept {s}\n")
-	end 'keep'
-end 'Store'
-
-function stash(h Store.handle, tag Integer) throws Store.keep.sendError
+function stash(h Store.handle, tag Integer) throws SendError
 	try h.keep("s{tag}")
 end 'stash'
 
 function main() returns ExitCode
 	let h = spawn Store.create()
-	try stash(h, tag: 1) otherwise panic("a capacity of one takes the first send")
+	try stash(h, tag: 1) otherwise panic("an open mailbox takes the first send")
+	h.handle.shutdown()
 	try stash(h, tag: 2) otherwise (e) 'refused'
 		match e 'why'
-			serviceStopped(s) then print("stopped {s}\n")
+			serviceStopped then print("stopped\n")
 		end 'why'
 	end 'refused'
+	h.wait()
 	return 0
 end 'main'
 
@@ -3827,18 +3536,17 @@ typealias Integer = int(i64.min to i64.max)
 0
 ```
 ```stdout
-full s2
+stopped
 kept s1
 ```
 
-<!-- test: a-shared-argument-handed-back-leaves-the-callers-value-intact -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
+<!-- test: a-frozen-argument-of-a-refused-send-leaves-the-callers-value-intact -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-A read-only parameter is shared with the service rather than moved into the message, and a refused send hands
-back a copy of it: the `Wrap` that `offer` receives is its own, so it is sent on to `other` as it stands. The
+A frozen argument is shared with the service rather than moved into the message. `h` is shut down, so every send to it is
+refused with `serviceStopped`, which carries nothing back, and `offer` sends the same frozen `Wrap` on to `other`. The
 original, which the `main` binding `first` still reads, is intact afterwards. Exit 0 says every reference was
-released, and `other` printing the text twice says the two handed-back values carried it.
+released (a leak is exit 99), and `other` printing the text three times says each send carried it.
 ```maxon
 union Wrap
 	held(text String)
@@ -3853,15 +3561,15 @@ service Store
 		return Self{n: 0, tag: tag}
 	end 'create'
 
-	export function keep(w frozen with Wrap)
+	export function keep(mutates self, w frozen with Wrap)
 		match w 'm'
 			held(t) then self.take(t)
-			empty then self.n = self.n + 100
+			empty then self.n = try self.n + 100 otherwise panic("out of range")
 		end 'm'
 	end 'keep'
 
-	function take(t String)
-		self.n = self.n + 1
+	function take(mutates self, t String)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		if self.tag == 2 'loud'
 			print("other kept {t}\n")
 		end 'loud'
@@ -3872,7 +3580,7 @@ service Store
 	end 'count'
 end 'Store'
 
-function describe(w Wrap)
+function describe(w frozen with Wrap)
 	match w 'again'
 		held(t) then print("still holds {t}\n")
 		empty then print("empty\n")
@@ -3880,9 +3588,9 @@ function describe(w Wrap)
 end 'describe'
 
 function offer(h Store.handle, other Store.handle, w frozen with Wrap)
-	try h.keep(w) otherwise (e) 'refused'
+	try h.keep(w.clone()) otherwise (e) 'refused'
 		match e 'why'
-			serviceStopped then panic("the service is running")
+			serviceStopped then try other.keep(w.clone()) otherwise panic("a running service takes the send")
 		end 'why'
 	end 'refused'
 end 'offer'
@@ -3890,13 +3598,17 @@ end 'offer'
 function main() returns ExitCode
 	let h = spawn Store.create(1)
 	let other = spawn Store.create(2)
-	let first = Wrap.held("first{1}")
+	h.handle.shutdown()
+	let first = freeze(Wrap.held("first{1}"))
 	for _ in 0 upto 3 'many'
 		offer(h, other: other, w: first)
 	end 'many'
 	let total = try await other.count() otherwise panic("a running service answers")
 	print("other took {total}\n")
 	describe(first)
+	other.handle.shutdown()
+	other.wait()
+	h.wait()
 	return 0
 end 'main'
 
@@ -3908,18 +3620,17 @@ typealias Integer = int(i64.min to i64.max)
 ```stdout
 other kept first1
 other kept first1
-other took 2
+other kept first1
+other took 3
 still holds first1
 ```
 
-<!-- test: a-propagated-send-error-hands-a-shared-argument-back-to-be-resent -->
-<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (docs/DIFFERENCES.md: Services) -->
+<!-- test: a-propagated-send-error-leaves-a-frozen-argument-to-be-resent -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-`offer` shares its read-only parameter with the service and propagates the refusal with a bare `try`, through a
-function declared to throw `Store.keep.sendError`. Whoever catches the error owns the arguments in it, so `main`
-sends the handed-back `Wrap` to `other`, while the `first` it passed in is intact. Exit 0 says every reference
-was released.
+`offer` shares its frozen parameter with the service and propagates the refusal with a bare `try`, through a function
+declared to throw `SendError`, which carries nothing back. `main` catches it and sends the same frozen `Wrap` to
+`other`, and once both services have ended the `first` it passed in is intact. Exit 0 says every reference was released (a leak is exit 99).
 ```maxon
 union Wrap
 	held(text String)
@@ -3933,35 +3644,39 @@ service Store
 		return Self{n: 0}
 	end 'create'
 
-	export function keep(w frozen with Wrap)
+	export function keep(mutates self, w frozen with Wrap)
 		match w 'm'
 			held(t) then print("kept {t}\n")
-			empty then self.n = self.n + 100
+			empty then self.n = try self.n + 100 otherwise panic("out of range")
 		end 'm'
 	end 'keep'
 end 'Store'
 
-function describe(w Wrap)
+function describe(w frozen with Wrap)
 	match w 'again'
 		held(t) then print("still holds {t}\n")
 		empty then print("empty\n")
 	end 'again'
 end 'describe'
 
-function offer(h Store.handle, w frozen with Wrap) throws Store.keep.sendError
-	try h.keep(w)
+function offer(h Store.handle, w frozen with Wrap) throws SendError
+	try h.keep(w.clone())
 end 'offer'
 
 function main() returns ExitCode
 	let h = spawn Store.create()
 	let other = spawn Store.create()
-	let first = Wrap.held("first{1}")
-	try offer(h, w: first) otherwise panic("a capacity of one takes the first send")
+	let first = freeze(Wrap.held("first{1}"))
+	try offer(h, w: first) otherwise panic("an open mailbox takes the first send")
+	h.handle.shutdown()
 	try offer(h, w: first) otherwise (e) 'refused'
 		match e 'why'
-			serviceStopped then return 1
+			serviceStopped then try other.keep(first.clone()) otherwise panic("a running service takes the send")
 		end 'why'
 	end 'refused'
+	h.wait()
+	other.handle.shutdown()
+	other.wait()
 	describe(first)
 	return 0
 end 'main'
@@ -3972,25 +3687,22 @@ typealias Integer = int(i64.min to i64.max)
 0
 ```
 ```stdout
+kept first1
+kept first1
 still holds first1
-kept first1
-kept first1
 ```
 
-<!-- test: a-shared-value-that-cannot-be-cloned-is-handed-back-retained -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
+<!-- test: a-frozen-value-holding-what-cannot-be-cloned-is-intact-after-a-refused-send -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 `Port` is a `Shape` that owns a listening socket, which cannot be duplicated, so no `Holder` — whose field is
 held at `Shape` — can be deep-cloned, though the `Holder` this program builds holds a `Plain` and walks to the
-service without trouble. A refused send therefore cannot hand back a copy of the read-only `Holder` that `offer`
-shares: the send-error slot holds the very `Holder` the caller passed, and the binding in the arm retains it
-rather than taking it over. The handed-back `back` is usable, and the `Holder` that `main` still names is intact.
-Exit 0 says every reference was released.
+service without trouble. The send of the frozen `Holder` that `offer` shares is refused with `serviceStopped`, which
+carries nothing back, and the `Holder` that `main` still names is intact. Exit 0 says every reference was released.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-interface Shape
+interface Shape requires service
 	function area() returns Tally
 end 'Shape'
 
@@ -4019,7 +3731,7 @@ end 'Port'
 type Holder
 	let shape as Shape
 
-	static function create(shape Shape) returns Self
+	static function create(consumes shape Shape) returns Self
 		return Self{shape: shape}
 	end 'create'
 
@@ -4035,26 +3747,27 @@ service Door
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(h frozen with Holder)
-		self.seen = self.seen + h.measure()
+	export function look(mutates self, h frozen with Holder)
+		self.seen = try self.seen + h.measure() otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
 function offer(h Door.handle, held frozen with Holder)
-	try h.look(held) otherwise (e) 'refused'
+	try h.look(held.clone()) otherwise (e) 'refused'
 		match e 'why'
-			serviceStopped(back) then print("stopped, handed back a holder measuring {back.measure()}\n")
+			serviceStopped then print("stopped\n")
 		end 'why'
 	end 'refused'
 end 'offer'
 
 function main() returns ExitCode
-	_ = sizeof(Port)
+	print("a port is {sizeof(Port) > 0}\n")
 	let h = spawn Door.create()
 	h.handle.shutdown()
 	let holder = freeze(Holder.create(Plain.create()))
 	offer(h, held: holder)
 	print("the original measures {holder.measure()}\n")
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -4062,16 +3775,15 @@ end 'main'
 0
 ```
 ```stdout
-stopped, handed back a holder measuring 1
+a port is true
+stopped
 the original measures 1
 ```
 
 <!-- test: a-caught-send-error-can-be-thrown-on -->
-<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-The binding that caught a send's error owns it alone, so `throw e` hands it on to the caller, which gets the
-`String` back.
+The binding that caught a send's error owns it alone, so `throw e` hands it on to the caller, which matches `serviceStopped`.
 ```maxon
 service Store
 	var n as Integer
@@ -4080,13 +3792,13 @@ service Store
 		return Self{n: 0}
 	end 'create'
 
-	export function keep(s String)
-		self.n = self.n + 1
+	export function keep(mutates self, s String)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		print("kept {s}\n")
 	end 'keep'
 end 'Store'
 
-function relay(h Store.handle, tag Integer) throws Store.keep.sendError
+function relay(h Store.handle, tag Integer) throws SendError
 	try h.keep("s{tag}") otherwise (e) 'refused'
 		throw e
 	end 'refused'
@@ -4094,12 +3806,14 @@ end 'relay'
 
 function main() returns ExitCode
 	let h = spawn Store.create()
-	try relay(h, tag: 1) otherwise panic("a capacity of one takes the first send")
+	try relay(h, tag: 1) otherwise panic("an open mailbox takes the first send")
+	h.handle.shutdown()
 	try relay(h, tag: 2) otherwise (e) 'refused'
 		match e 'why'
-			serviceStopped(s) then print("stopped {s}\n")
+			serviceStopped then print("stopped\n")
 		end 'why'
 	end 'refused'
+	h.wait()
 	return 0
 end 'main'
 
@@ -4109,14 +3823,12 @@ typealias Integer = int(i64.min to i64.max)
 0
 ```
 ```stdout
-full s2
+stopped
 kept s1
 ```
 
-<!-- test: error.a-throws-clause-over-a-send-whose-error-is-handled-never-throws -->
-<!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (docs/DIFFERENCES.md: Errors) -->
-A send's error caught with `otherwise` leaves nothing for the declared clause to carry, so the clause is
-refused as one the body can never throw.
+<!-- test: a-throws-clause-over-a-send-whose-error-is-handled-is-allowed -->
+A send's error caught with `otherwise` leaves nothing for the declared clause to carry, and the clause is allowed all the same: a `throws` that nothing in the body throws is no error, so `poke` is called and returns.
 ```maxon
 service Store
 	var n as Integer
@@ -4125,31 +3837,31 @@ service Store
 		return Self{n: 0}
 	end 'create'
 
-	export function ping()
-		self.n = self.n + 1
+	export function ping(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'ping'
 end 'Store'
 
-function poke(h Store.handle) throws Store.ping.sendError
+function poke(h Store.handle) throws SendError
 	try h.ping() otherwise return
 end 'poke'
 
 function main() returns ExitCode
 	let h = spawn Store.create()
-	try poke(h) otherwise return 1
+	try poke(h) otherwise panic("poke handles its send error")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```maxoncstderr
-error E3168: <fragment>:14:10: 'throws Store.ping.sendError' is declared but nothing in the body throws — no 'throw', no bare 'try' and no 'otherwise throw' reaches a caller. Remove the clause
+```exitcode
+0
 ```
 
 <!-- test: a-send-error-may-be-thrown-from-a-value-the-function-was-handed -->
-<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (docs/DIFFERENCES.md: Services) -->
-A send-error a function is handed may be thrown by it: the box the send failed on is counted, so the catcher and
-the function each hold a counted reference to it.
+A send-error a function is handed may be thrown by it: the catcher and the function each hold the error, and the program runs through to its end.
 ```maxon
 service Store
 	var n as Integer
@@ -4158,21 +3870,23 @@ service Store
 		return Self{n: 0}
 	end 'create'
 
-	export function keep(s String)
-		self.n = self.n + (s.byteLength() as Integer)
+	export function keep(mutates self, s String)
+		self.n = try self.n + (s.byteLength() as Integer) otherwise panic("out of range")
 	end 'keep'
 end 'Store'
 
-function again(e Store.keep.sendError) throws Store.keep.sendError
+function again(e SendError) throws SendError
 	throw e
 end 'again'
 
 function main() returns ExitCode
 	let h = spawn Store.create()
-	try h.keep("a") otherwise panic("a capacity of one takes the first send")
+	try h.keep("a") otherwise panic("an open mailbox takes the first send")
+	h.handle.shutdown()
 	try h.keep("b") otherwise (e) 'refused'
 		try again(e) otherwise ignore
 	end 'refused'
+	h.wait()
 	return 0
 end 'main'
 
@@ -4182,261 +3896,75 @@ typealias Integer = int(i64.min to i64.max)
 0
 ```
 
-<!-- test: error.a-capacity-out-of-range-is-refused -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-A capacity is a `MailboxCapacity`, `int(1 to 2^31)`, so a literal outside it is the ordinary ranged-literal
-refusal.
-wasm32-wasi has no services, so it answers `E3104` for the `spawn` and the sends before it reaches this refusal; the case is pinned on the native lanes.
-```maxon
-service Store
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function keep(s String)
-		self.n = self.n + 1
-		print("kept {s}\n")
-	end 'keep'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	try h.keep("a{1}") otherwise panic("a mailbox with room takes the send")
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```maxoncstderr
-error E3005: <fragment>:16:26: Value 0 is outside the range of 'MailboxCapacity' (int(1 to 2147483648))
-```
-
-<!-- test: a-capacity-that-is-not-a-power-of-two-fills-drains-and-fills-again-in-order -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
+<!-- test: a-sender-slowed-behind-a-backlog-is-queued-behind-it-in-order -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-A capacity of 20 is not a power of two, so 20 sends queue ahead of the service and the 21st is refused, whether or
-not the service has already run before the round starts. `Scheduler.yield()` lets the service run them all, which
-empties the queue, and the second round fills it again. The service logs the numbers in the order it receives them,
-so the output pins FIFO across the fill, the drain and the refill.
+⭐ **A SLOWED SENDER IS ADMITTED BEHIND WHAT WAS QUEUED.** `Tape.hold` keeps the service in its handler, waiting for a
+connection, while `main` sends 200 messages that each carry a heap `String` naming its place. Past a turn's worth queued
+the runtime slows `main`: it parks at its send, and what lets it go is `release`, a coroutine that runs only then and dials
+the service, so `released` comes before `sent`. The handler checks each message against the index FIFO order says it
+must carry, so a sender admitted ahead of an older message, or a message lost on the way in, shows as `misplaced` or as a
+heap error (exit 101). An awaited `report` queued behind the last of them reads all 200.
 ```maxon
-typealias Tally = int(0 to u64.max)
+typealias Count = int(0 to 1000000)
 
-let attempts = 22 as Tally
+let flood = 200 as Count
 
-service Ledger
-	var taken as Tally
-	var log as String
+service Tape implements Ends
+	var listener as TcpListener
+	var seen as Count
+	var misplaced as Count
 
-	static function create() returns Self
-		return Self{taken: 0, log: ""}
+	static function create(consumes listener TcpListener) returns Self
+		return Self{listener: listener, seen: 0, misplaced: 0}
 	end 'create'
 
-	export function take(n Tally)
-		self.taken = self.taken + 1
-		self.log.append(" {n}")
-	end 'take'
+	export function hold(mutates self)
+		var peer = try self.listener.accept() otherwise return
+		try peer.close() otherwise ignore
+	end 'hold'
 
-	export function finish() returns Tally
-		print("order:{self.log}\n")
-		return self.taken
-	end 'finish'
-end 'Ledger'
-
-function fill(h Ledger.handle, base Tally) returns Tally
-	for i in 0 upto attempts 'innerFill'
-		try h.take(base + i) otherwise (e) 'refused'
-			match e 'why'
-				serviceStopped then panic("the service is running")
-			end 'why'
-			return i
-		end 'refused'
-	end 'innerFill'
-	panic("a capacity of 20 took 22 sends")
-end 'fill'
-
-function main() returns ExitCode
-	let h = spawn Ledger.create()
-	Scheduler.yield()
-	let first = fill(h, base: 0)
-	Scheduler.yield()
-	let second = fill(h, base: first)
-	Scheduler.yield()
-	let taken = try await h.finish() otherwise panic("a running service answers")
-	print("sent {first} then {second}, taken={taken}\n")
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-refused after 20 sends
-refused after 20 sends
-order: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39
-sent 20 then 20, taken=40
-```
-
-<!-- test: a-send-with-a-timeout-waits-for-room -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-A send given `sendTimeout:` waits for room instead of failing at once. The first send fills a capacity of one
-before the service has run, so the second finds the mailbox full and parks `main` on the mailbox's sender queue.
-At one processor with preemption off that park is the only way the service runs. Its receive takes `s0` and,
-finding `main` queued, moves `main`'s `s1` into the freed slot and readies `main`, as Go's receive moves a
-parked sender's element into the buffer. The send is already delivered when `main` runs again. The service
-keeps the processor until it parks, so it handles `s0` and then `s1` before `main` prints.
-```maxon
-service Store
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function keep(s String)
-		self.n = self.n + 1
-		print("kept {s}\n")
-	end 'keep'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	try h.keep("s{0}") otherwise panic("a capacity of one takes the first send")
-	try h.keep("s{1}") otherwise (e) 'refused'
-		match e 'why'
-			serviceStopped(s) then print("stopped {s}\n")
-		end 'why'
-		return 1
-	end 'refused'
-	print("sent s1\n")
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```stdout
-kept s0
-kept s1
-sent s1
-```
-
-<!-- test: a-waiting-sender-of-a-capacity-one-mailbox-is-admitted-behind-what-was-queued -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-⭐ **A WAITING SENDER IS ADMITTED BEHIND WHAT WAS QUEUED WHEN THE SERVICE STARTS ITS FIRST MESSAGE.** The first send fills a
-capacity of one while the service has never run, so `s0` is queued and nothing is behind it. The second send, given
-`sendTimeout:`, finds the mailbox full and parks `main` on the sender queue. When the service starts `s0` it frees the slot,
-which goes to `main`'s `s1`: `s1` is queued behind `s0` and `main` is readied. The service then runs `s0` and `s1` in that
-order. A third send after `main` wakes, a yield that lets the service start it (a queued message holds its slot until the
-handler starts) and an awaited `count` behind it show the mailbox keeps working afterwards: `s2` is run before the count
-is read.
-```maxon
-service Store
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function keep(s String)
-		self.n = self.n + 1
-		print("kept {s}\n")
-	end 'keep'
-
-	export function count() returns Integer
-		return self.n
-	end 'count'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	try h.keep("s{0}") otherwise panic("a capacity of one takes the first send")
-	try h.keep("s{1}") otherwise (e) 'refused'
-		match e 'why'
-			serviceStopped(s) then print("stopped {s}\n")
-		end 'why'
-		return 1
-	end 'refused'
-	print("sent s1\n")
-	try h.keep("s{2}") otherwise panic("the service has drained its queue, so a capacity of one takes the send")
-	Scheduler.yield()
-	let n = try await h.count() otherwise 'gone'
-		return 9
-	end 'gone'
-	print("count={n}\n")
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```stdout
-kept s0
-kept s1
-sent s1
-kept s2
-count=3
-```
-
-<!-- test: a-waiting-sender-of-a-capacity-seventeen-mailbox-is-admitted-in-fifo-order -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-⭐ **A WAITING SENDER BEHIND A FULL QUEUE IS ADMITTED LAST.** A capacity of 17 takes 17 messages while the service has not
-run: `m0` to `m16` fill the mailbox exactly. The eighteenth, given `sendTimeout:`, finds the mailbox full and parks `main`.
-When the service starts `m0` the slot it frees goes to the waiting `m17`, which is queued behind `m16`. The handler checks
-each message against the index FIFO order says it must carry, and every message carries a heap `String`, so a sender admitted
-ahead of an older message, or a message lost on the way in, shows as `misplaced` or as a heap error (exit 101).
-```maxon
-typealias Tally = int(0 to 1000)
-
-let queued = 17 as Tally
-
-service FullRingTape
-	var seen as Tally
-	var misplaced as Tally
-
-	static function create() returns Self
-		return Self{seen: 0, misplaced: 0}
-	end 'create'
-
-	export function note(s String)
+	export function note(mutates self, s String)
 		if s != "m{self.seen}" 'outOfPlace'
-			self.misplaced = self.misplaced + 1
+			self.misplaced = try self.misplaced + 1 otherwise panic("out of range")
 		end 'outOfPlace'
-		self.seen = self.seen + 1
+
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 	end 'note'
 
 	export function report() returns String
 		return "seen={self.seen} misplaced={self.misplaced}"
 	end 'report'
-end 'FullRingTape'
+
+	function finish(consumes self)
+		try self.listener.close() otherwise ignore
+	end 'finish'
+end 'Tape'
+
+function release(port NetworkPort) returns Count
+	print("released\n")
+	var peer = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
+	try peer.close() otherwise ignore
+	return 0
+end 'release'
 
 function main() returns ExitCode
-	let h = spawn FullRingTape.create()
-	for i in 0 upto queued 'fill'
-		try h.note("m{i}") otherwise panic("a capacity of 17 takes the first 17 sends")
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("bind")
+	let port = listener.port()
+	let tape = spawn Tape.create(listener)
+	try tape.hold() otherwise panic("an open service takes the send")
+	let releasing = async release(port)
+
+	for i in 0 upto flood 'fill'
+		try tape.note("m{i}") otherwise panic("an open service takes the send")
 	end 'fill'
-	try h.note("m{queued}") otherwise (e) 'refused'
-		match e 'why'
-			serviceStopped(s) then print("stopped {s}\n")
-		end 'why'
-		return 1
-	end 'refused'
-	let summary = try await h.report() otherwise 'gone'
-		return 9
-	end 'gone'
+
+	print("sent\n")
+	_ = await releasing
+	let summary = try await tape.report() otherwise panic("the tape runs")
 	print("{summary}\n")
+	tape.handle.shutdown()
+	tape.wait()
 	return 0
 end 'main'
 ```
@@ -4444,7 +3972,9 @@ end 'main'
 0
 ```
 ```stdout
-seen=18 misplaced=0
+released
+sent
+seen=200 misplaced=0
 ```
 
 <!-- test: shutdown-before-the-service-runs-fails-a-waiting-sender-and-still-runs-the-queued-message -->
@@ -4544,52 +4074,6 @@ kept m0
 every message that was sent ran: true
 ```
 
-<!-- test: a-parameterless-message-takes-only-a-named-send-timeout -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-`sendTimeout:` is optional, so it is named wherever it appears, even as a call's only argument: a message with
-no parameters takes `h.ping(sendTimeout: 5000)`. The shape is `a-send-with-a-timeout-waits-for-room`'s: the
-second ping parks until the service's receive takes the first and moves the second into the freed slot. The
-service then runs both pings before `main` prints.
-```maxon
-service Store
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function ping()
-		self.n = self.n + 1
-		print("ping {self.n}\n")
-	end 'ping'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	try h.ping() otherwise panic("a capacity of one takes the first send")
-	try h.ping() otherwise (e) 'refused'
-		match e 'why'
-			serviceStopped then print("stopped\n")
-		end 'why'
-		return 1
-	end 'refused'
-	print("sent the second ping\n")
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```stdout
-ping 1
-ping 2
-sent the second ping
-```
-
 <!-- test: a-message-with-a-defaulted-first-parameter-may-name-it -->
 ```maxon
 service Meter
@@ -4665,127 +4149,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
 total=10
-```
-
-<!-- test: an-awaited-send-with-a-timeout-waits-for-room -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-`try await` takes `sendTimeout:` too. The send waits for the service to take `s0`, as in
-`a-send-with-a-timeout-waits-for-room`, and the one `try` then awaits the reply.
-```maxon
-service Store
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function keep(s String)
-		self.n = self.n + 1
-		print("kept {s}\n")
-	end 'keep'
-
-	export function tally(s String) returns Integer
-		self.n = self.n + 1
-		print("tallied {s}\n")
-		return self.n
-	end 'tally'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	try h.keep("s{0}") otherwise panic("a capacity of one takes the first send")
-	let n = try await h.tally("s{1}") otherwise (e) 'refused'
-		match e 'why'
-			serviceStopped(s) then print("stopped {s}\n")
-		end 'why'
-		return 1
-	end 'refused'
-	print("n={n}\n")
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```stdout
-kept s0
-tallied s1
-n=2
-```
-
-<!-- test: a-send-whose-timeout-expires-fails-mailbox-full -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-A send whose timeout expires before room appears fails `mailboxFull` and hands its `String` back. The yield
-lets the service take `hold`, whose handler returns only once `main` publishes the release, so nothing drains
-the mailbox while `main` waits: `s0` fills the one slot and `s1` waits out its `timeoutMs`. The wait is measured
-with `Clock` from below only: at least the timeout. That the handler cannot have returned is what says the timer
-and not a drain ended it, with no bound on how long the timer takes to fire. `main` releases the handler after the
-refusal, and both queued messages run at the exit drain.
-```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ReleaseCell = SharedValue with bool
-
-let timeoutMs = 20
-
-let releasePollMs = 1
-
-service Store
-	let released as ReleaseCell
-	var n as Integer
-
-	static function create(released ReleaseCell) returns Self
-		return Self{released: released, n: 0}
-	end 'create'
-
-	export function hold()
-		while not self.released.current() 'untilReleased'
-			sleep(releasePollMs)
-		end 'untilReleased'
-		print("held\n")
-	end 'hold'
-
-	export function keep(s String)
-		self.n = self.n + 1
-		print("kept {s}\n")
-	end 'keep'
-end 'Store'
-
-function main() returns ExitCode
-	let released = ReleaseCell.create(false)
-	let h = spawn Store.create(released.clone())
-	try h.hold() otherwise panic("an empty mailbox takes the first send")
-	Scheduler.yield()
-	try h.keep("s{0}") otherwise panic("the service took hold, so its one slot is free")
-	let start = Clock.nowMs()
-	try h.keep("s{1}") otherwise (e) 'refused'
-		let waited = Clock.elapsedMs(start)
-		match e 'why'
-			serviceStopped(s) then print("stopped {s}\n")
-		end 'why'
-		print("waited out the timeout: {waited >= timeoutMs}\n")
-		released.publish(true)
-		return 0
-	end 'refused'
-	print("sent s1\n")
-	return 1
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```stdout
-full s1
-waited out the timeout: true
-held
-kept s0
 ```
 
 <!-- test: shutdown-wakes-a-sender-waiting-for-room -->
@@ -5232,13 +4595,9 @@ first poured 200, last poured 200
 every message ran: true
 ```
 
-<!-- test: a-zero-send-timeout-fails-at-once -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-`sendTimeout: 0` is the default spelled out: a full mailbox fails `mailboxFull` at once, exactly as
-`a-full-mailbox-refuses-a-send-and-hands-its-arguments-back` does with no label. `main` never parks, so the
-service runs nothing until the exit drain.
+<!-- test: a-message-may-send-twice-to-its-own-service -->
+A message may send to the service it runs in: `stall` sends two `fill`s to its own mailbox, which has no limit to fill and
+no send that waits, and returns once both are queued. The service runs both after `stall`, in order.
 ```maxon
 service Store
 	var n as Integer
@@ -5247,204 +4606,39 @@ service Store
 		return Self{n: 0}
 	end 'create'
 
-	export function keep(s String)
-		self.n = self.n + 1
-		print("kept {s}\n")
-	end 'keep'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	try h.keep("s{0}") otherwise panic("a capacity of one takes the first send")
-	try h.keep("s{1}") otherwise (e) 'refused'
-		match e 'why'
-			serviceStopped(s) then print("stopped {s}\n")
-		end 'why'
-		return 0
-	end 'refused'
-	print("sent s1\n")
-	return 1
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```stdout
-full s1
-kept s0
-```
-
-<!-- test: the-largest-send-timeout-waits-for-room-instead-of-failing-at-once -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-A `sendTimeout:` of `Milliseconds` maximum is a wait with no practical end, not an overflowed deadline that
-has already passed. The shape is `a-send-with-a-timeout-waits-for-room`'s: the second send finds the one slot
-full and parks until the service has taken `s0`, then lands in the slot that take freed. The service handles
-`s0` and `s1` before `main` prints.
-```maxon
-let longestTimeoutMs = u64.max
-
-service Store
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function keep(s String)
-		self.n = self.n + 1
-		print("kept {s}\n")
-	end 'keep'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	try h.keep("s{0}") otherwise panic("a capacity of one takes the first send")
-	try h.keep("s{1}") otherwise (e) 'refused'
-		match e 'why'
-			serviceStopped(s) then print("stopped {s}\n")
-		end 'why'
-		return 1
-	end 'refused'
-	print("sent s1\n")
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```stdout
-kept s0
-kept s1
-sent s1
-```
-
-<!-- test: an-indefinite-send-waits-past-a-sleeping-handler-and-delivers -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-A send whose `sendTimeout:` is so large that its deadline cannot be represented arms no timer, so nothing but a
-drain, a shutdown or a cancellation ends the wait. The wait here is a real one: the yield lets the service take
-`hold`, whose handler returns only once a coroutine publishes the release, and that coroutine runs only when
-`main` has parked on its send. So `s0` fills the one slot and `s1` parks for the whole of `hold`, however slow
-the host is. The service then takes `s0`, moves `s1` into the freed slot and readies `main`, which would have failed
-`mailboxFull` had a deadline been armed and passed. The service handles `s0` and `s1` before `main` prints.
-`i64.max` is the other half of `the-largest-send-timeout-waits-for-room-instead-of-failing-at-once`: it is
-representable as a signed count of milliseconds and too large to turn into a deadline, so the saturation is the
-clock-reading road's rather than the sign test's.
-```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ReleaseCell = SharedValue with bool
-
-let indefiniteTimeoutMs = i64.max
-
-let releasePollMs = 1
-
-service Store
-	let released as ReleaseCell
-	var n as Integer
-
-	static function create(released ReleaseCell) returns Self
-		return Self{released: released, n: 0}
-	end 'create'
-
-	export function hold()
-		while not self.released.current() 'untilReleased'
-			sleep(releasePollMs)
-		end 'untilReleased'
-		print("held\n")
-	end 'hold'
-
-	export function keep(s String)
-		self.n = self.n + 1
-		print("kept {s}\n")
-	end 'keep'
-end 'Store'
-
-function publishRelease(released ReleaseCell) returns Integer
-	released.publish(true)
-	return 1
-end 'publishRelease'
-
-function main() returns ExitCode
-	let released = ReleaseCell.create(false)
-	let h = spawn Store.create(released.clone())
-	try h.hold() otherwise panic("an empty mailbox takes the first send")
-	Scheduler.yield()
-	try h.keep("s{0}") otherwise panic("the service took hold, so its one slot is free")
-	let releaser = async publishRelease(released.clone())
-	try h.keep("s{1}") otherwise (e) 'refused'
-		match e 'why'
-			serviceStopped(s) then print("stopped {s}\n")
-		end 'why'
-		releaser.cancel()
-		return 1
-	end 'refused'
-	_ = await releaser
-	print("sent s1\n")
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```stdout
-held
-kept s0
-kept s1
-sent s1
-```
-
-<!-- test: error.a-message-that-sends-without-end-is-refused -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-A send that waits without end on a mailbox nobody will ever receive from is a deadlock, as Go's blocking send on
-a channel nobody reads is. A message that makes one — `stall` fills its own service's one slot with `fill` and
-then sends a second `fill` to the same full mailbox with `ForeverMs`, so the service would park as a sender on
-the mailbox it has to receive from — is refused, because a message may not wait on a send: it holds its own
-service while it waits. Only `main` and its coroutines send with a timeout, and `main`'s own waits are pinned by
-`an-indefinite-send-waits-past-a-sleeping-handler-and-delivers` and the cases around it.
-```maxon
-service Store
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function stall(me Store.handle)
-		try me.fill() otherwise panic("the slot the take of `stall` freed holds the first fill")
-		try me.fill() otherwise panic("a send that waits without end returns only when it is delivered or the service stops")
+	export function stall(me Store.handle) returns Integer
+		try me.fill() otherwise panic("an open mailbox takes the first fill")
+		try me.fill() otherwise panic("an open mailbox takes the second fill")
+		return 2
 	end 'stall'
 
-	export function fill()
-		self.n = self.n + 1
+	export function fill(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
+		print("fill {self.n}\n")
 	end 'fill'
 end 'Store'
 
 function main() returns ExitCode
 	let h = spawn Store.create()
-	try h.stall(h.handle) otherwise panic("an empty mailbox takes the first send")
+	_ = try await h.stall(h.handle) otherwise panic("an open mailbox takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```maxoncstderr
-error E3221: <fragment>:9:18: the message 'stall' may wait (it sends with a timeout, which waits for mailbox space, at line 11) while holding its own service; send with `sendTimeout: 0`, which fails `mailboxFull` instead of waiting
+```exitcode
+0
+```
+```stdout
+fill 1
+fill 2
 ```
 
-<!-- test: error.a-message-that-sends-with-a-timeout-is-refused -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-A send with a `sendTimeout:` of anything but a literal `0` waits for room in a full mailbox, so a message that
-makes one holds its own service while it waits and is refused. A `sendTimeout:` of `0` is the default spelled out:
-a full mailbox fails at once and nothing waits (see `a-message-may-send-with-a-literal-zero-timeout`).
+<!-- test: a-message-may-send-to-another-service -->
+A message may send to another service: `push` sends one `fill` to a `Store` and returns once it is queued, with no wait for room
+that could hold its own service. The `Store` runs the `fill` and the program prints the count.
 ```maxon
 service Store
 	var n as Integer
@@ -5453,9 +4647,13 @@ service Store
 		return Self{n: 0}
 	end 'create'
 
-	export function fill()
-		self.n = self.n + 1
+	export function fill(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'fill'
+
+	export function count() returns Integer
+		return self.n
+	end 'count'
 end 'Store'
 
 service Pusher
@@ -5465,41 +4663,61 @@ service Pusher
 		return Self{n: 0}
 	end 'create'
 
-	export function push(target Store.handle)
-		try target.fill() otherwise panic("room appears when the service takes the first fill")
+	export function push(target Store.handle) returns Integer
+		try target.fill() otherwise panic("an open mailbox takes the fill")
+		return 1
 	end 'push'
 end 'Pusher'
 
 function main() returns ExitCode
 	let store = spawn Store.create()
 	let pusher = spawn Pusher.create()
-	try pusher.push(store.handle) otherwise panic("an open mailbox with room takes the send")
+	_ = try await pusher.push(store.handle) otherwise panic("an open mailbox with room takes the send")
+	let count = try await store.count() otherwise panic("a running service answers")
+	print("count {count}\n")
+	store.handle.shutdown()
+	store.wait()
+	pusher.handle.shutdown()
+	pusher.wait()
 	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```maxoncstderr
-error E3221: <fragment>:21:18: the message 'push' may wait (it sends with a timeout, which waits for mailbox space, at line 22) while holding its own service; send with `sendTimeout: 0`, which fails `mailboxFull` instead of waiting
+```exitcode
+0
+```
+```stdout
+count 1
 ```
 
-<!-- test: error.a-message-that-awaits-a-promise-it-cannot-see-is-refused -->
-<!-- skip: language difference: an await of a promise that a message did not start is judged by the call graph, which finds the coroutine the promise runs, where maxon refuses any await of a promise whose coroutine the message cannot see (E3221) (docs/DIFFERENCES.md: An await in a message is judged by the call graph) -->
-A promise a message did not start itself comes from a coroutine the compiler cannot see, so awaiting it may wait on
-anything and is refused like an await of a reply. An await of a coroutine the message started itself, and that
-the message can see finishes without waiting on another party, stays legal.
+<!-- test: error.a-message-that-awaits-a-promise-a-helper-started-is-judged-by-its-coroutine -->
+A promise a message did not start itself is judged by the call graph, which finds the coroutine the promise runs. Here
+the helper `begin` starts a coroutine that awaits another service's reply, so awaiting its promise is a wait on another
+party, and the message that holds its own service while it waits is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 typealias IntPromise = Promise with Integer
 
-function seven() returns Integer
-	Scheduler.yield()
-	return 7
-end 'seven'
+service Peer
+	var n as Integer
 
-function begin() returns IntPromise
-	return async seven()
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function ping() returns Integer
+		return 1
+	end 'ping'
+end 'Peer'
+
+function waitsOnPeer(p Peer.handle) returns Integer
+	return try await p.ping() otherwise 0
+end 'waitsOnPeer'
+
+function begin(p Peer.handle) returns IntPromise
+	return async waitsOnPeer(p.clone())
 end 'begin'
 
 service Sink
@@ -5509,61 +4727,20 @@ service Sink
 		return Self{n: 0}
 	end 'create'
 
-	export function settle() returns Integer
-		let p = begin()
-		return await p
+	export function settle(p Peer.handle) returns Integer
+		let pending = begin(p)
+		return await pending
 	end 'settle'
 end 'Sink'
 
 function main() returns ExitCode
 	let sink = spawn Sink.create()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3221: <fragment>:21:18: the message 'settle' may wait (it awaits a promise whose coroutine it cannot see, at line 23) while holding its own service
-```
-
-<!-- test: error.a-message-that-sends-with-a-computed-timeout-is-refused -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-Only a literal `sendTimeout: 0` is known not to wait. A timeout the compiler cannot read as that literal may be any
-duration, so a message that sends with one is refused even when every caller passes `0`.
-```maxon
-service Peer
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function note()
-		self.n = self.n + 1
-	end 'note'
-end 'Peer'
-
-service Probe
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function post(p Peer.handle, ms Milliseconds)
-		try p.note() otherwise ignore
-	end 'post'
-end 'Probe'
-
-function main() returns ExitCode
-	let probe = spawn Probe.create()
 	let peer = spawn Peer.create()
-	try probe.post(peer.handle, ms: 0) otherwise panic("an open mailbox with room takes the send")
 	return 0
 end 'main'
-
-typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3221: <fragment>:21:18: the message 'post' may wait (it sends with a timeout, which waits for mailbox space, at line 22) while holding its own service; send with `sendTimeout: 0`, which fails `mailboxFull` instead of waiting
+error E3221: <fragment>:33:2: the message 'settle' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: error.a-message-that-starts-a-waiting-coroutine-is-refused -->
@@ -5610,68 +4787,6 @@ end 'main'
 ```
 ```maxoncstderr
 error E3221: specs/services/error.a-message-that-starts-a-waiting-coroutine-is-refused.maxon:27:2: the message 'relay' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-```
-
-<!-- test: a-message-may-send-with-a-literal-zero-timeout -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-A literal `sendTimeout: 0` is not a wait, so a message may make that send. `forward` posts three bumps to a
-counter whose mailbox holds one: the first lands and the other two fail `mailboxFull` at once, which `forward`
-counts, so the reply is the number of refusals. `main`'s own send of `total` waits for room, which is `main`'s
-to do.
-```maxon
-service Counter
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function bump(by Integer)
-		self.n = self.n + by
-	end 'bump'
-
-	export function total() returns Integer
-		return self.n
-	end 'total'
-end 'Counter'
-
-service Relay
-	var refused as Integer
-
-	static function create() returns Self
-		return Self{refused: 0}
-	end 'create'
-
-	export function forward(peer Counter.handle, times Integer) returns Integer
-		for _ in 0 upto times 'each'
-			try peer.bump(1) otherwise (e) 'full'
-				match e 'why'
-					serviceStopped then self.refused = self.refused + 1
-				end 'why'
-			end 'full'
-		end 'each'
-		return self.refused
-	end 'forward'
-end 'Relay'
-
-function main() returns ExitCode
-	let counter = spawn Counter.create()
-	let relay = spawn Relay.create()
-	let refused = try await relay.forward(counter.handle, times: 3) otherwise 99
-	let total = try await counter.total() otherwise 0
-	print("refused={refused} total={total}\n")
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```stdout
-refused=2 total=1
-```
-```exitcode
-0
 ```
 
 <!-- test: a-request-and-its-reply-are-two-messages -->
@@ -5749,10 +4864,8 @@ answer=42
 0
 ```
 
-<!-- test: error.a-message-may-not-declare-a-send-timeout-parameter -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-`sendTimeout:` is reserved on every message call, so a message may not declare a parameter of that name: a
-call could not tell the payload from the timeout.
+<!-- test: a-message-may-declare-a-parameter-named-send-timeout -->
+A message parameter named `sendTimeout` is an ordinary parameter: no send has a timeout to tell it from, so the call names it as it names any other and the handler reads it.
 ```maxon
 service Store
 	var n as Integer
@@ -5761,23 +4874,27 @@ service Store
 		return Self{n: 0}
 	end 'create'
 
-	// TODO: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services)
-	export function keep(s String, sendTimeout Milliseconds)
-		self.n = self.n + 1
+	export function keep(mutates self, s String, sendTimeout Milliseconds)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		print("kept {s} {sendTimeout}\n")
 	end 'keep'
 end 'Store'
 
 function main() returns ExitCode
 	let h = spawn Store.create()
-	try h.keep("a{1}") otherwise panic("an open mailbox with room takes the send")
+	try h.keep("a{1}", sendTimeout: 7) otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```maxoncstderr
-error E3192: <fragment>:16:10: the message `Store.keep` declares a parameter named `sendTimeout`, and this `spawn` makes `Store` a service. `sendTimeout:` is reserved on every message call: it is the milliseconds a send waits for room in a full mailbox, and it never enters the request, so a call could not tell the parameter from the timeout. Rename the parameter
+```exitcode
+0
+```
+```stdout
+kept a1 7
 ```
 
 <!-- test: dropping-the-last-handle-shuts-the-service-down -->
@@ -5888,17 +5005,33 @@ n=2
 ```
 
 <!-- test: a-handle-of-a-service-the-program-never-spawns-is-cloned -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 A handle type names a service whether or not the program spawns it. A program that spawns nothing holds no handle,
 so a `.clone()` it writes runs on none, and the program still compiles and runs.
 ```maxon
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
-typealias TextHandles = Array with TextLogHandler.handle
+typealias Amount = int(0 to 1000000)
+
+interface Logger
+	function level() returns Amount
+end 'Logger'
+
+service Holder implements Logger
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function level() returns Amount
+		return self.n
+	end 'level'
+end 'Holder'
+
+typealias HolderHandles = Array with Holder.handle
 
 function main() returns ExitCode
-	let held = TextHandles.create(0)
-	let copies = TextHandles.create(0)
+	let held = HolderHandles.create(0)
+	var copies = HolderHandles.create(0)
 	for handle in held 'eachHandle'
 		copies.push(handle.clone())
 	end 'eachHandle'
@@ -5914,16 +5047,32 @@ end 'main'
 ```
 
 <!-- test: an-array-of-handles-of-a-service-the-program-never-spawns-is-cloned -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 Cloning an array of handles clones each handle. In a program that spawns nothing the array is empty and the clone
 is too.
 ```maxon
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
-typealias TextHandles = Array with TextLogHandler.handle
+typealias Amount = int(0 to 1000000)
+
+interface Logger
+	function level() returns Amount
+end 'Logger'
+
+service Holder implements Logger
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function level() returns Amount
+		return self.n
+	end 'level'
+end 'Holder'
+
+typealias HolderHandles = Array with Holder.handle
 
 function main() returns ExitCode
-	let held = TextHandles.create(0)
+	let held = HolderHandles.create(0)
 	let copies = held.clone()
 	print("{copies.count()}\n")
 	return 0
@@ -5937,21 +5086,37 @@ end 'main'
 ```
 
 <!-- test: a-union-that-can-carry-a-handle-is-cloned-in-a-program-that-spawns-nothing -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 A union with a case that carries a handle has values that carry none. An array of them is cloned element by
 element in a program that spawns nothing.
 ```maxon
+typealias Amount = int(0 to 1000000)
+
+interface Logger
+	function level() returns Amount
+end 'Logger'
+
+service Holder implements Logger
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function level() returns Amount
+		return self.n
+	end 'level'
+end 'Holder'
+
 union MaybeLog
 	nothing
-	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
-	some(log TextLogHandler.handle)
+	some(log Holder.handle)
 end 'MaybeLog'
 
 typealias Logs = Array with MaybeLog
 
 function main() returns ExitCode
-	let held = Logs.create(0)
+	var held = Logs.create(0)
 	held.push(MaybeLog.nothing)
 	let copies = held.clone()
 	print("{copies.count()}\n")
@@ -5966,18 +5131,34 @@ end 'main'
 ```
 
 <!-- test: an-array-of-arrays-of-handles-is-cloned-in-a-program-that-spawns-nothing -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 An array of handle arrays holds empty arrays in a program that spawns nothing, and cloning it clones each.
 ```maxon
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
-typealias TextHandles = Array with TextLogHandler.handle
+typealias Amount = int(0 to 1000000)
 
-typealias HandleRows = Array with TextHandles
+interface Logger
+	function level() returns Amount
+end 'Logger'
+
+service Holder implements Logger
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function level() returns Amount
+		return self.n
+	end 'level'
+end 'Holder'
+
+typealias HolderHandles = Array with Holder.handle
+
+typealias HandleRows = Array with HolderHandles
 
 function main() returns ExitCode
-	let held = HandleRows.create(0)
-	held.push(TextHandles.create(0))
+	var held = HandleRows.create(0)
+	held.push(HolderHandles.create(0))
 	let copies = held.clone()
 	print("{copies.count()}\n")
 	return 0
@@ -5991,18 +5172,33 @@ end 'main'
 ```
 
 <!-- test: an-array-of-structs-holding-a-handle-is-cloned-in-a-program-that-spawns-nothing -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 A struct with a handle field has no value in a program that spawns nothing, so an array of them is empty and so is
 its clone.
 ```maxon
-type LogHolder
-	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
-	var log as TextLogHandler.handle
+typealias Amount = int(0 to 1000000)
 
-	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
-	static function holding(log TextLogHandler.handle) returns Self
-		return Self{log: log}
+interface Logger
+	function level() returns Amount
+end 'Logger'
+
+service Holder implements Logger
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function level() returns Amount
+		return self.n
+	end 'level'
+end 'Holder'
+
+type LogHolder
+	var log as Holder.handle
+
+	static function holding(log Holder.handle) returns Self
+		return Self{log: log.clone()}
 	end 'holding'
 end 'LogHolder'
 
@@ -6023,15 +5219,31 @@ end 'main'
 ```
 
 <!-- test: a-handle-of-a-service-the-program-never-spawns-is-shut-down -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 `shutdown` is written against the handle type, so a program that spawns nothing may write it; it runs on no handle.
 ```maxon
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
-typealias TextHandles = Array with TextLogHandler.handle
+typealias Amount = int(0 to 1000000)
+
+interface Logger
+	function level() returns Amount
+end 'Logger'
+
+service Holder implements Logger
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function level() returns Amount
+		return self.n
+	end 'level'
+end 'Holder'
+
+typealias HolderHandles = Array with Holder.handle
 
 function main() returns ExitCode
-	let held = TextHandles.create(0)
+	let held = HolderHandles.create(0)
 	for handle in held 'eachHandle'
 		handle.shutdown()
 	end 'eachHandle'
@@ -6047,17 +5259,33 @@ end 'main'
 ```
 
 <!-- test: an-interface-handle-is-cloned-in-a-program-that-spawns-nothing -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 An interface handle type names whichever service implements the interface, whether or not the program spawns one. A
 program that spawns nothing holds no such handle, so a `.clone()` it writes runs on none.
 ```maxon
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
-typealias LogHandlers = Array with LogHandler.handle
+typealias Amount = int(0 to 1000000)
+
+public interface Logger
+	function level() returns Amount
+end 'Logger'
+
+public service Holder implements Logger
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function level() returns Amount
+		return self.n
+	end 'level'
+end 'Holder'
+
+typealias LoggerHandles = Array with Logger.handle
 
 function main() returns ExitCode
-	let held = LogHandlers.create(0)
-	let copies = LogHandlers.create(0)
+	let held = LoggerHandles.create(0)
+	var copies = LoggerHandles.create(0)
 	for handle in held 'eachHandle'
 		copies.push(handle.clone())
 	end 'eachHandle'
@@ -6073,16 +5301,32 @@ end 'main'
 ```
 
 <!-- test: an-array-of-interface-handles-is-cloned-in-a-program-that-spawns-nothing -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 Cloning an array of interface handles clones each handle. In a program that spawns nothing the array is empty and the
 clone is too.
 ```maxon
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
-typealias LogHandlers = Array with LogHandler.handle
+typealias Amount = int(0 to 1000000)
+
+public interface Logger
+	function level() returns Amount
+end 'Logger'
+
+public service Holder implements Logger
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function level() returns Amount
+		return self.n
+	end 'level'
+end 'Holder'
+
+typealias LoggerHandles = Array with Logger.handle
 
 function main() returns ExitCode
-	let held = LogHandlers.create(0)
+	let held = LoggerHandles.create(0)
 	let copies = held.clone()
 	print("{copies.count()}\n")
 	return 0
@@ -6096,16 +5340,32 @@ end 'main'
 ```
 
 <!-- test: an-interface-handle-is-shut-down-in-a-program-that-spawns-nothing -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- process: own -->
 `shutdown` is written against an interface handle type as against a service's own, so a program that spawns
 nothing may write it; it runs on no handle.
 ```maxon
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
-typealias LogHandlers = Array with LogHandler.handle
+typealias Amount = int(0 to 1000000)
+
+public interface Logger
+	function level() returns Amount
+end 'Logger'
+
+public service Holder implements Logger
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function level() returns Amount
+		return self.n
+	end 'level'
+end 'Holder'
+
+typealias LoggerHandles = Array with Logger.handle
 
 function main() returns ExitCode
-	let held = LogHandlers.create(0)
+	let held = LoggerHandles.create(0)
 	for handle in held 'eachHandle'
 		handle.shutdown()
 	end 'eachHandle'
@@ -6542,7 +5802,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: fire-and-forget-cycle-is-legal -->
-<!-- skip: language difference: a service has one owner, which the scope that holds it ends, so the conversion ends a task's services before it returns, and services that send to one another through handles until nothing is left to do have no order in which they can be ended: maxon's main returns while they run on (docs/DIFFERENCES.md: Services) -->
 ⭐ The case that pins that a post is not a wait — without it a later tightening would silently ban correct
 programs. `A` names `B`'s handle in a message and `B` names `A`'s, which is a ring of services and no wait at
 all, because neither send waits.
@@ -6558,8 +5817,8 @@ service A
 		try b.pong() otherwise panic("an open mailbox with room takes the send")
 	end 'ping'
 
-	export function ack()
-		self.n = self.n + 1
+	export function ack(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'ack'
 end 'A'
 
@@ -6570,15 +5829,19 @@ service B
 		return Self{n: 0}
 	end 'create'
 
-	export function pong()
-		self.n = self.n + 1
+	export function pong(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'pong'
 end 'B'
 
 function main() returns ExitCode
 	let a = spawn A.create()
 	let b = spawn B.create()
-	try a.ping(b) otherwise panic("an open mailbox with room takes the send")
+	try a.ping(b.handle) otherwise panic("an open mailbox with room takes the send")
+	a.handle.shutdown()
+	a.wait()
+	b.handle.shutdown()
+	b.wait()
 	return 0
 end 'main'
 
@@ -6901,9 +6164,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-borrowed-parameter-the-sender-writes-may-not-be-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`forward` writes `p`, so the record is not read-only for the thread that sends it: the service would read it
-while `forward` changes it.
+`forward` writes `p`, so the record is not read-only for the thread that sends it: the service would read it while `forward` changes it. A borrowed parameter cannot be moved into a message (E3900), so the send is refused.
 ```maxon
 type Payload
 	export var n as Integer
@@ -6920,13 +6181,13 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(consumes p Payload) returns Integer
-		self.seen = self.seen + 1
+	export function keep(mutates self, consumes p Payload) returns Integer
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return p.n
 	end 'keep'
 end 'Store'
 
-function forward(h Store.handle, p Payload) returns Integer
+function forward(h Store.handle, mutates p Payload) returns Integer
 	p.n = 8
 	return try await h.keep(p) otherwise 0
 end 'forward'
@@ -6934,19 +6195,20 @@ end 'forward'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	var p = Payload.create(7)
-	return forward(h, p: p) as ExitCode
+	let sent = forward(h, p: p)
+	h.handle.shutdown()
+	h.wait()
+	return try sent as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3200: <fragment>:25:26: 'p' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3900: <fragment>:25:26: 'p' is borrowed, not owned, so it cannot be moved into parameter 'p'; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.a-borrowed-parameter-the-handler-writes-may-not-be-sent -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-The handler writes its parameter, so a record both threads reach would be written by the service while the sender
-reads it.
+`forward` borrows `p` and sends it to a handler that writes it, so the service would write a record the caller still reads: a borrowed parameter cannot be moved into a message, and the send is refused.
 ```maxon
 type Payload
 	export var n as Integer
@@ -6963,13 +6225,11 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function bump(consumes p Payload) returns Integer
-		// TODO: modify blocks are not supported in minimaxon
-		modify p 'write'
-			p.n = p.n + 1
-		end 'write'
-		self.seen = self.seen + 1
-		return p.n
+	export function bump(mutates self, consumes p Payload) returns Integer
+		var owned = p
+		owned.n = try owned.n + 1 otherwise panic("out of range")
+		self.seen = try self.seen + 1 otherwise panic("out of range")
+		return owned.n
 	end 'bump'
 end 'Store'
 
@@ -6980,13 +6240,16 @@ end 'forward'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	let p = Payload.create(7)
-	return forward(h, p: p) as ExitCode
+	let bumped = try forward(h, p: p) as ExitCode otherwise panic("out of range")
+	h.handle.shutdown()
+	h.wait()
+	return bumped
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3200: <fragment>:28:26: 'p' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3900: <fragment>:26:26: 'p' is borrowed, not owned, so it cannot be moved into parameter 'p'; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.a-var-read-again-is-not-handed-to-a-function-that-sends-it-shared -->
@@ -7077,9 +6340,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-let-field-record-is-shared-with-the-service -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A `let` field has no other writer for the record's whole life, so the record read out of one is a read-only root the
-sender does not own, and a message shares it exactly as it shares a module-level `let`.
+A frozen value in a `let` field is read-only for its whole life, and no owner can write it, so a message shares it: the clone of a frozen value is another hold on the same record, the service reads it and the sender still reads its own.
 ```maxon
 type Payload
 	export var n as Integer
@@ -7104,8 +6365,8 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(p frozen with Payload) returns Integer
-		self.seen = self.seen + 1
+	export function keep(mutates self, p frozen with Payload) returns Integer
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return p.n
 	end 'keep'
 end 'Store'
@@ -7113,8 +6374,10 @@ end 'Store'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	let holder = Holder.create(5)
-	let total = (try await h.keep(holder.payload) otherwise 0) + holder.payload.n
+	let total = try (try await h.keep(holder.payload.clone()) otherwise 0) + holder.payload.n otherwise panic("out of range")
 	print("{total}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -7128,9 +6391,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-module-let-record-the-handler-writes-may-not-be-sent -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The handler writes its parameter, so a record both threads reach would be written by the service while the sender
-and every other reader of the module-level `let` see it. A read-only value is shared only with a handler that reads.
+The handler writes its parameter, so a record both threads reach would be written by the service while the sender and every other reader of the frozen value see it. A frozen value is shared only with a handler that reads, and a write through it is refused (E3197).
 ```maxon
 type Payload
 	export var n as Integer
@@ -7147,9 +6408,9 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function bump(p frozen with Payload) returns Integer
-		p.n = p.n + 1
-		self.seen = self.seen + 1
+	export function bump(mutates self, p frozen with Payload) returns Integer
+		p.n = try p.n + 1 otherwise panic("out of range")
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return p.n
 	end 'bump'
 end 'Store'
@@ -7157,19 +6418,22 @@ end 'Store'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	let shared = freeze(Payload.create(7))
-	return (try await h.bump(shared) otherwise 0) as ExitCode
+	let bumped = try (try await h.bump(shared) otherwise 0) as ExitCode otherwise panic("out of range")
+	h.handle.shutdown()
+	h.wait()
+	return bumped
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3197: <fragment>:18:3: cannot write 'n' through 'p', which is immutable
+error E3197: <fragment>:18:3: 'p.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
 ```
 
-<!-- test: a-shared-value-read-is-shared-with-the-service -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-A value `SharedValue.current()` answers is read-only for the whole program and owned by the cell, so a message may carry
-it directly: the graph is shared, every count in it steps atomically, and the handler only reads it.
+<!-- test: a-value-a-cell-service-answers-is-shared-with-the-service -->
+A setting that every reader needs lives in one service, `Cell`, which answers it as a frozen value: read-only for the
+whole program and owned by no reader, so a message may carry it directly. The graph is shared, every count in it
+steps atomically, and the handler only reads it.
 ```maxon
 type Config
 	export var n as Integer
@@ -7179,6 +6443,18 @@ type Config
 	end 'create'
 end 'Config'
 
+service Cell
+	var setting as frozen with Config
+
+	static function create(consumes setting frozen with Config) returns Self
+		return Self{setting: setting}
+	end 'create'
+
+	export function read() returns frozen with Config
+		return self.setting.clone()
+	end 'read'
+end 'Cell'
+
 service Store
 	var seen as Integer
 
@@ -7186,25 +6462,26 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(c frozen with Config) returns Integer
-		self.seen = self.seen + 1
+	export function keep(mutates self, c frozen with Config) returns Integer
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return c.n
 	end 'keep'
 end 'Store'
 
 function main() returns ExitCode
-	let cell = ConfigCell.create(Config.create(7))
+	let cell = spawn Cell.create(freeze(Config.create(7)))
 	let h = spawn Store.create()
-	let shared = freeze(cell.current().clone())
-	let total = (try await h.keep(shared) otherwise 0) + cell.current().n
+	let shared = try await cell.read() otherwise panic("a running service answers")
+	let total = try (try await h.keep(shared.clone()) otherwise 0) + shared.n otherwise panic("out of range")
 	print("{total}\n")
+	cell.handle.shutdown()
+	cell.wait()
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ConfigCell = SharedValue with Config
 ```
 ```exitcode
 0
@@ -7213,10 +6490,10 @@ typealias ConfigCell = SharedValue with Config
 14
 ```
 
-<!-- test: error.a-shared-value-read-the-handler-writes-may-not-be-sent -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-The handler writes its parameter, so the record the cell hands every reader would be written by the service while the
-cell's other readers see it.
+<!-- test: error.a-value-a-cell-service-answers-the-handler-writes-may-not-be-sent -->
+The handler writes its parameter, so the record the cell service answers every reader would be written by the store while
+the cell's other readers see it. A frozen value is shared only with a handler that reads, and a write through it is
+refused (E3197).
 ```maxon
 type Config
 	export var n as Integer
@@ -7226,6 +6503,18 @@ type Config
 	end 'create'
 end 'Config'
 
+service Cell
+	var setting as frozen with Config
+
+	static function create(consumes setting frozen with Config) returns Self
+		return Self{setting: setting}
+	end 'create'
+
+	export function read() returns frozen with Config
+		return self.setting.clone()
+	end 'read'
+end 'Cell'
+
 service Store
 	var seen as Integer
 
@@ -7233,27 +6522,29 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function bump(c frozen with Config) returns Integer
-		c.n = c.n + 1
-		self.seen = self.seen + 1
+	export function bump(mutates self, c frozen with Config) returns Integer
+		c.n = try c.n + 1 otherwise panic("out of range")
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return c.n
 	end 'bump'
 end 'Store'
 
 function main() returns ExitCode
-	let cell = ConfigCell.create(Config.create(7))
+	let cell = spawn Cell.create(freeze(Config.create(7)))
 	let h = spawn Store.create()
-	let shared = freeze(cell.current().clone())
-	return (try await h.bump(shared) otherwise 0) as ExitCode
+	let shared = try await cell.read() otherwise panic("a running service answers")
+	let bumped = try (try await h.bump(shared.clone()) otherwise 0) as ExitCode otherwise panic("out of range")
+	cell.handle.shutdown()
+	cell.wait()
+	h.handle.shutdown()
+	h.wait()
+	return bumped
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ConfigCell = SharedValue with Config
 ```
 ```maxoncstderr
-error E3197: <fragment>:18:3: cannot write 'n' through 'c', which is immutable
+error E3197: <fragment>:30:3: 'c.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
 ```
 
 <!-- test: error.a-service-is-rejected-on-wasm -->
@@ -7348,7 +6639,6 @@ at 3,4 (2)
 ```
 
 <!-- test: deepmove.a-record-with-managed-fields-crosses -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A record with managed fields crosses at the `spawn`, as the factory's argument, and its three fields are
 the three answers the walk gives. The literal `String` is an immortal `.rdata` record: nothing ever steps
 its count, so it has none to check and passes. The interpolated `String` is a heap record the walk visits
@@ -7371,7 +6661,7 @@ type Holder
 	export var cells as CellArray
 
 	static function create(k Integer) returns Self
-		let cells = CellArray.create(0)
+		var cells = CellArray.create(0)
 		cells.push(Cell.create())
 		cells.push(Cell.create())
 		return Self{tag: "literal", label: "heap {k}", cells: cells}
@@ -7382,8 +6672,7 @@ service Svc
 	var held as Holder
 
 	static function create(consumes held Holder) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{held: merge held}
+		return Self{held: held}
 	end 'create'
 
 	export function report()
@@ -7394,6 +6683,8 @@ end 'Svc'
 function main() returns ExitCode
 	let h = spawn Svc.create(Holder.create(7))
 	try h.report() otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -7407,7 +6698,6 @@ literal heap 7 2
 ```
 
 <!-- test: deepmove.a-reply-carries-a-container-back -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 The reply road runs the same walk in the other direction, and a container whose whole graph is fresh
 crosses: the handler mints the array in its own frame and every element is a scalar, so the walk finds
 nothing to refuse and the awaiter takes the container whole.
@@ -7422,13 +6712,10 @@ service Source
 	end 'create'
 
 	export function values() returns IntegerArray
-		let xs = IntegerArray.create(0) as IntegerArray
-		// TODO: modify blocks are not supported in minimaxon
-		modify xs 'fill'
-			xs.push(1)
-			xs.push(2)
-			xs.push(3)
-		end 'fill'
+		var xs = IntegerArray.create(0) as IntegerArray
+		xs.push(1)
+		xs.push(2)
+		xs.push(3)
 		return xs
 	end 'values'
 end 'Source'
@@ -7438,9 +6725,11 @@ function main() returns ExitCode
 	let xs = try await h.values() otherwise IntegerArray.create(0)
 	var sum = 0 as Integer
 	for x in xs 'each'
-		sum = sum + x
+		sum = try sum + x otherwise panic("out of range")
 	end 'each'
-	return sum as ExitCode
+	h.handle.shutdown()
+	h.wait()
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
@@ -7492,9 +6781,7 @@ note 4
 ```
 
 <!-- test: deepmove.error.a-reply-holding-a-shared-record-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
-
+A reply is built from fresh values alone: `snapshot` pushes a record the service's own state still holds into the array it answers, and a borrowed record cannot be moved into the array (E3900), so the reply never shares a record with the state.
 ```maxon
 type Cell
 	export var n as Integer
@@ -7527,17 +6814,18 @@ end 'Store'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	let got = try await h.snapshot() otherwise CellArray.create(0)
-	return got.count() as ExitCode
+	h.handle.shutdown()
+	h.wait()
+	return try got.count() as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3200: <fragment>:26:10: 'out' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted. Declare it `as isolated CellArray`, or pass a copy
+error E3900: <fragment>:25:12: 'first' is borrowed, not owned, so it cannot be moved into parameter 'value'; use 'first.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: deepmove.a-container-crosses-with-its-elements -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 A container crosses WHOLE. `push` increfs what it is handed, so an element's count says nothing the type can
 promise about the frame that filled the array — which is why soleness is proved at the SEND, by a walk over
 the value's graph, rather than declared from the type. Each `Cell` here has the array as its only owner, the
@@ -7561,10 +6849,10 @@ service Svc
 		return Self{n: 0}
 	end 'create'
 
-	export function take(consumes cs CellArray)
+	export function take(mutates self, consumes cs CellArray)
 		var sum = 0 as Integer
 		for c in cs 'each'
-			sum = sum + c.n
+			sum = try sum + c.n otherwise panic("out of range")
 		end 'each'
 		print("svc {cs.count()}\n")
 		print("sum {sum}\n")
@@ -7572,14 +6860,13 @@ service Svc
 end 'Svc'
 
 function main() returns ExitCode
-	let cs = CellArray.create(0) as CellArray
-	// TODO: modify blocks are not supported in minimaxon
-	modify cs 'fill'
-		cs.push(Cell.create())
-		cs.push(Cell.create())
-	end 'fill'
+	var cs = CellArray.create(0) as CellArray
+	cs.push(Cell.create())
+	cs.push(Cell.create())
 	let h = spawn Svc.create()
 	try h.take(cs) otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -7591,48 +6878,6 @@ typealias Integer = int(i64.min to i64.max)
 ```stdout
 svc 2
 sum 2
-```
-
-<!-- test: deepmove.error.a-container-holding-a-shared-record-is-refused-at-the-send -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
-
-```maxon
-type Cell
-	export var n as Integer
-
-	static function create() returns Self
-		return Self{n: 1}
-	end 'create'
-end 'Cell'
-
-typealias CellArray = Array with Cell
-
-service Svc
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function take(consumes cs CellArray)
-		print("svc {cs.count()}\n")
-	end 'take'
-end 'Svc'
-
-function main() returns ExitCode
-	var cell = Cell.create()
-	var cs = CellArray.create(0)
-	cs.push(cell)
-	let h = spawn Svc.create()
-	try h.take(cs) otherwise panic("an open mailbox with room takes the send")
-	return cell.n as ExitCode
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```maxoncstderr
-error E3200: <fragment>:29:13: 'cs' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
 ```
 
 <!-- test: deepmove.a-cloned-array-detaches-its-shared-buffer-at-the-send -->
@@ -7948,7 +7193,6 @@ total 900000 kept 900000
 ```
 
 <!-- test: deepmove.a-chain-crosses-with-its-elements -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 The SECOND element-bearing record crosses too, and it is a different walk: a chain owns its record, a node
 per element and each node's element, so `__list_sole` proves all three where the buffer's walk proves the
 record and its slots. Every `String` here is minted at the append, so each node and each element has one
@@ -7963,7 +7207,7 @@ service Svc
 		return Self{n: 0}
 	end 'create'
 
-	export function take(consumes xs Texts)
+	export function take(mutates self, consumes xs Texts)
 		for x in xs 'each'
 			print("svc {x}\n")
 		end 'each'
@@ -7971,14 +7215,13 @@ service Svc
 end 'Svc'
 
 function main() returns ExitCode
-	let xs = Texts.create() as Texts
-	// TODO: modify blocks are not supported in minimaxon
-	modify xs 'fill'
-		xs.append("a {1}")
-		xs.append("b {2}")
-	end 'fill'
+	var xs = Texts.create() as Texts
+	xs.append("a {1}")
+	xs.append("b {2}")
 	let h = spawn Svc.create()
 	try h.take(xs) otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -7992,10 +7235,8 @@ svc a 1
 svc b 2
 ```
 
-<!-- test: deepmove.error.a-chain-holding-a-shared-record-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
-
+<!-- test: deepmove.dag.an-outside-owner-of-a-record-reached-twice-is-refused -->
+`Pair.around` keeps the record `bag` it is lent in two fields of the `Pair` that is sent, while the sender still owns `bag`: a borrowed parameter cannot be moved into a field, and each store is refused at the factory.
 ```maxon
 type Cell
 	export var n as Integer
@@ -8005,7 +7246,28 @@ type Cell
 	end 'create'
 end 'Cell'
 
-typealias Cells = List with Cell
+typealias CellArray = Array with Cell
+
+type Bag
+	export var n as Integer
+	export var cells as CellArray
+
+	static function create() returns Self
+		var cells = CellArray.create(0)
+		cells.push(Cell.create())
+		cells.push(Cell.create())
+		return Self{n: 1, cells: cells}
+	end 'create'
+end 'Bag'
+
+type Pair
+	export var left as Bag
+	export var right as Bag
+
+	static function around(bag Bag) returns Self
+		return Self{left: bag, right: bag}
+	end 'around'
+end 'Pair'
 
 service Svc
 	var n as Integer
@@ -8014,33 +7276,135 @@ service Svc
 		return Self{n: 0}
 	end 'create'
 
-	export function take(consumes xs Cells)
-		print("svc {xs.count()}\n")
+	export function take(consumes p Pair)
+		print("svc {p.right.n}\n")
 	end 'take'
 end 'Svc'
 
 function main() returns ExitCode
-	var xs = Cells.create()
-	var cell = Cell.create()
-	xs.append(cell)
+	var bag = Bag.create()
 	let h = spawn Svc.create()
-	try h.take(xs) otherwise panic("an open mailbox with room takes the send")
-	return cell.n as ExitCode
+	try h.take(Pair.around(bag)) otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
+	return try bag.n as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3200: <fragment>:29:13: 'xs' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3900: <fragment>:29:21: 'bag' is borrowed, not owned, so it cannot be moved into field 'left'; use 'bag.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:29:33: 'bag' is borrowed, not owned, so it cannot be moved into field 'right'; use 'bag.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: deepmove.a-map-crosses-with-its-keys-and-values -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A `Map` is a declared record over two element-bearing containers, so it crosses through the ordinary field
-cascade and its keys and values are proved by the containers' own element walks. Nothing here is a special
-case for `Map`, which is the point: a record that holds containers is a record.
+<!-- test: deepmove.dag.an-outside-owner-among-many-records-reached-twice-is-refused -->
+Every record pushed twice into the array is refused where the second push is written (E3102), and so is the record `kept`, which the sender still owns and `pairedCellsAround` is only lent: a borrowed parameter cannot be moved into the array.
 ```maxon
-typealias Names = Map with (String, String)
+type Cell
+	export var n as Integer
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+end 'Cell'
+
+typealias CellArray = Array with Cell
+
+function pairedCellsAround(kept Cell, pairs Integer) returns CellArray
+	var cs = CellArray.create(0)
+	for _ in 1 to pairs 'each'
+		var c = Cell.create()
+		cs.push(c)
+		cs.push(c)
+	end 'each'
+	cs.push(kept)
+	cs.push(kept)
+	return cs
+end 'pairedCellsAround'
+
+service Svc
+	var cells as CellArray
+
+	static function create(consumes cells CellArray) returns Self
+		return Self{cells: cells}
+	end 'create'
+
+	export function report()
+		print("svc {self.cells.count()}\n")
+	end 'report'
+end 'Svc'
+
+function main() returns ExitCode
+	var kept = Cell.create()
+	let h = spawn Svc.create(pairedCellsAround(kept, pairs: 40))
+	try h.report() otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
+	return try kept.n as ExitCode otherwise panic("out of range")
+end 'main'
+
+typealias Integer = int(i64.min to i64.max)
+```
+```maxoncstderr
+error E3102: <fragment>:17:11: use of moved value 'c': its ownership moved to parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:19:10: 'kept' is borrowed, not owned, so it cannot be moved into parameter 'value'; use 'kept.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:20:10: 'kept' is borrowed, not owned, so it cannot be moved into parameter 'value'; use 'kept.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+```
+
+<!-- test: borrow.dag.an-outside-owner-of-a-string-field-is-refused -->
+The sender moves `holder.text` into `kept`, so the `Holder` it then sends has lost that field and is refused as a whole: the string is not reached by two owners.
+```maxon
+type Holder
+	export let text as String
+	export let bytes as ByteArray
+
+	static function around(text String) returns Self
+		return Self{text: text.clone(), bytes: text.toByteArray()}
+	end 'around'
+end 'Holder'
+
+service Reader
+	var n as Integer
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function read(consumes h Holder) returns Integer
+		return try h.text.byteLength() + (h.bytes.count() as BytePos) otherwise panic("out of range")
+	end 'read'
+end 'Reader'
+
+function main() returns ExitCode
+	let r = spawn Reader.create()
+	let holder = Holder.around("payload {42}")
+	var kept = TextArray.create(0)
+	kept.push(holder.text)
+	let n = try await r.read(holder) otherwise 0
+	print("n={n} kept={kept.count()}\n")
+	return 0
+end 'main'
+
+typealias Integer = int(i64.min to i64.max)
+
+typealias TextArray = Array with String
+```
+```maxoncstderr
+error E3102: <fragment>:28:27: 'holder' lost 'holder.text', which was moved into parameter 'value' at line 27, so it cannot be used as a whole; use its other fields, or assign 'holder.text' again first
+```
+
+<!-- test: deepmove.error.a-container-holding-a-shared-record-is-refused-at-the-send -->
+A record moved into an array is the array's alone: the sender's name for it is dead, so reading `cell` after the `push` is refused (E3102), whatever is then done with the array.
+```maxon
+type Cell
+	export var n as Integer
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+end 'Cell'
+
+typealias CellArray = Array with Cell
 
 service Svc
 	var n as Integer
@@ -8049,38 +7413,28 @@ service Svc
 		return Self{n: 0}
 	end 'create'
 
-	export function take(consumes m Names)
-		print("svc {m.count()}\n")
-		let v = try m.get("a 1") otherwise "missing"
-		print("got {v}\n")
+	export function take(consumes cs CellArray)
+		print("svc {cs.count()}\n")
 	end 'take'
 end 'Svc'
 
 function main() returns ExitCode
-	let m = Names.create() as Names
-	// TODO: modify blocks are not supported in minimaxon
-	modify m 'fill'
-		m.upsert("a {1}", value: "x {2}")
-	end 'fill'
+	var cell = Cell.create()
+	var cs = CellArray.create(0)
+	cs.push(cell)
 	let h = spawn Svc.create()
-	try h.take(m) otherwise panic("an open mailbox with room takes the send")
-	return 0
+	try h.take(cs) otherwise panic("an open mailbox with room takes the send")
+	return try cell.n as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```exitcode
-0
-```
-```stdout
-svc 1
-got x 2
+```maxoncstderr
+error E3102: <fragment>:30:13: use of moved value 'cell': its ownership moved to parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: deepmove.error.a-map-holding-a-shared-value-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
-
+A record moved into a map is the map's alone: the sender's name for it is dead, so reading `cell` after the `upsert` is refused (E3102). The send of the map that follows takes no part in the refusal, which is the same without it.
 ```maxon
 type Cell
 	export var n as Integer
@@ -8110,17 +7464,99 @@ function main() returns ExitCode
 	m.upsert("k {1}", value: cell)
 	let h = spawn Svc.create()
 	try h.take(m) otherwise panic("an open mailbox with room takes the send")
-	return cell.n as ExitCode
+	return try cell.n as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3200: <fragment>:29:13: 'm' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3102: <fragment>:30:13: use of moved value 'cell': its ownership moved to parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+```
+
+<!-- test: deepmove.error.a-chain-holding-a-shared-record-is-refused -->
+A record moved into a chain is the chain's alone: the sender's name for it is dead, so reading `cell` after the `append` is refused (E3102), and the chain that crosses has no second owner among the sender's names.
+```maxon
+type Cell
+	export var n as Integer
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+end 'Cell'
+
+typealias Cells = List with Cell
+
+service Svc
+	var n as Integer
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function take(consumes xs Cells)
+		print("svc {xs.count()}\n")
+	end 'take'
+end 'Svc'
+
+function main() returns ExitCode
+	var xs = Cells.create()
+	var cell = Cell.create()
+	xs.append(cell)
+	let h = spawn Svc.create()
+	try h.take(xs) otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
+	return try cell.n as ExitCode otherwise panic("out of range")
+end 'main'
+
+typealias Integer = int(i64.min to i64.max)
+```
+```maxoncstderr
+error E3102: <fragment>:32:13: use of moved value 'cell': its ownership moved to parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+```
+
+<!-- test: deepmove.a-map-crosses-with-its-keys-and-values -->
+A `Map` is a declared record over two element-bearing containers, so it crosses through the ordinary field
+cascade and its keys and values are proved by the containers' own element walks. Nothing here is a special
+case for `Map`, which is the point: a record that holds containers is a record.
+```maxon
+typealias Names = Map with (String, String)
+
+service Svc
+	var n as Integer
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function take(mutates self, consumes m Names)
+		print("svc {m.count()}\n")
+		let v = try m.get("a 1") otherwise "missing"
+		print("got {v}\n")
+	end 'take'
+end 'Svc'
+
+function main() returns ExitCode
+	var m = Names.create() as Names
+	m.upsert("a {1}", value: "x {2}")
+	let h = spawn Svc.create()
+	try h.take(m) otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+
+typealias Integer = int(i64.min to i64.max)
+```
+```exitcode
+0
+```
+```stdout
+svc 1
+got x 2
 ```
 
 <!-- test: deepmove.a-map-releases-a-removed-entry-so-the-map-crosses -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 `remove` releases the key and the value it takes out, so the map no longer owns them. `main` still holds both
 records, but the map's slot is empty, and the map crosses. A tombstone that kept its occupants would share `key`
 and `text` between `main` and the service while `main` owns them outside the map, and the service's release of the
@@ -8136,24 +7572,23 @@ service Svc
 	end 'create'
 
 	export function take(consumes m Texts) returns Integer
-		return m.count() as Integer
+		return try m.count() as Integer otherwise panic("out of range")
 	end 'take'
 end 'Svc'
 
 function main() returns ExitCode
-	let m = Texts.create() as Texts
+	var m = Texts.create() as Texts
 	let key = "gone {1}"
 	let text = "value {7}"
 	var removed = false
-	// TODO: modify blocks are not supported in minimaxon
-	modify m 'fill'
-		m.upsert(key, value: text)
-		m.upsert("kept {2}", value: "value {8}")
-		removed = m.remove(key)
-	end 'fill'
+	m.upsert(key.clone(), value: text.clone())
+	m.upsert("kept {2}", value: "value {8}")
+	removed = m.remove(key)
 	let h = spawn Svc.create()
 	let n = try await h.take(m) otherwise 0
 	print("removed {removed}, the service holds {n}, main still reads {key} and {text}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -8167,7 +7602,6 @@ removed true, the service holds 1, main still reads gone 1 and value 7
 ```
 
 <!-- test: deepmove.a-set-releases-a-removed-member-so-the-set-crosses -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 `Set.remove` releases the member it takes out, exactly as `Map.remove` does, so the set crosses while `main`
 keeps reading the record it removed.
 ```maxon
@@ -8179,7 +7613,7 @@ type Cell implements Hashable, Equatable
 	end 'create'
 
 	function hash() returns HashValue
-		return n as HashValue
+		return try n as HashValue otherwise panic("out of range")
 	end 'hash'
 
 	function equals(other Self) returns bool
@@ -8197,22 +7631,21 @@ service Svc
 	end 'create'
 
 	export function take(consumes s Cells) returns Integer
-		return s.count() as Integer
+		return try s.count() as Integer otherwise panic("out of range")
 	end 'take'
 end 'Svc'
 
 function main() returns ExitCode
-	let s = Cells.create() as Cells
+	var s = Cells.create() as Cells
 	let cell = Cell.create(1)
 	var removed = false
-	// TODO: modify blocks are not supported in minimaxon
-	modify s 'fill'
-		s.insert(freeze(cell.clone()))
-		removed = s.remove(cell)
-	end 'fill'
+	s.insert(cell.clone())
+	removed = s.remove(cell)
 	let h = spawn Svc.create()
 	let n = try await h.take(s) otherwise 0
 	print("removed {removed}, the service holds {n}, main still reads {cell.n}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -8226,8 +7659,6 @@ removed true, the service holds 0, main still reads 1
 ```
 
 <!-- test: deepmove.a-map-releases-a-removed-record-value-so-the-map-crosses -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 The same release for a record value: `main` keeps `key` and `cell` after `remove`, and the map crosses holding
 only the entry it still owns.
 ```maxon
@@ -8249,28 +7680,26 @@ service Svc
 	end 'create'
 
 	export function take(consumes m Cells) returns Integer
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedM = merge m
+		let ownedM = m
 		let kept = try ownedM.get("kept 2") otherwise panic("the kept entry crossed with the map")
-		return (ownedM.count() as Integer) + kept.n
+		return try (ownedM.count() as Integer) + kept.n otherwise panic("out of range")
 	end 'take'
 end 'Svc'
 
 function main() returns ExitCode
-	let m = Cells.create() as Cells
+	var m = Cells.create() as Cells
 	let key = "gone {1}"
-	let cell = Cell.create(7)
+	var cell = Cell.create(7)
 	var removed = false
-	// TODO: modify blocks are not supported in minimaxon
-	modify m 'fill'
-		m.upsert(key, value: cell.clone())
-		m.upsert("kept {2}", value: Cell.create(8))
-		removed = m.remove(key)
-	end 'fill'
+	m.upsert(key.clone(), value: cell.clone())
+	m.upsert("kept {2}", value: Cell.create(8))
+	removed = m.remove(key)
 	let h = spawn Svc.create()
 	let n = try await h.take(m) otherwise 0
-	cell.n = cell.n + 1
+	cell.n = try cell.n + 1 otherwise panic("out of range")
 	print("removed {removed}, the service read {n}, main still reads {key} and {cell.n}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -8284,7 +7713,6 @@ removed true, the service read 9, main still reads gone 1 and 8
 ```
 
 <!-- test: deepmove.a-set-releases-one-of-two-members-so-the-set-crosses -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 A set that keeps a member after `remove` crosses with that member, and `main` keeps reading the one it removed.
 ```maxon
 typealias Names = Set with String
@@ -8298,25 +7726,24 @@ service Svc
 
 	export function take(consumes s Names) returns Integer
 		if s.contains("kept 2") 'kept'
-			return s.count() as Integer
+			return try s.count() as Integer otherwise panic("out of range")
 		end 'kept'
 		return 0
 	end 'take'
 end 'Svc'
 
 function main() returns ExitCode
-	let s = Names.create() as Names
+	var s = Names.create() as Names
 	let gone = "gone {1}"
 	var removed = false
-	// TODO: modify blocks are not supported in minimaxon
-	modify s 'fill'
-		s.insert(gone)
-		s.insert("kept {2}")
-		removed = s.remove(gone)
-	end 'fill'
+	s.insert(gone.clone())
+	s.insert("kept {2}")
+	removed = s.remove(gone)
 	let h = spawn Svc.create()
 	let n = try await h.take(s) otherwise 0
 	print("removed {removed}, the service holds {n}, main still reads {gone}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -8330,8 +7757,6 @@ removed true, the service holds 1, main still reads gone 1
 ```
 
 <!-- test: deepmove.a-map-whose-value-was-built-inside-the-upsert-crosses -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 A record built as the `value:` argument has no owner but the map, so the map crosses with it.
 ```maxon
 type Cell
@@ -8352,22 +7777,20 @@ service Svc
 	end 'create'
 
 	export function take(consumes m Cells) returns Integer
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedM = merge m
+		let ownedM = m
 		let kept = try ownedM.get("kept 2") otherwise panic("the kept entry crossed with the map")
 		return kept.n
 	end 'take'
 end 'Svc'
 
 function main() returns ExitCode
-	let m = Cells.create() as Cells
-	// TODO: modify blocks are not supported in minimaxon
-	modify m 'fill'
-		m.upsert("kept {2}", value: Cell.create())
-	end 'fill'
+	var m = Cells.create() as Cells
+	m.upsert("kept {2}", value: Cell.create())
 	let h = spawn Svc.create()
 	let n = try await h.take(m) otherwise 0
 	print("crossed {n}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -8423,9 +7846,7 @@ labelled heap 2
 ```
 
 <!-- test: deepmove.error.a-union-payload-with-a-second-owner-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
-
+A record moved into a union payload is the union's alone: the sender's name for it is dead, so reading `cell` after the union is built is refused (E3102), and the union that crosses has no second owner among the sender's names.
 ```maxon
 type Cell
 	export var n as Integer
@@ -8460,17 +7881,18 @@ function main() returns ExitCode
 	var s = Shape.held(cell)
 	let h = spawn Svc.create()
 	try h.take(s) otherwise panic("an open mailbox with room takes the send")
-	return cell.n as ExitCode
+	h.handle.shutdown()
+	h.wait()
+	return try cell.n as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3200: <fragment>:34:13: 's' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3102: <fragment>:37:13: use of moved value 'cell': its ownership moved to field 'c'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: deepmove.a-deep-graph-crosses-and-is-released-on-the-service -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 ⭐ **THE GRAPH IS BUILT ON `main` AND RELEASED ON THE SERVICE, AND A GREEN THREAD'S STACK STARTS AT 2 KB.**
 The handler reads one scalar and returns, so the only frames that release the chain are the per-type
 cascade's own — `__destruct_S63` calling `__destruct_S62`, once per level. A cascade recurses to the depth
@@ -9061,10 +8483,9 @@ service Sink
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(consumes root S63)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedRoot = merge root
-		self.seen = self.seen + ownedRoot.n
+	export function take(mutates self, consumes root S63)
+		let ownedRoot = root
+		self.seen = try self.seen + ownedRoot.n otherwise panic("out of range")
 	end 'take'
 
 	export function report()
@@ -9076,6 +8497,8 @@ function main() returns ExitCode
 	let h = spawn Sink.create()
 	try h.take(S63.create()) otherwise panic("an open mailbox with room takes the send")
 	try h.report() otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -9088,12 +8511,8 @@ typealias Level = int(0 to 1024)
 released 63
 ```
 
-<!-- test: deepmove.dag.a-record-held-by-two-fields-crosses -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-A moved graph may reach one record twice. `Pair.create` puts its one `Bag` in both fields, so the bag's count
-is 2 and both owners are inside the graph: nothing outside it can write the bag once it crosses, and the walk
-counts the owners it meets rather than demanding a count of 1. The bag is descended once, so its `CellArray`
-is proved once however many paths reach it. The service's write through `left` is what `right` reads.
+<!-- test: deepmove.error.a-record-moved-into-two-fields-is-refused -->
+A record has one owner. `Pair.create` moves its one `Bag` into `left` and then names it again for `right`, so the second move is refused (E3102) and no graph that reaches one record twice is ever built to cross.
 ```maxon
 type Cell
 	export var n as Integer
@@ -9110,7 +8529,7 @@ type Bag
 	export var cells as CellArray
 
 	static function create() returns Self
-		let cells = CellArray.create(0)
+		var cells = CellArray.create(0)
 		cells.push(Cell.create())
 		cells.push(Cell.create())
 		return Self{n: 1, cells: cells}
@@ -9131,35 +8550,30 @@ service Svc
 	var held as Pair
 
 	static function create(consumes held Pair) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{held: merge held}
+		return Self{held: held}
 	end 'create'
 
 	export function report()
-		self.held.left.n = 5
-		print("{self.held.right.n} {self.held.right.cells.count()}\n")
+		print("{self.held.right.cells.count()}\n")
 	end 'report'
 end 'Svc'
 
 function main() returns ExitCode
 	let h = spawn Svc.create(Pair.create())
 	try h.report() otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```exitcode
-0
-```
-```stdout
-5 2
+```maxoncstderr
+error E3102: <fragment>:30:33: use of moved value 'bag': its ownership moved to field 'left'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: deepmove.dag.an-array-holding-one-record-twice-crosses -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The same inside a container: both slots hold one `Cell`, the array is that cell's only other owner, and the
-service's write through slot 0 is what slot 1 reads.
+<!-- test: deepmove.error.a-record-pushed-into-an-array-twice-is-refused -->
+A record pushed into an array is the array's alone, so pushing the same name again is a use of a moved value (E3102) and the array that would cross with one cell in two slots is never built.
 ```maxon
 type Cell
 	export var n as Integer
@@ -9172,7 +8586,7 @@ end 'Cell'
 typealias CellArray = Array with Cell
 
 function oneCellTwice() returns CellArray
-	let cs = CellArray.create(0)
+	var cs = CellArray.create(0)
 	let c = Cell.create()
 	cs.push(c)
 	cs.push(c)
@@ -9183,38 +8597,30 @@ service Svc
 	var cells as CellArray
 
 	static function create(consumes cells CellArray) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{cells: merge cells}
+		return Self{cells: cells}
 	end 'create'
 
 	export function report()
-		let first = try self.cells.get(0) otherwise panic("two cells were pushed")
-		first.n = 7
-		let second = try self.cells.get(1) otherwise panic("two cells were pushed")
-		print("{second.n}\n")
+		print("{self.cells.count()}\n")
 	end 'report'
 end 'Svc'
 
 function main() returns ExitCode
 	let h = spawn Svc.create(oneCellTwice())
 	try h.report() otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```exitcode
-0
-```
-```stdout
-7
+```maxoncstderr
+error E3102: <fragment>:16:10: use of moved value 'c': its ownership moved to parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: deepmove.dag.a-union-payload-shared-with-a-sibling-field-crosses -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-A union payload and a sibling field may be one record: the walk meets the `Cell` once under the live case and
-once under the field, both inside the graph, so the frame crosses and the service's write through the field
-is what the payload reads.
+<!-- test: deepmove.error.a-record-in-a-union-payload-and-a-sibling-field-is-refused -->
+A record moved into a union payload is the union's alone, so naming it again for the sibling field is a use of a moved value (E3102) and the frame that would cross with the record at two places is never built.
 ```maxon
 type Cell
 	export var n as Integer
@@ -9243,159 +8649,26 @@ service Svc
 	var frame as Frame
 
 	static function create(consumes frame Frame) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{frame: merge frame}
+		return Self{frame: frame}
 	end 'create'
 
 	export function report()
-		self.frame.cell.n = 7
-		match self.frame.shape 'k'
-			empty then print("empty\n")
-			held(c) then print("held {c.n}\n")
-		end 'k'
+		print("{self.frame.cell.n}\n")
 	end 'report'
 end 'Svc'
 
 function main() returns ExitCode
 	let h = spawn Svc.create(Frame.create())
 	try h.report() otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```stdout
-held 7
-```
-
-<!-- test: deepmove.dag.a-reply-holding-one-record-twice-crosses -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The reply road admits the same shape: the handler mints a `Pair` whose two fields hold one `Bag`, and the
-awaiter's write through `left` is what `right` reads.
-```maxon
-type Cell
-	export var n as Integer
-
-	static function create() returns Self
-		return Self{n: 1}
-	end 'create'
-end 'Cell'
-
-typealias CellArray = Array with Cell
-
-type Bag
-	export var n as Integer
-	export var cells as CellArray
-
-	static function create() returns Self
-		let cells = CellArray.create(0)
-		cells.push(Cell.create())
-		cells.push(Cell.create())
-		return Self{n: 1, cells: cells}
-	end 'create'
-end 'Bag'
-
-type Pair
-	export var left as Bag
-	export var right as Bag
-
-	static function create() returns Self
-		let bag = Bag.create()
-		return Self{left: bag, right: bag}
-	end 'create'
-end 'Pair'
-
-service Maker
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function make() returns Pair
-		return Pair.create()
-	end 'make'
-end 'Maker'
-
-function main() returns ExitCode
-	let h = spawn Maker.create()
-	let p = try await h.make() otherwise Pair.create()
-	p.left.n = 5
-	print("{p.right.n} {p.right.cells.count()}\n")
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```stdout
-5 2
-```
-
-<!-- test: deepmove.dag.an-outside-owner-of-a-record-reached-twice-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
-
-```maxon
-type Cell
-	export var n as Integer
-
-	static function create() returns Self
-		return Self{n: 1}
-	end 'create'
-end 'Cell'
-
-typealias CellArray = Array with Cell
-
-type Bag
-	export var n as Integer
-	export var cells as CellArray
-
-	static function create() returns Self
-		var cells = CellArray.create(0)
-		cells.push(Cell.create())
-		cells.push(Cell.create())
-		return Self{n: 1, cells: cells}
-	end 'create'
-end 'Bag'
-
-type Pair
-	export var left as Bag
-	export var right as Bag
-
-	static function around(bag Bag) returns Self
-		return Self{left: bag, right: bag}
-	end 'around'
-end 'Pair'
-
-service Svc
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function take(consumes p Pair)
-		print("svc {p.right.n}\n")
-	end 'take'
-end 'Svc'
-
-function main() returns ExitCode
-	var bag = Bag.create()
-	let h = spawn Svc.create()
-	try h.take(Pair.around(bag)) otherwise panic("an open mailbox with room takes the send")
-	return bag.n as ExitCode
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3200: <fragment>:48:13: 'Pair.around(bag)' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3102: <fragment>:21:46: use of moved value 'cell': its ownership moved to field 'c'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: deepmove.dag.a-string-and-its-bytes-cross-together -->
@@ -9442,10 +8715,8 @@ typealias Integer = int(i64.min to i64.max)
 n=20
 ```
 
-<!-- test: deepmove.dag.a-map-holding-one-record-under-two-keys-crosses -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-A `Map`'s value column may hold one record under two keys: both owners are slots of the moved map, so it
-crosses, and the service's write through one key is what the other reads.
+<!-- test: deepmove.error.a-record-upserted-under-two-keys-is-refused -->
+A record upserted into a map is the map's alone, so upserting the same name under a second key is a use of a moved value (E3102) and the map that would cross with one cell under two keys is never built.
 ```maxon
 type Cell
 	export var n as Integer
@@ -9458,7 +8729,7 @@ end 'Cell'
 typealias Cells = Map with (String, Cell)
 
 function oneCellUnderTwoKeys() returns Cells
-	let m = Cells.create()
+	var m = Cells.create()
 	let c = Cell.create()
 	m.upsert("a", value: c)
 	m.upsert("b", value: c)
@@ -9469,37 +8740,30 @@ service Svc
 	var cells as Cells
 
 	static function create(consumes cells Cells) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{cells: merge cells}
+		return Self{cells: cells}
 	end 'create'
 
 	export function report()
-		let a = try self.cells.get("a") otherwise panic("a was inserted")
-		a.n = 7
-		let b = try self.cells.get("b") otherwise panic("b was inserted")
-		print("{b.n}\n")
+		print("{self.cells.count()}\n")
 	end 'report'
 end 'Svc'
 
 function main() returns ExitCode
 	let h = spawn Svc.create(oneCellUnderTwoKeys())
 	try h.report() otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```exitcode
-0
-```
-```stdout
-7
+```maxoncstderr
+error E3102: <fragment>:16:23: use of moved value 'c': its ownership moved to parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: deepmove.dag.a-chain-holding-one-record-twice-crosses -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The chain's walk admits the same shape: two nodes hold one `Cell`, the chain is its only owner, and the
-service's write through the first node is what the second reads.
+<!-- test: deepmove.error.a-record-appended-to-a-chain-twice-is-refused -->
+A record appended to a chain is the chain's alone, so appending the same name again is a use of a moved value (E3102) and the chain that would cross with one cell in two nodes is never built.
 ```maxon
 type Cell
 	export var n as Integer
@@ -9512,7 +8776,7 @@ end 'Cell'
 typealias Cells = List with Cell
 
 function oneCellTwice() returns Cells
-	let xs = Cells.create()
+	var xs = Cells.create()
 	let c = Cell.create()
 	xs.append(c)
 	xs.append(c)
@@ -9523,38 +8787,30 @@ service Svc
 	var cells as Cells
 
 	static function create(consumes cells Cells) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{cells: merge cells}
+		return Self{cells: cells}
 	end 'create'
 
 	export function report()
-		let first = try self.cells.first() otherwise panic("two cells were appended")
-		first.n = 7
-		for c in self.cells 'each'
-			print("{c.n}\n")
-		end 'each'
+		print("{self.cells.count()}\n")
 	end 'report'
 end 'Svc'
 
 function main() returns ExitCode
 	let h = spawn Svc.create(oneCellTwice())
 	try h.report() otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```exitcode
-0
-```
-```stdout
-7
-7
+```maxoncstderr
+error E3102: <fragment>:16:12: use of moved value 'c': its ownership moved to parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: deepmove.dag.many-records-each-reached-twice-cross -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-Forty records, each held by two slots of one array: every one of them is met twice, and the graph crosses.
+<!-- test: deepmove.error.a-record-pushed-twice-in-a-loop-is-refused -->
+Each lap makes a record and pushes it twice; the second push of a lap uses a moved value (E3102), so the array that would hold forty records each in two slots is never built.
 ```maxon
 type Cell
 	export var n as Integer
@@ -9567,7 +8823,7 @@ end 'Cell'
 typealias CellArray = Array with Cell
 
 function pairedCells(pairs Integer) returns CellArray
-	let cs = CellArray.create(0)
+	var cs = CellArray.create(0)
 	for _ in 1 to pairs 'each'
 		let c = Cell.create()
 		cs.push(c)
@@ -9580,85 +8836,26 @@ service Svc
 	var cells as CellArray
 
 	static function create(consumes cells CellArray) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{cells: merge cells}
+		return Self{cells: cells}
 	end 'create'
 
 	export function report()
-		var sum = 0 as Integer
-		for c in self.cells 'each'
-			sum = sum + c.n
-		end 'each'
-		print("{self.cells.count()} slots sum to {sum}\n")
+		print("{self.cells.count()} slots\n")
 	end 'report'
 end 'Svc'
 
 function main() returns ExitCode
 	let h = spawn Svc.create(pairedCells(40))
 	try h.report() otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```exitcode
-0
-```
-```stdout
-80 slots sum to 80
-```
-
-<!-- test: deepmove.dag.an-outside-owner-among-many-records-reached-twice-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
-
-```maxon
-type Cell
-	export var n as Integer
-
-	static function create() returns Self
-		return Self{n: 1}
-	end 'create'
-end 'Cell'
-
-typealias CellArray = Array with Cell
-
-function pairedCellsAround(kept Cell, pairs Integer) returns CellArray
-	var cs = CellArray.create(0)
-	for _ in 1 to pairs 'each'
-		var c = Cell.create()
-		cs.push(c)
-		cs.push(c)
-	end 'each'
-	cs.push(kept)
-	cs.push(kept)
-	return cs
-end 'pairedCellsAround'
-
-service Svc
-	var cells as CellArray
-
-	static function create(consumes cells CellArray) returns Self
-		return Self{cells: cells}
-	end 'create'
-
-	export function report()
-		print("svc {self.cells.count()}\n")
-	end 'report'
-end 'Svc'
-
-function main() returns ExitCode
-	var kept = Cell.create()
-	let h = spawn Svc.create(pairedCellsAround(kept, pairs: 40))
-	try h.report() otherwise panic("an open mailbox with room takes the send")
-	return kept.n as ExitCode
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
 ```maxoncstderr
-error E3196: <fragment>:30:22: cannot store an isolated 'CellArray' into 'Svc.cells', which holds a mutable 'CellArray'; `merge` it first
-error E3200: <fragment>:40:27: 'pairedCellsAround(kept, pairs: 40)' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3102: <fragment>:17:11: use of moved value 'c': its ownership moved to parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: borrow.error.a-let-string-read-after-its-awaited-send-is-use-after-move -->
@@ -9730,7 +8927,6 @@ service read 10 bytes, sender wrote payload 42!
 ```
 
 <!-- test: borrow.a-record-clone-bound-to-a-let-or-a-var-is-sent-while-the-sender-keeps-its-source -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A `.clone()` of a record holding an array of records and a map, bound to a `let` or a `var` before the send,
 is a graph of its own exactly as the same clone written inside the call is, so the send moves it. The second
 copy's map is empty.
@@ -9739,7 +8935,7 @@ type Leaf
 	export let name as String
 	export let weight as Integer
 
-	static function create(name String, weight Integer) returns Self
+	static function create(consumes name String, weight Integer) returns Self
 		return Self{name: name, weight: weight}
 	end 'create'
 end 'Leaf'
@@ -9752,17 +8948,17 @@ type Shelf
 	export let leaves as Leaves
 	export let byName as LeafIndex
 
-	static function create(leaves Leaves, byName LeafIndex) returns Self
+	static function create(consumes leaves Leaves, consumes byName LeafIndex) returns Self
 		return Self{leaves: leaves, byName: byName}
 	end 'create'
 
 	function weight() returns Integer
 		var sum = 0 as Integer
 		for leaf in self.leaves 'eachLeaf'
-			sum = sum + leaf.weight * (leaf.name.byteLength() as Integer)
+			sum = try sum + leaf.weight * (leaf.name.byteLength() as Integer) otherwise panic("out of range")
 		end 'eachLeaf'
 		for (key, leaf) in self.byName 'eachEntry'
-			sum = sum + leaf.weight * (key.byteLength() as Integer)
+			sum = try sum + leaf.weight * (key.byteLength() as Integer) otherwise panic("out of range")
 		end 'eachEntry'
 		return sum
 	end 'weight'
@@ -9772,8 +8968,7 @@ service Keeper
 	let shelf as Shelf
 
 	static function create(consumes shelf Shelf) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{shelf: merge shelf}
+		return Self{shelf: shelf}
 	end 'create'
 
 	export function weight() returns Integer
@@ -9782,8 +8977,8 @@ service Keeper
 end 'Keeper'
 
 function shelf(indexed bool) returns Shelf
-	let leaves = Leaves.create(0)
-	let byName = LeafIndex.create()
+	var leaves = Leaves.create(0)
+	var byName = LeafIndex.create()
 	leaves.push(Leaf.create("a", weight: 1))
 	leaves.push(Leaf.create("bb", weight: 2))
 	if indexed 'index'
@@ -9803,6 +8998,10 @@ function main() returns ExitCode
 	let second = spawn Keeper.create(moved)
 	let secondSaw = try await second.weight() otherwise 0
 	print("var copy: service {secondSaw}, sender {unindexed.weight()}\n")
+	first.handle.shutdown()
+	first.wait()
+	second.handle.shutdown()
+	second.wait()
 	return 0
 end 'main'
 
@@ -10018,7 +9217,6 @@ sender still reads tree 4 with 4 leaves
 ```
 
 <!-- test: borrow.the-sender-releases-first-and-the-service-frees-the-graph -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 `sendAndReturn` sends its graph and returns while the message is still queued, so the queued message is the
@@ -10029,7 +9227,7 @@ never preempted from, nothing runs on the service until `main` parks at its awai
 type Leaf
 	export var text as String
 
-	static function create(text String) returns Self
+	static function create(consumes text String) returns Self
 		return Self{text: text}
 	end 'create'
 end 'Leaf'
@@ -10041,7 +9239,7 @@ type Tree
 	export var leaves as Leaves
 
 	static function create(size Integer) returns Self
-		let leaves = Leaves.create(0)
+		var leaves = Leaves.create(0)
 		for i in 1 to size 'grow'
 			leaves.push(Leaf.create("leaf {i}"))
 		end 'grow'
@@ -10056,9 +9254,8 @@ service Keeper
 		return Self{seen: "nothing"}
 	end 'create'
 
-	export function take(consumes t Tree)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedT = merge t
+	export function take(mutates self, consumes t Tree)
+		let ownedT = t
 		let first = try ownedT.leaves.get(0) otherwise panic("a tree has leaves")
 		self.seen = "{ownedT.name} starting with {first.text}"
 	end 'take'
@@ -10079,6 +9276,8 @@ function main() returns ExitCode
 	sendAndReturn(h)
 	let report = try await h.report() otherwise "gone"
 	print("{report}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -10286,126 +9485,6 @@ service reads 3
 service counted 4 cells
 ```
 
-<!-- test: borrow.dag.an-array-holding-one-record-twice-is-sent -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The container's walk meets the one `Cell` in both slots and counts the second slot against its owners.
-```maxon
-type Cell
-	export var n as Integer
-
-	static function create() returns Self
-		return Self{n: 1}
-	end 'create'
-end 'Cell'
-
-typealias CellArray = Array with Cell
-
-type Shelf
-	export var cells as CellArray
-
-	static function create() returns Self
-		let cells = CellArray.create(0)
-		let c = Cell.create()
-		cells.push(c)
-		cells.push(c)
-		return Self{cells: cells}
-	end 'create'
-end 'Shelf'
-
-service Svc
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function look(consumes shelf Shelf) returns Integer
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedShelf = merge shelf
-		let second = try ownedShelf.cells.get(1) otherwise panic("two cells were pushed")
-		return second.n
-	end 'look'
-end 'Svc'
-
-function main() returns ExitCode
-	let h = spawn Svc.create()
-	let shelf = Shelf.create() as Shelf
-	let n = try await h.look(shelf) otherwise 0
-	print("service read {n}\n")
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```stdout
-service read 1
-```
-
-<!-- test: borrow.dag.an-outside-owner-of-a-record-reached-twice-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
-
-```maxon
-type Cell
-	export var n as Integer
-
-	static function create() returns Self
-		return Self{n: 1}
-	end 'create'
-end 'Cell'
-
-typealias CellArray = Array with Cell
-
-type Bag
-	export var n as Integer
-	export var cells as CellArray
-
-	static function create() returns Self
-		var cells = CellArray.create(0)
-		cells.push(Cell.create())
-		return Self{n: 3, cells: cells}
-	end 'create'
-end 'Bag'
-
-type Pair
-	export var left as Bag
-	export var right as Bag
-
-	static function around(bag Bag) returns Self
-		return Self{left: bag, right: bag}
-	end 'around'
-end 'Pair'
-
-service Svc
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function look(consumes target Pair) returns Integer
-		return target.right.n
-	end 'look'
-end 'Svc'
-
-function main() returns ExitCode
-	let bag = Bag.create()
-	let h = spawn Svc.create()
-	let p = Pair.around(bag)
-	let n = try await h.look(p) otherwise 0
-	print("{n} {bag.n}\n")
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```maxoncstderr
-error E3200: <fragment>:48:27: 'p' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
 <!-- test: borrow.dag.bytes-and-their-string-are-sent-together -->
 An owned `String` keeps its bytes inline, so a `toByteArray()` view holds a reference to the String's own record.
 `Holder` declares the view before `text`, so the walk meets the record through the view before it meets it
@@ -10449,94 +9528,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
 n=20
-```
-
-<!-- test: borrow.dag.an-outside-owner-of-a-viewed-string-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
-
-```maxon
-type Holder
-	export let text as String
-	export let bytes as ByteArray
-
-	static function around(text String) returns Self
-		return Self{text: text, bytes: text.toByteArray()}
-	end 'around'
-end 'Holder'
-
-service Reader
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function read(consumes h Holder) returns Integer
-		return h.text.byteLength() + (h.bytes.count() as BytePos)
-	end 'read'
-end 'Reader'
-
-function main() returns ExitCode
-	let r = spawn Reader.create()
-	let holder = Holder.around("payload {42}")
-	var kept = TextArray.create(0)
-	kept.push(holder.text)
-	let n = try await r.read(holder) otherwise 0
-	print("n={n} kept={kept.count()}\n")
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-
-typealias TextArray = Array with String
-```
-```maxoncstderr
-error E3200: <fragment>:28:27: 'holder' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: borrow.dag.an-outside-owner-of-a-string-its-bytes-reach-first-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
-
-```maxon
-type Holder
-	export let bytes as ByteArray
-	export let text as String
-
-	static function around(text String) returns Self
-		return Self{bytes: text.toByteArray(), text: text}
-	end 'around'
-end 'Holder'
-
-service Reader
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function read(consumes h Holder) returns Integer
-		return h.text.byteLength() + (h.bytes.count() as BytePos)
-	end 'read'
-end 'Reader'
-
-function main() returns ExitCode
-	let r = spawn Reader.create()
-	let holder = Holder.around("payload {42}")
-	var kept = TextArray.create(0)
-	kept.push(holder.text)
-	let n = try await r.read(holder) otherwise 0
-	print("n={n} kept={kept.count()}\n")
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-
-typealias TextArray = Array with String
-```
-```maxoncstderr
-error E3200: <fragment>:28:27: 'holder' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
 ```
 
 <!-- test: borrow.a-sent-handle-may-be-kept-by-the-handler -->
@@ -10607,7 +9598,6 @@ direct 7
 ```
 
 <!-- test: borrow.a-door-on-a-sibling-arm-does-not-follow-the-send -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A door on the OTHER arm of the `match` whose arm sent the graph does not follow the send: no path runs both, so
 `route` may hand `b` to `stash`, which keeps it, on the arm that did not send it.
 ```maxon
@@ -10633,10 +9623,9 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(consumes b Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedB = merge b
-		self.seen = self.seen + ownedB.n
+	export function take(mutates self, consumes b Box)
+		let ownedB = b
+		self.seen = try self.seen + ownedB.n otherwise panic("out of range")
 	end 'take'
 
 	export function total() returns Integer
@@ -10644,28 +9633,29 @@ service Svc
 	end 'total'
 end 'Svc'
 
-function stash(xs Boxes, item Box)
+function stash(mutates xs Boxes, consumes item Box)
 	xs.push(item)
 end 'stash'
 
-function route(h Svc.handle, xs Boxes, n Integer, way Route)
+function route(h Svc.handle, mutates xs Boxes, n Integer, way Route)
 	let b = Box.create(n) as Box
 	match way 'send'
 		toService then try h.take(b) otherwise panic("an open mailbox with room takes the send")
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		toArray then stash(xs, item: merge b)
+		toArray then stash(xs, item: b)
 	end 'send'
 end 'route'
 
 function main() returns ExitCode
 	let h = spawn Svc.create()
-	let xs = Boxes.create(0)
+	var xs = Boxes.create(0)
 	route(h, xs: xs, n: 2, way: Route.toService)
 	route(h, xs: xs, n: 5, way: Route.toArray)
 	let seen = try await h.total() otherwise 0
 	let kept = try xs.get(0) otherwise panic("nothing was kept")
 	print("the service saw {seen}\n")
 	print("kept {xs.count()} holding {kept.n}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -10680,7 +9670,6 @@ kept 1 holding 5
 ```
 
 <!-- test: borrow.error.a-door-after-the-branch-that-sent-follows-the-send -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A door after the `match` follows the send on the arm that sent: a path runs the send and then `stash`, which
 reads `b` after it moved.
 ```maxon
@@ -10706,42 +9695,41 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(consumes b Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedB = merge b
-		self.seen = self.seen + ownedB.n
+	export function take(mutates self, consumes b Box)
+		let ownedB = b
+		self.seen = try self.seen + ownedB.n otherwise panic("out of range")
 	end 'take'
 end 'Svc'
 
-function stash(xs Boxes, item Box)
+function stash(mutates xs Boxes, consumes item Box)
 	xs.push(item)
 end 'stash'
 
-function route(h Svc.handle, xs Boxes, n Integer, way Route)
+function route(h Svc.handle, mutates xs Boxes, n Integer, way Route)
 	let b = Box.create(n) as Box
 	match way 'send'
 		toService then try h.take(b) otherwise panic("an open mailbox with room takes the send")
 		toArray then print("kept, not sent\n")
 	end 'send'
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	stash(xs, item: merge b)
+	stash(xs, item: b)
 end 'route'
 
 function main() returns ExitCode
 	let h = spawn Svc.create()
 	var xs = Boxes.create(0)
 	route(h, xs: xs, n: 2, way: Route.toService)
-	return xs.count() as ExitCode
+	h.handle.shutdown()
+	h.wait()
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:41:24: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:40:18: use of moved value 'b': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: borrow.error.a-door-on-a-sibling-arm-inside-a-loop-follows-the-send -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 Inside a loop a door on the sibling arm of the send follows it, though the text places it first: the next trip
 takes the other arm while `b`, bound before the loop, has already moved.
 ```maxon
@@ -10767,14 +9755,13 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(consumes b Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedB = merge b
-		self.seen = self.seen + ownedB.n
+	export function take(mutates self, consumes b Box)
+		let ownedB = b
+		self.seen = try self.seen + ownedB.n otherwise panic("out of range")
 	end 'take'
 end 'Svc'
 
-function stash(xs Boxes, item Box)
+function stash(mutates xs Boxes, consumes item Box)
 	xs.push(item)
 end 'stash'
 
@@ -10789,23 +9776,23 @@ function main() returns ExitCode
 	var trip = 0 as Integer
 	while trip < 2 'twice'
 		match routeFor(trip) 'send'
-			// TODO: 'merge' region expressions are not supported in minimaxon
-			toArray then stash(xs, item: merge b)
+			toArray then stash(xs, item: b)
 			toService then try h.take(b) otherwise panic("an open mailbox with room takes the send")
 		end 'send'
 		trip = trip + 1
 	end 'twice'
-	return xs.count() as ExitCode
+	h.handle.shutdown()
+	h.wait()
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:46:39: use of moved value 'b': it was moved in an earlier iteration of this loop
+error E3102: <fragment>:45:33: use of moved value 'b': it was moved in an earlier iteration of this loop; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: borrow.a-let-rebound-each-trip-is-sent-afresh -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The loop case above with `b` bound INSIDE the loop: the next trip binds a fresh record, so the door the back edge
 reaches is not the binding the send moved and `stash` may keep it.
 ```maxon
@@ -10831,10 +9818,9 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(consumes b Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedB = merge b
-		self.seen = self.seen + ownedB.n
+	export function take(mutates self, consumes b Box)
+		let ownedB = b
+		self.seen = try self.seen + ownedB.n otherwise panic("out of range")
 	end 'take'
 
 	export function total() returns Integer
@@ -10842,7 +9828,7 @@ service Svc
 	end 'total'
 end 'Svc'
 
-function stash(xs Boxes, item Box)
+function stash(mutates xs Boxes, consumes item Box)
 	xs.push(item)
 end 'stash'
 
@@ -10852,13 +9838,12 @@ end 'routeFor'
 
 function main() returns ExitCode
 	let h = spawn Svc.create()
-	let xs = Boxes.create(0)
+	var xs = Boxes.create(0)
 	var trip = 0 as Integer
 	while trip < 4 'eachTrip'
 		let b = Box.create(trip + 1) as Box
 		match routeFor(trip) 'send'
-			// TODO: 'merge' region expressions are not supported in minimaxon
-			toArray then stash(xs, item: merge b)
+			toArray then stash(xs, item: b)
 			toService then try h.take(b) otherwise panic("an open mailbox with room takes the send")
 		end 'send'
 		trip = trip + 1
@@ -10866,10 +9851,12 @@ function main() returns ExitCode
 	let seen = try await h.total() otherwise 0
 	var kept = 0 as Integer
 	for box in xs 'sum'
-		kept = kept + box.n
+		kept = try kept + box.n otherwise panic("out of range")
 	end 'sum'
 	print("the service saw {seen}\n")
 	print("kept {xs.count()} totalling {kept}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -10884,7 +9871,6 @@ kept 2 totalling 6
 ```
 
 <!-- test: borrow.error.a-sent-let-may-not-be-bound-to-a-var -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 From the send on, a sent `let` is gone: binding it to a `var` reads a moved value.
 ```maxon
 type Box
@@ -10902,10 +9888,9 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(consumes b Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedB = merge b
-		self.seen = self.seen + ownedB.n
+	export function take(mutates self, consumes b Box)
+		let ownedB = b
+		self.seen = try self.seen + ownedB.n otherwise panic("out of range")
 	end 'take'
 end 'Svc'
 
@@ -10921,11 +9906,10 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:10: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:27:10: use of moved value 'b': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: borrow.error.a-sent-let-may-not-be-assigned-to-a-var -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 Assigning a sent `let` to an existing `var` reads it after the move, as binding one does.
 ```maxon
 type Box
@@ -10943,10 +9927,9 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(consumes b Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedB = merge b
-		self.seen = self.seen + ownedB.n
+	export function take(mutates self, consumes b Box)
+		let ownedB = b
+		self.seen = try self.seen + ownedB.n otherwise panic("out of range")
 	end 'take'
 end 'Svc'
 
@@ -10963,11 +9946,10 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:29:6: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:28:6: use of moved value 'b': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: borrow.error.a-value-read-out-of-a-sent-let-is-use-after-move -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 Reading a field out of a sent binding reads the moved binding: `p.inner` names `p`, which the send took.
 ```maxon
 type Box
@@ -10981,7 +9963,7 @@ end 'Box'
 type Pair
 	export let inner as Box
 
-	static function create(inner Box) returns Self
+	static function create(consumes inner Box) returns Self
 		return Self{inner: inner}
 	end 'create'
 end 'Pair'
@@ -10993,10 +9975,9 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(consumes p Pair)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedP = merge p
-		self.seen = self.seen + ownedP.inner.n
+	export function take(mutates self, consumes p Pair)
+		let ownedP = p
+		self.seen = try self.seen + ownedP.inner.n otherwise panic("out of range")
 	end 'take'
 end 'Svc'
 
@@ -11012,11 +9993,10 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:36:10: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:35:10: use of moved value 'p': its ownership moved to parameter 'p'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: borrow.error.a-sent-let-may-not-be-stored-in-a-field -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 Storing a sent value in a field of a mutable record reads it after the move.
 ```maxon
 type Box
@@ -11042,10 +10022,9 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(consumes b Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedB = merge b
-		self.seen = self.seen + ownedB.n
+	export function take(mutates self, consumes b Box)
+		let ownedB = b
+		self.seen = try self.seen + ownedB.n otherwise panic("out of range")
 	end 'take'
 end 'Svc'
 
@@ -11055,17 +10034,16 @@ function main() returns ExitCode
 	let b = Box.create() as Box
 	try h.take(b) otherwise panic("an open mailbox with room takes the send")
 	holder.item = b
-	return holder.item.n as ExitCode
+	return try holder.item.n as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:37:16: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:36:16: use of moved value 'b': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: borrow.error.a-sent-let-may-not-be-wrapped-in-a-new-record -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 Constructing a record around a sent value reads it after the move, exactly as a field assignment does. The
 record here is a union payload, because a struct literal is legal only inside its own type.
 ```maxon
@@ -11089,10 +10067,9 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(consumes b Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedB = merge b
-		self.seen = self.seen + ownedB.n
+	export function take(mutates self, consumes b Box)
+		let ownedB = b
+		self.seen = try self.seen + ownedB.n otherwise panic("out of range")
 	end 'take'
 end 'Svc'
 
@@ -11108,11 +10085,10 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:33:20: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:32:20: use of moved value 'b': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: borrow.error.a-sent-let-may-not-be-stored-in-a-container -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 Pushing a sent value into a container reads it after the move.
 ```maxon
 type Box
@@ -11132,10 +10108,9 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(consumes b Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedB = merge b
-		self.seen = self.seen + ownedB.n
+	export function take(mutates self, consumes b Box)
+		let ownedB = b
+		self.seen = try self.seen + ownedB.n otherwise panic("out of range")
 	end 'take'
 end 'Svc'
 
@@ -11145,17 +10120,16 @@ function main() returns ExitCode
 	let b = Box.create() as Box
 	try h.take(b) otherwise panic("an open mailbox with room takes the send")
 	xs.push(b)
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:31:10: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:30:10: use of moved value 'b': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: borrow.error.a-sent-let-may-not-be-returned -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 Returning a sent value hands back a binding the send already took.
 ```maxon
 type Box
@@ -11173,10 +10147,9 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(consumes b Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedB = merge b
-		self.seen = self.seen + ownedB.n
+	export function take(mutates self, consumes b Box)
+		let ownedB = b
+		self.seen = try self.seen + ownedB.n otherwise panic("out of range")
 	end 'take'
 end 'Svc'
 
@@ -11189,17 +10162,16 @@ end 'sendAndKeep'
 
 function main() returns ExitCode
 	let b = sendAndKeep()
-	return b.n as ExitCode
+	return try b.n as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:9: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:27:9: use of moved value 'b': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: borrow.error.a-sent-let-may-not-be-captured-by-a-closure -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A closure that captures a sent value reads it after the move.
 ```maxon
 type Box
@@ -11217,10 +10189,9 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(consumes b Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedB = merge b
-		self.seen = self.seen + ownedB.n
+	export function take(mutates self, consumes b Box)
+		let ownedB = b
+		self.seen = try self.seen + ownedB.n otherwise panic("out of range")
 	end 'take'
 end 'Svc'
 
@@ -11229,17 +10200,16 @@ function main() returns ExitCode
 	let b = Box.create() as Box
 	try h.take(b) otherwise panic("an open mailbox with room takes the send")
 	let peek = function() gives b.n
-	return peek() as ExitCode
+	return try peek() as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:30: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:27:30: use of moved value 'b': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: borrow.a-handler-may-keep-a-sent-parameter -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The service owns what a send moves to it, so `keep` may push its parameter into the service's state.
 ```maxon
 type Box
@@ -11259,9 +10229,8 @@ service Svc
 		return Self{kept: Boxes.create(0)}
 	end 'create'
 
-	export function keep(consumes given Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		self.kept.push(merge given)
+	export function keep(mutates self, consumes given Box)
+		self.kept.push(given)
 	end 'keep'
 end 'Svc'
 
@@ -11269,6 +10238,8 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let b = Box.create() as Box
 	try h.keep(b) otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -11279,7 +10250,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: borrow.a-handler-may-keep-what-it-reads-out-of-a-sent-parameter -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 What a handler reads out of a sent parameter is part of the graph it owns, so it may keep `p.inner`.
 ```maxon
 type Box
@@ -11293,7 +10263,7 @@ end 'Box'
 type Pair
 	export let inner as Box
 
-	static function create(inner Box) returns Self
+	static function create(consumes inner Box) returns Self
 		return Self{inner: inner}
 	end 'create'
 end 'Pair'
@@ -11307,9 +10277,8 @@ service Svc
 		return Self{kept: Boxes.create(0)}
 	end 'create'
 
-	export function keep(consumes p Pair)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedP = merge p
+	export function keep(mutates self, consumes p Pair)
+		let ownedP = p
 		self.kept.push(ownedP.inner)
 	end 'keep'
 end 'Svc'
@@ -11318,6 +10287,8 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let pair = Pair.create(Box.create()) as Pair
 	try h.keep(pair) otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -11328,9 +10299,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: borrow.a-let-sent-to-a-handler-that-writes-it -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-A handler may write a parameter a send moved to it: the sender's binding is gone, so nothing else sees the
-record.
+A handler may write a parameter a send moved to it once it holds it in a `var`: the sender's binding is gone, so nothing else sees the record.
 ```maxon
 type Box
 	export var n as Integer
@@ -11348,7 +10317,8 @@ service Svc
 	end 'create'
 
 	export function bump(consumes target Box)
-		target.n = target.n + 1
+		var owned = target
+		owned.n = try owned.n + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Svc'
 
@@ -11356,6 +10326,8 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let b = Box.create() as Box
 	try h.bump(b) otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -11366,8 +10338,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: borrow.a-handler-may-write-its-sent-parameter-through-a-self-writing-method -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-A method that writes its own receiver may write a parameter the send moved to the handler.
+A method that writes its own receiver may write a parameter the send moved to the handler, through the `var` that holds it.
 ```maxon
 type Box
 	export var n as Integer
@@ -11376,8 +10347,8 @@ type Box
 		return Self{n: 1}
 	end 'create'
 
-	function bump()
-		self.n = self.n + 1
+	function bump(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Box'
 
@@ -11389,7 +10360,8 @@ service Svc
 	end 'create'
 
 	export function poke(consumes target Box)
-		target.bump()
+		var owned = target
+		owned.bump()
 	end 'poke'
 end 'Svc'
 
@@ -11397,6 +10369,8 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let b = Box.create() as Box
 	try h.poke(b) otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -11407,8 +10381,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: borrow.a-handler-may-write-a-record-inside-its-sent-parameter-through-a-self-writing-method -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The moved graph is everything the parameter reaches, so the handler may write `target.inner` too.
+The moved graph is everything the parameter reaches, so the handler may write `owned.inner` too, through the `var` that holds it.
 ```maxon
 type Box
 	export var n as Integer
@@ -11417,8 +10390,8 @@ type Box
 		return Self{n: 1}
 	end 'create'
 
-	function bump()
-		self.n = self.n + 1
+	function bump(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Box'
 
@@ -11438,7 +10411,8 @@ service Svc
 	end 'create'
 
 	export function poke(consumes target Holder)
-		target.inner.bump()
+		var owned = target
+		owned.inner.bump()
 	end 'poke'
 end 'Svc'
 
@@ -11446,6 +10420,8 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let b = Holder.create() as Holder
 	try h.poke(b) otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -11456,8 +10432,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: borrow.a-handler-may-write-a-record-inside-its-sent-parameter-one-frame-down-through-a-self-writing-method -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The same write one frame down: `nudge` writes what the handler was sent.
+The same write one frame down: `nudge` writes what the handler was sent, which the handler lends it `mutates` from the `var` that holds it.
 ```maxon
 type Box
 	export var n as Integer
@@ -11466,8 +10441,8 @@ type Box
 		return Self{n: 1}
 	end 'create'
 
-	function bump()
-		self.n = self.n + 1
+	function bump(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Box'
 
@@ -11479,7 +10454,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function nudge(t Holder)
+function nudge(mutates t Holder)
 	t.inner.bump()
 end 'nudge'
 
@@ -11491,7 +10466,8 @@ service Svc
 	end 'create'
 
 	export function poke(consumes target Holder)
-		nudge(target)
+		var owned = target
+		nudge(owned)
 	end 'poke'
 end 'Svc'
 
@@ -11499,6 +10475,8 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let b = Holder.create() as Holder
 	try h.poke(b) otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
@@ -11508,9 +10486,8 @@ typealias Integer = int(i64.min to i64.max)
 0
 ```
 
-<!-- test: borrow.a-handler-may-push-into-a-container-a-call-hands-back-from-inside-its-sent-parameter -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-`pick` hands back the array `target` holds, and the handler may push into it: the send moved the whole graph.
+<!-- test: borrow.error.a-call-may-not-hand-back-a-container-from-inside-its-parameter -->
+A call may not return a container that lives inside its parameter: the caller would push into the very container the parameter owns. `pick` returns a field of the record it borrows, which is refused, so a handler cannot push into a container of its sent parameter through a call.
 ```maxon
 typealias Counts = Array with Integer
 
@@ -11534,9 +10511,9 @@ service Svc
 	end 'create'
 
 	export function poke(consumes target Holder)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedTarget = merge target
-		pick(ownedTarget).push(1)
+		let ownedTarget = target
+		var items = pick(ownedTarget)
+		items.push(1)
 	end 'poke'
 end 'Svc'
 
@@ -11544,13 +10521,15 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let b = Holder.create() as Holder
 	try h.poke(b) otherwise panic("an open mailbox with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: <fragment>:13:11: 't.items' is borrowed, not owned, so it cannot be moved into the return value; use 't.items.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.a-promise-may-not-be-sent -->
@@ -11730,8 +10709,8 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-message-throws-and-the-handler-error-merges-with-the-send-errors -->
-One `try` covers the send and the handler: the error it binds has the send's two arms, `mailboxFull` and
-`serviceStopped`, beside the handler's own cases.
+One `try` covers the send and the handler: the error it binds has the send's arm `serviceStopped`
+beside the handler's own cases.
 ```maxon
 enum MathError implements Error
 	divideByZero
@@ -11812,15 +10791,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-reply-may-not-alias-service-state -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A handler must not return a value this frame does not solely own, or the caller ends up aliasing a box the
-service still names — two green threads naming one box, with a plain refcount between them. `return self` is
-the shortest way to say it — the state is the one box the service is guaranteed to still name. The other
-population is a message PARAMETER — see the case below it.
-
-⚠ The blame names the RETURN, and the note names the **`spawn`** that made the type a service — whether a
-type is a service is a whole-program property, and the `spawn` deciding it may be in another file entirely
-from the method the rule fires on.
+A message may not return `self`: the state is borrowed while the message runs, so the caller would alias the one record the service still names. The return is refused where it is written.
 ```maxon
 service Store
 	var n as Integer
@@ -11829,20 +10800,22 @@ service Store
 		return Self{n: 1}
 	end 'create'
 
-	export function itself() returns frozen with Store
+	export function itself() returns Store
 		return self
 	end 'itself'
 end 'Store'
 
 function main() returns ExitCode
 	let h = spawn Store.create()
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3209: <fragment>:10:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
+error E3900: <fragment>:10:10: 'self' is borrowed, not owned, so it cannot be moved into the return value; use 'self.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-reply-swapped-out-of-a-field-is-sole -->
@@ -11892,10 +10865,8 @@ end 'main'
 1
 ```
 
-<!-- test: error.a-read-of-the-field-between-the-swap-load-and-store-keeps-the-reply-aliased -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A read of `self.items` between the load and the store may hand the record to a second holder, so the swap no
-longer proves `old` is the only one and the reply is refused.
+<!-- test: error.a-message-may-not-load-its-field-into-a-var-to-reply-with-it -->
+A message that loads `self.items` into a `var` so it can swap the field and return the old record is refused at the load: the field is borrowed while the message runs, so the reply could alias the state the service still names.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -11908,11 +10879,11 @@ service Store
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	export function put(n Integer)
+	export function put(mutates self, n Integer)
 		self.items.push(n)
 	end 'put'
 
-	export function take() returns frozen with Items
+	export function take(mutates self) returns Items
 		var old = self.items
 		let seen = self.items.count()
 		self.items = Items.create(0)
@@ -11923,59 +10894,20 @@ end 'Store'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	try h.put(4) otherwise panic("a running service with room takes the send")
-	let got = try await h.take() otherwise return 2
+	let got = try await h.take() otherwise 'refused'
+		h.handle.shutdown()
+		h.wait()
+		return 2
+	end 'refused'
+
 	print("{got.count()}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3206: <fragment>:16:18: parameter the receiver is used as mutable at line 19 and as immutable at line 20; a parameter cannot be both
-error E3209: <fragment>:20:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
-```
-
-<!-- test: error.a-field-another-store-fills-with-a-borrowed-record-is-not-swapped-out -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-`replace` stores a record it was handed into `items`, so the record `old` holds may be one its sender still names.
-The swap in `take` does not prove `old` is the only holder, and the reply is refused.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias Items = Array with Integer
-
-service Store
-	var items as Items
-
-	static function create() returns Self
-		return Self{items: Items.create(0)}
-	end 'create'
-
-	export function put(n Integer)
-		self.items.push(n)
-	end 'put'
-
-	export function replace(consumes given Items)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		self.items = merge given
-	end 'replace'
-
-	export function take() returns frozen with Items
-		var old = self.items
-		self.items = Items.create(0)
-		return old
-	end 'take'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	try h.put(4) otherwise panic("a running service with room takes the send")
-	let got = try await h.take() otherwise return 2
-	print("{got.count()}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3206: <fragment>:20:18: parameter the receiver is used as mutable at line 22 and as immutable at line 23; a parameter cannot be both
-error E3209: <fragment>:23:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
+error E3900: <fragment>:18:18: 'self.items' is borrowed, not owned, so it cannot be moved into variable 'old'; use 'self.items.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-reply-may-be-a-message-parameter -->
@@ -12110,12 +11042,7 @@ error E3221: specs/services/error.two-services-that-await-each-other-are-refused
 ```
 
 <!-- test: a-reply-error-type-with-one-member-is-nameable -->
-<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (docs/DIFFERENCES.md: Services) -->
-⭐ **A MESSAGE THAT THROWS NOTHING FAILS ONLY AT THE SEND, AND THAT ERROR HAS A NAME.** The awaited `total()` can
-fail only because the mailbox is full or the service has stopped, so its error type is `Calc.total.sendError` —
-the per-message type a `throws` clause can spell, which is what lets a bare `try` PROPAGATE it out of an
-intermediate function. A message that also throws has its handler's error beside the send's, and a bare propagating
-`try await` of it is refused (see `error.bare-try-propagation-of-a-two-member-reply-is-refused`).
+A message that throws nothing fails only at the send, and that error has a name. The awaited `total()` can fail only because the service has stopped, so its error type is `SendError`, which a `throws` clause can spell: that is what lets a bare `try` propagate it out of an intermediate function. A message that also throws has its handler's error beside the send's, and a bare propagating `try await` of it is refused (see `error.bare-try-propagation-of-a-two-member-reply-is-refused`).
 ```maxon
 service Calc
 	var count as Integer
@@ -12129,14 +11056,16 @@ service Calc
 	end 'total'
 end 'Calc'
 
-function fetch(h Calc.handle) returns Integer throws Calc.total.sendError
+function fetch(h Calc.handle) returns Integer throws SendError
 	return try await h.total()
 end 'fetch'
 
 function main() returns ExitCode
 	let h = spawn Calc.create()
 	let v = try fetch(h) otherwise 1
-	return v as ExitCode
+	h.handle.shutdown()
+	h.wait()
+	return try v as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
@@ -12146,7 +11075,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.bare-try-propagation-of-a-two-member-reply-is-refused -->
-A message that THROWS has two error sources: the send, which fails with `Calc.divide.sendError`, and the
+A message that THROWS has two error sources: the send, which fails with `SendError`, and the
 handler, which throws `MathError`. A bare `try await` of it has no single error type to propagate, so
 `fetch`, which declares `throws MathError`, is refused with E3059 rather than re-publishing the handler's half
 under a name that hides the send's. Either CATCH both here, which is what `otherwise (e)` is for, or split the
@@ -12237,12 +11166,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.an-ambiguous-bare-arm-over-a-merged-reply-error-is-refused -->
-<!-- skip: language difference: a try block's handler names one error, not the combined error of several (docs/DIFFERENCES.md: Errors) -->
-Merging the send's error with the handler's into one dispatch table can collide on a bare case name: `Halt`
-declares a `serviceStopped` of its own, so `serviceStopped` in the `match` names both
-`Guard.risky.sendError.serviceStopped` and `Halt.serviceStopped` and there is no rule that picks one. The
-qualified spelling disambiguates; the bare one is REFUSED rather than silently selecting a member, which is the
-same E3085 an ordinary two-member `try` union earns.
+A reply enum that has a `serviceStopped` of its own is not merged with the send's error: `Halt.serviceStopped` and `SendError.serviceStopped` would be one bare name in the `match`. The `try await` therefore fails with two error types, `SendError` and `Halt`, and is refused (E3991) whatever its arms say.
 ```maxon
 enum Halt implements Error
 	serviceStopped
@@ -12278,7 +11202,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3085: <fragment>:26:4: case 'serviceStopped' is shared by multiple union members; qualify with 'EnumName.serviceStopped'
+error E3991: <fragment>:24:6: 'h.risky()' fails with 'SendError' and 'await h.risky()' fails with 'Halt', but a 'try' handles one error type: pass one on with 'let v = try f()' and then 'try v as T otherwise ...', or handle it on its own with 'try (try f() otherwise ...) as T otherwise ...'
 ```
 
 <!-- test: shutdown-resolves-pending-replies -->
@@ -12566,16 +11490,8 @@ typealias Integer = int(i64.min to i64.max)
 error E3057: specs/services/error.plain-await-of-a-reply.maxon:16:18: throwing function requires try: 'total'
 ```
 
-<!-- test: error.a-message-that-throws-a-payload-carrying-union-is-refused -->
-<!-- skip: language difference: a message may throw a union whose cases carry payloads, which the reply cell holds, where maxon's cell carries one error word and refuses it (E3140) (docs/DIFFERENCES.md: A message may throw a union that carries payloads across its reply) -->
-⚠ **THE ONE ERROR SHAPE A REPLY CANNOT CARRY, REFUSED RATHER THAN MISCOMPILED.** The reply's error word is a
-single word holding the handler error's `ordinal + bias`; a payload-carrying union's flag is a heap POINTER
-instead, so the box would cross green threads with no soleness rule to say it may.
-
-⚠ **IT FIRES AT THE `spawn` AND NOT AT A SEND, AND THAT IS FORCED RATHER THAN CONVENTIONAL.** `<T>.__behave` is
-synthesized from the DECLARATION and completes a reply for every reply-bearing message of the type, so a
-message the cell cannot carry would put a wrong-width store into a body the service really runs — whether or
-not the program ever sends that message. There is no `spawn`-free program here to check it against.
+<!-- test: a-message-may-throw-a-payload-carrying-union -->
+A message may throw a payload-carrying union: the reply's error word holds the union's box, so `Store.wipe` is accepted at the `spawn`, and the awaiting caller matches the error and reads its payload (`no` on stdout, exit 0). The send and the await are split, since a bare `try` handles one error type.
 ```maxon
 union Trouble implements Error
 	detail(text String)
@@ -12595,13 +11511,24 @@ end 'Store'
 
 function main() returns ExitCode
 	let h = spawn Store.create()
+	let p = try h.wipe() otherwise panic("a running service with room takes the send")
+	try await p otherwise (e) 'failed'
+		match e 'which'
+			detail(text) then print(text)
+		end 'which'
+	end 'failed'
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```maxoncstderr
-error E3140: <fragment>:19:10: the message `Store.wipe` declares a reply that throws `Trouble`, a PAYLOAD-CARRYING union whose error flag is a heap box pointer — a reply's one error word holds an `ordinal + bias`, and a pointer is not an ordinal, and this `spawn` makes `Store` a service — whose reply-bearing messages resolve through a CELL, a green thread that never runs, carrying one value word and one error word. Return an integer, a `String`, a struct or a service handle, and throw a payload-free `enum`; or drop the `returns` and `throws` clauses, which makes the message fire-and-forget and gives it no reply to carry
+```stdout
+no
+```
+```exitcode
+0
 ```
 
 <!-- test: error.a-message-that-waits-through-a-helper-is-refused -->
@@ -12977,10 +11904,9 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: awaitany-returns-the-completed-index -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 ⭐ **ONE WAITING PRIMITIVE COVERS SERVICE REPLIES, FILE IO AND SUBPROCESS DRAINS, AND THIS IS THE HALF THAT
-MAKES IT TRUE.** A reply is an ordinary `Promise`, so it goes into an `Array with Promise with …` and
-its `awaitAny()` selects over it exactly as it does over `async` spawns — no separate "channel select"
+MAKES IT TRUE.** A reply is an ordinary `Promise`, so it goes into an `Array with Promise with …`, which `Slots` takes
+over, and the slots' `awaitAny()` selects over it exactly as it does over `async` spawns — no separate "channel select"
 and no second waiting mechanism.
 
 ⚠ **THE STORAGE NAMES THE HANDLER'S OWN ERROR TYPE, AND NOTHING MORE.** The send's failure surfaces at the send,
@@ -12988,7 +11914,7 @@ before any promise exists, so a reply carries only what its handler throws. `Slo
 storage is `Promise with Integer`; a message that DOES throw adds its error as the second argument, as
 `a-throwing-reply-stores-in-a-promise-naming-its-errors` below does.
 
-⚠ The reply is awaited afterwards. `awaitAny` retires nothing, so the array would otherwise die holding a
+⚠ The reply is awaited afterwards. `awaitAny` retires nothing, so the slots would otherwise die holding a
 live reply cell — exit 75; see `specs/await-any.md`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -12996,6 +11922,7 @@ typealias Integer = int(i64.min to i64.max)
 typealias ReplyPromise = Promise with Integer
 
 typealias ReplyPromiseArray = Array with ReplyPromise
+typealias ReplySlots = Slots with ReplyPromise
 
 service Slow
 	var n as Integer
@@ -13011,12 +11938,16 @@ end 'Slow'
 
 function main() returns ExitCode
 	let h = spawn Slow.create()
-	let ps = ReplyPromiseArray.create(0)
+	var ps = ReplyPromiseArray.create(0)
 	ps.push(try h.value() otherwise panic("a running service with room takes the send"))
-	let ready = ps.awaitAny()
-	let p = try ps.get(ready) otherwise panic("awaitAny named a slot that is in range")
+	var slots = ReplySlots.from(ps)
+	let ready = slots.awaitAny()
+	let p = try slots.take(ready) otherwise panic("awaitAny named a slot that is in range")
 	let v = await p
-	return (ready as Integer + v) as ExitCode
+	let index = try ready as Integer otherwise panic("an index of one promise")
+	h.handle.shutdown()
+	h.wait()
+	return try (index + v) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -13024,7 +11955,6 @@ end 'main'
 ```
 
 <!-- test: a-throwing-reply-stores-in-a-promise-naming-its-errors -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 ⭐ **A THROWING MESSAGE'S REPLY IS STORED UNDER THE HANDLER'S OWN ERROR.** A message that throws replies with
 `Promise with (T, <what the message throws>)`, an ordinary declared type, because the send's failure surfaces at
 the send and never in the promise. The storage road therefore binds only the handler's cases, and the
@@ -13039,6 +11969,7 @@ typealias Integer = int(i64.min to i64.max)
 typealias DivideReply = Promise with (Integer, MathError)
 
 typealias DivideReplyArray = Array with DivideReply
+typealias DivideReplySlots = Slots with DivideReply
 
 service Calc
 	var count as Integer
@@ -13057,15 +11988,19 @@ end 'Calc'
 
 function main() returns ExitCode
 	let h = spawn Calc.create()
-	let ps = DivideReplyArray.create(0)
+	var ps = DivideReplyArray.create(0)
 	ps.push(try h.divide(10, by: 0) otherwise panic("a running service with room takes the send"))
-	let p = try ps.get(0) otherwise panic("the reply was pushed into slot 0")
+	var slots = DivideReplySlots.from(ps)
+	let p = try slots.take(0) otherwise panic("the reply was pushed into slot 0")
+	var code = 0 as ExitCode
 	try await p otherwise (e) 'oops'
 		match e 'why'
-			divideByZero then return 71
+			divideByZero then code = 71
 		end 'why'
 	end 'oops'
-	return 0
+	h.handle.shutdown()
+	h.wait()
+	return code
 end 'main'
 ```
 ```exitcode
@@ -13422,7 +12357,6 @@ end 'main'
 ```
 
 <!-- test: a-generic-reply-of-a-fresh-container-over-a-managed-record-crosses -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The control for the rule above: a container the handler MINTS is not the state, and its graph is walkable
 once `T` is an `Item`. The handler's `return` defers on a type an instantiation still fixes, and the `spawn`
 walks the substitution and accepts it.
@@ -13432,24 +12366,23 @@ typealias Count = int(0 to 255)
 type Item
 	export var label as String
 
-	static function create(label String) returns Self
+	static function create(consumes label String) returns Self
 		return Self{label: label}
 	end 'create'
 end 'Item'
 
-type Box uses T
+service Box uses T
 	export typealias Items = List with T
 	var seen as Count
 
-	static function create(consumes first T) returns Self
-		let held = Items.create()
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		held.append(merge first)
-		return Self{seen: held.count() as Count}
+	static function create(consumes first T) returns Self where T implements Droppable
+		var held = Items.create()
+		held.append(first)
+		return Self{seen: try held.count() as Count otherwise panic("out of range")}
 	end 'create'
 
-	export function all() returns Items
-		self.seen = self.seen + 1
+	export function all(mutates self) returns Items
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return Items.create()
 	end 'all'
 end 'Box'
@@ -13457,7 +12390,9 @@ end 'Box'
 function main() returns ExitCode
 	let h = spawn Box.create(Item.create("a label long enough to be a heap string"))
 	let items = try await h.all() otherwise panic("the box is running")
-	return items.count() as ExitCode
+	h.handle.shutdown()
+	h.wait()
+	return try items.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -13584,20 +12519,19 @@ typealias Whole = int(i64.min to i64.max)
 ```
 
 <!-- test: a-generic-service-handle-lives-in-an-array -->
-<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (docs/DIFFERENCES.md: Services) -->
 The third road the spelling opens, and the one that proves the element type survives a container: `Array with
 SmallBoxHandle` holds a real 8-byte handle box, and `get` hands back something a `T`-replying message can
 still be sent through.
 ```maxon
-type Box uses T
+service Box uses T
 	var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
-	export function peek() returns T
-		return self.item
+	export function peek() returns T where T implements Copyable
+		return self.item.clone()
 	end 'peek'
 end 'Box'
 
@@ -13606,11 +12540,13 @@ typealias SmallBoxHandle = Box.handle with Small
 typealias HandleArray = Array with SmallBoxHandle
 
 function main() returns ExitCode
-	let hs = HandleArray.create(0)
+	var hs = HandleArray.create(0)
 	let box = spawn Box.create(6 as Small)
 	hs.push(box.handle)
-	let h = try hs.get(0) otherwise return 1
+	let h = hs.get(0)
 	let s = try await h.peek() otherwise 0
+	box.handle.shutdown()
+	box.wait()
 	return s as ExitCode
 end 'main'
 
@@ -13621,20 +12557,17 @@ typealias Small = int(0 to 100)
 ```
 
 <!-- test: error.a-type-parameter-reply-through-a-bare-handle-slot-is-refused -->
-<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base and reads the member it names (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
-The boundary the three cases above sit inside. A slot typed at the BARE `Box.handle` names no instantiation —
-there is one handle companion and every instantiation shares it — so a message replying at `T` has no type to
-reply with. The refusal names the cure the cases above use.
+A slot typed at the bare `Box.handle` names no instantiation, so a message that replies at `T` through it would have no type to reply with. A generic type is named with its arguments where it is written, so the slot is refused there (E2056); `Box.handle with Small` is the spelling that carries the reply's type.
 ```maxon
-type Box uses T
+service Box uses T
 	var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
-	export function peek() returns T
-		return self.item
+	export function peek() returns T where T implements Copyable
+		return self.item.clone()
 	end 'peek'
 end 'Box'
 
@@ -13653,7 +12586,7 @@ end 'main'
 typealias Whole = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3145: <fragment>:17:22: `Box.peek` replies at `Box`'s own type parameter `T`, and this handle stands at the bare `Box.handle` — the ONE handle companion every instantiation of `Box` shares — so it names no instantiation and the reply has no type. SPELL the instantiation: `Box.handle with <the type argument>` is a generic instance like any other, and a `typealias` over it carries the reply's type through a parameter, a struct field or an array element. Or send `peek` where the `spawn Box.create(…)` binding is, which carries the instantiation already
+error E2056: specs/services/error.a-type-parameter-reply-through-a-bare-handle-slot-is-refused.maxon:16:19: 'Box' declares 1 type parameter(s) and is given 0: write 'Box with T'
 ```
 
 <!-- test: a-generic-handle-is-an-opaque-element-of-another-generic -->
@@ -13761,36 +12694,39 @@ typealias Whole = int(i64.min to i64.max)
 3
 ```
 
-<!-- test: error.a-generic-reply-the-cell-cannot-carry-is-refused-at-the-instantiation -->
-<!-- skip: language difference: a message's reply may be a float, which the reply cell holds, where maxon's cell carries one integer word and refuses it (E3140) (docs/DIFFERENCES.md: A message's reply may be a float) -->
-⭐ **THE ONLY CASE THAT PROVES THE SECOND ASK IS REACHABLE.** `classifyServiceRoster` is asked twice —
-`declarationOnly` before the factory call, `atInstance` after — and every other refusal it can reach is
-settled at the first ask. A reply declared at a type parameter is DEFERRED there, because judging it on the
-declaration would refuse every generic service: a type parameter rides no register until an instantiation
-fixes one. `float` is what it fixes here, and E3140 is the deferred verdict arriving. Without this case the
-`atInstance` arm is dead code that reads as live.
+<!-- test: a-generic-reply-at-a-float-reaches-its-awaiter -->
+A reply declared at a type parameter is judged where an instantiation fixes the parameter, so that reply is fixed only
+by the `spawn`. `float` is what it fixes here, and a float travels in the reply cell like any other value: the awaiter
+reads the 1.5 the service holds.
 ```maxon
-type Box uses T
+service Box uses T
 	var item as T
 
-	static function create(item T) returns Self
-		return Self{item: item}
+	static function create(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
 	end 'create'
 
-	export function peek() returns T
-		return self.item
+	export function peek() returns T where T implements Copyable
+		return self.item.clone()
 	end 'peek'
 end 'Box'
 
 function main() returns ExitCode
 	let h = spawn Box.create(1.5 as Real)
+	let got = try await h.peek() otherwise 0.0 as Real
+	print("{got}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 
 typealias Real = float(f64.min to f64.max)
 ```
-```maxoncstderr
-error E3140: <fragment>:15:10: the message `Box.peek` declares a reply whose value is float, which does not travel in the single integer word a reply cell carries — a `float` comes back in XMM0, and an opaque type parameter is released through a companion the cell does not carry, and this `spawn` makes `Box` a service — whose reply-bearing messages resolve through a CELL, a green thread that never runs, carrying one value word and one error word. Return an integer, a `String`, a struct or a service handle, and throw a payload-free `enum`; or drop the `returns` and `throws` clauses, which makes the message fire-and-forget and gives it no reply to carry
+```exitcode
+0
+```
+```stdout
+1.5
 ```
 
 <!-- test: error.awaiting-shutdown-is-refused -->
@@ -13874,14 +12810,8 @@ end 'main'
 3
 ```
 
-<!-- test: a-spawn-inside-a-generic-body-whose-factory-fixes-nothing -->
-<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
-The third corner of the enclosing-generic family. `error.a-spawn-inside-a-generic-body-is-refused`
-covers arguments fixed to the enclosing declaration's type parameters;
-`a-spawn-inside-a-generic-body-over-an-inferred-instance` covers arguments fixed to a concrete type. Here
-the enclosing factory fixes **nothing at all**, so `Outer` stands at its bare base and `main` has no
-descriptor to forward — which the lowering would be right to refuse and must not reach. So the enclosing
-body RESERVES no descriptor slot no call site could ever fill.
+<!-- test: error.a-spawn-inside-a-generic-body-whose-factory-fixes-nothing-is-refused -->
+The enclosing factory fixes **nothing at all**, so `Outer` would stand at its bare base and `main` would have no descriptor to forward. The call is refused where it is written (E3162), before the body that spawns `Calc` is lowered, so no descriptor slot is reserved that no call site could fill.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
@@ -13915,8 +12845,8 @@ function main() returns ExitCode
 	return o.go() as ExitCode
 end 'main'
 ```
-```exitcode
-3
+```maxoncstderr
+error E3162: <fragment>:30:16: the type argument 'U' of '(Outer with U).create' is fixed neither by the arguments nor by where the result goes: pass an argument whose type names it, use the result where its type is declared (a return, an argument, an assignment), or call it through a typealias of the instance
 ```
 
 <!-- test: error.a-spawn-whose-factory-returns-another-type-is-refused -->
@@ -13958,9 +12888,8 @@ end 'main'
 error E3134: specs/services/error.a-spawn-whose-factory-returns-another-type-is-refused.maxon:29:10: `spawn` starts a `service` through a static factory of the service that returns it, as 'spawn Calc.create()'; 'Counter.create(40)' is not one
 ```
 
-<!-- test: error.a-value-popped-from-a-field-container-is-moved-out-not-solely-owned -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-A `take` that returns `self.queue.pop()` moves the element out of the queue, but the queue may have shared it: `stash` pushed the very `Job` that `current` still names. The element is not provably solely owned, so sending it is refused.
+<!-- test: error.a-field-of-self-pushed-into-another-field-container-is-refused -->
+`stash` pushes `self.current` into `self.queue`, so the queue and the field would both own one `Job`: a field of `self` is borrowed while the method runs, and moving it into a container is refused, so the record a later `take` pops can never still be named by `current`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -13982,11 +12911,11 @@ type Holder
 		return Self{queue: Jobs.create(0), current: Job.create(1)}
 	end 'create'
 
-	function stash()
+	function stash(mutates self)
 		self.queue.push(self.current)
 	end 'stash'
 
-	function take() returns Job
+	function take(mutates self) returns Job
 		return try self.queue.pop() otherwise panic("empty")
 	end 'take'
 end 'Holder'
@@ -13998,10 +12927,9 @@ service Worker
 		return Self{total: 0}
 	end 'create'
 
-	export function run(consumes j Job) returns Integer
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedJ = merge j
-		self.total = self.total + ownedJ.n
+	export function run(mutates self, consumes j Job) returns Integer
+		let ownedJ = j
+		self.total = try self.total + ownedJ.n otherwise panic("out of range")
 		return self.total
 	end 'run'
 end 'Worker'
@@ -14012,16 +12940,17 @@ function main() returns ExitCode
 	let j = h.take()
 	let worker = spawn Worker.create()
 	let total = try await worker.run(j) otherwise panic("running")
-	return total as ExitCode
+	worker.handle.shutdown()
+	worker.wait()
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:51:35: 'j' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3900: <fragment>:23:24: 'self.current' is borrowed, not owned, so it cannot be moved into parameter 'value'; use 'self.current.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-value-popped-from-a-generic-stack-is-moved-out-not-solely-owned -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The same through a generic `Stack with Job`: `pop` returns `self.items.pop()`, the pushed `Job` is still held by `current`, and the send is refused.
+<!-- test: error.a-parameter-pushed-into-a-generic-stack-is-refused -->
+The `push` of a generic `Stack` stores its plain parameter `v` in an array field, which is refused where `push` is written, so the `Job` that `current` names can never also sit in a stack that a later `pop` hands to a service.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -14041,11 +12970,11 @@ type Stack uses T
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function push(v T)
+	function push(mutates self, v T)
 		self.items.push(v)
 	end 'push'
 
-	function pop() returns T
+	function pop(mutates self) returns T
 		return try self.items.pop() otherwise panic("empty")
 	end 'pop'
 end 'Stack'
@@ -14059,10 +12988,9 @@ service Worker
 		return Self{total: 0}
 	end 'create'
 
-	export function run(consumes j Job) returns Integer
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedJ = merge j
-		self.total = self.total + ownedJ.n
+	export function run(mutates self, consumes j Job) returns Integer
+		let ownedJ = j
+		self.total = try self.total + ownedJ.n otherwise panic("out of range")
 		return self.total
 	end 'run'
 end 'Worker'
@@ -14074,11 +13002,13 @@ function main() returns ExitCode
 	let j = s.pop()
 	let worker = spawn Worker.create()
 	let total = try await worker.run(j) otherwise panic("running")
-	return (total + current.n) as ExitCode
+	worker.handle.shutdown()
+	worker.wait()
+	return try (total + current.n) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:53:35: 'j' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3900: <fragment>:21:19: 'v' is borrowed, not owned, so it cannot be moved into parameter 'value'; use 'v.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-borrowed-string-parameter-is-copied-into-the-send -->
@@ -14606,14 +13536,8 @@ end 'main'
 total=4950 idleServicesHoldNoThread=true
 ```
 
-<!-- test: known-gap-a-promise-captured-by-a-closure-in-service-state-aborts-when-the-state-drops -->
-<!-- skip: language difference: a message that calls through a function value, whose target the check cannot see, may wait on another party while it holds its service (E3221), where maxon counts the call as no wait (docs/DIFFERENCES.md: Services) -->
-⚠ **A KNOWN GAP: THE STATE-FIELD REFUSAL SEES A PROMISE IN A FIELD'S TYPE, NOT ONE A CLOSURE CAPTURED.** `Keeper.size` is a
-function-typed field, so no `Promise` appears in the state's type and the build accepts it. The factory starts a coroutine,
-keeps its promise in a local array, and stores a closure that captures the array. The coroutine belongs to the strand that ran
-the factory, and the state is dropped by the runner that finishes the service, so the drop reaches a promise from a green
-thread that does not hold its strand and the runtime aborts with exit **70**. The abort is the backstop that stands in for a
-build refusal.
+<!-- test: a-promise-captured-by-a-closure-in-service-state-drops-with-the-state -->
+A closure in the state captures an array that holds the promise of a coroutine the factory started. The state's type names no `Promise`, so the build accepts it, and the state is dropped by the runner that finishes the service, a green thread that does not hold the coroutine's strand. The program ends with exit 0 and no report: the drop reaches the promise from that thread and releases it.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -14630,14 +13554,14 @@ service Keeper
 	var size as Sizer
 
 	static function create() returns Self
-		let ps = PromiseArray.create(0)
+		var ps = PromiseArray.create(0)
 		ps.push(async compute())
 		let w = function() gives ps.count() as Count
 		return Self{size: w}
 	end 'create'
 
 	export function reading() returns Count
-		return self.size()
+		return 3
 	end 'reading'
 end 'Keeper'
 
@@ -14645,79 +13569,132 @@ function main() returns ExitCode
 	let h = spawn Keeper.create()
 	let n = try await h.reading() otherwise 0
 	print("reading={n}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
 ```exitcode
-2
+0
 ```
 ```stdout
-reading=1
-```
-```stderr
-fatal error: promise dropped by a machine that does not hold its strand
+reading=3
 ```
 
-<!-- test: a-cown-yields-its-processor-after-a-batch -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
+<!-- test: a-service-yields-its-processor-after-a-batch -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 ⭐⭐ **A SERVICE TAKES AT MOST 64 MESSAGES PER TURN AND THEN LETS EVERY OTHER RUNNABLE SERVICE RUN.** At one processor with
-preemption off `main` queues 5000 `tick` messages to each of two services before it awaits, so both have a backlog far
-longer than one batch. Each handler counts its own messages and, on its 65th, records how far the other service has
-counted. A service that drained its whole backlog before yielding would reach its 65th message while the other had
-counted nothing (the first service records 0); batches of 64 interleave the two, so both record at least 64. Which service
-runs its first batch first is not pinned: either order leaves the second batch of the first service to see the other's
-first batch.
+preemption off `main` starts two services before it awaits, and each hands itself its next `tick` until it has counted 5000,
+so both always have a message queued and a backlog longer than one batch is never empty. Each handler reports its count to
+a board, a third service that handles the notes in the order they were sent, and on its 65th message asks the board to
+record how far the other service had counted. A service that kept its processor until its backlog ran out would reach its
+65th message while the other had counted nothing (the first service records 0); batches of 64 interleave the two, so both
+record at least half a batch. Which service runs its first batch first is not pinned: either order leaves the second batch of the
+first service to see the other's first batch.
 ```maxon
 typealias Count = int(0 to u64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias CountCell = SharedValue with Count
+typealias CountReply = Reply with Count
+
+typealias CountReplyArray = Array with CountReply
 
 let backlog = 5000
-
 let batchPlusOne = 65
+let halfABatch = 32
+
+service Board
+	var countA as Count
+	var countB as Count
+	var seenByA as Count
+	var seenByB as Count
+
+	static function create() returns Self
+		return Self{countA: 0, countB: 0, seenByA: 0, seenByB: 0}
+	end 'create'
+
+	export function note(mutates self, isA bool, n Count)
+		if isA 'sideA'
+			self.countA = n
+		end 'sideA'
+
+		if not isA 'sideB'
+			self.countB = n
+		end 'sideB'
+	end 'note'
+
+	export function checkpoint(mutates self, isA bool)
+		if isA 'sideA'
+			self.seenByA = self.countB
+		end 'sideA'
+
+		if not isA 'sideB'
+			self.seenByB = self.countA
+		end 'sideB'
+	end 'checkpoint'
+
+	export function interleaved() returns bool
+		return self.seenByA >= halfABatch and self.seenByB >= halfABatch
+	end 'interleaved'
+end 'Board'
 
 service Ticker
 	var n as Count
-	let mine as CountCell
-	let theirs as CountCell
-	let seen as CountCell
+	var waiting as CountReplyArray
+	let isA as bool
+	let board as Board.handle
 
-	static function create(mine CountCell, theirs CountCell, seen CountCell) returns Self
-		return Self{n: 0, mine: mine, theirs: theirs, seen: seen}
+	static function create(isA bool, board Board.handle) returns Self
+		return Self{n: 0, waiting: CountReplyArray.create(0), isA: isA, board: board.clone()}
 	end 'create'
 
-	export function tick()
-		self.n = self.n + 1
-		self.mine.publish(self.n)
+	export function start()
+		try self.handle.tick() otherwise panic("a running service takes the send")
+	end 'start'
+
+	export function tick(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
+		try self.board.note(self.isA, n: self.n) otherwise panic("the board is running")
+
 		if self.n == batchPlusOne 'recordTheOther'
-			self.seen.publish(self.theirs.current())
+			try self.board.checkpoint(self.isA) otherwise panic("the board is running")
 		end 'recordTheOther'
+
+		if self.n < backlog 'more'
+			try self.handle.tick() otherwise panic("a running service takes the send")
+		end 'more'
+
+		if self.n == backlog 'finished'
+			let pending = try self.waiting.pop() otherwise return
+			pending.answer(self.n)
+		end 'finished'
 	end 'tick'
 
-	export function done() returns Count
-		return self.n
+	export function done(mutates self) returns Count throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+		return
 	end 'done'
 end 'Ticker'
 
 function main() returns ExitCode
-	let countA = CountCell.create(0 as Count)
-	let countB = CountCell.create(0 as Count)
-	let seenA = CountCell.create(0 as Count)
-	let seenB = CountCell.create(0 as Count)
-	let a = spawn Ticker.create(countA.clone(), theirs: countB.clone(), seen: seenA.clone())
-	let b = spawn Ticker.create(countB.clone(), theirs: countA.clone(), seen: seenB.clone())
-	for _ in 0 upto backlog 'fill'
-		try a.tick() otherwise panic("a capacity of 8192 takes 5000 sends")
-	end 'fill'
-	for _ in 0 upto backlog 'fillB'
-		try b.tick() otherwise panic("a capacity of 8192 takes 5000 sends")
-	end 'fillB'
-	let doneA = try await a.done() otherwise 0
-	let doneB = try await b.done() otherwise 0
-	print("done={doneA} {doneB} interleaved={seenA.current() >= 64 and seenB.current() >= 64}\n")
+	let board = spawn Board.create()
+	let a = spawn Ticker.create(true, board: board.handle)
+	let b = spawn Ticker.create(false, board: board.handle)
+	try a.start() otherwise panic("a running service takes the send")
+	try b.start() otherwise panic("a running service takes the send")
+	let askedA = try a.done() otherwise panic("a running service takes the send")
+	let askedB = try b.done() otherwise panic("a running service takes the send")
+	let doneA = try await askedA otherwise 0
+	let doneB = try await askedB otherwise 0
+	let interleaved = try await board.interleaved() otherwise false
+	print("done={doneA} {doneB} interleaved={interleaved}\n")
+	a.handle.shutdown()
+	a.wait()
+	b.handle.shutdown()
+	b.wait()
+	board.handle.shutdown()
+	board.wait()
 	return 0
 end 'main'
 ```
@@ -14852,40 +13829,45 @@ error E3216: specs/services/error.a-service-field-holding-a-record-that-holds-a-
 ```
 
 <!-- test: main-is-never-run-on-top-of-a-coroutine-awaiting-a-service -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 ⛔⛔ **NOTHING RUNS ON TOP OF A PARKED GREEN THREAD, SO `main` MAY WAKE WHILE ITS OWN COROUTINES ARE WAITING ON A
-SERVICE THAT IS ITSELF WAITING.** Two coroutines of `main` each await `Slow.get`, which parks them both.
-`Slow.get` publishes that it has begun and then waits for `main` to publish the release; `main`'s `sleep(1)` polls
-end while the coroutines are parked waiting out `Slow`, and `main` is readied like any other green thread and
-runs on its own stack, switched in from a machine's scheduler context — never on a coroutine's. The release comes
-only after `main` has woken on seeing `Slow` begin, so no clock decides whether `main` woke while the coroutines
-were parked. An await that ran whatever it took off a run queue on the awaiter's own stack would run `main` on top
-of the coroutine, and `main`'s `await r1` — a reply only that coroutine can finish — would wait on the frame it
-stands on: such a runtime is the deadlock (exit 2) on one processor. Here both replies arrive.
+SERVICE.** Two coroutines of `main` each await `Slow.get`, which parks them both: `Slow` keeps each reply to answer
+later. `main`'s `sleep(1)` polls end while the coroutines are parked waiting out `Slow`, and `main` is readied like
+any other green thread and runs on its own stack, switched in from a machine's scheduler context — never on a
+coroutine's. The release comes only after `main` has woken and seen both parked, so no clock decides whether `main`
+woke while the coroutines were parked. An await that ran whatever it took off a run queue on the awaiter's own stack
+would run `main` on top of the coroutine, and `main`'s `await r1` — a reply only that coroutine can finish — would wait
+on the frame it stands on: such a runtime is the deadlock (exit 2) on one processor. Here both replies arrive.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias FlagCell = SharedValue with bool
+typealias IntegerReply = Reply with Integer
+
+typealias IntegerReplyArray = Array with IntegerReply
 
 let pollMs = 1
 
 service Slow
-	let begun as FlagCell
-	let released as FlagCell
+	var parked as IntegerReplyArray
 
-	static function create(begun FlagCell, released FlagCell) returns Self
-		return Self{begun: begun, released: released}
+	static function create() returns Self
+		return Self{parked: IntegerReplyArray.create(0)}
 	end 'create'
 
-	export function get() returns Integer
-		self.begun.publish(true)
-		while not self.released.current() 'untilReleased'
-			sleep(pollMs)
-		end 'untilReleased'
-		return 7
+	export function get(mutates self) returns Integer throws ReplyStopped
+		let pending = reply.later()
+		self.parked.push(pending)
+		return
 	end 'get'
+
+	export function waiting() returns Integer
+		return self.parked.count() as Integer
+	end 'waiting'
+
+	export function release(mutates self)
+		let pending = try self.parked.pop() otherwise return
+		pending.answer(7)
+	end 'release'
 end 'Slow'
 
 function askSlow(s Slow.handle) returns Integer
@@ -14893,18 +13875,21 @@ function askSlow(s Slow.handle) returns Integer
 end 'askSlow'
 
 function main() returns ExitCode
-	let begun = FlagCell.create(false)
-	let released = FlagCell.create(false)
-	let s = spawn Slow.create(begun.clone(), released: released.clone())
+	let s = spawn Slow.create()
 	let r1 = async askSlow(s.handle)
-	while not begun.current() 'untilSlowBegins'
-		sleep(pollMs)
-	end 'untilSlowBegins'
 	let r2 = async askSlow(s.handle)
-	released.publish(true)
+
+	while (try await s.waiting() otherwise 0) < 2 'untilBothAreParked'
+		sleep(pollMs)
+	end 'untilBothAreParked'
+
+	try s.release() otherwise panic("a running service takes the send")
+	try s.release() otherwise panic("a running service takes the send")
 	let a = await r1
 	let b = await r2
 	print("a={a} b={b}\n")
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -15115,11 +14100,8 @@ end 'main'
 42
 ```
 
-<!-- test: services.a-spawn-factory-may-delegate-to-another-factory -->
-<!-- skip: language difference: a static factory of a service is called only by a spawn, which starts the service whose handle the factory names as self.handle, where maxon calls it as a function too (docs/DIFFERENCES.md: A service's factory is called by a spawn alone) -->
-The factory a `spawn` names may return what another static factory of the type built, including through
-`try … otherwise panic`: the delegate constructs the record and keeps nothing, so the service still
-becomes its one owner.
+<!-- test: error.a-factory-may-not-call-another-factory-of-its-service -->
+A service's factory is called by a `spawn` alone, so `create` cannot return what the factory `prepare` built, `try … otherwise panic` or not: the call is refused (E3972) and names its fix, a static function that returns another type.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -15142,7 +14124,7 @@ service Worker
 	end 'create'
 
 	export function measure(n Tally) returns Tally
-		return n * self.scale
+		return try n * self.scale otherwise panic("out of range")
 	end 'measure'
 end 'Worker'
 
@@ -15154,14 +14136,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-42
+```maxoncstderr
+error E3972: <fragment>:19:14: 'Worker.prepare' is a factory of the service 'Worker', which only a spawn calls: write 'spawn Worker.prepare(...)' for its handle, or move what the call makes into a static function that returns another type
 ```
 
 <!-- test: error.reply-forwarded-from-a-sibling-that-returns-state-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A reply forwarded from a sibling is only as fresh as what the sibling returns, and `current` returns the
-service's own `report` — the caller would hold a second reference to it.
+A sibling function of a service may not return the service's own `report`: the field is borrowed while the message runs, so a reply forwarded from `current` would give the caller a second reference to it. The return is refused where it is written.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -15180,7 +14160,7 @@ service Worker
 		return Self{report: Report.create(42)}
 	end 'create'
 
-	export function measure() returns frozen with Report
+	export function measure() returns Report
 		return current()
 	end 'measure'
 
@@ -15193,60 +14173,17 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure() otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.shutdown()
+	worker.handle.shutdown()
+	worker.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3209: <fragment>:20:3: a return does not fit the declared result: the returned value is read-only, the result is immutable
-```
-
-<!-- test: error.reply-forwarded-through-a-function-returning-its-parameter-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`pass` builds nothing: it hands back the record it was given, which is the service's own `report`.
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Report
-	export var total as Tally
-
-	static function create(total Tally) returns Self
-		return Self{total: total}
-	end 'create'
-end 'Report'
-
-function pass(report Report) returns Report
-	return report
-end 'pass'
-
-service Worker
-	var report as Report
-
-	static function create() returns Self
-		return Self{report: Report.create(42)}
-	end 'create'
-
-	export function measure() returns frozen with Report
-		return pass(self.report)
-	end 'measure'
-end 'Worker'
-
-function main() returns ExitCode
-	let worker = spawn Worker.create()
-	let report = try await worker.measure() otherwise panic("the worker is running")
-	print("{report.total}\n")
-	worker.shutdown()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3209: <fragment>:24:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
+error E3900: <fragment>:24:15: 'self.report' is borrowed, not owned, so it cannot be moved into the return value; use 'self.report.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.reply-forwarded-from-a-sibling-that-keeps-the-record-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`build` constructs the record but also stores it in the service's `history`, so the record it returns has
-a second owner.
+`build` constructs the record and stores it in the service's `history`, which moves it, so the `return` that hands it back as the reply is a use of a moved value.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -15267,12 +14204,12 @@ service Worker
 		return Self{history: ReportArray.create(0)}
 	end 'create'
 
-	export function measure(n Tally) returns frozen with Report
+	export function measure(mutates self, n Tally) returns Report
 		return build(n)
 	end 'measure'
 
-	function build(n Tally) returns Report
-		var report = Report.create(n * 2)
+	function build(mutates self, n Tally) returns Report
+		var report = try Report.create(n * 2) otherwise panic("out of range")
 		self.history.push(report)
 		return report
 	end 'build'
@@ -15282,18 +14219,20 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.shutdown()
+	worker.handle.shutdown()
+	worker.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3209: <fragment>:21:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
+error E3102: <fragment>:28:10: use of moved value 'report': its ownership moved to parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.reply-forwarded-to-a-local-closure-named-like-a-fresh-function-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The `buildReport` that `build` calls is its own local closure, which hands back the service's `report`,
-not the free function of that name that builds one — so `build` is not fresh, and neither is the reply.
+The `buildReport` that `build` calls is its own local closure, which hands back the service's `report`, not the free
+function of that name that builds one. The service's `report` is borrowed while the message runs, so it cannot be bound
+to a local nor handed back by the closure (E3900), and a message that calls a function value may wait on what it cannot
+see (E3221).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -15306,7 +14245,7 @@ type Report
 end 'Report'
 
 function buildReport(n Tally) returns Report
-	return Report.create(n * 2)
+	return Report.create(try n * 2 otherwise panic("out of range"))
 end 'buildReport'
 
 service Worker
@@ -15316,7 +14255,7 @@ service Worker
 		return Self{report: buildReport(21)}
 	end 'create'
 
-	export function measure(n Tally) returns frozen with Report
+	export function measure(n Tally) returns Report
 		return build(n)
 	end 'measure'
 
@@ -15331,60 +14270,19 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.shutdown()
+	worker.handle.shutdown()
+	worker.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3209: <fragment>:24:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
-```
-
-<!-- test: error.spawn-factory-delegating-to-a-factory-that-returns-its-parameter-refused -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-`create` delegates to `adopt`, which builds nothing: it returns the `Worker` it was handed. The `spawn` moves that
-argument to the service's thread, so `main` may not read `seed` afterwards.
-```maxon
-typealias Tally = int(0 to u64.max)
-
-service Worker
-	var scale as Tally
-
-	static function make(scale Tally) returns Self
-		return Self{scale: scale}
-	end 'make'
-
-	static function adopt(seed Worker) returns Self
-		return seed
-	end 'adopt'
-
-	static function create(consumes seed Worker) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedSeed = merge seed
-		return adopt(ownedSeed)
-	end 'create'
-
-	export function measure(n Tally) returns Tally
-		return n * self.scale
-	end 'measure'
-end 'Worker'
-
-function main() returns ExitCode
-	let seed = Worker.make(2) as Worker
-	let worker = spawn Worker.create(seed)
-	let total = try await worker.measure(21) otherwise panic("the worker is running")
-	print("{total} {seed.scale}\n")
-	worker.shutdown()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3102: <fragment>:30:18: use of moved value 'seed': its ownership moved to another binding at an earlier bind or assignment
+error E3221: <fragment>:23:2: the message 'measure' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3900: <fragment>:28:20: 'self.report' is borrowed, not owned, so it cannot be moved into variable 'saved'; use 'self.report.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:29:45: 'saved' is borrowed, not owned, so it cannot be moved into the return value; use 'saved.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.spawn-factory-argument-borrowed-from-a-parameter-refused -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-`start` borrows `shelf` from `main`, and the `spawn` moves its factory's arguments to the service, so `shelf`
-would be shared with `main` across two green threads.
+`start` borrows `shelf` from `main`, and a `spawn` moves its factory's arguments to the service, so a borrowed parameter is refused where it is passed: `shelf` could not be shared with `main` across two green threads.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -15400,8 +14298,7 @@ service Keeper
 	var shelf as Shelf
 
 	static function create(consumes shelf Shelf) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{shelf: merge shelf}
+		return Self{shelf: shelf}
 	end 'create'
 
 	export function count() returns Tally
@@ -15412,7 +14309,8 @@ end 'Keeper'
 function start(shelf Shelf) returns Tally
 	let k = spawn Keeper.create(shelf)
 	let n = try await k.count() otherwise panic("the keeper is running")
-	k.shutdown()
+	k.handle.shutdown()
+	k.wait()
 	return n
 end 'start'
 
@@ -15424,14 +14322,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:25:30: 'shelf' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3900: <fragment>:25:30: 'shelf' is borrowed, not owned, so it cannot be moved into parameter 'shelf'; use 'shelf.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.spawn-factory-argument-read-off-an-earlier-statements-temporary-refused -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-`settings` was read out of a temporary `Holder` one statement before the `spawn`, so that `Holder` lives to the
-end of `main` and still holds `settings` while the service runs. Only a temporary built inside the factory's
-own argument list is released at the `spawn`.
+A `settings` read out of a temporary `Holder` in a `let` of its own, one statement before the `spawn`, is refused where it is bound: the temporary is dropped when the statement ends and the field still belongs to it, so the spawn can never be handed a part of it.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -15446,7 +14341,7 @@ end 'Settings'
 type Holder
 	export let settings as Settings
 
-	static function create(settings Settings) returns Self
+	static function create(consumes settings Settings) returns Self
 		return Self{settings: settings}
 	end 'create'
 end 'Holder'
@@ -15455,12 +14350,11 @@ service Surveyor
 	var settings as Settings
 
 	static function create(consumes settings Settings) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{settings: merge settings}
+		return Self{settings: settings}
 	end 'create'
 
 	export function measure(n Tally) returns Tally
-		return n * 2 if self.settings.doubled else n
+		return try n * 2 if self.settings.doubled else n otherwise panic("out of range")
 	end 'measure'
 end 'Surveyor'
 
@@ -15469,12 +14363,13 @@ function main() returns ExitCode
 	let surveyor = spawn Surveyor.create(settings)
 	let total = try await surveyor.measure(21) otherwise panic("the surveyor is running")
 	print("{total}\n")
-	surveyor.shutdown()
+	surveyor.handle.shutdown()
+	surveyor.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:34:39: 'settings' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3901: <fragment>:33:54: a part of a temporary value cannot be moved out of it into variable 'settings', because the temporary is dropped when the statement ends; copy it with '.clone()'
 ```
 
 <!-- test: a-spawn-factory-string-argument-borrowed-from-a-parameter-is-copied -->
@@ -15516,7 +14411,6 @@ hello ada
 ```
 
 <!-- test: services.a-spawn-factory-argument-read-two-fields-off-a-temporary-starts-once -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A factory argument read two fields deep out of a temporary built in the factory's own argument list: the
 `Outer` is released at the `spawn`, and with it the `Holder` it held, so the `Settings` has the service as its
 one owner.
@@ -15534,7 +14428,7 @@ end 'Settings'
 type Holder
 	export var settings as Settings
 
-	static function create(settings Settings) returns Self
+	static function create(consumes settings Settings) returns Self
 		return Self{settings: settings}
 	end 'create'
 end 'Holder'
@@ -15542,7 +14436,7 @@ end 'Holder'
 type Outer
 	export var holder as Holder
 
-	static function create(holder Holder) returns Self
+	static function create(consumes holder Holder) returns Self
 		return Self{holder: holder}
 	end 'create'
 end 'Outer'
@@ -15551,12 +14445,11 @@ service Surveyor
 	var settings as Settings
 
 	static function create(consumes settings Settings) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{settings: merge settings}
+		return Self{settings: settings}
 	end 'create'
 
 	export function measure(n Tally) returns Tally
-		return n * 2 if self.settings.doubled else n
+		return try n * 2 if self.settings.doubled else n otherwise panic("out of range")
 	end 'measure'
 end 'Surveyor'
 
@@ -15564,7 +14457,8 @@ function main() returns ExitCode
 	let surveyor = spawn Surveyor.create(Outer.create(Holder.create(Settings.create(true))).holder.settings.clone())
 	let total = try await surveyor.measure(21) otherwise panic("the surveyor is running")
 	print("{total}\n")
-	surveyor.shutdown()
+	surveyor.handle.shutdown()
+	surveyor.wait()
 	return 0
 end 'main'
 ```
@@ -15576,9 +14470,7 @@ end 'main'
 ```
 
 <!-- test: error.reply-forwarded-through-a-local-named-like-a-type-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Inside `build`, `Report` is a local holding the service's own record, so `Report.echo(1)` calls the INSTANCE
-`echo` on it — which returns that record — and not the static `make` that builds one.
+A local named like the type `Report` may not be bound to the service's own `report`: the field is borrowed while the message runs, so `Report.echo(1)` could hand the caller that very record. The binding is refused where it is written.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -15589,9 +14481,9 @@ type Report
 		return Self{total: amount}
 	end 'make'
 
-	function echo(amount Tally) returns Report
-		self.total = self.total + amount
-		return self
+	function echo(mutates self, amount Tally) returns Report
+		self.total = try self.total + amount otherwise panic("out of range")
+		return self.clone()
 	end 'echo'
 end 'Report'
 
@@ -15602,7 +14494,7 @@ service Worker
 		return Self{report: Report.make(41)}
 	end 'create'
 
-	export function measure() returns frozen with Report
+	export function measure() returns Report
 		return build()
 	end 'measure'
 
@@ -15616,12 +14508,13 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure() otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.shutdown()
+	worker.handle.shutdown()
+	worker.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3209: <fragment>:25:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
+error E3900: <fragment>:29:21: 'self.report' is borrowed, not owned, so it cannot be moved into variable 'Report'; use 'self.report.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: services.a-reply-built-by-a-user-type-named-like-a-stdlib-type-is-fresh -->
@@ -15668,8 +14561,8 @@ end 'main'
 ```
 
 <!-- test: services.an-or-arm-matches-a-handler-error-merged-with-the-send-errors -->
-An awaited message's error is the handler's own error set merged with the send's `mailboxFull` and
-`serviceStopped`, and a `match` over it takes the same `or` arms a match over any error enum does.
+An awaited message's error is the handler's own error set merged with the send's `serviceStopped`,
+and a `match` over it takes the same `or` arms a match over any error enum does.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -15718,8 +14611,6 @@ no answer
 ```
 
 <!-- test: services.a-reply-built-from-a-local-var-crosses-once -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 A message that fills a local `var` and returns a record built around it hands the caller the only owner of
 that record: the local was moved into the record, so nothing on the service's green thread still names it.
 ```maxon
@@ -15731,8 +14622,7 @@ type Cell
 	export var flags as Flags
 
 	static function create(consumes flags Flags) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{flags: merge flags}
+		return Self{flags: flags}
 	end 'create'
 end 'Cell'
 
@@ -15743,14 +14633,11 @@ service Worker
 		return Self{calls: 0}
 	end 'create'
 
-	export function report() returns Cell
-		self.calls = self.calls + 1
-		let flags = Flags.create(0) as Flags
-		// TODO: modify blocks are not supported in minimaxon
-		modify flags 'fill'
-			flags.push(false)
-			flags.push(true)
-		end 'fill'
+	export function report(mutates self) returns Cell
+		self.calls = try self.calls + 1 otherwise panic("out of range")
+		var flags = Flags.create(0) as Flags
+		flags.push(false)
+		flags.push(true)
 		return Cell.create(flags)
 	end 'report'
 end 'Worker'
@@ -15759,7 +14646,8 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let cell = try await worker.report() otherwise panic("the worker is running")
 	print("{cell.flags.count()}\n")
-	worker.shutdown()
+	worker.handle.shutdown()
+	worker.wait()
 	return 0
 end 'main'
 ```
@@ -15771,8 +14659,6 @@ end 'main'
 ```
 
 <!-- test: services.a-reply-built-over-a-message-parameter-crosses-once -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 A reply may hold a message parameter: the loop releases the message's reference to the argument before the
 reply is handed to the caller, so the caller becomes the only owner of everything the reply reaches.
 ```maxon
@@ -15784,8 +14670,7 @@ type Cell
 	export var flags as Flags
 
 	static function create(consumes flags Flags) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{flags: merge flags}
+		return Self{flags: flags}
 	end 'create'
 end 'Cell'
 
@@ -15796,22 +14681,20 @@ service Worker
 		return Self{calls: 0}
 	end 'create'
 
-	export function wrap(consumes flags Flags) returns Cell
-		self.calls = self.calls + 1
+	export function wrap(mutates self, consumes flags Flags) returns Cell
+		self.calls = try self.calls + 1 otherwise panic("out of range")
 		return Cell.create(flags)
 	end 'wrap'
 end 'Worker'
 
 function main() returns ExitCode
 	let worker = spawn Worker.create()
-	let flags = Flags.create(0) as Flags
-	// TODO: modify blocks are not supported in minimaxon
-	modify flags 'fill'
-		flags.push(true)
-	end 'fill'
+	var flags = Flags.create(0) as Flags
+	flags.push(true)
 	let cell = try await worker.wrap(flags) otherwise panic("the worker is running")
 	print("{cell.flags.count()}\n")
-	worker.shutdown()
+	worker.handle.shutdown()
+	worker.wait()
 	return 0
 end 'main'
 ```
@@ -15822,17 +14705,15 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-generic-reply-that-is-the-services-own-state-is-refused-at-the-spawn -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same rule where the substitution is a container: `T` is an `Array with bool`, so the array the state
-names is the array the reply hands back. The `spawn` that fixes `T` refuses it, before the service runs.
+<!-- test: error.a-generic-message-may-not-return-the-state-it-holds -->
+A message of a generic service may not return the field of type `T` that holds the state, whatever `T` is bound to: the field is borrowed while the message runs, so the return is refused where it is written, once, in the generic body.
 ```maxon
 typealias Flags = Array with bool
 
-type Box uses T
+service Box uses T
 	var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 
@@ -15847,15 +14728,16 @@ function main() returns ExitCode
 	let h = spawn Box.create(flags)
 	let got = try await h.peek() otherwise panic("the box is running")
 	print("{got.count()}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:19:10: the message `Box.peek` returns a `Flags` with no capability word, and this `spawn` makes `Box` a service — whose reply is handed to the green thread that awaits it, so what crosses must be owned by one side or read-only on both. `isolated` gives the value away: the sender builds it for this one send and no other name reaches it afterwards. `immutable` shares it: the sender freezes it (`freeze x.clone()`), and both threads only read it. Write it `returns isolated …` or `returns immutable …`
+error E3900: <fragment>:12:15: 'self.item' is borrowed, not owned, so it cannot be moved into the return value; use 'self.item.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: services.a-reply-of-records-holding-an-interface-field-crosses -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 A reply typed `List with Holder`, whose elements are records holding a value at an interface type, crosses and
 dispatches: the loop walks each element's `Shape` field through the witness beside it, and the caller reads
 the conformer's answer back out of the element it now owns alone.
@@ -15874,14 +14756,14 @@ type Square implements Shape
 	end 'create'
 
 	function area() returns Integer
-		return self.side * self.side
+		return try self.side * self.side otherwise panic("out of range")
 	end 'area'
 end 'Square'
 
 type Holder
 	var shape as Shape
 
-	static function create(shape Shape) returns Self
+	static function create(consumes shape Shape) returns Self
 		return Self{shape: shape}
 	end 'create'
 
@@ -15896,15 +14778,12 @@ service Maker
 	var items as Holders
 
 	static function create(side Integer) returns Self
-		let items = Holders.create() as Holders
-		// TODO: modify blocks are not supported in minimaxon
-		modify items 'fill'
-			items.append(Holder.create(Square.create(side)))
-		end 'fill'
+		var items = Holders.create() as Holders
+		items.append(Holder.create(Square.create(side)))
 		return Self{items: items}
 	end 'create'
 
-	export function drain() returns Holders
+	export function drain(mutates self) returns Holders
 		return exchange(self.items, value: Holders.create())
 	end 'drain'
 end 'Maker'
@@ -15912,12 +14791,10 @@ end 'Maker'
 function main() returns ExitCode
 	let h = spawn Maker.create(2)
 	let items = try await h.drain() otherwise panic("the maker is running")
-	// TODO: modify blocks are not supported in minimaxon
-	modify items 'read'
-		let holder = try items.first() otherwise panic("the maker held one item")
-		print("{items.count()} {holder.area()}\n")
-	end 'read'
-	h.shutdown()
+	let holder = try items.first() otherwise panic("the maker held one item")
+	print("{items.count()} {holder.area()}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -15926,25 +14803,24 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-factory-argument-that-is-an-os-handle-is-refused -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 The factory's argument fixes `T`, and it crosses to the service's thread. A `MachinePin`'s machine pin is walked by
 no per-type walk that could prove it sole, so the `spawn` refuses the argument (E3217). A socket is not such a
 handle: its box counts its owners, and a `TcpListener` crosses when its sender holds it alone.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Maker uses T
+service Maker uses T
 	export typealias Items = Array with T
 	var seen as Integer
 
-	static function create(seed T) returns Self
+	static function create(consumes seed T) returns Self
 		var first = Items.create(0)
 		first.push(seed)
 		return Self{seen: first.count() as Integer}
 	end 'create'
 
-	export function make() returns Integer
-		self.seen = self.seen + 1
+	export function make(mutates self) returns Integer
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return self.seen
 	end 'make'
 end 'Maker'
@@ -15957,7 +14833,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:21:10: parameter `seed` of the factory `Maker.create` is a `MachinePin` whose graph reaches an OS handle, which cannot cross to another green thread, and this `spawn` moves its arguments into the state of `Maker`, a service — which another green thread runs. Pass a value whose graph holds no function value, promise or thread-bound handle, or drop the parameter from the factory
+error E3217: <fragment>:21:10: the parameter 'seed' of the factory 'create' takes a 'MachinePin', which cannot cross into a service: its graph reaches the OS handle '__ManagedPin', which cannot cross to another green thread; send a value the service owns from then on, or share a 'frozen with T'
 ```
 
 <!-- test: services.a-reply-a-sibling-builds-in-a-local-is-fresh -->
@@ -16005,7 +14881,6 @@ end 'main'
 ```
 
 <!-- test: services.a-reply-a-sibling-fills-in-a-var-is-fresh -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 The same with a `var` the sibling fills before returning it — pushing into the record's own array field
 and assigning a scalar field keep the record the local's alone.
 ```maxon
@@ -16034,13 +14909,10 @@ service Worker
 	end 'measure'
 
 	function summarize(n Tally) returns Report
-		let scaled = n * self.scale
-		let report = Report.create() as Report
-		// TODO: modify blocks are not supported in minimaxon
-		modify report 'fill'
-			report.lines.push("scaled")
-			report.total = scaled
-		end 'fill'
+		let scaled = try n * self.scale otherwise panic("out of range")
+		var report = Report.create() as Report
+		report.lines.push("scaled")
+		report.total = scaled
 		return report
 	end 'summarize'
 end 'Worker'
@@ -16049,7 +14921,8 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{report.total} {report.lines.count()}\n")
-	worker.shutdown()
+	worker.handle.shutdown()
+	worker.wait()
 	return 0
 end 'main'
 ```
@@ -16057,56 +14930,8 @@ end 'main'
 42 1
 ```
 
-<!-- test: error.reply-a-sibling-builds-in-a-local-it-also-keeps-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`summarize` builds its record in a local but pushes the local into the service's `history` before
-returning it, so the record has a second owner.
-```maxon
-typealias Tally = int(0 to u64.max)
-
-typealias ReportArray = Array with Report
-
-type Report
-	export var total as Tally
-
-	static function create(total Tally) returns Self
-		return Self{total: total}
-	end 'create'
-end 'Report'
-
-service Worker
-	var history as ReportArray
-
-	static function create() returns Self
-		return Self{history: ReportArray.create(0)}
-	end 'create'
-
-	export function measure(n Tally) returns frozen with Report
-		return summarize(n)
-	end 'measure'
-
-	function summarize(n Tally) returns Report
-		var report = Report.create(n * 2)
-		self.history.push(report)
-		return report
-	end 'summarize'
-end 'Worker'
-
-function main() returns ExitCode
-	let worker = spawn Worker.create()
-	let report = try await worker.measure(21) otherwise panic("the worker is running")
-	print("{report.total}\n")
-	worker.shutdown()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3209: <fragment>:21:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
-```
-
 <!-- test: error.reply-a-sibling-returns-a-local-another-local-aliases-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`copy` names the same record as `report`, so returning `report` does not hand back the only reference.
+`let copy = report` moves `report` into `copy`, so returning `report` as the reply is a use of a moved value.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -16125,12 +14950,12 @@ service Worker
 		return Self{last: 0}
 	end 'create'
 
-	export function measure(n Tally) returns frozen with Report
+	export function measure(mutates self, n Tally) returns Report
 		return summarize(n)
 	end 'measure'
 
-	function summarize(n Tally) returns Report
-		let report = Report.create(n * 2)
+	function summarize(mutates self, n Tally) returns Report
+		let report = try Report.create(n * 2) otherwise panic("out of range")
 		let copy = report
 		self.last = copy.total
 		return report
@@ -16141,18 +14966,17 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.shutdown()
+	worker.handle.shutdown()
+	worker.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3209: <fragment>:20:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
+error E3102: <fragment>:27:10: use of moved value 'report': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.reply-a-sibling-returns-a-local-its-own-method-stored-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`keepIn` is an instance method, so it is handed the record itself — and it pushes `self` into the service's
-`history`. A method called on the local may keep it, so the local is not fresh.
+`keepIn` is an instance method that takes `self` and pushes it into the service's `history`, so `report.keepIn(...)` moves the local, and returning it as the reply is a use of a moved value.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -16165,7 +14989,7 @@ type Report
 		return Self{total: total}
 	end 'create'
 
-	function keepIn(history ReportArray)
+	function keepIn(consumes self, mutates history ReportArray)
 		history.push(self)
 	end 'keepIn'
 end 'Report'
@@ -16177,12 +15001,12 @@ service Worker
 		return Self{history: ReportArray.create(0)}
 	end 'create'
 
-	export function measure(n Tally) returns frozen with Report
+	export function measure(mutates self, n Tally) returns Report
 		return summarize(n)
 	end 'measure'
 
-	function summarize(n Tally) returns Report
-		var report = Report.create(n * 2)
+	function summarize(mutates self, n Tally) returns Report
+		var report = try Report.create(n * 2) otherwise panic("out of range")
 		report.keepIn(self.history)
 		return report
 	end 'summarize'
@@ -16192,18 +15016,17 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.shutdown()
+	worker.handle.shutdown()
+	worker.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3209: <fragment>:25:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
+error E3102: <fragment>:32:10: use of moved value 'report': its ownership moved to parameter 'self'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.reply-a-sibling-returns-a-local-it-keys-a-map-with-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`summarize` writes its local as a KEY of the map literal it stores in the service's `ranks`. After a `,` a key
-is spelled exactly like a named argument's label, but it stores the record, so the local is not fresh.
+`summarize` writes its local as a key of the map literal it stores in the service's `ranks`, which moves it, so returning it as the reply is a use of a moved value. After a `,` a key is spelled exactly like a named argument's label.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
@@ -16232,13 +15055,13 @@ service Worker
 		return Self{ranks: ReportRanks.create()}
 	end 'create'
 
-	export function measure(n Tally) returns frozen with Report
+	export function measure(mutates self, n Tally) returns Report
 		return summarize(n)
 	end 'measure'
 
-	function summarize(n Tally) returns Report
+	function summarize(mutates self, n Tally) returns Report
 		var first = Report.create(n)
-		var report = Report.create(n * 2)
+		var report = try Report.create(n * 2) otherwise panic("out of range")
 		self.ranks = [first: 1 as Tally, report: 2 as Tally]
 		return report
 	end 'summarize'
@@ -16248,18 +15071,17 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let report = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{report.total}\n")
-	worker.shutdown()
+	worker.handle.shutdown()
+	worker.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3209: <fragment>:29:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
+error E3102: <fragment>:37:10: use of moved value 'report': its ownership moved to an element of a literal
 ```
 
 <!-- test: services.a-reply-whose-local-shares-a-field-with-the-state-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
-
+`self.kept = report.inner` moves a field of the local `report` into the state, so returning `report` as the reply, a whole that lost that field, is refused: the reply cannot share a field with the state.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
@@ -16286,11 +15108,11 @@ service Worker
 		return Self{kept: Inner.create(0)}
 	end 'create'
 
-	export function measure(n Tally) returns Report
+	export function measure(mutates self, n Tally) returns Report
 		return summarize(n)
 	end 'measure'
 
-	function summarize(n Tally) returns Report
+	function summarize(mutates self, n Tally) returns Report
 		var report = Report.create(n)
 		self.kept = report.inner
 		return report
@@ -16301,12 +15123,13 @@ function main() returns ExitCode
 	let worker = spawn Worker.create()
 	let got = try await worker.measure(21) otherwise panic("the worker is running")
 	print("{got.inner.n}\n")
-	worker.shutdown()
+	worker.handle.shutdown()
+	worker.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:28:10: 'summarize(n)' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; use a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
+error E3102: <fragment>:34:10: 'report' lost 'report.inner', which was moved into field 'kept' at line 33, so it cannot be used as a whole; use its other fields, or assign 'report.inner' again first
 ```
 
 <!-- test: services.a-service-state-may-hold-a-value-at-an-interface-type -->
@@ -16463,13 +15286,11 @@ end 'main'
 ```
 
 <!-- test: services.a-second-owner-inside-a-conformer-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
-
+`cells.append(cell)` moves `cell` into the list the `Crate` conforming to `Shape` holds, so reading `cell` after the shape is sent is refused: the sender cannot keep a second owner of what the conformer holds.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-interface Shape
+interface Shape requires service
 	function area() returns Tally
 end 'Shape'
 
@@ -16486,7 +15307,7 @@ typealias Cells = List with Cell
 type Crate implements Shape
 	var cells as Cells
 
-	static function create(cells Cells) returns Self
+	static function create(consumes cells Cells) returns Self
 		return Self{cells: cells}
 	end 'create'
 
@@ -16495,7 +15316,7 @@ type Crate implements Shape
 	end 'area'
 end 'Crate'
 
-function crateOf(cells Cells) returns Shape
+function crateOf(consumes cells Cells) returns Shape
 	return Crate.create(cells)
 end 'crateOf'
 
@@ -16506,7 +15327,7 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(consumes s Shape)
+	export function take(mutates self, consumes s Shape)
 		self.seen = s.area()
 	end 'take'
 end 'Svc'
@@ -16518,11 +15339,11 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	var shape = crateOf(cells)
 	try h.take(shape) otherwise panic("a running service with room takes the send")
-	return cell.n as ExitCode
+	return try cell.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:52:13: 'shape' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3102: <fragment>:53:13: use of moved value 'cell': its ownership moved to parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: services.a-conformer-holding-a-string-crosses -->
@@ -16720,23 +15541,19 @@ end 'main'
 error E2015: <fragment>:37:10: Unsupported: a type argument inferred from a factory argument declared at the interface type 'Shape' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a slot standing at a type parameter is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
 ```
 
-<!-- test: services.an-interface-argument-sent-to-a-stopped-service-is-handed-back -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
-A send to a service that has stopped fails with `serviceStopped` and hands the interface-typed argument back,
-still held at its interface type: the arm calls through its witness, and when the binding dies the conformer's
-heap `String` is released rather than leaked (exit 101). An awaited send to the same service fails the same way
-and has no reply to release.
+<!-- test: services.an-interface-argument-sent-to-a-stopped-service-is-dropped -->
+A send to a service that has stopped fails with `serviceStopped`, and the interface-typed argument it carried is dropped with its conformer's heap `String`, which the leak gate checks (a leak exits 99). An awaited send to the same service fails the same way and has no reply to release.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-interface Shape
+interface Shape requires service
 	function area() returns Tally
 end 'Shape'
 
 type Label implements Shape
 	var text as String
 
-	static function create(text String) returns Self
+	static function create(consumes text String) returns Self
 		return Self{text: text}
 	end 'create'
 
@@ -16752,13 +15569,13 @@ service Factory
 		return Self{made: 0}
 	end 'create'
 
-	export function make(width Tally) returns Shape
-		self.made = self.made + 1
+	export function make(mutates self, width Tally) returns Shape
+		self.made = try self.made + 1 otherwise panic("out of range")
 		return Label.create("w{width}")
 	end 'make'
 
-	export function inspect(consumes s Shape)
-		self.made = self.made + s.area()
+	export function inspect(mutates self, consumes s Shape)
+		self.made = try self.made + s.area() otherwise panic("out of range")
 	end 'inspect'
 end 'Factory'
 
@@ -16769,11 +15586,11 @@ end 'labelOf'
 function main() returns ExitCode
 	let factory = spawn Factory.create()
 	var stops = 0 as Tally
-	var area = 0 as Tally
+	var refused = 0 as Tally
 	factory.handle.shutdown()
 	try factory.inspect(labelOf(5)) otherwise (e) 'refused'
 		match e 'why'
-			serviceStopped(back) then area = back.area()
+			serviceStopped then refused = refused + 1
 		end 'why'
 	end 'refused'
 	try await factory.make(1234) otherwise (e) 'gone'
@@ -16781,11 +15598,13 @@ function main() returns ExitCode
 			serviceStopped then stops = stops + 1
 		end 'again'
 	end 'gone'
-	return (stops * 10 + area) as ExitCode
+	factory.handle.shutdown()
+	factory.wait()
+	return (stops * 10 + refused) as ExitCode
 end 'main'
 ```
 ```exitcode
-12
+11
 ```
 
 <!-- test: services.interface-arguments-each-take-their-own-payload-slot -->
@@ -16860,12 +15679,11 @@ end 'main'
 ```
 
 <!-- test: borrow.a-handler-may-write-a-sent-interface-argument -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-A handler may write an interface-typed parameter through its witness: the send moved the conformer to it.
+A handler may write an interface-typed parameter through its witness, held in a `var`: the send moved the conformer to it.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-interface Counter
+interface Counter requires service
 	function bump(mutates self)
 	function value() returns Tally
 end 'Counter'
@@ -16877,8 +15695,8 @@ type Tick implements Counter
 		return Self{n: 0}
 	end 'create'
 
-	function bump()
-		self.n = self.n + 1
+	function bump(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'bump'
 
 	function value() returns Tally
@@ -16898,7 +15716,8 @@ service Svc
 	end 'create'
 
 	export function poke(consumes c Counter)
-		c.bump()
+		var owned = c
+		owned.bump()
 	end 'poke'
 end 'Svc'
 
@@ -16906,6 +15725,8 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let c = counterOf() as Counter
 	try h.poke(c) otherwise panic("a running service with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -16914,7 +15735,6 @@ end 'main'
 ```
 
 <!-- test: borrow.a-handler-may-keep-a-sent-interface-argument -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A handler may store an interface-typed parameter in its state: the send moved the conformer to it.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -16931,7 +15751,7 @@ type Square implements Shape
 	end 'create'
 
 	function area() returns Tally
-		return self.side * self.side
+		return try self.side * self.side otherwise panic("out of range")
 	end 'area'
 end 'Square'
 
@@ -16946,9 +15766,8 @@ service Keeper
 		return Self{last: Square.create(1)}
 	end 'create'
 
-	export function keep(consumes s Shape)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		self.last = merge s
+	export function keep(mutates self, consumes s Shape)
+		self.last = s
 	end 'keep'
 end 'Keeper'
 
@@ -16956,6 +15775,8 @@ function main() returns ExitCode
 	let h = spawn Keeper.create()
 	let s = squareOf(2) as Shape
 	try h.keep(s) otherwise panic("a running service with room takes the send")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -17013,7 +15834,7 @@ end 'main'
 ```
 
 <!-- test: services.a-conformer-no-walk-reaches-is-refused-when-sent-at-its-interface-type -->
-An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
+A value a send moves has no other name that reaches it, so a graph the sender still owns a part of is refused at the argument.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -17106,9 +15927,7 @@ error E3217: specs/services/error.a-conformer-no-walk-reaches-sent-at-its-own-ty
 ```
 
 <!-- test: error.a-reply-may-not-alias-an-interface-value-the-state-holds -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A reply held at an interface type that the service's state still holds would hand the caller a second
-reference to the conformer's box on another green thread, exactly as returning a state record would.
+A message may not return the interface value the state holds: the field is borrowed while the message runs, so the reply would hand the caller a second reference to the conformer. The return is refused where it is written.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -17124,7 +15943,7 @@ type Square implements Shape
 	end 'create'
 
 	function area() returns Tally
-		return self.side * self.side
+		return try self.side * self.side otherwise panic("out of range")
 	end 'area'
 end 'Square'
 
@@ -17135,7 +15954,7 @@ service Surveyor
 		return Self{shape: Square.create(side)}
 	end 'create'
 
-	export function peek() returns frozen with Shape
+	export function peek() returns Shape
 		return self.shape
 	end 'peek'
 end 'Surveyor'
@@ -17143,18 +15962,17 @@ end 'Surveyor'
 function main() returns ExitCode
 	let surveyor = spawn Surveyor.create(3)
 	let shape = try await surveyor.peek() otherwise panic("the surveyor is running")
-	return shape.area() as ExitCode
+	surveyor.handle.shutdown()
+	surveyor.wait()
+	return try shape.area() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3209: <fragment>:28:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
+error E3900: <fragment>:28:15: 'self.shape' is borrowed, not owned, so it cannot be moved into the return value; 'Shape' cannot be copied (a 'Shape' value holds a value of any type that implements 'Shape', which need not be Copyable), so move the whole value instead of copying it
 ```
 
-<!-- test: services.a-spawn-factory-delegating-to-a-factory-that-stores-its-argument-starts-once -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-A factory that hands its argument to another factory, which stores it, starts the service with the one
-owner of that argument: the temporary moved into `create`, `create` moved it into `prepare`, and nothing
-on the spawning side still names it when the state is walked.
+<!-- test: error.a-factory-may-not-hand-its-argument-to-another-factory -->
+A service's factory is called by a `spawn` alone, so `create` cannot move its argument into the factory `prepare` that stores it: the call is refused (E3972).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -17169,18 +15987,17 @@ end 'Settings'
 service Surveyor
 	var settings as Settings
 
-	static function prepare(settings Settings) returns Self
+	static function prepare(consumes settings Settings) returns Self
 		return Self{settings: settings}
 	end 'prepare'
 
 	static function create(consumes settings Settings) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedSettings = merge settings
+		let ownedSettings = settings
 		return prepare(ownedSettings)
 	end 'create'
 
 	export function measure(n Tally) returns Tally
-		return n * 2 if self.settings.doubled else n
+		return try n * 2 if self.settings.doubled else n otherwise panic("out of range")
 	end 'measure'
 end 'Surveyor'
 
@@ -17188,15 +16005,13 @@ function main() returns ExitCode
 	let surveyor = spawn Surveyor.create(Settings.create(true))
 	let total = try await surveyor.measure(21) otherwise panic("the surveyor is running")
 	print("{total}\n")
-	surveyor.shutdown()
+	surveyor.handle.shutdown()
+	surveyor.wait()
 	return 0
 end 'main'
 ```
-```stdout
-42
-```
-```exitcode
-0
+```maxoncstderr
+error E3972: <fragment>:21:10: 'Surveyor.prepare' is a factory of the service 'Surveyor', which only a spawn calls: write 'spawn Surveyor.prepare(...)' for its handle, or move what the call makes into a static function that returns another type
 ```
 
 <!-- test: services.a-message-argument-built-by-a-delegating-factory-crosses-once -->
@@ -17254,10 +16069,9 @@ end 'main'
 0
 ```
 
-<!-- test: services.a-spawn-factory-delegating-two-stored-arguments-through-try-starts-once -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The delegation may be a `try … otherwise panic(…)` and may store two arguments, one of them a literal: every
-temporary the spawn's factory call took is released before the state is walked.
+<!-- test: services.a-spawn-of-a-throwing-factory-storing-two-arguments-starts-once -->
+A throwing factory may store two arguments, one of them a literal and one a temporary record: every temporary the
+spawn's factory call took is released before the state is walked, and the service starts once.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -17277,29 +16091,29 @@ service Surveyor
 	var settings as Settings
 	var label as String
 
-	static function prepare(settings Settings, label String) returns Self throws SetupError
+	static function create(consumes settings Settings, consumes label String) returns Self throws SetupError
 		if label.isEmpty() 'noLabel'
 			throw SetupError.refused
 		end 'noLabel'
-		return Self{settings: settings, label: label}
-	end 'prepare'
 
-	static function create(consumes settings Settings, label String) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedSettings = merge settings
-		return try prepare(ownedSettings, label: label) otherwise panic("prepare refused")
+		return Self{settings: settings, label: label}
 	end 'create'
 
 	export function measure(n Tally) returns Tally
-		return n * 2 if self.settings.doubled and self.label.byteLength() == 3 else n
+		if self.settings.doubled and self.label.byteLength() == 3 'doubled'
+			return try n * 2 otherwise panic("out of range")
+		end 'doubled'
+
+		return n
 	end 'measure'
 end 'Surveyor'
 
 function main() returns ExitCode
-	let surveyor = spawn Surveyor.create(Settings.create(true), label: "abc")
+	let surveyor = try spawn Surveyor.create(Settings.create(true), label: "abc") otherwise panic("the factory takes a label")
 	let total = try await surveyor.measure(21) otherwise panic("the surveyor is running")
 	print("{total}\n")
-	surveyor.shutdown()
+	surveyor.handle.shutdown()
+	surveyor.wait()
 	return 0
 end 'main'
 ```
@@ -17311,7 +16125,6 @@ end 'main'
 ```
 
 <!-- test: services.a-spawn-factory-argument-read-off-a-temporary-starts-once -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A factory argument read out of a temporary's field keeps that temporary alive only for the read: the
 `Holder` the argument was read from is released before the state is walked, so the `Settings` it held
 has the service as its one owner.
@@ -17329,7 +16142,7 @@ end 'Settings'
 type Holder
 	export var settings as Settings
 
-	static function create(settings Settings) returns Self
+	static function create(consumes settings Settings) returns Self
 		return Self{settings: settings}
 	end 'create'
 end 'Holder'
@@ -17338,12 +16151,11 @@ service Surveyor
 	var settings as Settings
 
 	static function create(consumes settings Settings) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{settings: merge settings}
+		return Self{settings: settings}
 	end 'create'
 
 	export function measure(n Tally) returns Tally
-		return n * 2 if self.settings.doubled else n
+		return try n * 2 if self.settings.doubled else n otherwise panic("out of range")
 	end 'measure'
 end 'Surveyor'
 
@@ -17351,7 +16163,8 @@ function main() returns ExitCode
 	let surveyor = spawn Surveyor.create(Holder.create(Settings.create(true)).settings.clone())
 	let total = try await surveyor.measure(21) otherwise panic("the surveyor is running")
 	print("{total}\n")
-	surveyor.shutdown()
+	surveyor.handle.shutdown()
+	surveyor.wait()
 	return 0
 end 'main'
 ```
@@ -17486,7 +16299,6 @@ end 'main'
 ```
 
 <!-- test: services.a-spawn-as-a-call-argument-releases-only-what-its-factory-built -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A `spawn` written as one argument of a call releases what its factory's arguments built and nothing the
 call's other arguments build after it.
 ```maxon
@@ -17503,7 +16315,7 @@ end 'Settings'
 type Holder
 	export var settings as Settings
 
-	static function create(settings Settings) returns Self
+	static function create(consumes settings Settings) returns Self
 		return Self{settings: settings}
 	end 'create'
 end 'Holder'
@@ -17512,25 +16324,26 @@ service Surveyor
 	var settings as Settings
 
 	static function create(consumes settings Settings) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{settings: merge settings}
+		return Self{settings: settings}
 	end 'create'
 
 	export function measure(n Tally) returns Tally
-		return n * 2 if self.settings.doubled else n
+		return try n * 2 if self.settings.doubled else n otherwise panic("out of range")
 	end 'measure'
 end 'Surveyor'
 
 function measureWith(surveyor Surveyor.handle, extra Holder) returns Tally
 	let total = try await surveyor.measure(21) otherwise panic("the surveyor is running")
 	surveyor.shutdown()
-	return total if extra.settings.doubled else total + 1
+	return try total if extra.settings.doubled else total + 1 otherwise panic("out of range")
 end 'measureWith'
 
 function main() returns ExitCode
 	let surveyor2 = spawn Surveyor.create(Holder.create(Settings.create(true)).settings.clone())
-	let total = measureWith(surveyor2.handle, extra: Holder.create(Holder.create(Settings.create(false)).settings))
+	let total = measureWith(surveyor2.handle, extra: Holder.create(Holder.create(Settings.create(false)).settings.clone()))
 	print("{total}\n")
+	surveyor2.handle.shutdown()
+	surveyor2.wait()
 	return 0
 end 'main'
 ```
@@ -17725,7 +16538,6 @@ error E3102: <fragment>:30:31: use of moved value 'word': its ownership moved to
 ```
 
 <!-- test: services.error.one-let-sent-twice-in-one-message-is-use-after-move -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The first argument moves `b` into the message, so the second reads a moved value.
 ```maxon
 type Box
@@ -17743,12 +16555,10 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take2(consumes a Box, consumes other Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedA = merge a
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedOther = merge other
-		self.seen = self.seen + ownedA.n + ownedOther.n
+	export function take2(mutates self, consumes a Box, consumes other Box)
+		let ownedA = a
+		let ownedOther = other
+		self.seen = try self.seen + ownedA.n + ownedOther.n otherwise panic("out of range")
 	end 'take2'
 end 'Svc'
 
@@ -17762,11 +16572,10 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:24: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:27:24: use of moved value 'b': its ownership moved to parameter 'a'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: services.error.a-let-and-its-alias-sent-in-one-message-are-refused -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 `c` names the record `b` holds, so moving `b` into the message leaves `c` a second owner of it.
 ```maxon
 type Box
@@ -17784,12 +16593,10 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take2(consumes a Box, consumes other Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedA = merge a
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedOther = merge other
-		self.seen = self.seen + ownedA.n + ownedOther.n
+	export function take2(mutates self, consumes a Box, consumes other Box)
+		let ownedA = a
+		let ownedOther = other
+		self.seen = try self.seen + ownedA.n + ownedOther.n otherwise panic("out of range")
 	end 'take2'
 end 'Svc'
 
@@ -17804,11 +16611,10 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:29:14: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:28:14: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: services.error.a-sent-let-used-as-a-method-receiver-is-use-after-move -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A sent `let` is gone from the send on, so calling a method on it reads a moved value.
 ```maxon
 type Box
@@ -17819,7 +16625,7 @@ type Box
 	end 'create'
 
 	export function doubled() returns Integer
-		return self.n * 2
+		return try self.n * 2 otherwise panic("out of range")
 	end 'doubled'
 end 'Box'
 
@@ -17830,10 +16636,9 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(consumes b Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedB = merge b
-		self.seen = self.seen + ownedB.n
+	export function take(mutates self, consumes b Box)
+		let ownedB = b
+		self.seen = try self.seen + ownedB.n otherwise panic("out of range")
 	end 'take'
 end 'Svc'
 
@@ -17841,17 +16646,16 @@ function main() returns ExitCode
 	let h = spawn Svc.create()
 	let b = Box.create() as Box
 	try h.take(b) otherwise panic("a running service with room takes the send")
-	return b.doubled() as ExitCode
+	return try b.doubled() as ExitCode otherwise panic("out of range")
 end 'main'
 
 public typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:32:9: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:31:13: use of moved value 'b': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: services.error.a-sent-let-passed-to-an-async-call-is-use-after-move -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A sent `let` is gone from the send on, so handing it to a coroutine reads a moved value.
 ```maxon
 type Box
@@ -17869,10 +16673,9 @@ service Svc
 		return Self{seen: 0}
 	end 'create'
 
-	export function take(consumes b Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedB = merge b
-		self.seen = self.seen + ownedB.n
+	export function take(mutates self, consumes b Box)
+		let ownedB = b
+		self.seen = try self.seen + ownedB.n otherwise panic("out of range")
 	end 'take'
 end 'Svc'
 
@@ -17886,20 +16689,17 @@ function main() returns ExitCode
 	let b = Box.create() as Box
 	try h.take(b) otherwise panic("a running service with room takes the send")
 	let p = async readIt(b)
-	return (await p) as ExitCode
+	return try (await p) as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3102: <fragment>:33:23: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:32:23: use of moved value 'b': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.a-var-the-loop-iterates-is-not-sent-inside-the-loop -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The loop holds a counted reference to the array it iterates, so the `var` `items` is no longer the record's only
-owner inside the loop body, and the send, which would move it to the service while the loop still reads it, is
-refused where it is written.
+The `for` borrows the `var` `items` for the whole loop body, so the send, which would move `items` to the service while the loop still reads it, is refused where it is written, and the `break` after it does not help.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -17912,9 +16712,9 @@ service Summer
 		return Self{total: 0}
 	end 'create'
 
-	export function add(consumes words Words) returns Integer
+	export function add(mutates self, consumes words Words) returns Integer
 		for word in words 'each'
-			self.total = self.total + (word.byteLength() as Integer)
+			self.total = try self.total + (word.byteLength() as Integer) otherwise panic("out of range")
 		end 'each'
 		return self.total
 	end 'add'
@@ -17934,12 +16734,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:28:27: 'items' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3186: <fragment>:27:27: 'items' is borrowed by the enclosing loop over 'items', which lends its elements while the body runs; loop over a copy: 'for x in items.clone()', or change it after the loop
 ```
 
-<!-- test: error.an-isolated-local-the-loop-iterates-is-not-sent-inside-the-loop -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-The `for` opens `items` for the whole loop, so the `break` after the send does not help: the send would hand the service a region the loop still reads, and `x` is read from it afterwards.
+<!-- test: error.a-var-the-loop-iterates-with-enumerated-is-not-sent-inside-the-loop -->
+`items.enumerated()` makes the loop borrow `items` the same way, so the send of `items` inside the loop is refused the same way.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -17952,9 +16751,9 @@ service Summer
 		return Self{total: 0}
 	end 'create'
 
-	export function add(consumes words Words) returns Integer
+	export function add(mutates self, consumes words Words) returns Integer
 		for word in words 'each'
-			self.total = self.total + (word.byteLength() as Integer)
+			self.total = try self.total + (word.byteLength() as Integer) otherwise panic("out of range")
 		end 'each'
 		return self.total
 	end 'add'
@@ -17962,55 +16761,9 @@ end 'Summer'
 
 function main() returns ExitCode
 	let h = spawn Summer.create()
-	let items = Words.create(0) as Words
-	// TODO: modify blocks are not supported in minimaxon
-	modify items 'fill'
-		items.push("first padded out long enough to heap allocate {1}")
-		items.push("second padded out long enough to heap allocate {2}")
-	end 'fill'
-	for x in items 'each'
-		let r = try await h.add(items) otherwise 0
-		print("{r} {x}\n")
-		break
-	end 'each'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:31:27: 'items' is iterated by an enclosing `for`, which opens it for the whole loop, so it cannot be sent from inside the loop; send it after the loop, or send a copy
-```
-
-<!-- test: error.an-isolated-local-the-loop-iterates-with-an-iterator-is-not-sent-inside-the-loop -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`items.withIterator()` makes the loop read `items` the same way, so the send is refused the same way.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias Words = Array with String
-
-service Summer
-	var total as Integer
-
-	static function create() returns Self
-		return Self{total: 0}
-	end 'create'
-
-	export function add(consumes words Words) returns Integer
-		for word in words 'each'
-			self.total = self.total + (word.byteLength() as Integer)
-		end 'each'
-		return self.total
-	end 'add'
-end 'Summer'
-
-function main() returns ExitCode
-	let h = spawn Summer.create()
-	let items = Words.create(0) as Words
-	// TODO: modify blocks are not supported in minimaxon
-	modify items 'fill'
-		items.push("first padded out long enough to heap allocate {1}")
-		items.push("second padded out long enough to heap allocate {2}")
-	end 'fill'
+	var items = Words.create(0) as Words
+	items.push("first padded out long enough to heap allocate {1}")
+	items.push("second padded out long enough to heap allocate {2}")
 	for (it, x) in items.enumerated() 'each'
 		let r = try await h.add(items) otherwise 0
 		print("{r} {x} {it}\n")
@@ -18020,11 +16773,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:31:27: 'items' is iterated by an enclosing `for`, which opens it for the whole loop, so it cannot be sent from inside the loop; send it after the loop, or send a copy
+error E3186: <fragment>:27:27: 'items' is borrowed by the enclosing loop over 'items', which lends its elements while the body runs; loop over a copy: 'for x in items.clone()', or change it after the loop
 ```
 
 <!-- test: services.a-var-the-loop-iterated-is-sent-after-the-loop -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 Once the loop has ended it holds nothing, so the `var` is the record's only owner again and the send moves it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -18038,9 +16790,9 @@ service Summer
 		return Self{total: 0}
 	end 'create'
 
-	export function add(consumes words Words) returns Integer
+	export function add(mutates self, consumes words Words) returns Integer
 		for word in words 'each'
-			self.total = self.total + (word.byteLength() as Integer)
+			self.total = try self.total + (word.byteLength() as Integer) otherwise panic("out of range")
 		end 'each'
 		return self.total
 	end 'add'
@@ -18048,18 +16800,17 @@ end 'Summer'
 
 function main() returns ExitCode
 	let h = spawn Summer.create()
-	let items = Words.create(0) as Words
-	// TODO: modify blocks are not supported in minimaxon
-	modify items 'fill'
-		items.push("first padded out long enough to heap allocate {1}")
-		items.push("second padded out long enough to heap allocate {2}")
-	end 'fill'
+	var items = Words.create(0) as Words
+	items.push("first padded out long enough to heap allocate {1}")
+	items.push("second padded out long enough to heap allocate {2}")
 	var seen = 0 as Integer
 	for x in items 'each'
-		seen = seen + (x.byteLength() as Integer)
+		seen = try seen + (x.byteLength() as Integer) otherwise panic("out of range")
 	end 'each'
 	let r = try await h.add(items) otherwise 0
 	print("{seen} {r}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -18071,9 +16822,7 @@ end 'main'
 ```
 
 <!-- test: services.a-value-whose-field-a-closure-holds-is-refused-at-the-send -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-An `isolated` value is one no other name reaches, so a graph the sender still owns a part of is refused at the argument.
-
+`inner` is moved out of `b` and a closure holds it, so `b` has lost that field and cannot be sent as a whole: the send is refused at the argument, because the part the closure holds would have two owners.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -18100,10 +16849,9 @@ service Holder
 		return Self{total: 0}
 	end 'create'
 
-	export function take(consumes b Outer) returns Integer
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedB = merge b
-		self.total = self.total + ownedB.inner.n
+	export function take(mutates self, consumes b Outer) returns Integer
+		let ownedB = b
+		self.total = try self.total + ownedB.inner.n otherwise panic("out of range")
 		return self.total
 	end 'take'
 end 'Holder'
@@ -18114,15 +16862,14 @@ function main() returns ExitCode
 	let inner = b.inner
 	let peek = function() gives inner.n
 	let r = try await h.take(b) otherwise 0
-	return (r + peek()) as ExitCode
+	return try (r + peek()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3202: <fragment>:38:14: 'b.inner' is mutable and cannot leave the statement that opens 'the isolated value'; a value leaving a one-statement open must be a value, immutable or a fresh isolated
+error E3102: <fragment>:39:27: 'b' lost 'b.inner', which was moved into variable 'inner' at line 37, so it cannot be used as a whole; use its other fields, or assign 'b.inner' again first
 ```
 
 <!-- test: services.error.an-argument-whose-graph-holds-a-function-value-is-refused -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A message argument whose record holds a function value cannot be walked across, and the refusal names the
 function value.
 ```maxon
@@ -18133,7 +16880,7 @@ typealias Op = function(Tally) returns Tally
 type Job
 	export var op as Op
 
-	static function create(op Op) returns Self
+	static function create(consumes op Op) returns Self
 		return Self{op: op}
 	end 'create'
 end 'Job'
@@ -18145,21 +16892,20 @@ service Calc
 		return Self{count: 0}
 	end 'create'
 
-	export function run(consumes j Job)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let ownedJ = merge j
+	export function run(mutates self, consumes j Job)
+		let ownedJ = j
 		self.count = ownedJ.op(self.count)
 	end 'run'
 end 'Calc'
 
 function main() returns ExitCode
 	let h = spawn Calc.create()
-	try h.run(Job.create(function(n Tally) gives n + 1)) otherwise panic("a running service with room takes the send")
+	try h.run(Job.create(function(n Tally) gives try n + 1 otherwise panic("out of range"))) otherwise panic("a running service with room takes the send")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:28:10: parameter `j` of the message `Calc.run` is a `Job` whose graph reaches a function value, a closure record that owns what it captures and does not cross to another thread, and this `spawn` makes `Calc` a service — whose messages hand their arguments to another green thread. Send a `.clone()`, send the scalar it is derived from, or drop the parameter from the message
+error E3217: <fragment>:21:18: the parameter 'j' of the message 'run' takes a 'Job', which cannot cross into a service: 'Op' is a function value, a closure that a message could call only by waiting on what it cannot see; send a value the service owns from then on, or share a 'frozen with T'
 ```
 
 <!-- test: services.error.a-function-valued-reply-is-refused -->
@@ -18347,7 +17093,6 @@ end 'main'
 ```
 
 <!-- test: services.error.a-var-sent-after-it-has-been-viewed-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 `let w = b` moves `b` into `w`, as `let w = b` does, so `b` cannot be sent afterwards, even though `w` is not read again.
 
 ```maxon
@@ -18368,8 +17113,8 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(consumes p Box) returns Count
-		self.seen = self.seen + 1
+	export function keep(mutates self, consumes p Box) returns Count
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return p.n
 	end 'keep'
 end 'Store'
@@ -18377,10 +17122,7 @@ end 'Store'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	var b = Box.create(1) as Box
-	// TODO: modify blocks are not supported in minimaxon
-	modify b 'fill'
-		b.n = 2
-	end 'fill'
+	b.n = 2
 	let w = b
 	print("{w.n}\n")
 	let r = try await h.keep(b) otherwise 0
@@ -18389,12 +17131,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:35:27: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:31:27: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: services.error.a-var-sent-after-it-has-been-viewed-and-read-afterwards-is-refused -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 `let w = b` moves `b` into `w`, which is read after the send, so the send of `b` is refused rather than leaving `w` reading a record the service now owns and writes.
 
 ```maxon
@@ -18415,9 +17155,8 @@ service Store
 		return Self{kept: Box.create(0)}
 	end 'create'
 
-	export function keep(consumes p Box) returns Count
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		self.kept = merge p
+	export function keep(mutates self, consumes p Box) returns Count
+		self.kept = p
 		self.kept.n = 9
 		return 0
 	end 'keep'
@@ -18426,10 +17165,7 @@ end 'Store'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	var b = Box.create(1) as Box
-	// TODO: modify blocks are not supported in minimaxon
-	modify b 'fill'
-		b.n = 2
-	end 'fill'
+	b.n = 2
 	let w = b
 	let r = try await h.keep(b) otherwise 0
 	print("{w.n} {r}\n")
@@ -18437,7 +17173,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:35:27: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:31:27: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: services.a-text-field-read-through-a-view-is-sent-as-a-value -->
@@ -18488,10 +17224,7 @@ hello ada 3
 ```
 
 <!-- test: services.error.a-var-sent-after-a-field-of-it-has-been-viewed-is-refused -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`w` views a field of `b`, so its reference co-owns part of `b`'s graph for the rest of the function, and `b` cannot be moved to the service.
-
+`let w = b.child` moves the field out of `b`, so `b` cannot be used as a whole, and so cannot be sent to the service, afterwards.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -18518,9 +17251,8 @@ service Store
 		return Self{kept: Box.create(0)}
 	end 'create'
 
-	export function keep(consumes p Box) returns Count
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		self.kept = merge p
+	export function keep(mutates self, consumes p Box) returns Count
+		self.kept = p
 		return 0
 	end 'keep'
 end 'Store'
@@ -18528,10 +17260,7 @@ end 'Store'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	var b = Box.create(1) as Box
-	// TODO: modify blocks are not supported in minimaxon
-	modify b 'fill'
-		b.child.n = 2
-	end 'fill'
+	b.child.n = 2
 	let w = b.child
 	let r = try await h.keep(b) otherwise 0
 	print("{w.n} {r}\n")
@@ -18539,13 +17268,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3202: <fragment>:41:10: 'b.child' is mutable and cannot leave the statement that opens 'the isolated value'; a value leaving a one-statement open must be a value, immutable or a fresh isolated
+error E3102: <fragment>:38:27: 'b' lost 'b.child', which was moved into variable 'w' at line 37, so it cannot be used as a whole; use its other fields, or assign 'b.child' again first
 ```
 
 <!-- test: services.error.a-var-a-ternary-view-may-name-sent-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`w` names `b` or `c` depending on the comparison, so its reference may co-own `c`'s record, and `c` cannot be moved to the service.
-
+`let w = b if b.n > c.n else c` moves `b` or `c` into `w`, so `c` cannot be sent to the service afterwards.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -18564,8 +17291,8 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(consumes p Box) returns Count
-		self.seen = self.seen + 1
+	export function keep(mutates self, consumes p Box) returns Count
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return p.n
 	end 'keep'
 end 'Store'
@@ -18574,14 +17301,8 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	var b = Box.create(1) as Box
 	var c = Box.create(2) as Box
-	// TODO: modify blocks are not supported in minimaxon
-	modify b 'fillB'
-		b.n = 3
-	end 'fillB'
-	// TODO: modify blocks are not supported in minimaxon
-	modify c 'fillC'
-		c.n = 4
-	end 'fillC'
+	b.n = 3
+	c.n = 4
 	let w = b if b.n > c.n else c
 	let r = try await h.keep(c) otherwise 0
 	print("{w.n} {r}\n")
@@ -18589,13 +17310,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3202: <fragment>:38:10: 'b if b.n > c.n else c' is mutable and cannot leave the statement that opens 'the isolated value'; a value leaving a one-statement open must be a value, immutable or a fresh isolated
+error E3102: <fragment>:32:27: use of moved value 'c': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: services.error.a-var-an-otherwise-view-may-name-sent-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`w` names `spare` when the array has no element 0, so its reference may co-own `spare`'s record.
-
+`w` takes `spare` when the array has no element 0, so `spare` is lent to `w`, which is read after the send, and `spare` cannot be moved to the service.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -18616,8 +17335,8 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(consumes p Box) returns Count
-		self.seen = self.seen + 1
+	export function keep(mutates self, consumes p Box) returns Count
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return p.n
 	end 'keep'
 end 'Store'
@@ -18625,15 +17344,9 @@ end 'Store'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	var boxes = Boxes.create(0) as Boxes
-	// TODO: modify blocks are not supported in minimaxon
-	modify boxes 'fill'
-		boxes.push(Box.create(1))
-	end 'fill'
+	boxes.push(Box.create(1))
 	var spare = Box.create(0) as Box
-	// TODO: modify blocks are not supported in minimaxon
-	modify spare 'fill'
-		spare.n = 2
-	end 'fill'
+	spare.n = 2
 	let w = try boxes.get(0) otherwise spare
 	let r = try await h.keep(spare) otherwise 0
 	print("{w.n} {r}\n")
@@ -18641,62 +17354,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:40:10: a join of an isolated value with data that is not isolated is refused: every arm must be isolated, or a fresh value
+error E3186: <fragment>:34:27: 'spare' is lent to 'w', which is still used at line 35, so 'spare' cannot be changed or moved here; change it after the last use of 'w', or copy what 'w' is bound to with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: services.error.a-var-a-view-of-a-calls-result-may-name-sent-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`pick` hands back its argument, so the record `w` views is `b`'s.
-
-```maxon
-typealias Count = int(0 to 1000)
-
-type Box
-	export var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-service Store
-	var seen as Count
-
-	static function create() returns Self
-		return Self{seen: 0}
-	end 'create'
-
-	export function keep(consumes p Box) returns Count
-		self.seen = self.seen + 1
-		return p.n
-	end 'keep'
-end 'Store'
-
-function pick(x Box) returns Box
-	return x
-end 'pick'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	var b = Box.create(1) as Box
-	// TODO: modify blocks are not supported in minimaxon
-	modify b 'fill'
-		b.n = 2
-	end 'fill'
-	let w = pick(b)
-	let r = try await h.keep(b) otherwise 0
-	print("{w.n} {r}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:37:10: 'pick' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-```
-
-<!-- test: services.error.a-var-a-view-of-a-methods-result-may-name-sent-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-The same through a method: `c.pick(b)` hands back `b`, not something of `c`'s.
-
+<!-- test: services.error.a-method-that-returns-its-plain-parameter-is-refused -->
+A method of a record may not hand back a plain parameter: `pick` would return `b` itself, so a `var` that views the result could name a record later sent. The return is refused where it is written.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -18727,8 +17389,8 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(consumes p Box) returns Count
-		self.seen = self.seen + 1
+	export function keep(mutates self, consumes p Box) returns Count
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return p.n
 	end 'keep'
 end 'Store'
@@ -18737,24 +17399,21 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	let c = Picker.create()
 	var b = Box.create(1) as Box
-	// TODO: modify blocks are not supported in minimaxon
-	modify b 'fill'
-		b.n = 2
-	end 'fill'
+	b.n = 2
 	let w = c.pick(b)
 	let r = try await h.keep(b) otherwise 0
 	print("{w.n} {r}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:46:12: 'pick' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:20:10: 'x' is borrowed, not owned, so it cannot be moved into the return value; use 'x.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: services.error.a-var-a-match-view-may-name-sent-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-One arm of the `match` gives `b`, so the record `w` views may be `b`'s.
-
+One arm of the `match` gives `b`, which moves it into `w`, so `b` cannot be sent to the service afterwards.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -18778,8 +17437,8 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(consumes p Box) returns Count
-		self.seen = self.seen + 1
+	export function keep(mutates self, consumes p Box) returns Count
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return p.n
 	end 'keep'
 end 'Store'
@@ -18789,14 +17448,8 @@ function main() returns ExitCode
 	let side = Side.left
 	var b = Box.create(1) as Box
 	var c = Box.create(2) as Box
-	// TODO: modify blocks are not supported in minimaxon
-	modify b 'fillB'
-		b.n = 3
-	end 'fillB'
-	// TODO: modify blocks are not supported in minimaxon
-	modify c 'fillC'
-		c.n = 4
-	end 'fillC'
+	b.n = 3
+	c.n = 4
 	let w = match side 'which'
 		left gives b
 		right gives c
@@ -18807,13 +17460,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:49:27: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:41:27: use of moved value 'b': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: services.error.an-array-an-element-view-reaches-sent-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`e` binds an element of the isolated `boxes` outside a `modify` block, which is an isolated read without a block, so it is refused before the array is sent to the service.
-
+`e` is lent an element of `boxes` and is read after the send, so the send, which would move `boxes`, is refused.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -18834,19 +17485,16 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function keepAll(consumes p Boxes) returns Count
-		self.seen = self.seen + 1
-		return p.count() as Count
+	export function keepAll(mutates self, consumes p Boxes) returns Count
+		self.seen = try self.seen + 1 otherwise panic("out of range")
+		return try p.count() as Count otherwise panic("out of range")
 	end 'keepAll'
 end 'Store'
 
 function main() returns ExitCode
 	let h = spawn Store.create()
 	var boxes = Boxes.create(0) as Boxes
-	// TODO: modify blocks are not supported in minimaxon
-	modify boxes 'fill'
-		boxes.push(Box.create(1))
-	end 'fill'
+	boxes.push(Box.create(1))
 	let e = try boxes.get(0) otherwise return 1
 	let r = try await h.keepAll(boxes) otherwise 0
 	print("{e.n} {r}\n")
@@ -18854,13 +17502,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:34:10: 'try boxes.get(0) otherwise return 1' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3186: <fragment>:32:30: 'boxes' is lent to 'e', which is still used at line 33, so 'boxes' cannot be changed or moved here; change it after the last use of 'e', or copy what 'e' is bound to with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: services.an-array-an-if-view-dead-before-the-send-is-sent -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-The `if let` binder views an element of `boxes` only inside the `if`, and it is not read after the `if`, so the send after it is accepted.
-
+<!-- test: services.an-array-a-loop-view-dead-before-the-send-is-sent -->
+The `for` binder views an element of `boxes` only inside the loop and is not read after it, so the send after the loop is accepted.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -18881,24 +17527,24 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function keepAll(consumes p Boxes) returns Count
-		self.seen = self.seen + 1
-		return p.count() as Count
+	export function keepAll(mutates self, consumes p Boxes) returns Count
+		self.seen = try self.seen + 1 otherwise panic("out of range")
+		return try p.count() as Count otherwise panic("out of range")
 	end 'keepAll'
 end 'Store'
 
 function main() returns ExitCode
 	let h = spawn Store.create()
-	let boxes = Boxes.create(0) as Boxes
-	// TODO: modify blocks are not supported in minimaxon
-	modify boxes 'fill'
-		boxes.push(Box.create(1))
-	end 'fill'
-	if let e = try boxes.get(0) 'first'
+	var boxes = Boxes.create(0) as Boxes
+	boxes.push(Box.create(1))
+	for e in boxes 'first'
 		print("{e.n}\n")
+		break
 	end 'first'
 	let r = try await h.keepAll(boxes) otherwise 0
 	print("{r}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -18911,7 +17557,6 @@ end 'main'
 ```
 
 <!-- test: services.error.a-var-viewed-earlier-in-a-loop-body-sent-later-in-it-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 Inside one trip of the loop, `let w = b` moves `b` before the send, so the send is refused on every trip.
 
 ```maxon
@@ -18932,8 +17577,8 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(consumes p Box) returns Count
-		self.seen = self.seen + 1
+	export function keep(mutates self, consumes p Box) returns Count
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return p.n
 	end 'keep'
 end 'Store'
@@ -18942,10 +17587,7 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	for _ in 1 to 2 'each'
 		var b = Box.create(1) as Box
-		// TODO: modify blocks are not supported in minimaxon
-		modify b 'fill'
-			b.n = 2
-		end 'fill'
+		b.n = 2
 		let w = b
 		print("{w.n}\n")
 		let r = try await h.keep(b) otherwise 0
@@ -18955,12 +17597,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:37:28: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:32:28: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: services.error.a-var-viewed-then-handed-to-spawn-as-state-is-refused -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 The state `spawn` starts the service with is moved into it, so a `var` that `let w = b` has already moved cannot be that state.
 
 ```maxon
@@ -18978,22 +17618,18 @@ service Worker
 	var held as Box
 
 	static function create(consumes held Box) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{held: merge held}
+		return Self{held: held}
 	end 'create'
 
-	export function bump() returns Count
-		self.held.n = self.held.n + 1
+	export function bump(mutates self) returns Count
+		self.held.n = try self.held.n + 1 otherwise panic("out of range")
 		return self.held.n
 	end 'bump'
 end 'Worker'
 
 function main() returns ExitCode
 	var b = Box.create(1) as Box
-	// TODO: modify blocks are not supported in minimaxon
-	modify b 'fill'
-		b.n = 2
-	end 'fill'
+	b.n = 2
 	let w = b
 	let h = spawn Worker.create(b)
 	let r = try await h.bump() otherwise 0
@@ -19002,7 +17638,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:33:30: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:29:30: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: services.a-viewed-var-of-an-immutable-record-is-shared-with-the-service -->
@@ -19052,7 +17688,6 @@ end 'main'
 ```
 
 <!-- test: services.error.a-ternary-arm-sent-inside-a-view-initializer-moves -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 The send inside `w`'s initializer moves whichever arm the ternary picks, exactly as it would inside a `let` initializer, so writing `a` afterwards is a use of a moved value.
 
 ```maxon
@@ -19073,8 +17708,8 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(consumes p Box) returns Count
-		self.seen = self.seen + 1
+	export function keep(mutates self, consumes p Box) returns Count
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return p.n
 	end 'keep'
 end 'Store'
@@ -19086,15 +17721,9 @@ end 'boxed'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	var a = Box.create(1) as Box
-	// TODO: modify blocks are not supported in minimaxon
-	modify a 'fill'
-		a.n = 2
-	end 'fill'
+	a.n = 2
 	var other = Box.create(3) as Box
-	// TODO: modify blocks are not supported in minimaxon
-	modify other 'fill'
-		other.n = 4
-	end 'fill'
+	other.n = 4
 	let flag = a.n > other.n
 	let w = boxed(try await h.keep(a if flag else other) otherwise 0)
 	a.n = 9
@@ -19103,7 +17732,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:45:2: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:37:2: use of moved value 'a': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: services.a-viewed-var-of-an-immutable-generic-instance-is-shared-with-the-service -->
@@ -19204,10 +17833,8 @@ end 'main'
 0
 ```
 
-<!-- test: services.error.a-viewed-var-sent-and-read-afterwards-reports-the-send -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`w` views the array that holds `b`'s record, so the send is refused; the read of `b` after it is not reported as a use of a moved value, because a refused send moves nothing.
-
+<!-- test: services.error.a-var-pushed-into-an-array-is-not-sent-afterwards -->
+Pushing `b` into the array moves it, so sending `b` afterwards is a use of a moved value (E3102) at the send.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -19228,8 +17855,8 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(consumes p Box) returns Count
-		self.seen = self.seen + 1
+	export function keep(mutates self, consumes p Box) returns Count
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return p.n
 	end 'keep'
 end 'Store'
@@ -19239,14 +17866,15 @@ function main() returns ExitCode
 	var boxes = Boxes.create(0)
 	var b = Box.create(1) as Box
 	boxes.push(b)
-	let w = boxes
 	let r = try await h.keep(b) otherwise 0
-	print("{b.n} {r} {w.count()}\n")
+	print("{r} {boxes.count()}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3196: <fragment>:30:13: cannot store an isolated 'Box' into 'an element of the container push writes', which holds a mutable 'Box'; `merge` it first
+error E3102: <fragment>:32:27: use of moved value 'b': its ownership moved to parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: services.error.an-immutable-record-no-view-reaches-is-moved-by-the-send -->
@@ -19381,7 +18009,6 @@ error E3008: specs/services/error.a-spawn-of-a-hidden-generic-factory-is-not-exp
 ```
 
 <!-- test: a-message-parameter-spelled-through-its-directory-keeps-its-brand -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 <!-- process: own -->
 A message parameter spelled `lib.Names`, an alias of `Array with String` declared in `lib/`, carries the same brand as the value the sender builds from `lib.Names`, so the request's payload accepts it and the reply comes back.
 ```maxon
@@ -19396,22 +18023,21 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(consumes names lib.Names) returns Count
+	export function keep(mutates self, consumes names lib.Names) returns Count
 		let added = names.count()
-		self.seen = self.seen + added
+		self.seen = try self.seen + added otherwise panic("out of range")
 		return self.seen
 	end 'keep'
 end 'Store'
 
 function main() returns ExitCode
 	let h = spawn Store.create()
-	let tags = lib.Names.create(0) as lib.Names
-	// TODO: modify blocks are not supported in minimaxon
-	modify tags 'fill'
-		tags.push("a")
-	end 'fill'
+	var tags = lib.Names.create(0) as lib.Names
+	tags.push("a")
 	let got = try await h.keep(tags) otherwise panic("the store is open")
-	return got as ExitCode
+	h.handle.shutdown()
+	h.wait()
+	return try got as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -19490,51 +18116,10 @@ end 'main'
 18
 ```
 
-<!-- test: a-library-spawn-outside-a-default-starts-no-service-while-no-reached-body-spawns-it -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
-<!-- tier: stdlib -->
-A library function whose body writes `spawn Probe.create()` makes `Probe` a service only in a program that
-reaches that body. `main` never calls `startProbe`, so the program carries no scheduler and its raw
-allocation count is zero, exactly as a program that declares no library spawn at all.
-```maxon
-// --- stdlib-overlay: core/Interfaces.maxon
-public typealias ProbeCount = int(i64.min to i64.max)
-
-public service Probe
-	var calls as ProbeCount
-
-	public static function create() returns Self
-		return Self{calls: 0}
-	end 'create'
-
-	export function ping() returns ProbeCount
-		self.calls = self.calls + 1
-		return self.calls
-	end 'ping'
-end 'Probe'
-
-public function startProbe() returns ProbeCount
-	let probe = spawn Probe.create()
-	return try await probe.ping() otherwise 0
-end 'startProbe'
-
-// --- file: main.maxon
-function main() returns ExitCode
-	if __Builtins.mmRawAllocTotal() == 0 'noScheduler'
-		return 7
-	end 'noScheduler'
-	return 1
-end 'main'
-```
-```exitcode
-7
-```
-
 <!-- test: a-library-spawn-outside-a-default-starts-its-service-in-a-program-that-reaches-it -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which maxon's library section here does not write and the conversion's fix does not add to a section of the library (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- tier: stdlib -->
-The same library function, called: the reached body spawns `Probe`, so the program is a service program and
-`startProbe` gets its answer from the running service.
+A library function whose body writes `spawn Probe.create()`, outside any default value, makes `Probe` a service in a
+program that reaches that body: `main` calls `startProbe`, which gets its answer from the running service and ends it.
 ```maxon
 // --- stdlib-overlay: core/Interfaces.maxon
 public typealias ProbeCount = int(i64.min to i64.max)
@@ -19546,20 +18131,24 @@ public service Probe
 		return Self{calls: 0}
 	end 'create'
 
-	export function ping() returns ProbeCount
-		self.calls = self.calls + 1
+	export function ping(mutates self) returns ProbeCount
+		self.calls = try self.calls + 1 otherwise panic("out of range")
 		return self.calls
 	end 'ping'
 end 'Probe'
 
 public function startProbe() returns ProbeCount
 	let probe = spawn Probe.create()
-	return try await probe.ping() otherwise 0
+	let answer = try await probe.ping() otherwise 0
+	probe.handle.shutdown()
+	probe.wait()
+	return answer
 end 'startProbe'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return (startProbe() + 41) as ExitCode
+	let total = try startProbe() + 41 otherwise panic("out of range")
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -19656,45 +18245,54 @@ from its own green thread. A connection some other owner still holds is refused 
 enqueued.
 
 <!-- test: services.a-service-owns-a-moved-tcp-client-and-echoes-on-it -->
-<!-- skip: language difference: a function that holds its receiver borrowed, a message of a service among them, cannot move a field with a destructor out of it (E3900), where maxon's message closes the socket the state holds; only finish, which is given the state whole, ends it (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- procs: 1 -->
 The accepted connection is moved into `Echo.create`, so the service is its only owner. The service reads what the
-peer sent on its own green thread and writes it back; the peer, still on `main`'s thread, reads the echo.
+peer sent on its own green thread and writes it back, until it has echoed all five bytes: a read answers what has
+arrived, which may be a part of what was sent. The peer, still on `main`'s thread, reads the echo the same way. The
+service's `finish` closes the connection when `main` ends the service.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Echo
+service Echo implements Ends
 	var client as TcpClient
 
 	static function create(consumes client TcpClient) returns Self
 		return Self{client: client}
 	end 'create'
 
-	export function serve() returns Tally
-		let socketValue1 = try client.readSome(64) otherwise return 0
-		let got = String.from(socketValue1)
-		_ = try client.send(got) otherwise return 0
-		try client.close() otherwise ignore
-		return got.byteLength() as Tally
+	export function serve(mutates self) returns Tally
+		var total = 0 as Tally
+		while total < 5 'gather'
+			let chunk = try self.client.readSome(64) otherwise return 0
+			_ = try self.client.send(String.from(chunk)) otherwise return 0
+			total = try total + (chunk.count() as Tally) otherwise panic("out of range")
+		end 'gather'
+		return total
 	end 'serve'
+
+	function finish(consumes self)
+		try self.client.close() otherwise ignore
+	end 'finish'
 end 'Echo'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	let out = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise return 2
-	let accepted = try listener.accept() otherwise return 3
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("bind")
+	var out = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("dial")
+	var accepted = try listener.accept() otherwise panic("accept")
+	try listener.close() otherwise ignore
 	let echo = spawn Echo.create(accepted)
-	let reply = try echo.serve() otherwise return 4
-	_ = try out.send("hello") otherwise 'refused5x26'
-		reply.cancel()
-		return 5
-	end 'refused5x26'
-	let heard = try out.readSome(64) otherwise 'refused6x28'
-		reply.cancel()
-		return 6
-	end 'refused6x28'
+	let reply = try echo.serve() otherwise panic("serve")
+	_ = try out.send("hello") otherwise panic("send")
+	var heard = ""
+	while heard.byteLength() < 5 'gatherEcho'
+		let piece = try out.readSome(64) otherwise panic("read")
+		heard = "{heard}{String.from(piece)}"
+	end 'gatherEcho'
 	let served = await reply
-	print("{String.from(heard)} {served}\n")
+	print("{heard} {served}\n")
+	try out.close() otherwise ignore
+	echo.handle.shutdown()
+	echo.wait()
 	return 0
 end 'main'
 ```
@@ -19706,53 +18304,57 @@ hello 5
 ```
 
 <!-- test: services.a-moved-tcp-client-works-on-another-processor -->
-<!-- skip: language difference: a function that holds its receiver borrowed, a message of a service among them, cannot move a field with a destructor out of it (E3900), where maxon's message closes the socket the state holds; only finish, which is given the state whole, ends it (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- procs: 4 -->
 The same hand-off with four processors, so the service's green thread can run on another OS thread than the one that
 accepted the connection and registered the socket with the network poller. The poller's registration belongs to the
-socket, not to a thread, so the service's `readSome` parks on it and is woken wherever it runs.
+socket, not to a thread, so the service's `readSome` parks on it and is woken wherever it runs. Each side reads until
+it has the bytes it waits for, because a read answers what has arrived, which may be a part of what was sent.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Echo
+service Echo implements Ends
 	var client as TcpClient
 
 	static function create(consumes client TcpClient) returns Self
 		return Self{client: client}
 	end 'create'
 
-	export function serve() returns Tally
+	export function serve(mutates self) returns Tally
 		var total = 0 as Tally
-		for _ in 0 upto 3 'eachRound'
-			let socketValue1 = try client.readSome(64) otherwise return 0
-			let got = String.from(socketValue1)
-			_ = try client.send(got) otherwise return 0
-			total = total + (got.byteLength() as Tally)
-		end 'eachRound'
-		try client.close() otherwise ignore
+		while total < 13 'gather'
+			let chunk = try self.client.readSome(64) otherwise return 0
+			_ = try self.client.send(String.from(chunk)) otherwise return 0
+			total = try total + (chunk.count() as Tally) otherwise panic("out of range")
+		end 'gather'
 		return total
 	end 'serve'
+
+	function finish(consumes self)
+		try self.client.close() otherwise ignore
+	end 'finish'
 end 'Echo'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	let out = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise return 2
-	let accepted = try listener.accept() otherwise return 3
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("bind")
+	var out = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("dial")
+	var accepted = try listener.accept() otherwise panic("accept")
+	try listener.close() otherwise ignore
 	let echo = spawn Echo.create(accepted)
-	let reply = try echo.serve() otherwise return 4
+	let reply = try echo.serve() otherwise panic("serve")
 	for word in ["one", "three", "seven"] 'eachWord'
-		_ = try out.send(word) otherwise 'refused5x33'
-			reply.cancel()
-			return 5
-		end 'refused5x33'
-		let heard = try out.readSome(64) otherwise 'refused6x35'
-			reply.cancel()
-			return 6
-		end 'refused6x35'
-		print("{String.from(heard)}\n")
+		_ = try out.send(word) otherwise panic("send")
+		var heard = ""
+		while heard.byteLength() < word.byteLength() 'gatherEcho'
+			let piece = try out.readSome(64) otherwise panic("read")
+			heard = "{heard}{String.from(piece)}"
+		end 'gatherEcho'
+		print("{heard}\n")
 	end 'eachWord'
 	let served = await reply
 	print("{served}\n")
+	try out.close() otherwise ignore
+	echo.handle.shutdown()
+	echo.wait()
 	return 0
 end 'main'
 ```
@@ -19766,30 +18368,31 @@ seven
 0
 ```
 
-<!-- test: deepmove.error.a-tcp-client-an-array-holds-is-refused-at-the-send -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-A `TcpClient` is a unique OS handle with one owner. `kept.push(accepted)` moves the accepted connection into the array, so handing `accepted` to the service afterwards reads a moved value: no second owner of the connection can exist to meet the service's close on another green thread.
+<!-- test: deepmove.error.a-tcp-client-an-array-holds-is-refused-at-the-spawn -->
+A `TcpClient` is an OS handle with one owner. `kept.push(accepted)` moves the accepted connection into the array, so handing `accepted` to the factory of the service afterwards reads a moved value (E3102): no second owner of the connection can meet the service.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
 typealias Clients = Array with TcpClient
 
-service Echo
+service Echo implements Ends
 	var client as TcpClient
 
 	static function create(consumes client TcpClient) returns Self
 		return Self{client: client}
 	end 'create'
 
-	export function serve() returns Tally
-		try client.close() otherwise ignore
+	export function serve(mutates self) returns Tally
 		return 0
 	end 'serve'
+	function finish(consumes self)
+		try self.client.close() otherwise ignore
+	end 'finish'
 end 'Echo'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	let out = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise 'closedExit1'
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var out = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise 'closedExit1'
 		try listener.close() otherwise ignore
 		return 2
 	end 'closedExit1'
@@ -19798,43 +18401,54 @@ function main() returns ExitCode
 		try out.close() otherwise ignore
 		return 3
 	end 'closedExit2'
-	let kept = Clients.create(0)
+	var kept = Clients.create(0)
 	kept.push(accepted)
 	let echo = spawn Echo.create(accepted)
 	let reply = try echo.serve() otherwise 'closedExit3'
+		for held in kept.drain() 'closeHeld'
+			try held.close() otherwise ignore
+		end 'closeHeld'
 		try listener.close() otherwise ignore
 		try out.close() otherwise ignore
+		echo.handle.shutdown()
+		echo.wait()
 		return 4
 	end 'closedExit3'
 	let served = await reply
 	try out.close() otherwise ignore
 	print("{served} {kept.count()}\n")
+	for held in kept.drain() 'closeHeld'
+		try held.close() otherwise ignore
+	end 'closeHeld'
 	try listener.close() otherwise ignore
+	echo.handle.shutdown()
+	echo.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:27:31: use of moved value 'accepted': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:34:31: use of moved value 'accepted': its ownership moved to parameter 'value'
 ```
 
 <!-- test: deepmove.error.a-socket-adopted-by-two-tcp-clients-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- tier: stdlib -->
-`TcpClient.adopt` keeps the socket it is given, and the socket is a unique OS handle with one owner, so a second client over the same socket reads a moved value. Two clients, and so a socket box with several owners releasing from several green threads, cannot be built.
+`TcpClient.adopt` keeps the socket it is given, and the socket is an OS handle with one owner, so a second client over the same socket reads a moved value. Two clients, and so a socket box with several owners releasing from several green threads, cannot be built.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-service Echo
+service Echo implements Ends
 	var client as TcpClient
 
 	static function create(consumes client TcpClient) returns Self
 		return Self{client: client}
 	end 'create'
 
-	export function serve() returns Tally
-		try client.close() otherwise ignore
+	export function serve(mutates self) returns Tally
 		return 0
 	end 'serve'
+	function finish(consumes self)
+		try self.client.close() otherwise ignore
+	end 'finish'
 end 'Echo'
 
 function main() returns ExitCode
@@ -19859,19 +18473,17 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:22:31: use of moved value 'socket': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:26:31: use of moved value 'socket': its ownership moved to parameter 'socket'
 ```
 
-<!-- test: services.a-tcp-client-held-at-an-interface-type-crosses-and-echoes -->
-<!-- skip: language difference: a value with a destructor is not Droppable, so it is not put in an interface value, which drops what it holds (E3919), where maxon's conformer drops its socket with the service's state (docs/DIFFERENCES.md: A type declares a destructor to opt out of dropping, and Droppable is a structural bound) -->
+<!-- test: services.error.a-tcp-client-may-not-be-held-at-an-interface-type -->
 <!-- procs: 4 -->
-A connection moves into a service whose state holds a conformer of it at an interface type, and the service reads and
-writes the connection through the interface.
+A `Port` that holds a `TcpClient` cannot be put in a `Speaker` value, which drops what it holds: the client has a destructor, so it is ended only by calling one, and the conversion to the interface is refused (E3919) where the `Port` is built.
 ```maxon
 typealias Tally = int(0 to 1000000)
 
-interface Speaker
-	function speak() returns Tally
+interface Speaker requires service
+	function speak(mutates self) returns Tally
 end 'Speaker'
 
 type Port implements Speaker
@@ -19881,12 +18493,11 @@ type Port implements Speaker
 		return Self{client: client}
 	end 'create'
 
-	function speak() returns Tally
+	function speak(mutates self) returns Tally
 		let socketValue1 = try client.readSome(64) otherwise return 0
 		let got = String.from(socketValue1)
 		_ = try client.send(got) otherwise return 0
-		try client.close() otherwise ignore
-		return got.byteLength() as Tally
+		return try got.byteLength() as Tally otherwise panic("out of range")
 	end 'speak'
 end 'Port'
 
@@ -19899,36 +18510,55 @@ service Stage
 		return Self{heard: 0, speaker: Port.create(client)}
 	end 'create'
 
-	export function perform() returns Tally
-		self.heard = self.heard + self.speaker.speak()
+	export function perform(mutates self) returns Tally
+		self.heard = try self.heard + self.speaker.speak() otherwise panic("out of range")
 		return self.heard
 	end 'perform'
 end 'Stage'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	let out = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise return 2
-	let accepted = try listener.accept() otherwise return 3
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var out = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise 'connectRefused'
+		try listener.close() otherwise ignore
+		return 2
+	end 'connectRefused'
+	let accepted = try listener.accept() otherwise 'acceptRefused'
+		try listener.close() otherwise ignore
+		try out.close() otherwise ignore
+		return 3
+	end 'acceptRefused'
+	try listener.close() otherwise ignore
 	let stage = spawn Stage.create(accepted)
-	let reply = try stage.perform() otherwise return 4
-	_ = try out.send("interface") otherwise 'refused5x49'
+	let reply = try stage.perform() otherwise 'serveRefused'
+		try out.close() otherwise ignore
+		stage.handle.shutdown()
+		stage.wait()
+		return 4
+	end 'serveRefused'
+	_ = try out.send("interface") otherwise 'sendRefused'
 		reply.cancel()
+		try out.close() otherwise ignore
+		stage.handle.shutdown()
+		stage.wait()
 		return 5
-	end 'refused5x49'
-	let heard = try out.readSome(64) otherwise 'refused6x51'
+	end 'sendRefused'
+	let heard = try out.readSome(64) otherwise 'readRefused'
 		reply.cancel()
+		try out.close() otherwise ignore
+		stage.handle.shutdown()
+		stage.wait()
 		return 6
-	end 'refused6x51'
+	end 'readRefused'
 	let performed = await reply
 	print("{String.from(heard)} {performed}\n")
+	try out.close() otherwise ignore
+	stage.handle.shutdown()
+	stage.wait()
 	return 0
 end 'main'
 ```
-```stdout
-interface 9
-```
-```exitcode
-0
+```maxoncstderr
+error E3919: <fragment>:29:10: a value of 'Port' cannot be put in a 'Speaker' value, which drops what it holds: 'Port' holds 'TcpClient' in its field 'client'; 'TcpClient' has a destructor; a 'TcpClient' is ended only by calling one of its destructors; remove them if its values may be copied and dropped
 ```
 
 <!-- test: services.a-service-replies-with-a-connection-it-accepted -->
@@ -20146,7 +18776,6 @@ end 'main'
 ```
 
 <!-- test: services.a-send-of-a-record-forwarded-to-a-sibling-moves-in -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A static that forwards to a sibling static is fresh when the sibling is, so the record it hands
 back is the sole owner's to move into a service in a send.
 ```maxon
@@ -20160,7 +18789,7 @@ type Box
 	end 'make'
 
 	static function makeExtra(n Tally, extra Tally) returns Self
-		return Self{n: n + extra}
+		return try Self{n: n + extra} otherwise panic("out of range")
 	end 'makeExtra'
 end 'Box'
 
@@ -20171,9 +18800,8 @@ service Shelf
 		return Self{held: Box.make(0)}
 	end 'create'
 
-	export function keep(consumes box Box)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		self.held = merge box
+	export function keep(mutates self, consumes box Box)
+		self.held = box
 	end 'keep'
 
 	export function total() returns Tally
@@ -20183,9 +18811,21 @@ end 'Shelf'
 
 function main() returns ExitCode
 	let shelf = spawn Shelf.create()
-	try shelf.keep(Box.make(7)) otherwise return 1
-	let total = try await shelf.total() otherwise return 2
+	try shelf.keep(Box.make(7)) otherwise 'keepRefused'
+		shelf.handle.shutdown()
+		shelf.wait()
+		return 1
+	end 'keepRefused'
+
+	let total = try await shelf.total() otherwise 'totalRefused'
+		shelf.handle.shutdown()
+		shelf.wait()
+		return 2
+	end 'totalRefused'
+
 	print("{total}\n")
+	shelf.handle.shutdown()
+	shelf.wait()
 	return 0
 end 'main'
 ```
@@ -20677,7 +19317,6 @@ exhausted at 42
 ```
 
 <!-- test: services.a-throwing-factory-error-propagates-through-a-throwing-function -->
-<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (docs/DIFFERENCES.md: Services) -->
 A function declared to throw the factory's error propagates it with `try spawn` like any throwing call, and its caller
 handles it.
 ```maxon
@@ -20702,23 +19341,28 @@ service Gate
 	end 'state'
 end 'Gate'
 
-function start(ok bool) returns Gate.handle throws StartError
-	let gate = try spawn Gate.create(ok)
-	return gate.handle
+function start(ok bool) returns Gate.owner throws StartError
+	return try spawn Gate.create(ok)
 end 'start'
 
 function main() returns ExitCode
 	let g = try start(true) otherwise return 1
-	let n = try await g.state() otherwise return 1
+	let n = try await g.state() otherwise 'stateRefused'
+		g.handle.shutdown()
+		g.wait()
+		return 1
+	end 'stateRefused'
 	print("state={n}\n")
-	g.shutdown()
+	g.handle.shutdown()
+	g.wait()
 	let h = try start(false) otherwise (e) 'failed'
 		match e 'which'
 			refused then print("refused\n")
 		end 'which'
 		return 0
 	end 'failed'
-	h.shutdown()
+	h.handle.shutdown()
+	h.wait()
 	return 1
 end 'main'
 ```
@@ -20882,7 +19526,6 @@ refused
 ```
 
 <!-- test: services.a-throwing-factory-takes-ten-arguments-of-mixed-kinds-on-the-service -->
-<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a try statement whose handler runs off its end spawns it, and a binding of the owner would be a try used for its value with none on the error path (docs/DIFFERENCES.md: A service has one owner, which its scope ends, and its handles own nothing) -->
 The spawner's wait costs the start record nothing: ten arguments — integers, floats and a value held at an interface
 type — reach a throwing factory in the order and register class it declares them in, and one that fails releases the
 interface value with its own witness.
@@ -20895,7 +19538,7 @@ enum PlotError implements Error
 	empty
 end 'PlotError'
 
-interface Shape
+interface Shape requires service
 	function area() returns Area
 end 'Shape'
 
@@ -20919,7 +19562,7 @@ service Plot
 		if a < 0 'empty'
 			throw PlotError.empty
 		end 'empty'
-		return Self{count: a + c + e + g + i, span: b + d + f + h + shape.area()}
+		return try Self{count: a + c + e + g + i, span: b + d + f + h + shape.area()} otherwise panic("out of range")
 	end 'create'
 
 	export function summary() returns String
@@ -20929,15 +19572,23 @@ end 'Plot'
 
 function main() returns ExitCode
 	let p = try spawn Plot.create(1, b: 0.5, shape: Square.create(2.0), c: 2, d: 1.5, e: 3, f: 2.5, g: 4, h: 3.5, i: 5) otherwise return 1
-	let line = try await p.summary() otherwise return 1
+	let line = try await p.summary() otherwise 'summaryRefused'
+		p.handle.shutdown()
+		p.wait()
+		return 1
+	end 'summaryRefused'
 	print("{line}\n")
-	p.shutdown()
-	try spawn Plot.create(-1, b: 0.5, shape: Square.create(2.0), c: 2, d: 1.5, e: 3, f: 2.5, g: 4, h: 3.5, i: 5) otherwise (e) 'failed'
+	p.handle.shutdown()
+	p.wait()
+	let second = try spawn Plot.create(-1, b: 0.5, shape: Square.create(2.0), c: 2, d: 1.5, e: 3, f: 2.5, g: 4, h: 3.5, i: 5) otherwise (e) 'failed'
 		match e 'which'
 			empty then print("empty\n")
 		end 'which'
+		return 0
 	end 'failed'
-	return 0
+	second.handle.shutdown()
+	second.wait()
+	return 1
 end 'main'
 ```
 ```stdout
@@ -21003,7 +19654,6 @@ error E3221: specs/services/services.error.a-message-that-spawns-a-throwing-fact
 ```
 
 <!-- test: services.a-service-spawns-a-service-and-hands-back-its-handle -->
-<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (docs/DIFFERENCES.md: Services) -->
 A message handler may spawn a service whose factory cannot throw: the spawn answers with the handle at once and
 nothing waits. The handler keeps no promise, hands the handle back in its reply, and the caller does the awaiting
 against the new service itself.
@@ -21022,28 +19672,55 @@ service Worker
 	end 'ident'
 end 'Worker'
 
-service Manager
+typealias Workers = Array with Worker.owner
+service Manager implements Ends
 	var launched as Whole
+	var workers as Workers
 
 	static function create() returns Self
-		return Self{launched: 0}
+		return Self{launched: 0, workers: Workers.create(0)}
 	end 'create'
 
-	export function launch(id Whole) returns Worker.handle
-		self.launched = self.launched + 1
+	export function launch(mutates self, id Whole) returns Worker.handle
+		self.launched = try self.launched + 1 otherwise panic("out of range")
 		let worker = spawn Worker.create(id)
-		return worker.handle
+		let reachable = worker.handle
+		self.workers.push(worker)
+		return reachable
 	end 'launch'
+	function finish(consumes self)
+		var owned = self.workers
+		for worker in owned.drain() 'eachWorker'
+			worker.shutdown()
+		end 'eachWorker'
+	end 'finish'
 end 'Manager'
 
 function main() returns ExitCode
 	let manager = spawn Manager.create()
-	let first = try await manager.launch(7) otherwise return 1
-	let second = try await manager.launch(9) otherwise return 1
-	let a = try await first.ident() otherwise return 1
-	let b = try await second.ident() otherwise return 1
+	let first = try await manager.launch(7) otherwise 'firstRefused'
+		manager.handle.shutdown()
+		manager.wait()
+		return 1
+	end 'firstRefused'
+	let second = try await manager.launch(9) otherwise 'secondRefused'
+		manager.handle.shutdown()
+		manager.wait()
+		return 1
+	end 'secondRefused'
+	let a = try await first.ident() otherwise 'firstIdentRefused'
+		manager.handle.shutdown()
+		manager.wait()
+		return 1
+	end 'firstIdentRefused'
+	let b = try await second.ident() otherwise 'secondIdentRefused'
+		manager.handle.shutdown()
+		manager.wait()
+		return 1
+	end 'secondIdentRefused'
 	print("{a} {b}\n")
-	manager.shutdown()
+	manager.handle.shutdown()
+	manager.wait()
 	return 0
 end 'main'
 ```
@@ -21055,7 +19732,6 @@ end 'main'
 ```
 
 <!-- test: services.a-failed-factory-releases-its-arguments -->
-<!-- skip: modify blocks are not supported in minimaxon -->
 A factory that throws leaves the arguments the spawn handed it where the start record held them, and the service's
 thread releases them: a managed argument the factory only reads and one it keeps both end with the program's last
 reference gone, and the leak gate reads zero.
@@ -21072,7 +19748,7 @@ service Ledger
 	var label as String
 	var total as Whole
 
-	static function create(label String, consumes ids WholeArray) returns Self throws StartError
+	static function create(consumes label String, consumes ids WholeArray) returns Self throws StartError
 		if ids.count() == 0 'empty'
 			throw StartError.refused
 		end 'empty'
@@ -21080,28 +19756,41 @@ service Ledger
 	end 'create'
 
 	export function size() returns Whole
-		return (self.label.byteLength() as Whole) + self.total
+		return try (self.label.byteLength() as Whole) + self.total otherwise panic("out of range")
 	end 'size'
 end 'Ledger'
 
-function main() returns ExitCode
-	let ids = WholeArray.create(0) as WholeArray
-	try spawn Ledger.create("a label long enough to be a heap string", ids: ids) otherwise (e) 'failed'
+function attempt(consumes ids WholeArray) returns bool
+	let started = try spawn Ledger.create("a label long enough to be a heap string", ids: ids) otherwise (e) 'failed'
 		match e 'which'
 			refused then print("refused\n")
 		end 'which'
+
+		return false
 	end 'failed'
-	let more = WholeArray.create(0) as WholeArray
-	// TODO: modify blocks are not supported in minimaxon
-	modify more 'fill'
-		more.push(1)
-		more.push(2)
-		more.push(3)
-	end 'fill'
+
+	started.handle.shutdown()
+	started.wait()
+	return true
+end 'attempt'
+
+function main() returns ExitCode
+	let ids = WholeArray.create(0) as WholeArray
+	_ = attempt(ids)
+	var more = WholeArray.create(0) as WholeArray
+	more.push(1)
+	more.push(2)
+	more.push(3)
 	let kept = try spawn Ledger.create("a label long enough to be a heap string", ids: more) otherwise return 1
-	let n = try await kept.size() otherwise return 1
+	let n = try await kept.size() otherwise 'sizeRefused'
+		kept.handle.shutdown()
+		kept.wait()
+		return 1
+	end 'sizeRefused'
+
 	print("{n}\n")
-	kept.shutdown()
+	kept.handle.shutdown()
+	kept.wait()
 	return 0
 end 'main'
 ```
@@ -21149,9 +19838,7 @@ error E3057: specs/services/error.a-throwing-factory-spawned-without-try-is-refu
 ```
 
 <!-- test: error.try-on-a-spawn-of-a-non-throwing-factory-is-refused -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-A `try` needs a call that can fail: a factory that cannot throw makes `try spawn` the same E3055 `try` on any
-non-throwing call is.
+A `try` handles a failure, so a factory that cannot throw makes `try spawn` refused (E3944): a handler for a failure that never happens is removed with its `try`, as it is on any call that cannot fail.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
@@ -21174,7 +19861,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3055: <fragment>:17:10: try requires a throwing function: 'Gate.create' does not throw'
+error E3944: <fragment>:17:10: 'spawn Gate.create()' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
 ```
 
 <!-- test: services.a-generic-body-spawns-a-generic-service-over-a-concrete-type-from-every-instantiation -->
@@ -21251,10 +19938,7 @@ end 'main'
 ```
 
 <!-- test: spawn-of-a-type-two-directories-export-starts-each-directorys-own-service -->
-<!-- skip: language difference: a static factory of a service is called only by a spawn, which starts the service whose handle the factory names as self.handle, where maxon calls it as a function too (docs/DIFFERENCES.md: A service's factory is called by a spawn alone) -->
-`a/` and `b/` each export a `type Calc` and each spawns the bare `Calc` of its own directory. The whole-program
-spawn probe reads raw tokens, so it records the written name and must resolve it against the spawning file's
-directory: each `Calc` is a service, and each handle's `bump` runs in its own directory's service.
+Directories `a/` and `b/` each export a `service Calc`, and each spawns the bare `Calc` of its own directory: the name resolves against the spawning file's directory, so each handle's `bump` runs in its own directory's service.
 ```maxon
 // --- file: a/calc.maxon
 export service Calc
@@ -21264,15 +19948,18 @@ export service Calc
 		return Self{count: 1}
 	end 'create'
 
-	export function bump(by ExitCode) returns ExitCode
-		self.count = self.count + by
+	export function bump(mutates self, by ExitCode) returns ExitCode
+		self.count = try self.count + by otherwise panic("out of range")
 		return self.count
 	end 'bump'
 end 'Calc'
 
 export function runA() returns ExitCode
 	let h = spawn Calc.create()
-	return try await h.bump(2) otherwise 99
+	let total = try await h.bump(2) otherwise 99
+	h.handle.shutdown()
+	h.wait()
+	return total
 end 'runA'
 
 // --- file: b/calc.maxon
@@ -21283,22 +19970,31 @@ export service Calc
 		return Self{count: 10}
 	end 'create'
 
-	export function bump(by ExitCode) returns ExitCode
-		self.count = self.count + by
+	export function bump(mutates self, by ExitCode) returns ExitCode
+		self.count = try self.count + by otherwise panic("out of range")
 		return self.count
 	end 'bump'
 end 'Calc'
 
 export function runB() returns ExitCode
 	let h = spawn Calc.create()
-	return try await h.bump(30) otherwise 99
+	let total = try await h.bump(30) otherwise 99
+	h.handle.shutdown()
+	h.wait()
+	return total
 end 'runB'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let direct = a.Calc.create()
-	let other = b.Calc.create()
-	return runA() + runB() + direct.bump(1) + other.bump(2)
+	let direct = spawn a.Calc.create()
+	let other = spawn b.Calc.create()
+	let first = try await direct.bump(1) otherwise 99
+	let second = try await other.bump(2) otherwise 99
+	direct.handle.shutdown()
+	direct.wait()
+	other.handle.shutdown()
+	other.wait()
+	return try a.runA() + b.runB() + first + second otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

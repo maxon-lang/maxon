@@ -374,12 +374,8 @@ runs first but parses second — reads that same binding LIVE. The move state th
 true arm left must be rewound before the condition parses, or the condition falsely
 sees the binding as already moved (a spurious use-after-move). Selecting the true
 arm here, its value transfers exactly once with no leak.
-
-⚠ **`k` IS A `var`, AND THE KEYWORD IS THE WHOLE CASE.** A ternary arm reading an
-IMMUTABLE binding CO-OWNS it and poisons nothing, so with `let k`
-there is no move for the rewind to rewind and this case would pass without ever
-reaching its own subject. Only a MUTABLE source moves, so only a `var` puts a
-poison between the arm's parse and the condition's.
+The arm moves `k` (a `let` binding's arm moves it as a `var` binding's does), and the condition reads `k` before the
+move: the reads of the condition are not uses after the arm's move.
 ```maxon
 function hasContent(s String) returns bool
 	return s.byteLength() > 0
@@ -455,35 +451,28 @@ end 'main'
 12
 ```
 
-<!-- test: ternary-expression.error.unused-loopvar-before-ternary -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-
-Regression: a postfix ternary appearing downstream of an inner-loop
-`try ... otherwise` (which allocates a `try_N.merge` block) inside an
-outer loop whose induction variable is **unused** must still surface the
-unused-variable diagnostic (E3012), not crash. A parser that left the inner
-`try_N.merge` block without a terminator in this exact CFG shape would trip
-`assertAllBlocksTerminated` before E3012 could be reported. The block-terminator wiring must remain well-formed regardless
-of how many `if ... else` merge blocks are allocated later in the same
-function body.
-
+<!-- test: ternary-expression.ternary-after-an-inner-loop-try-in-an-outer-loop -->
+A postfix ternary downstream of an inner loop's `try ... otherwise`, inside an outer loop whose induction variable is
+never read, compiles and runs: the blocks the `try` and each `if ... else` allocate are all terminated, however many of
+them the function body holds.
 ```maxon
 typealias Idx = int(i64.min to i64.max)
 
 typealias IdxList = List with Idx
 
-function splice(lst IdxList, anchor Idx, after bool)
+function splice(mutates lst IdxList, anchor Idx, after bool)
 	for outer in 0 upto 2 'eachBlock'
 		var insertPos = -1 as Idx
 		for posIdx in 0 upto lst.count() 'eachOpRef'
 			let ref = try lst.get(posIdx) otherwise panic("oob")
 			if ref == anchor 'foundAnchor'
-				insertPos = posIdx as Idx
+				insertPos = try posIdx as Idx otherwise panic("position out of range")
 				break
 			end 'foundAnchor'
 		end 'eachOpRef'
 		if insertPos >= 0 'doInsert'
-			let target = insertPos + 1 if after else insertPos
+			let next = try insertPos + 1 otherwise panic("position out of range")
+			let target = next if after else insertPos
 			try lst.insert(target as ElementIndex, value: 99) otherwise panic("insert oob")
 			return
 		end 'doInsert'
@@ -492,7 +481,7 @@ function splice(lst IdxList, anchor Idx, after bool)
 end 'splice'
 
 function main() returns ExitCode
-	let a = IdxList.create()
+	var a = IdxList.create()
 	a.append(10)
 	a.append(20)
 	a.append(30)
@@ -501,8 +490,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3012: specs/ternary-expression/ternary-expression.error.unused-loopvar-before-ternary.maxon:6:6: unused variable: 'outer'
+```exitcode
+0
+```
+```stdout
+pos1=99 pos2=20
 ```
 
 <!-- test: ternary-expression.error.type-mismatch -->
@@ -600,34 +592,18 @@ end 'main'
 
 ### Ownership across the two arms
 
-A ternary is a **merge of two values whose ownership can differ**: one arm may
-yield a value the expression only *borrows* (a field read, a variable, a
-parameter), while the other yields a **freshly-owned** one returned by a call.
-The merged result carries a single obligation, so the merge must reconcile the
-two rather than adopt one arm's and be wrong on the other.
+The result of a conditional is a value of its own, owned like any other. Only the selected arm runs (see *Only the
+selected arm is evaluated* below), and what the arm that did run gives the result depends on where its value comes from:
 
-Only the SELECTED arm runs (see *Only the selected arm is evaluated* below), so the
-rule is about what the arm that DID run owes the result. When both arms yield owned
-values the result is uniformly owned, by one of two routes: an owned TEMPORARY hands
-over the one reference it already holds, while a value an IMMUTABLE binding still owns
-is CO-OWNED — the arm's edge takes a SECOND reference and the binding keeps its own, so
-it stays readable after the merge. A **mutable** source moves. When
-one arm borrows a **String**, the borrow is promoted to an owned copy so the result is
-still uniformly owned.
+- an owned temporary (a call result, an interpolated `String`) is handed over;
+- a binding the arm names is moved into the result, a `let` as a `var`: the binding is not readable after the conditional
+  (`E3102`), and the arm gives `.clone()` of it to keep it;
+- a value the arm only borrows (a field read, a parameter) gives the result a copy of its own, so the result is owned on
+  either arm and the owner of the borrowed value keeps it.
 
-A borrowed **non-text aggregate** (a struct or a boxed union) has no COPY promotion, and it
-does not need one: it is CO-OWNED instead, by an `__mm_retain` incref of the shared box —
-the same promotion a `var q = p` binding of a borrowed struct parameter gets, and the same
-one `return <borrowed aggregate>` gets. Left unpromoted the borrowed box really would be
-freed by the merged result AND by the borrow's real owner: a double free, and a leak
-(exit 101) whenever the borrowed arm is the one taken. The incref is what balances it —
-the result phi's single drop releases a real second reference — so the construct is
-CORRECT on either arm rather than refused on both, which is what the parser needs given
-that it cannot know which arm a runtime condition will pick.
-
-Every ownership test below exits `0` only when every allocation is freed (the runtime's
-leak check substitutes exit code `101` when any allocation is still live at exit), so the
-borrowed-arm cases pin the absence of the leak by RUNNING rather than by rejecting.
+Every ownership test below exits `0` only when every allocation is freed (the runtime's leak check substitutes exit code
+`101` when any allocation is still live at exit), so the cases with a borrowed arm pin the absence of a leak by running
+rather than by rejecting.
 
 <!-- test: ternary-expression.ownership.borrowed-arm-selected -->
 ### A borrowed-aggregate arm merged with an owned arm is CO-OWNED, not leaked
@@ -866,17 +842,10 @@ end 'main'
 3
 ```
 
-<!-- test: ternary-expression.ownership.immutable-binding-arms-are-co-owned -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-### An arm reading an IMMUTABLE binding CO-OWNS it — the binding stays readable
-⭐⭐ **THE MERGE ASKS THE SAME QUESTION `try … otherwise <binding>` ANSWERS.** An arm whose value IS an immutable binding's own value hands the phi a reference
-the binding still owes a drop for, so the phi must take a SECOND one — exactly what
-`Parser.transferFallbackToPhi` does on a value `try`'s error edge, and exactly what a durable sink
-does (`Parser.storeOwnedValueIntoDurableSink`). Poisoning the source instead would make `let` behave
-one way at a rebind (an ALIAS, both names live) and the opposite way one construct over, refusing this
-pair of ternaries — each reading both bindings, in opposite order — E3102 on the second line while the
-identical `let receiversOwn = programsOwn` is accepted. Both bindings are read AFTER both
-merges here, and each box is released exactly once, so the leak gate is the assertion.
+<!-- test: ternary-expression.error.an-immutable-bindings-arm-moves-it -->
+### An arm reading an IMMUTABLE binding MOVES it, as one reading a mutable binding does
+A binding an arm gives is moved into the result of the conditional, `let` or `var`: no arm holds a second name for the
+value. The second conditional reads both bindings after the first has moved them, so each read is a use after the move.
 ```maxon
 function describe(spelling String, first bool) returns String
 	let programsOwn = "the `type {spelling}` this program declares"
@@ -894,55 +863,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-the `type Array` this program declares / the `Array` the standard library declares / the `type Array` this program declares
-the `Array` the standard library declares / the `type Array` this program declares / the `type Array` this program declares
+```maxoncstderr
+error E3102: <fragment>:6:17: use of moved value 'librarys': its ownership moved to the result of a conditional or match
+error E3102: <fragment>:6:40: use of moved value 'programsOwn': its ownership moved to the result of a conditional or match
 ```
 
-<!-- test: ternary-expression.ownership.immutable-arm-merged-with-a-fresh-temp -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-### One immutable-binding arm, one FRESH arm — one edge increfs, the other transfers
-The two edges owe the phi its single reference by different routes: the binding's edge takes a
-SECOND reference (the binding keeps its own and drops it at scope exit), while the fresh
-interpolation's edge hands over the one it already holds. Getting either backwards is visible
-here — increfing the temp leaks and moving the binding double-frees — and the binding is read
-after the merge on both runs, so the co-owning half is exercised whichever arm the condition picks.
-```maxon
-function pick(tag String, fresh bool) returns String
-	let held = "held {tag} padded out long enough to be a real heap allocation"
-	let chosen = "fresh {tag} padded out long enough to be a real heap allocation" if fresh else held
-	return "{chosen} | {held}"
-end 'pick'
-
-function main() returns ExitCode
-	print(pick("a", fresh: true))
-	print("\n")
-	print(pick("b", fresh: false))
-	print("\n")
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-fresh a padded out long enough to be a real heap allocation | held a padded out long enough to be a real heap allocation
-held b padded out long enough to be a real heap allocation | held b padded out long enough to be a real heap allocation
-```
-
-<!-- test: ternary-expression.ownership.immutable-arm-inside-a-loop -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-### The co-owning arm is not held to a LOOP refusal that only a move earns
-⭐ **A REFUSAL WHOSE PREMISE IS THE MOVE.** `poisonOwningBinding` refuses a move of a binding declared
-outside the innermost loop — the back edge would re-move it next iteration and a `break` would leave it
-live on the normal exit, neither of which the join model reaches. An arm that CO-OWNS moves nothing, so
-none of that reasoning applies: the incref is taken on the arm's edge inside the loop and the phi's drop
-falls inside the loop too, balanced per iteration, and `base` keeps its one scope-exit drop. The `var`
-spelling of the same program is refused by that E2015; the refusal does not stand over a program that
-moves nothing. Three iterations, one of them taking the fresh arm.
+<!-- test: ternary-expression.error.an-arm-moving-an-outer-binding-in-a-loop-is-refused -->
+### An arm that moves a binding declared outside a loop is refused
+The arm moves `base` into `chosen` on every iteration, and a value that was moved in an earlier iteration is gone for the
+next, whether or not the condition would pick the other arm.
 ```maxon
 function main() returns ExitCode
 	let base = "base {1} padded out long enough to be a real heap allocation"
@@ -951,26 +880,21 @@ function main() returns ExitCode
 	while i < 3 'l'
 		let pick = i > 0
 		let chosen = base if pick else "alt {2} padded out long enough to be a real heap allocation"
-		total = total + chosen.byteLength()
+		total = try total + chosen.byteLength() otherwise panic("total out of range")
 		i = i + 1
 	end 'l'
 	print("{total}|{base}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-173|base 1 padded out long enough to be a real heap allocation
+```maxoncstderr
+error E3102: <fragment>:8:16: use of moved value 'base': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: ternary-expression.error.mutable-binding-arm-still-moves -->
-### A MUTABLE binding's arm still MOVES — the control for the case above
-⚠ **THE BOUNDARY, NOT AN OVERSIGHT.** Co-ownership rests on neither name being writable:
-a `var` source can be written through after the merge, so a second name for its value could watch
-it change, and the arm therefore MOVES. Without this case
-the co-owning arm above could be widened to every source and nothing in the suite would notice.
+### A MUTABLE binding's arm MOVES it, as an immutable binding's arm does
+A `var` source moves into the result of the conditional and is gone after it, as a `let` source is in
+`error.an-immutable-bindings-arm-moves-it`; the read of `t` after the conditional is the use after the move.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1815,23 +1739,23 @@ end 'main'
 error E3102: specs/ternary-expression/ternary-expression.error.condition-keeps-then-arm-method-call.maxon:30:10: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
-<!-- test: ternary-expression.error.condition-lends-then-arm-reads-scalar -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-### A lend made in the CONDITION is seen by a scalar read in the TRUE arm
-The condition starts a coroutine that writes `n`, so `n` is lent until the promise is drained, and the true arm
-reads it.
+<!-- test: ternary-expression.error.condition-hands-its-lend-on-in-a-promise-then-arm-reads-scalar -->
+### A promise made in the CONDITION and handed to another function is refused
+The condition starts a coroutine that writes `n` and hands the promise to a function that takes it on. A promise tied to
+mutable data is awaited or cancelled and nothing else, so the call is refused (E3212) before the true arm's read of `n`
+could meet a lend that the promise keeps open.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function bump(mutates n Tally, k Tally) returns Tally
 	sleep(1)
-	n = n + 1
+	n = try n + 1 otherwise panic("tally out of range")
 	return k
 end 'bump'
 
 typealias Pending = Promise with Tally
 
-function started(p Pending) returns Tally
+function started(consumes p Pending) returns Tally
 	return await p
 end 'started'
 
@@ -1843,16 +1767,43 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:19:10: use of moved value 'n': it is lent to the coroutine of the `async` call at 19:29 until that promise is awaited or cancelled
+error E3212: <fragment>:18:23: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+```
+
+<!-- test: ternary-expression.condition-awaits-its-lend-then-arm-reads-scalar -->
+### A lend made in the CONDITION is over when the TRUE arm reads a scalar
+The condition starts a coroutine that writes `n` and awaits it, so `n` is lent only until the condition has its value,
+and the true arm reads the value the coroutine wrote. A promise handed on to another function, which would keep the lend
+past the condition, is refused as any promise tied to mutable data is (E3212).
+```maxon
+typealias Tally = int(0 to u64.max)
+
+function bump(mutates n Tally, k Tally) returns Tally
+	sleep(1)
+	n = try n + 1 otherwise panic("tally out of range")
+	return k
+end 'bump'
+
+function main() returns ExitCode
+	var n = 5 as Tally
+	let r = n if (await async bump(n, k: 1)) > 0 else 0
+	print("{r}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+6
 ```
 
 <!-- test: ternary-expression.arm-local-binding-moved-inside-the-true-arm -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 ### A binding the TRUE arm declares and moves is not the ternary's to re-check
 The arm's `match` binds `t`, reads `t.n`, then hands `t` to a closure that captures it. `t` ends with the arm, so
 the condition that runs first has nothing to say about it.
 ```maxon
-typealias Num = int(i64.min to i64.max)
+typealias Num = int(0 to 1000)
 
 typealias Thunk = function() returns Num
 
@@ -1878,17 +1829,16 @@ function run(f Thunk) returns Num
 end 'run'
 
 function add(a Num, b Num) returns Num
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(7))
-	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 	let n = (match u 'm'
 		none gives 0
 		have(t) gives add(t.n, b: run(function() gives t.n))
 	end 'm') if lg(1) != 0 else 0
-	return n
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1896,7 +1846,6 @@ end 'main'
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-statement-reads -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 ### A keep made in the CONDITION is seen by a read in a statement nested in the TRUE arm
 The true arm is a `try` whose handler block holds a `print`. The statement runs inside the arm, after the condition's call kept `u`, so its read of `u` is the use after the move that the hoisted control earns for the same condition made before the conditional.
 ```maxon
@@ -1926,7 +1875,7 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -1943,7 +1892,6 @@ end 'mayFail'
 
 function probe(k Num) returns Num
 	let u = UT.have(Tk.create(k))
-	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 	let c = (try mayFail(k) otherwise 'h'
 		print("{peekUT(u)}\n")
 		return 0
@@ -1957,11 +1905,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:47:18: use of moved value 'u': its ownership moved to the parameter 'x' of 'idUT', which keeps it
+error E3102: specs/ternary-expression/ternary-expression.error.condition-keeps-then-arm-statement-reads.maxon:46:18: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-statement-reads-hoisted -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 ### The hoisted control: the keep is made before the conditional
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1990,7 +1937,7 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -2008,7 +1955,6 @@ end 'mayFail'
 function probe(k Num) returns Num
 	let u = UT.have(Tk.create(k))
 	let t = lg(peekUT(idUT(u)))
-	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 	let c = (try mayFail(k) otherwise 'h'
 		print("{peekUT(u)}\n")
 		return 0
@@ -2022,11 +1968,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:48:18: use of moved value 'u': its ownership moved to the parameter 'x' of 'idUT', which keeps it
+error E3102: specs/ternary-expression/ternary-expression.error.condition-keeps-then-arm-statement-reads-hoisted.maxon:47:18: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-return-reads -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 ### A keep made in the CONDITION is seen by a `return` nested in the TRUE arm
 The read is inside the nested statement itself, and the statement is a `return`.
 ```maxon
@@ -2056,7 +2001,7 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -2073,7 +2018,6 @@ end 'mayFail'
 
 function probe(k Num) returns Num
 	let u = UT.have(Tk.create(k))
-	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 	let c = (try mayFail(k) otherwise 'h'
 		return peekUT(u)
 	end 'h') if lg(peekUT(idUT(u))) != 0 else 0
@@ -2086,11 +2030,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:47:17: use of moved value 'u': its ownership moved to the parameter 'x' of 'idUT', which keeps it
+error E3102: specs/ternary-expression/ternary-expression.error.condition-keeps-then-arm-return-reads.maxon:46:17: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-read-before-nested-statement -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 ### A keep made in the CONDITION is seen by a read that precedes the TRUE arm's nested statement
 The `try`'s call reads `u` before the handler block's statement is entered.
 ```maxon
@@ -2120,7 +2063,7 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -2137,7 +2080,6 @@ end 'mayFail'
 
 function probe(k Num) returns Num
 	let u = UT.have(Tk.create(k))
-	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 	let c = (try mayFail(peekUT(u)) otherwise 'h'
 		return 0
 	end 'h') if lg(peekUT(idUT(u))) != 0 else 0
@@ -2150,11 +2092,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:46:30: use of moved value 'u': its ownership moved to the parameter 'x' of 'idUT', which keeps it
+error E3102: specs/ternary-expression/ternary-expression.error.condition-keeps-then-arm-read-before-nested-statement.maxon:45:30: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-if-reads -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 ### A keep made in the CONDITION is seen by a read in an `if` nested in the TRUE arm
 The handler block holds an `if` whose body reads `u`.
 ```maxon
@@ -2184,7 +2125,7 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -2201,11 +2142,11 @@ end 'mayFail'
 
 function probe(k Num) returns Num
 	let u = UT.have(Tk.create(k))
-	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 	let c = (try mayFail(k) otherwise 'h'
 		if k > 0 'positive'
 			return peekUT(u)
-		end 'positive' return 0
+		end 'positive'
+		return 0
 	end 'h') if lg(peekUT(idUT(u))) != 0 else 0
 	return c
 end 'probe'
@@ -2216,11 +2157,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:48:18: use of moved value 'u': its ownership moved to the parameter 'x' of 'idUT', which keeps it
+error E3102: specs/ternary-expression/ternary-expression.error.condition-keeps-then-arm-if-reads.maxon:47:18: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-then-arm-while-reads -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 ### A keep made in the CONDITION is seen by a read in a `while` nested in the TRUE arm
 The handler block holds a `while` whose body reads `u`.
 ```maxon
@@ -2250,7 +2190,7 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -2267,11 +2207,11 @@ end 'mayFail'
 
 function probe(k Num) returns Num
 	let u = UT.have(Tk.create(k))
-	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 	let c = (try mayFail(k) otherwise 'h'
 		while k > 0 'spin'
 			return peekUT(u)
-		end 'spin' return 0
+		end 'spin'
+		return 0
 	end 'h') if lg(peekUT(idUT(u))) != 0 else 0
 	return c
 end 'probe'
@@ -2282,11 +2222,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:48:18: use of moved value 'u': its ownership moved to the parameter 'x' of 'idUT', which keeps it
+error E3102: specs/ternary-expression/ternary-expression.error.condition-keeps-then-arm-while-reads.maxon:47:18: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: ternary-expression.error.condition-keeps-nested-then-arm-statement-reads -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 ### A keep made in the OUTER condition is seen by a statement nested in a nested conditional's TRUE arm
 The inner conditional's true arm is the `try` whose handler block reads `u`; the outer condition keeps it.
 ```maxon
@@ -2316,7 +2255,7 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -2333,7 +2272,6 @@ end 'mayFail'
 
 function probe(k Num) returns Num
 	let u = UT.have(Tk.create(k))
-	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 	let c = ((try mayFail(k) otherwise 'h'
 		print("{peekUT(u)}\n")
 		return 0
@@ -2347,11 +2285,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:47:18: use of moved value 'u': its ownership moved to the parameter 'x' of 'idUT', which keeps it
+error E3102: specs/ternary-expression/ternary-expression.error.condition-keeps-nested-then-arm-statement-reads.maxon:46:18: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: ternary-expression.arm-local-binding-read-in-nested-statement -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 ### A binding the TRUE arm's nested statements declare is not the conditional's to re-check
 The handler block binds `local` and reads it inside an `if`; the condition that runs first keeps `u`, and has nothing to say about `local`.
 ```maxon
@@ -2381,7 +2318,7 @@ function peekUT(x UT) returns Num
 	end 'x1'
 end 'peekUT'
 
-function idUT(x UT) returns UT
+function idUT(consumes x UT) returns UT
 	return x
 end 'idUT'
 
@@ -2398,30 +2335,32 @@ end 'mayFail'
 
 function probe(k Num) returns Num
 	let u = UT.have(Tk.create(k))
-	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 	let c = (try mayFail(k) otherwise 'h'
 		let local = UT.have(Tk.create(2))
 		if k > 0 'positive'
 			return peekUT(local)
-		end 'positive' return 0
+		end 'positive'
+		return 0
 	end 'h') if lg(peekUT(idUT(u))) != 0 else 0
 	return c
 end 'probe'
 
 function main() returns ExitCode
-	_ = probe(1)
+	print("{probe(1)}\n")
 	return 0
 end 'main'
 ```
 ```exitcode
 0
 ```
+```stdout
+1
+```
 
-<!-- test: ternary-expression.error.condition-lends-then-arm-statement-reads -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
-### A lend made in the CONDITION is seen by a read in a statement nested in the TRUE arm
-The condition starts a coroutine that writes `n`, so `n` is lent until the promise is drained, and the `print` in the
-true arm's handler block reads it.
+<!-- test: ternary-expression.error.condition-hands-its-lend-on-in-a-promise-then-arm-statement-reads -->
+### A promise made in the CONDITION and handed on is refused where a statement in the TRUE arm reads
+The condition starts a coroutine that writes `n` and hands the promise to a function that takes it on. The call is
+refused (E3212) before the `print` in the true arm's handler block could meet a lend that the promise keeps open.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -2438,23 +2377,22 @@ end 'mayFail'
 
 function bump(mutates n Tally, k Tally) returns Tally
 	sleep(1)
-	n = n + 1
+	n = try n + 1 otherwise panic("tally out of range")
 	return k
 end 'bump'
 
 typealias Pending = Promise with Tally
 
-function started(p Pending) returns Tally
+function started(consumes p Pending) returns Tally
 	return await p
 end 'started'
 
 function probe(k Tally) returns Tally
 	var n = 5 as Tally
-	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
-	let c = (try mayFail(k) otherwise 'h'
+	let c = try mayFail(k) otherwise 'h'
 		print("{n}\n")
 		return 0
-	end 'h') if started(async bump(n, k: 1)) > 0 else 0
+	end 'h' if started(async bump(n, k: 1)) > 0 else 0
 	return c
 end 'probe'
 
@@ -2464,5 +2402,51 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:32:11: use of moved value 'n': it is lent to the coroutine of the `async` call at 34:28 until that promise is awaited or cancelled
+error E3212: <fragment>:32:21: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
+
+<!-- test: ternary-expression.condition-awaits-its-lend-then-arm-statement-reads -->
+### A lend made in the CONDITION is over when a statement nested in the TRUE arm reads
+The condition starts a coroutine that writes `n` and awaits it, so `n` is lent only until the condition has its value,
+and the `print` in the true arm's handler block reads what the coroutine wrote.
+```maxon
+typealias Tally = int(0 to u64.max)
+
+enum Oops implements Error
+	bad
+end 'Oops'
+
+function mayFail(k Tally) returns Tally throws Oops
+	if k > 100 'big'
+		throw Oops.bad
+	end 'big'
+	return k
+end 'mayFail'
+
+function bump(mutates n Tally, k Tally) returns Tally
+	sleep(1)
+	n = try n + 1 otherwise panic("tally out of range")
+	return k
+end 'bump'
+
+function probe(k Tally) returns Tally
+	var n = 5 as Tally
+	let c = try mayFail(k) otherwise 'h'
+		print("{n}\n")
+		return 0
+	end 'h' if (await async bump(n, k: 1)) > 0 else 0
+	return c
+end 'probe'
+
+function main() returns ExitCode
+	_ = probe(101)
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+6
+```
+

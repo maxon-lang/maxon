@@ -266,7 +266,6 @@ end 'main'
 ```
 
 <!-- test: if-statements.single-line-block-rejected -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	if true 'x' return 1 end 'x'
@@ -274,11 +273,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/if-statements/if-statements.single-line-block-rejected.maxon:3:14: Expected newline after block label, got 'return'
+error E2010: <fragment>:3:14: Expected the end of the line but got 'return'
 ```
 
 <!-- test: if-statements.statement-and-end-on-one-line-rejected -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 A statement ends its line, so the `end` closing its block cannot follow it there.
 ```maxon
 function main() returns ExitCode
@@ -288,12 +286,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/if-statements/if-statements.statement-and-end-on-one-line-rejected.maxon:4:12: Expected newline after statement, got 'end'
+error E2010: <fragment>:4:12: Expected the end of the line but got 'end'
 ```
 
-<!-- test: if-statements.statement-after-return-on-one-line-is-unreachable -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-A second statement after a `return` on the same line is unreachable code, which is the more specific error.
+<!-- test: if-statements.statement-after-return-on-one-line-rejected -->
+A second statement after a `return` on the same line is refused: a statement ends its line.
 ```maxon
 typealias Small = int(0 to 9)
 
@@ -303,12 +300,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3071: specs/if-statements/if-statements.statement-after-return-on-one-line-is-unreachable.maxon:6:11: unreachable code after 'return'
+error E2010: <fragment>:6:11: Expected the end of the line but got 'x'
 ```
 
-<!-- test: if-statements.self-assignment-after-return-on-one-line-is-unreachable -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-A statement's position is judged before its content: a self-assignment after a `return` on its line is unreachable code first.
+<!-- test: if-statements.self-assignment-after-return-on-one-line-rejected -->
+A statement's position is judged before its content: a self-assignment after a `return` on its line is refused for sharing the line.
 ```maxon
 typealias Small = int(0 to 9)
 
@@ -318,12 +314,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3071: specs/if-statements/if-statements.self-assignment-after-return-on-one-line-is-unreachable.maxon:6:11: unreachable code after 'return'
+error E2010: <fragment>:6:11: Expected the end of the line but got 'x'
 ```
 
 <!-- test: if-statements.block-if-sharing-a-line-with-a-statement -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-A block `if` written after a statement on the same line is refused at the `if`, before its block is read.
+A block `if` written after a statement on the same line reads as a conditional expression and is refused where its `else` is missing, before its block is read.
 ```maxon
 typealias Small = int(0 to 9)
 
@@ -336,11 +331,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/if-statements/if-statements.block-if-sharing-a-line-with-a-statement.maxon:6:17: Expected newline after statement, got 'if'
+error E2010: <fragment>:6:28: Expected 'else' but got 'a'
 ```
 
 <!-- test: if-statements.shared-line-is-refused-before-the-block-it-opens -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 The shared line is the error even when the block it opens holds a later one.
 ```maxon
 typealias Small = int(0 to 9)
@@ -354,11 +348,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/if-statements/if-statements.shared-line-is-refused-before-the-block-it-opens.maxon:6:17: Expected newline after statement, got 'while'
+error E2010: <fragment>:6:17: Expected '=', 'and' or the end of the line but got 'while'
 ```
 
 <!-- test: if-statements.shared-line-names-nothing-past-its-first-token -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 The shared line is refused at its first token, before a qualified name after it is resolved.
 ```maxon
 function main() returns ExitCode
@@ -367,12 +360,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/if-statements/if-statements.shared-line-names-nothing-past-its-first-token.maxon:3:17: Expected newline after statement, got 'nowhere'
+error E2010: <fragment>:3:17: Expected '=', 'and' or the end of the line but got 'nowhere'
 ```
 
-<!-- test: if-statements.self-assignment-sharing-a-line-is-the-self-assignment -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-A self-assignment written after a statement on its line is refused as the self-assignment, the more specific error.
+<!-- test: if-statements.self-assignment-sharing-a-line-is-refused-for-sharing-it -->
+A self-assignment written after a statement on its line is refused for sharing the line, not as a self-assignment.
 ```maxon
 typealias Small = int(0 to 9)
 
@@ -383,11 +375,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3067: specs/if-statements/if-statements.self-assignment-sharing-a-line-is-the-self-assignment.maxon:6:17: self-assignment has no effect: 'x = x'
+error E2010: <fragment>:6:17: Expected '=', 'and' or the end of the line but got 'x'
 ```
 
 <!-- test: if-statements.two-statements-on-one-line-rejected -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 One statement per line: a second statement after the first on the same line is refused.
 ```maxon
 typealias Small = int(0 to 9)
@@ -400,7 +391,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/if-statements/if-statements.two-statements-on-one-line-rejected.maxon:7:8: Expected newline after statement, got 'y'
+error E2010: <fragment>:7:8: Expected the end of the line but got 'y'
 ```
 
 <!-- test: error.mismatched-if-end-label -->

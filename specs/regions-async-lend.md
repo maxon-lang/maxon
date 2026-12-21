@@ -1,24 +1,24 @@
 ---
 feature: regions-async-lend
 status: experimental
-keywords: [async, by-reference, lent, promise, cancel, coroutine, mutable parameter]
+keywords: [async, by-reference, lent, promise, cancel, coroutine, mutates parameter]
 category: semantics
 ---
 
-# A variable passed by reference, or a unique value passed, to `async` is lent until its promise is drained
+# A variable passed by reference, or a value passed to a `let` parameter, to `async` is lent until its promise is drained
 
 ## Documentation
 
-A variable handed to a `mutable` parameter of an `async` callee is the coroutine's to write: the coroutine receives the
+A variable handed to a `mutates` parameter of an `async` callee is the coroutine's to write: the coroutine receives the
 caller's own cell, and the write is visible once the promise is awaited or cancelled. Until then the variable is lent to
-the coroutine like a move that ends at the drain, and the caller may neither read, write nor pass it, nor name it in the
-statement that starts the coroutine. A tied promise is awaited or cancelled before its function returns, and
-`.cancel()` waits for the coroutine to finish.
+the coroutine like a move that ends at the drain, and the caller may neither read, write nor pass it. A read of it in the
+statement that starts the coroutine is a value taken before the coroutine begins. A tied promise is awaited or cancelled
+before its function returns, and `.cancel()` waits for the coroutine to finish.
 
-A `unique` value, local or parameter, passed to an `async` call is lent to the coroutine the same way: until the
-promise is awaited or cancelled, any read, `close()`, pass or move of it is E3102, and after the drain it is the
-caller's again. An `isolated` local passed to an `isolated` parameter of the `async` callee is moved instead: the
-coroutine owns it, the promise is not tied, and the caller's binding is gone.
+A value of a noncopyable type passed to a `let` parameter of an `async` callee is lent to the coroutine to be read until
+the promise is awaited or cancelled: the caller may read it meanwhile, changing or moving it is E3943, and after the drain
+it is the caller's again. A value passed to a `consumes` parameter is moved instead: the coroutine owns it, and the
+caller's binding is gone.
 
 ## Tests
 
@@ -340,16 +340,15 @@ end 'main'
 0
 ```
 
-<!-- test: a-read-in-the-statement-that-starts-the-coroutine-is-refused -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-Every read in the statement that starts the coroutine counts: the coroutine's write is not ordered against them.
+<!-- test: a-read-in-the-statement-that-starts-the-coroutine-is-a-value-taken-before-it-runs -->
+A read of the lent variable in the statement that starts the coroutine is a value of its own, taken before the coroutine begins: `k` is 5 plus 1, and the coroutine's write, which the await shows, does not reach it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function bump(mutates n Tally, k Tally) returns Tally
 	sleep(1)
-	n = n + 1
+	n = try n + 10 otherwise panic("out of range")
 	return k
 end 'bump'
 
@@ -361,8 +360,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:13:27: argument 'n' is read by another operand of this statement and passed by reference to 'bump' (parameter 'n') — a hold cannot protect a value its by-reference cell overwrites. Copy 'n' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+15 6
+```
+```exitcode
+0
 ```
 
 <!-- test: a-literal-at-a-by-reference-position-of-an-async-call-is-refused -->
@@ -426,8 +428,7 @@ error E3102: specs/regions-async-lend/a-loop-that-reassigns-the-lent-holder-is-r
 ```
 
 <!-- test: a-read-in-a-loop-that-reassigns-the-lent-holder-is-refused -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-Inside a loop that assigns the lent variable, a read before the assignment is refused as well.
+Inside a loop that assigns the lent variable, a read before the assignment is refused, and so is the assignment.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -461,7 +462,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:25:11: use of moved value 'holder': it is lent to the coroutine of the `async` call at 21:22 until that promise is awaited or cancelled
+error E3102: <fragment>:23:11: use of moved value 'holder': it is lent to the coroutine of the `async` call at 20:16 until that promise is awaited or cancelled
+error E3102: <fragment>:24:3: use of moved value 'holder': it is lent to the coroutine of the `async` call at 20:16 until that promise is awaited or cancelled
 ```
 
 <!-- test: a-holder-reassigned-after-its-await-in-a-loop-is-accepted -->
@@ -668,9 +670,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-unique-parameter-read-before-the-await-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `unique` parameter handed to `async` is lent to the coroutine like a local is: `over` may not read `token` between the `async` and the await.
+<!-- test: a-noncopyable-parameter-read-between-the-async-and-the-await-is-accepted -->
+A parameter of a noncopyable type handed to `async` is lent to the coroutine to be read, as a local is: `over` may read `token` between the `async` and the await, and the coroutine and `over` both see 5, so the sum is 6 plus 5.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -689,14 +690,14 @@ end 'Token'
 
 function inspect(token Token) returns Tally
 	sleep(1)
-	return token.peek() + 1
+	return try token.peek() + 1 otherwise panic("out of range")
 end 'inspect'
 
 function over(token Token) returns Tally
 	let promise = async inspect(token)
 	let before = token.peek()
 	let answer = await promise
-	return answer + before
+	return try answer + before otherwise panic("out of range")
 end 'over'
 
 function main() returns ExitCode
@@ -705,13 +706,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3102: <fragment>:24:15: use of moved value 'token': it is lent to the coroutine of the `async` call at 23:22 until that promise is awaited or cancelled
+```stdout
+11
+```
+```exitcode
+0
 ```
 
-<!-- test: closing-a-unique-local-before-the-await-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`close()` is a use like any other: it is refused while `token` is lent to the coroutine, so nothing can close a value under the coroutine that holds it.
+<!-- test: closing-a-noncopyable-local-before-the-await-is-refused -->
+`close()` changes `token`, which the coroutine reads until its promise is awaited, so it is refused: nothing can change a value under the coroutine that reads it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -727,18 +730,18 @@ type Token is noncopyable
 		return self.n
 	end 'peek'
 
-	function close()
+	function close(mutates self)
 		self.n = 0
 	end 'close'
 end 'Token'
 
 function inspect(token Token) returns Tally
 	sleep(1)
-	return token.peek() + 1
+	return try token.peek() + 1 otherwise panic("out of range")
 end 'inspect'
 
 function main() returns ExitCode
-	let token = Token.create(5)
+	var token = Token.create(5)
 	let promise = async inspect(token)
 	token.close()
 	let answer = await promise
@@ -747,7 +750,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:29:2: use of moved value 'token': it is lent to the coroutine of the `async` call at 28:22 until that promise is awaited or cancelled
+error E3943: <fragment>:28:2: 'token' is lent to the coroutine of the `async` call at 27:16, which reads it until that promise is awaited, so it cannot be changed or moved here; change it after the await, or pass the coroutine a copy
 ```
 
 <!-- test: a-unique-parameter-is-usable-and-closable-after-the-await -->

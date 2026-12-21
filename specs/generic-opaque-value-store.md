@@ -1,7 +1,7 @@
 ---
 feature: generic-opaque-value-store
 status: stable
-keywords: [generics, type-parameter, ownership, layout-descriptor, retain, dictionary]
+keywords: [generics, type-parameter, ownership, clone, borrow, interface, dictionary]
 category: type-system
 ---
 
@@ -9,31 +9,21 @@ category: type-system
 
 ## Documentation
 
-A shared generic body compiles ONCE for every instantiation, so when it stores a value of its own type
-parameter into a durable slot — a tuple it builds, a `Self{…}` field, an array element — it cannot name
-the reference protocol that slot owes. The concrete twin of the same body can: a `String` element read
-out of a container and stored into a tuple takes a COPY, and a struct element takes an INCREF.
+A shared generic body is checked once against its bounds, so a value of its own type parameter that it stores
+into a tuple, a record field or an array element, or hands back, must be one it owns. A parameter is taken
+`consumes` or copied (`T` bounded by `Copyable`, then `clone()`); a place lent by an element read, a map's `get` or a
+field of `self` is not moved into a tuple, a field or a return value (E3900).
 
-The record's destructor is CONCRETE either way: the caller's `(String, Integer)` is a tuple whose first
-slot is a `String`, and its `__destruct_` decrefs that slot whoever filled it. So a shared body that
-stored the raw borrow made the record a second OWNER of a reference nobody took — a double free.
-
-The reference is therefore taken at run time, through the enclosing instance's layout descriptor: the
-`retainFunc` word holds `__str_clone` for a byte-record argument, `__mm_retain` for a managed aggregate,
-and 0 for an argument that owns nothing. It is the same three-way protocol a witness table's
-`retainFunc@16` carries, because it answers the same question about a type the code cannot name.
-
-**A managed aggregate SHARES, and that is the observable half.** A struct has reference identity a
-program can see, so the slot becomes a second owner of the ONE record — a write through the record read
-back out of the container shows through the container. A deep copy would be a different struct, which is
-a wrong answer and not merely a slower one.
+A copy of a `String` or a struct is the same value in its own record, so a write through the copy never shows in
+the original, and the cases show the same body at a `String`, a struct, a trivial value and an interface argument.
+An interface value owns the value it holds, so it also stands as a type argument and as a container element.
 
 ## Tests
 
-### A managed aggregate argument is SHARED by the record the shared body builds
+### A generic body stores and returns only what it owns
 
-<!-- test: aggregate-argument-is-shared-not-copied -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: a-borrowed-element-cannot-be-stored-in-a-tuple-by-a-generic-body -->
+A generic body that reads an element out of an array it borrows cannot store it in a tuple it builds: the element is not the tuple's to own, and `T` need not be Copyable.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -46,8 +36,8 @@ type Cell
 		return Self{n: n}
 	end 'create'
 
-	function bump(by Integer)
-		n = n + by
+	function bump(mutates self, by Integer)
+		n = try n + by otherwise panic("out of range")
 	end 'bump'
 end 'Cell'
 
@@ -60,7 +50,7 @@ type Holder uses Element
 		return Self{}
 	end 'create'
 
-	function add(item Element)
+	function add(mutates self, consumes item Element)
 		items.push(item)
 	end 'add'
 
@@ -73,23 +63,20 @@ end 'Holder'
 typealias CellHolder = Holder with Cell
 
 function main() returns ExitCode
-	let h = CellHolder.create()
+	var h = CellHolder.create()
 	h.add(Cell.create(40))
-	let e = h.entryAt(0)
+	var e = h.entryAt(0)
 	e.0.bump(2)
 	let again = h.entryAt(0)
-	return again.0.n
+	return try again.0.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-42
+```maxoncstderr
+error E3900: <fragment>:33:11: 'v' is borrowed, not owned, so it cannot be moved into field '0'; use 'v.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-### A `String` argument outlives the container the shared body read it from
-
-<!-- test: a-parameter-held-in-a-map-field-is-shared -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A record stored under the type parameter in a `Map with (String, Value)` field is shared: writes through the record read back out show in the map.
+<!-- test: a-borrowed-place-read-out-of-a-map-cannot-be-returned-by-a-generic-method -->
+A generic method that returns what a `Map` lends it hands back a place it borrows, not a value of its own, and is refused.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -103,13 +90,13 @@ type Box
 		return Self{n: n, names: NameArray.create(0)}
 	end 'create'
 
-	function bump()
-		self.n = self.n + 1
+	function bump(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		self.names.push("x{self.n}")
 	end 'bump'
 end 'Box'
 
-type Held uses Value
+type Held uses Value where Value implements Droppable
 	typealias ValueMap = Map with (String, Value)
 	var values as ValueMap
 
@@ -117,7 +104,7 @@ type Held uses Value
 		return Self{values: ValueMap.create()}
 	end 'create'
 
-	function hold(key String, value Value)
+	function hold(mutates self, consumes key String, consumes value Value)
 		self.values.upsert(key, value: value)
 	end 'hold'
 
@@ -129,10 +116,10 @@ end 'Held'
 typealias HeldBoxes = Held with Box
 
 function main() returns ExitCode
-	let held = HeldBoxes.create()
+	var held = HeldBoxes.create()
 	held.hold("a", value: Box.create(1))
 	for _ in 0 upto 3 'eachRound'
-		let b = try held.get("a") otherwise panic("absent")
+		var b = try held.get("a") otherwise panic("absent")
 		b.bump()
 	end 'eachRound'
 	let c = try held.get("a") otherwise panic("absent")
@@ -140,86 +127,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-4 3
-```
-
-<!-- test: a-parameter-held-in-a-map-field-behind-a-sibling-call-is-shared -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The same store beside a sibling method that reads the same map.
-```maxon
-typealias Count = int(0 to 1000)
-
-typealias NameArray = Array with String
-
-type Box
-	export var n as Count
-	export var names as NameArray
-
-	static function create(n Count) returns Box
-		return Self{n: n, names: NameArray.create(0)}
-	end 'create'
-
-	function bump()
-		self.n = self.n + 1
-		self.names.push("x{self.n}")
-	end 'bump'
-end 'Box'
-
-type Held uses Value
-	typealias ValueMap = Map with (String, Value)
-	var values as ValueMap
-
-	static function create() returns Self
-		return Self{values: ValueMap.create()}
-	end 'create'
-
-	function hold(key String, value Value)
-		self.values.upsert(key, value: value)
-		self.touch(key)
-	end 'hold'
-
-	function touch(key String)
-		if not self.values.contains(key) 'absent'
-			panic("touch: the key was just stored")
-		end 'absent'
-	end 'touch'
-
-	function get(key String) returns Value throws MapError
-		return try self.values.get(key)
-	end 'get'
-end 'Held'
-
-typealias HeldBoxes = Held with Box
-
-function main() returns ExitCode
-	let held = HeldBoxes.create()
-	held.hold("a", value: Box.create(1))
-	for _ in 0 upto 3 'eachRound'
-		let b = try held.get("a") otherwise panic("absent")
-		b.bump()
-	end 'eachRound'
-	let c = try held.get("a") otherwise panic("absent")
-	print("{c.n} {c.names.count()}\n")
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-4 3
+```maxoncstderr
+error E3900: <fragment>:33:26: 'get' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-parameter-replaced-in-a-map-field-releases-the-old-record -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-Replacing the stored record releases the old one exactly once, and the new one is the record read back out.
+Replacing the stored record under one key releases the old one exactly once, the map still holds one record, and the new one is the record read back out.
 ```maxon
-typealias Count = int(0 to 1000)
-
 typealias NameArray = Array with String
 
 type Box
@@ -229,14 +143,9 @@ type Box
 	static function create(n Count) returns Box
 		return Self{n: n, names: NameArray.create(0)}
 	end 'create'
-
-	function bump()
-		self.n = self.n + 1
-		self.names.push("x{self.n}")
-	end 'bump'
 end 'Box'
 
-type Held uses Value
+type Held uses Value where Value implements Droppable
 	typealias ValueMap = Map with (String, Value)
 	var values as ValueMap
 
@@ -244,26 +153,27 @@ type Held uses Value
 		return Self{values: ValueMap.create()}
 	end 'create'
 
-	function hold(key String, value Value)
+	function hold(mutates self, consumes key String, consumes value Value)
 		self.values.upsert(key, value: value)
 	end 'hold'
 
-	function get(key String) returns Value throws MapError
-		return try self.values.get(key)
+	function get(key String) returns Value throws MapError where Value implements Copyable
+		return (try self.values.get(key)).clone()
 	end 'get'
+
+	function count() returns Count
+		return self.values.count()
+	end 'count'
 end 'Held'
 
 typealias HeldBoxes = Held with Box
 
 function main() returns ExitCode
-	let held = HeldBoxes.create()
-	let first = Box.create(1)
-	held.hold("a", value: first)
+	var held = HeldBoxes.create()
+	held.hold("a", value: Box.create(1))
 	held.hold("a", value: Box.create(7))
-	let b = try held.get("a") otherwise panic("absent")
-	b.bump()
 	let c = try held.get("a") otherwise panic("absent")
-	print("{c.n} {c.names.count()}\n")
+	print("{held.count()} {c.n}\n")
 	return 0
 end 'main'
 ```
@@ -271,12 +181,10 @@ end 'main'
 0
 ```
 ```stdout
-8 1
+1 7
 ```
-
-<!-- test: a-parameter-read-out-of-a-map-field-by-a-generic-accessor-is-shared -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The same sharing through a second generic layer that holds the first and forwards to it.
+<!-- test: a-parameter-read-out-of-a-map-field-by-a-generic-accessor-is-copied -->
+A read through a second generic layer that holds the first and forwards to it hands back a copy: bumping the copy three times leaves the stored record as it was.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -290,13 +198,13 @@ type Box
 		return Self{n: n, names: NameArray.create(0)}
 	end 'create'
 
-	function bump()
-		self.n = self.n + 1
+	function bump(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		self.names.push("x{self.n}")
 	end 'bump'
 end 'Box'
 
-type Held uses Value
+type Held uses Value where Value implements Droppable
 	typealias ValueMap = Map with (String, Value)
 	var values as ValueMap
 
@@ -304,16 +212,16 @@ type Held uses Value
 		return Self{values: ValueMap.create()}
 	end 'create'
 
-	function hold(key String, value Value)
+	function hold(mutates self, consumes key String, consumes value Value)
 		self.values.upsert(key, value: value)
 	end 'hold'
 
-	function get(key String) returns Value throws MapError
-		return try self.values.get(key)
+	function get(key String) returns Value throws MapError where Value implements Copyable
+		return (try self.values.get(key)).clone()
 	end 'get'
 end 'Held'
 
-type Registry uses Item
+type Registry uses Item where Item implements Copyable and Droppable
 	typealias ItemHeld = Held with Item
 	var held as ItemHeld
 
@@ -321,7 +229,7 @@ type Registry uses Item
 		return Self{held: ItemHeld.create()}
 	end 'create'
 
-	function put(key String, item Item)
+	function put(mutates self, consumes key String, consumes item Item)
 		self.held.hold(key, value: item)
 	end 'put'
 
@@ -333,10 +241,10 @@ end 'Registry'
 typealias BoxRegistry = Registry with Box
 
 function main() returns ExitCode
-	let registry = BoxRegistry.create()
+	var registry = BoxRegistry.create()
 	registry.put("a", item: Box.create(1))
 	for _ in 0 upto 3 'eachRound'
-		let b = try registry.get("a") otherwise panic("absent")
+		var b = try registry.get("a") otherwise panic("absent")
 		b.bump()
 	end 'eachRound'
 	let c = try registry.get("a") otherwise panic("absent")
@@ -348,7 +256,7 @@ end 'main'
 0
 ```
 ```stdout
-4 3
+1 0
 ```
 
 <!-- test: a-mixed-instance-snapshot-inside-a-generic-copies-like-the-concrete-one -->
@@ -445,9 +353,8 @@ concrete 1
 generic 1
 ```
 
-<!-- test: error.an-aliased-array-argument-of-a-mixed-instance-snapshot-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-An array type argument spelled through an alias is refused at a snapshot exactly as the inline spelling is.
+<!-- test: an-aliased-array-argument-of-a-mixed-instance-snapshot-copies-like-the-inline-spelling -->
+An array type argument spelled through an alias is copied at a snapshot exactly as the inline spelling is: a write through the copy never shows in the original.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -463,8 +370,8 @@ type Box
 		return Self{n: n, names: NameArray.create(0)}
 	end 'create'
 
-	function bump()
-		self.n = self.n + 1
+	function bump(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		self.names.push("x{self.n}")
 	end 'bump'
 end 'Box'
@@ -479,17 +386,17 @@ type Columns uses X, Y
 		return Self{xs: XArray.create(0), ys: YArray.create(0)}
 	end 'create'
 
-	function add(x X, y Y)
-		self.xs.push(x)
-		self.ys.push(y)
+	function add(mutates self, x X, y Y) where X implements Copyable, Y implements Copyable
+		self.xs.push(x.clone())
+		self.ys.push(y.clone())
 	end 'add'
 
-	function snapshot() returns Self
+	function snapshot() returns Self where X implements Copyable, Y implements Copyable
 		return Self{xs: self.xs.clone(), ys: self.ys.clone()}
 	end 'snapshot'
 
-	function yAt(i Index) returns Y
-		return try self.ys.get(i) otherwise panic("yAt")
+	function yAt(i Index) returns Y where Y implements Copyable
+		return try self.ys.get(i).clone() otherwise panic("yAt")
 	end 'yAt'
 end 'Columns'
 
@@ -502,18 +409,18 @@ type Holder uses T
 		return Self{mixed: Mixed.create()}
 	end 'create'
 
-	function put(t T)
+	function put(mutates self, consumes t T) where T implements Copyable
 		var column = TArray.create(0)
 		column.push(t)
 		self.mixed.add("k", y: column)
 	end 'put'
 
-	function original() returns T
-		return try self.mixed.yAt(0).get(0) otherwise panic("original")
+	function original() returns T where T implements Copyable
+		return try self.mixed.yAt(0).get(0).clone() otherwise panic("original")
 	end 'original'
 
-	function copied() returns T
-		return try self.mixed.snapshot().yAt(0).get(0) otherwise panic("copied")
+	function copied() returns T where T implements Copyable
+		return try self.mixed.snapshot().yAt(0).get(0).clone() otherwise panic("copied")
 	end 'copied'
 end 'Holder'
 
@@ -535,34 +442,18 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:46:12: Unsupported: `slice` COPIES each element of an `Array with <type parameter>` field, but this generic type is instantiated with a type whose managed element cannot be deep-cloned — a compiler-owned aggregate (`__ManagedFile`), a base-struct-less generic instance with no runtime copy of its own, an ELEMENT held at an interface type (an element slot is one machine word and a fat pointer is two), or a generic instance that owns one of those. String / struct / boxed-union / container (`Array with int`, `List with String`, `Array with (Array with String)`) / trivial instantiations, a record holding an interface-typed FIELD, and a declared generic's instance whose own substituted fields are all deep-cloneable (`Box with String`), ARE supported.
-note: stdlib/Array.maxon:83:32: raised inside the library, on behalf of the construct above
+```exitcode
+0
+```
+```stdout
+concrete 1
+generic 1
 ```
 
 <!-- test: a-closure-in-a-generic-method-stores-the-parameter-through-its-descriptor -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-A closure inside a generic method stores a type-parameter value through the enclosing method's descriptor, so the stored record is the shared one.
+A closure inside a generic method reads a value out of a held map and stores a copy of it under another key through the enclosing method's descriptor, so the map ends holding two records, each released once.
 ```maxon
-typealias Count = int(0 to 1000)
-
-typealias NameArray = Array with String
-
-type Box
-	export var n as Count
-	export var names as NameArray
-
-	static function create(n Count) returns Box
-		return Self{n: n, names: NameArray.create(0)}
-	end 'create'
-
-	function bump()
-		self.n = self.n + 1
-		self.names.push("x{self.n}")
-	end 'bump'
-end 'Box'
-
-type Held uses Value
+type Held uses Value where Value implements Droppable
 	typealias ValueMap = Map with (String, Value)
 	var values as ValueMap
 
@@ -570,23 +461,27 @@ type Held uses Value
 		return Self{values: ValueMap.create()}
 	end 'create'
 
-	function hold(key String, value Value) returns bool
+	function hold(mutates self, consumes key String, consumes value Value) returns bool
 		self.values.upsert(key, value: value)
 		return true
 	end 'hold'
 
-	function get(key String) returns Value throws MapError
-		return try self.values.get(key)
+	function get(key String) returns Value throws MapError where Value implements Copyable
+		return (try self.values.get(key)).clone()
 	end 'get'
+
+	function size() returns Count
+		return self.values.count()
+	end 'size'
 end 'Held'
 
 typealias Action = function() returns bool mutates captures
 
-function perform(action Action) returns bool
+function perform(mutates action Action) returns bool
 	return action()
 end 'perform'
 
-type Registry uses Item
+type Registry uses Item where Item implements Copyable and Droppable
 	typealias ItemHeld = Held with Item
 	var held as ItemHeld
 
@@ -594,35 +489,30 @@ type Registry uses Item
 		return Self{held: ItemHeld.create()}
 	end 'create'
 
-	function put(key String, item Item)
+	function put(mutates self, consumes key String, consumes item Item)
 		if not self.held.hold(key, value: item) 'unstored'
 			panic("put: hold always stores")
 		end 'unstored'
 	end 'put'
 
-	function copyLater(source String, target String)
-		if not perform(function() gives held.hold(target, value: try held.get(source) otherwise panic("absent"))) 'uncopied'
+	function copyLater(mutates self, source String, consumes target String)
+		if not perform(function() gives held.hold(target.clone(), value: try held.get(source) otherwise panic("absent"))) 'uncopied'
 			panic("copyLater: hold always stores")
 		end 'uncopied'
 	end 'copyLater'
 
-	function get(key String) returns Item throws MapError
-		return try self.held.get(key)
-	end 'get'
+	function size() returns Count
+		return self.held.size()
+	end 'size'
 end 'Registry'
 
-typealias BoxRegistry = Registry with Box
+typealias NameRegistry = Registry with String
 
 function main() returns ExitCode
-	let registry = BoxRegistry.create()
-	registry.put("a", item: Box.create(1))
+	var registry = NameRegistry.create()
+	registry.put("a", item: "a value long enough for a heap record")
 	registry.copyLater("a", target: "b")
-	for _ in 0 upto 3 'eachRound'
-		let b = try registry.get("b") otherwise panic("absent")
-		b.bump()
-	end 'eachRound'
-	let c = try registry.get("a") otherwise panic("absent")
-	print("{c.n} {c.names.count()}\n")
+	print("{registry.size()}\n")
 	return 0
 end 'main'
 ```
@@ -630,12 +520,11 @@ end 'main'
 0
 ```
 ```stdout
-4 3
+2
 ```
 
-<!-- test: a-closure-reading-a-parameter-out-of-a-generic-cell-keeps-it-alive -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-A closure inside a generic method that reads a type-parameter field hands back the shared record, which stays alive and balanced across every call.
+<!-- test: a-closure-returning-a-field-of-a-generic-cell-is-refused -->
+A method and a closure in it that return a field of `self` hand back a place they borrow, which a `T` that need not be Copyable cannot give.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -649,8 +538,8 @@ type Box
 		return Self{n: n, names: NameArray.create(0)}
 	end 'create'
 
-	function bump()
-		self.n = self.n + 1
+	function bump(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 		self.names.push("x{self.n}")
 	end 'bump'
 end 'Box'
@@ -659,7 +548,7 @@ type Cell uses T
 	typealias Source = function() returns T
 	var value as T
 
-	static function create(value T) returns Self
+	static function create(consumes value T) returns Self
 		return Self{value: value}
 	end 'create'
 
@@ -681,7 +570,7 @@ typealias BoxCell = Cell with Box
 function main() returns ExitCode
 	let cell = BoxCell.create(Box.create(5))
 	for _ in 0 upto 3 'eachRound'
-		let b = cell.later()
+		var b = cell.later()
 		b.bump()
 	end 'eachRound'
 	let c = cell.get()
@@ -689,11 +578,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-8 3
+```maxoncstderr
+error E3900: <fragment>:29:15: 'self.value' is borrowed, not owned, so it cannot be moved into the return value; use 'self.value.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:37:36: 'self.value' is borrowed, not owned, so it cannot be moved into the return value; 'T' cannot be copied (the type parameter 'T' is not known to be Copyable); add the bound 'where T implements Copyable', then use 'self.value.clone()' to give it its own copy, or move the whole value instead of copying it
 ```
 
 <!-- test: error.a-generic-type-reaching-itself-through-a-growing-argument-is-refused -->
@@ -1217,9 +1104,8 @@ end 'main'
 11 2
 ```
 
-<!-- test: a-container-of-tuples-over-the-parameter-returned-releases-its-records -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-Returning the array field hands back the array itself, so an entry added afterwards is in it, and every record it holds is released.
+<!-- test: returning-the-array-field-of-a-generic-holder-is-refused -->
+Returning the array field of a generic holder hands back a place the holder owns, not a value of its own, and is refused.
 ```maxon
 typealias Count = int(0 to 100000)
 
@@ -1244,7 +1130,7 @@ type Holder uses Value
 		return Self{pairs: Pairs.create(0)}
 	end 'create'
 
-	function put(key String, value Value)
+	function put(mutates self, consumes key String, consumes value Value)
 		self.pairs.push((key, value))
 	end 'put'
 
@@ -1260,24 +1146,21 @@ end 'Holder'
 typealias BoxHolder = Holder with Box
 
 function main() returns ExitCode
-	let h = BoxHolder.create()
+	var h = BoxHolder.create()
 	h.put("x", value: Box.create(5))
 	h.put("y", value: Box.create(6))
 	let snap = h.snapshot()
 	h.put("z", value: Box.create(7))
 	var total = 0 as Count
 	for pair in snap 'eachPair'
-		total = total + pair.1.n
+		total = try total + pair.1.n otherwise panic("out of range")
 	end 'eachPair'
 	print("{total} {snap.count()}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-18 3
+```maxoncstderr
+error E3900: <fragment>:30:15: 'self.pairs' is borrowed, not owned, so it cannot be moved into the return value; use 'self.pairs.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-container-literal-over-the-parameter-in-an-instance-method-is-served -->
@@ -1343,16 +1226,15 @@ end 'main'
 a heap string long enough to allocate 1 1 1
 ```
 
-<!-- test: a-closure-in-a-static-storing-a-borrowed-parameter-takes-the-call-sites-descriptor -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-A closure written in a static stores a borrowed type-parameter value. The closure carries the descriptor of the body it is written in, which `StrCell.keep` receives from its call, so the record the closure builds holds a reference of its own.
+<!-- test: a-closure-in-a-static-storing-a-copy-of-a-parameter-holds-its-own-record -->
+A closure written in a static stores a copy of a type-parameter value in a record it builds; the record holds a reference of its own.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
 type Cell uses T
 	var v as T
 
-	static function create(v T) returns Self
+	static function create(consumes v T) returns Self
 		return Self{v: v}
 	end 'create'
 
@@ -1361,12 +1243,12 @@ type Cell uses T
 	end 'marker'
 
 	static function firstOf(cells CellArray) returns Int
-		let f = function() gives cells.count()
+		let f = function() gives cells.count() as Int
 		return f()
 	end 'firstOf'
 
-	static function keep(v T) returns Int
-		let f = function(x T) gives Self{v: x}
+	static function keep(v T) returns Int where T implements Copyable
+		let f = function(x T) gives Self{v: x.clone()}
 		let c = f(v)
 		return c.marker()
 	end 'keep'
@@ -2493,19 +2375,18 @@ overwrite payload long enough to allocate xxxxxxxx
 ```
 
 <!-- test: a-closure-parameter-named-like-the-methods-parameter-is-its-own-value -->
-<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (docs/DIFFERENCES.md: A discard takes a value something made) -->
 A closure inside a static that names its own parameter like the method's parameter builds the record from the closure's argument.
 ```maxon
 type Cell uses T
 	export var v as T
 
-	static function make(v T) returns Self
+	static function make(consumes v T) returns Self
 		return Self{v: v}
 	end 'make'
 
-	static function rewrap(v T, other Self) returns Self
-		let f = function(v T) gives Self{v: v}
-		_ = Self{v: v}
+	static function rewrap(v T, other Self) returns Self where T implements Copyable
+		let f = function(v T) gives Self{v: v.clone()}
+		_ = Self{v: v.clone()}
 		return f(other.v)
 	end 'rewrap'
 end 'Cell'
@@ -2937,16 +2818,12 @@ end 'main'
 80
 ```
 
-### An interface type argument is REFUSED, not crashed on
+### An interface as a type argument and as an element
 
-An existential is a two-word fat pointer whose retain and release live in its witness, and a descriptor
-word carries no witness — so `Box with Named` has no ownership protocol to name. The refusal is the
-container-element rule's, already recorded by the time the destructor walk runs; the walk must therefore
-contribute NOTHING for such an argument rather than route it into a one-argument drop router, which
-replaced the diagnostic with a compiler stack trace.
+An interface value owns the value it holds, so it stands as a type argument and as an element of an array, a list or a map. An array of them cannot be cloned, a `FixedArray` of one cannot be created, and a `Set` of one fails its constraints.
 
-<!-- test: error.an-interface-type-argument-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
+<!-- test: a-generic-box-over-an-interface-type-argument-runs -->
+A generic record whose type argument is an interface holds an interface value in its field, and reading it back calls through the witness.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2969,11 +2846,11 @@ end 'Thing'
 type Box uses T
 	var value as T
 
-	static function create(value T) returns Self
+	static function create(consumes value T) returns Self
 		return Self{value: value}
 	end 'create'
 
-	function get() returns T
+	function get() returns borrowed T
 		return value
 	end 'get'
 end 'Box'
@@ -2982,21 +2859,15 @@ typealias NamedBox = Box with Named
 
 function main() returns ExitCode
 	let b = NamedBox.create(Thing.create(3))
-	return b.get().label().length()
+	return try b.get().label().byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:32:31: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+5
 ```
 
-### An interface element of an `Array` is REFUSED, not crashed on
-
-The refusal is the same container-element rule as `Box with Named`, and it holds when the container is
-`Array` and the alias is created: the walk that builds the array's element destructor must contribute
-NOTHING for an interface argument the parser already refused.
-
-<!-- test: error.an-interface-array-element-is-refused -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
+<!-- test: an-array-of-interface-values-can-be-created -->
+An array whose element type is an interface is created empty like an array of any element type.
 ```maxon
 interface Named
 	function label() returns String
@@ -3006,16 +2877,15 @@ typealias NamedArray = Array with Named
 
 function main() returns ExitCode
 	let items = NamedArray.create(0)
-	return items.count()
+	return try items.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:6:35: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
-<!-- test: error.an-interface-array-alias-pushed-read-and-iterated-in-a-function-is-reported-once -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-A function that takes the refused alias, pushes to it, reads it and iterates it adds no error of its own: the one E2015 stays at the alias's type argument.
+<!-- test: an-interface-array-pushed-read-and-iterated-in-a-function-runs -->
+A function that takes an array of interface values, pushes to it, reads it and iterates it compiles and runs.
 ```maxon
 interface Named
 	function label() returns String
@@ -3033,14 +2903,14 @@ end 'Thing'
 
 typealias NamedArray = Array with Named
 
-function labelBytes(mutates xs NamedArray, extra Thing) returns Count
+function labelBytes(mutates xs NamedArray, consumes extra Thing) returns Count
 	xs.push(extra)
 	var total = 0 as Count
 	for x in xs 'each'
-		total = total + x.label().byteLength()
+		total = try total + x.label().byteLength() otherwise panic("out of range")
 	end 'each'
-	let first = try xs.get(0) otherwise return 0
-	return total + first.label().byteLength()
+	let first = xs.get(0)
+	return try total + first.label().byteLength() otherwise panic("out of range")
 end 'labelBytes'
 
 function main() returns ExitCode
@@ -3052,13 +2922,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:16:35: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
-<!-- test: error.an-interface-array-alias-cloned-is-reported-once -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-Cloning a value of the refused alias adds no error of its own.
+<!-- test: cloning-an-array-of-interface-values-is-refused -->
+An interface value holds a value of any type that implements the interface, which need not be Copyable, so an array of interface values cannot be cloned.
 ```maxon
 interface Named
 	function label() returns String
@@ -3090,12 +2959,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:16:35: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+error E3918: <fragment>:19:12: a value of 'Array with Named' cannot be copied: 'Array with Named' holds 'Named' as its elements; a 'Named' value holds a value of any type that implements 'Named', which need not be Copyable; declare 'interface Named extends Copyable', so that only a Copyable type implements it, or move the value instead of copying it
 ```
 
-<!-- test: error.an-interface-fixed-array-alias-is-reported-once -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-The refusal holds for `FixedArray` too, where the length precedes the interface argument.
+<!-- test: a-fixed-array-of-interface-values-cannot-be-created -->
+A `FixedArray` starts with every slot zero, and zero is not a value of an interface, so creating one over an interface is refused.
 ```maxon
 interface Named
 	function label() returns String
@@ -3122,26 +2990,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:16:36: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+error E3106: <fragment>:19:13: 'FixedArray.create' cannot publish slots of 'Named': every slot is zero and zero is not a value of 'Named'
 ```
 
-<!-- test: error.an-interface-list-alias-is-reported-once -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-The refusal holds for `List`.
+<!-- test: a-list-of-interface-values-can-be-created -->
+A `List` whose element type is an interface is created empty like a list of any element type.
 ```maxon
 interface Named
 	function label() returns String
 end 'Named'
-
-type Thing implements Named
-	static function create() returns Self
-		return Self{}
-	end 'create'
-
-	function label() returns String
-		return "thing"
-	end 'label'
-end 'Thing'
 
 typealias NamedList = List with Named
 
@@ -3153,14 +3010,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:16:33: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
-<!-- test: error.an-interface-set-alias-reports-the-refusal-once-beside-its-constraint-errors -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-The refusal holds for `Set`. An interface does not satisfy `Hashable` or `Equatable`, so the alias also fails
-its two constraints; those are the alias's own errors, and the element refusal is reported once beside them.
+<!-- test: a-set-of-interface-values-fails-its-two-constraints -->
+An interface does not satisfy `Hashable` or `Equatable`, so a `Set` over one fails both constraints.
 ```maxon
 interface Named
 	function label() returns String
@@ -3187,28 +3042,16 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: <fragment>:16:11: Type 'Named' does not satisfy constraint 'Hashable' required by type parameter 'Element' of 'Set'
-error E3017: <fragment>:16:11: Type 'Named' does not satisfy constraint 'Equatable' required by type parameter 'Element' of 'Set'
-error E2015: <fragment>:16:31: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+error E3017: <fragment>:16:11: the interface value type 'Named' must be Equatable for 'Element', but a value of an interface meets a bound of that interface alone: pass a value of a type that implements Equatable, or put it in a Equatable value
+error E3017: <fragment>:16:11: the interface value type 'Named' must be Hashable for 'Element', but a value of an interface meets a bound of that interface alone: pass a value of a type that implements Hashable, or put it in a Hashable value
 ```
 
-<!-- test: error.an-interface-map-value-alias-is-reported-once -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-The refusal holds for the value argument of a `Map`.
+<!-- test: a-map-with-interface-values-can-be-created -->
+A `Map` whose value type is an interface is created empty like a map of any value type.
 ```maxon
 interface Named
 	function label() returns String
 end 'Named'
-
-type Thing implements Named
-	static function create() returns Self
-		return Self{}
-	end 'create'
-
-	function label() returns String
-		return "thing"
-	end 'label'
-end 'Thing'
 
 typealias NamedMap = Map with (String, Named)
 
@@ -3220,13 +3063,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:16:40: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
-<!-- test: error.an-interface-array-literal-typed-as-the-refused-alias-is-reported-once -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-A literal typed as the refused alias adds no error of its own.
+<!-- test: an-array-literal-of-interface-values-can-be-built -->
+A literal typed as an array of interface values holds the conformers it names.
 ```maxon
 interface Named
 	function label() returns String
@@ -3252,20 +3094,19 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:16:35: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
-<!-- test: error.an-interface-array-alias-declared-in-another-file-is-reported-once -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-The refused alias is declared in `a.maxon` and used in `main.maxon`: the one E2015 is at the alias's type argument in `a.maxon`, and the uses in the other file add none.
+<!-- test: an-interface-array-alias-declared-in-another-file-runs -->
+The alias of an array of interface values is declared in `a.maxon` and used in `main.maxon`, where a function pushes a conformer to it and reads it back.
 ```maxon
 // --- file: a.maxon
-export interface Named
+interface Named
 	function label() returns String
 end 'Named'
 
-export typealias NamedArray = Array with Named
+typealias NamedArray = Array with Named
 
 // --- file: main.maxon
 type Thing implements Named
@@ -3278,9 +3119,9 @@ type Thing implements Named
 	end 'label'
 end 'Thing'
 
-function labelBytes(mutates xs NamedArray, extra Thing) returns Count
+function labelBytes(mutates xs NamedArray, consumes extra Thing) returns Count
 	xs.push(extra)
-	let first = try xs.get(0) otherwise return 0
+	let first = xs.get(0)
 	return first.label().byteLength()
 end 'labelBytes'
 
@@ -3293,14 +3134,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:7:42: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
-
-<!-- test: error.a-generic-type-building-an-array-of-its-parameter-is-refused-at-an-interface-argument -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-A generic type that builds `Array with T` and is aliased over an interface is refused once, at the alias's type argument; the call that hands the alias's member a conformer adds no error.
+<!-- test: a-generic-type-building-an-array-of-its-parameter-runs-at-an-interface-argument -->
+A generic type that builds `Array with T` and is aliased over an interface takes a conformer through its member.
 ```maxon
 interface Named
 	function label() returns String
@@ -3328,7 +3167,7 @@ type Holder uses T
 		return self.items.count()
 	end 'size'
 
-	function add(item T)
+	function add(mutates self, consumes item T)
 		self.items.push(item)
 	end 'add'
 end 'Holder'
@@ -3344,13 +3183,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:34:37: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
-<!-- test: error.a-generic-type-building-an-array-of-its-parameter-is-refused-at-an-interface-factory-argument -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-The same generic type reached through a factory call whose argument is held at an interface type: the type argument it would infer is the interface, and the call is refused once.
+<!-- test: a-generic-type-reached-through-a-factory-call-with-an-interface-argument-runs -->
+The same generic type reached through a factory call whose argument is held at an interface type: the type argument it infers is the interface.
 ```maxon
 interface Named
 	function label() returns String
@@ -3370,7 +3208,7 @@ type Holder uses T
 	typealias Items = Array with T
 	var items as Items
 
-	static function create(first T) returns Self
+	static function create(consumes first T) returns Self
 		var items = Items.create(0)
 		items.push(first)
 		return Self{items: items}
@@ -3381,7 +3219,7 @@ type Holder uses T
 	end 'size'
 end 'Holder'
 
-function describe(item Named) returns Count
+function describe(consumes item Named) returns Count
 	let holder = Holder.create(item)
 	return holder.size()
 end 'describe'
@@ -3394,13 +3232,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:33:22: Unsupported: a type argument inferred from a factory argument declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a slot standing at a type parameter is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
 <!-- test: error.a-generic-function-building-an-array-of-its-parameter-is-refused-at-an-interface-argument -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3181: a generic function's type parameter is inferred as a number, String, bool, Character, a type declaration or an enum, and a generic instance, whichever typealias names it, is none of these), which this compiler does not share: a type parameter takes any type (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-A generic function that builds an array of its parameter's type refuses a call whose argument is held at an interface type, so no array of interfaces is built.
+A generic function that copies its parameter into an array needs `T` to be Copyable, and an interface value need not be, so a call whose argument is held at an interface type is refused.
 ```maxon
 interface Named
 	function label() returns String
@@ -3416,8 +3253,8 @@ type Thing implements Named
 	end 'label'
 end 'Thing'
 
-function wrapped(item T) uses T returns Count
-	var xs = [item]
+function wrapped(consumes item T) uses T returns Count where T implements Copyable
+	var xs = [item.clone()]
 	xs.push(item)
 	return xs.count()
 end 'wrapped'
@@ -3435,7 +3272,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3181: <fragment>:23:9: type parameter 'T' of 'wrapped' cannot be 'Named': a generic function's type parameter is inferred as a number (a ranged typealias included), `String`, `bool`, `Character`, a `type` declaration or an enum; a generic instance, whichever typealias names it, is none of these
+error E3017: <fragment>:23:9: the type argument 'Named' for 'T' must be Copyable, but a 'Named' value holds a value of any type that implements 'Named', which need not be Copyable: declare 'interface Named extends Copyable', so that only a Copyable type implements it
 ```
 
 <!-- test: error.a-generic-alias-over-itself-is-reported-as-a-cycle-and-its-parameter-defers-nothing -->
@@ -3463,68 +3300,12 @@ end 'main'
 error E2012: <fragment>:10:24: Circular typealias dependency: A
 ```
 
-<!-- test: error.a-struct-literal-over-an-inner-alias-the-conformer-binds-to-an-interface-reports-only-the-refusal -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-A conformer that binds an associated type to an interface makes the extension's inner alias `Array with Named`, the same instance the alias written at the bottom is refused for. The literal in the extension body is read whole, fields and all, so the only errors are the conformer's binding and the alias written at the bottom.
-```maxon
-interface Named
-	function label() returns String
-end 'Named'
-
-type Thing implements Named
-	static function create() returns Self
-		return Self{}
-	end 'create'
-
-	function label() returns String
-		return "thing"
-	end 'label'
-end 'Thing'
-
-interface Source uses Item
-	function first() returns Item
-end 'Source'
-
-extension Source
-	typealias ItemArray = Array with Item
-
-	function collected() returns Count
-		var xs = ItemArray{size: 1}
-		return xs.count()
-	end 'collected'
-end 'Source'
-
-type Impl implements Source with Named
-	static function create() returns Self
-		return Self{}
-	end 'create'
-
-	function first() returns Named
-		return Thing.create()
-	end 'first'
-end 'Impl'
-
-typealias NamedArray = Array with Named
-
-function main() returns ExitCode
-	let impl = Impl.create()
-	if impl.collected() != 0 'wrong'
-		return 1
-	end 'wrong'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E2015: <fragment>:29:34: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
-error E2015: <fragment>:39:35: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
-```
-
 ### A conformer's interface binding that an `extension` stores as a container element
 
-No written site spells the refused instance here: the extension writes `Array with Item`, which is legal for every conformer that binds `Item` to a concrete type, and the conformer writes `Named`, which is legal where nothing stores it in a container. The refusal is the pair, and it is reported once at the conformer's binding, whatever the number of uses.
+The extension writes `Array with Item`, and a conformer binds `Item` to an interface: the extension's members run for the conformer, whatever the number of uses, conformers and files.
 
-<!-- test: error.a-conformer-binding-an-interface-that-an-extension-stores-as-an-element-is-refused -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
+<!-- test: a-conformer-binding-an-interface-that-an-extension-stores-as-an-element-runs -->
+An extension stores `Item` as an array element, and a conformer binds `Item` to an interface: the extension's member runs for it.
 ```maxon
 interface Named
 	function label() returns String
@@ -3547,7 +3328,7 @@ end 'Source'
 extension Source
 	typealias ItemArray = Array with Item
 
-	function collected() returns Count
+	function collected() returns Count where Item implements Droppable
 		var xs = ItemArray{}
 		return xs.count()
 	end 'collected'
@@ -3571,13 +3352,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:29:34: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
-<!-- test: error.a-conformer-binding-an-interface-is-reported-once-however-many-aliases-and-uses-store-it -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-Two aliases in the extension store `Item`, both are used, and the one conformer binding is still reported once.
+<!-- test: a-conformer-binding-an-interface-runs-however-many-aliases-and-uses-store-it -->
+Two aliases in the extension store `Item`, both are used, and the conformer's binding of `Item` to an interface runs them.
 ```maxon
 interface Named
 	function label() returns String
@@ -3601,13 +3381,13 @@ extension Source
 	typealias ItemArray = Array with Item
 	typealias ItemList = List with Item
 
-	function collected() returns Count
+	function collected() returns Count where Item implements Droppable
 		var xs = ItemArray{}
 		var ys = ItemList.create()
-		return xs.count() + ys.count()
+		return try xs.count() + ys.count() otherwise panic("out of range")
 	end 'collected'
 
-	function again() returns Count
+	function again() returns Count where Item implements Droppable
 		var xs = ItemArray{}
 		return xs.count()
 	end 'again'
@@ -3625,19 +3405,18 @@ end 'Impl'
 
 function main() returns ExitCode
 	let impl = Impl.create()
-	if impl.collected() + impl.again() != 0 'wrong'
+	if (try impl.collected() + impl.again() otherwise panic("out of range")) != 0 'wrong'
 		return 1
 	end 'wrong'
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:36:34: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
-<!-- test: error.each-conformer-binding-an-interface-that-an-extension-stores-is-reported-at-its-own-binding -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-Two conformers bind `Item` to `Named`: each binding is reported, at its own token.
+<!-- test: two-conformers-binding-an-interface-each-run-the-extension -->
+Two conformers bind `Item` to `Named`: each runs the extension's member.
 ```maxon
 interface Named
 	function label() returns String
@@ -3660,7 +3439,7 @@ end 'Source'
 extension Source
 	typealias ItemArray = Array with Item
 
-	function collected() returns Count
+	function collected() returns Count where Item implements Droppable
 		var xs = ItemArray{}
 		return xs.count()
 	end 'collected'
@@ -3689,20 +3468,18 @@ end 'Other'
 function main() returns ExitCode
 	let impl = Impl.create()
 	let other = Other.create()
-	if impl.collected() + other.collected() != 0 'wrong'
+	if (try impl.collected() + other.collected() otherwise panic("out of range")) != 0 'wrong'
 		return 1
 	end 'wrong'
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:29:34: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
-error E2015: <fragment>:39:35: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
-<!-- test: error.the-reported-binding-is-the-position-the-extension-stores -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-The extension stores `Second`, so the binding of `Second` is the one reported; `First` is bound to a concrete type and is not.
+<!-- test: a-conformer-binding-the-second-parameter-to-an-interface-runs -->
+The extension stores `Second`, which the conformer binds to an interface; `First` is bound to a concrete type. The member runs.
 ```maxon
 interface Named
 	function label() returns String
@@ -3726,7 +3503,7 @@ end 'Pair'
 extension Pair
 	typealias SecondArray = Array with Second
 
-	function seconds() returns Count
+	function seconds() returns Count where Second implements Droppable
 		var xs = SecondArray{}
 		return xs.count()
 	end 'seconds'
@@ -3754,8 +3531,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:30:39: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
 <!-- test: a-conformer-binding-an-interface-the-extension-does-not-store-compiles -->
@@ -3913,23 +3690,22 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-conformer-binding-an-interface-that-an-extension-in-another-file-stores-is-refused -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-The extension is declared in `a.maxon` and the conformer in `main.maxon`: the one E2015 is at the conformer's binding.
+<!-- test: a-conformer-binding-an-interface-runs-an-extension-declared-in-another-file -->
+The extension is declared in `a.maxon` and the conformer in `main.maxon`: the extension's member runs for the conformer.
 ```maxon
 // --- file: a.maxon
-export interface Named
+interface Named
 	function label() returns String
 end 'Named'
 
-export interface Source uses Item
+interface Source uses Item
 	function first() returns Item
 end 'Source'
 
-export extension Source
+extension Source
 	typealias ItemArray = Array with Item
 
-	export function collected() returns Count
+	function collected() returns Count where Item implements Droppable
 		var xs = ItemArray{}
 		return xs.count()
 	end 'collected'
@@ -3964,13 +3740,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:31:34: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
-<!-- test: error.a-conformer-binding-an-interface-that-an-extension-stores-is-refused-though-no-body-uses-the-alias -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-The refusal is the pair of the binding and the extension's declaration, so it stands when nothing reads the alias.
+<!-- test: a-conformer-binding-an-interface-runs-when-no-body-reads-the-alias -->
+The extension declares an alias of `Item` that no member reads: the conformer's binding of `Item` to an interface still runs.
 ```maxon
 interface Named
 	function label() returns String
@@ -4017,8 +3792,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:29:34: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
 ### An extension member that takes or returns an associated type a conformer binds to an interface
@@ -4026,7 +3801,6 @@ error E2015: <fragment>:29:34: Unsupported: a container's element type declared 
 The member's signature reads the conformer's binding, so for a conformer that binds `Item` to `Named` a parameter `other Item` is a parameter held at `Named` and a result `Item` is a result held at `Named`. An interface parameter carries its witness beside the value, and an interface result is the fat pointer, exactly as for a plain function declared with `Named`.
 
 <!-- test: an-extension-member-taking-an-associated-type-bound-to-an-interface-runs -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 interface Named
 	function label() returns String
@@ -4057,7 +3831,7 @@ interface Source uses Item
 end 'Source'
 
 extension Source
-	function labelBytes(other Item) returns Count
+	function labelBytes(other Item) returns Count where Item implements Named
 		return other.label().byteLength()
 	end 'labelBytes'
 end 'Source'
@@ -5869,18 +5643,18 @@ mapped 3
 4
 ```
 
-<!-- test: a-closure-in-a-generic-method-handing-back-its-parameter-reserves-the-descriptor -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
+<!-- test: a-closure-in-a-generic-method-handing-back-a-copy-of-its-parameter-runs -->
+A closure inside a generic method hands back a copy of its parameter, and the method returns 7.
 ```maxon
 type Cell uses T
 	export var v as T
 
-	static function make(v T) returns Self
+	static function make(consumes v T) returns Self
 		return Self{v: v}
 	end 'make'
 
-	function touch() returns ExitCode
-		let e = function(x T) gives x
+	function touch() returns ExitCode where T implements Copyable
+		let e = function(x T) gives x.clone()
 		_ = e(self.v)
 		return 7
 	end 'touch'
@@ -7414,11 +7188,10 @@ end 'main'
 
 ### The other places an extension stores a conformer's interface binding
 
-The pair of a conformer's interface binding and an extension's alias is refused wherever the alias holds the associated type in a slot that is one machine word: a container element is reported at the conformer's binding, and a function type's parameter or result and a tuple element are reported at the extension's alias, once however many conformers bind an interface.
+A conformer's interface binding runs wherever an extension's alias holds the associated type: a function type's parameter or result and a tuple element, as a container element does.
 
-<!-- test: error.an-extension-function-alias-over-a-bound-interface-is-refused-once -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-A function alias over the associated type, with a member taking it, is refused at the alias; the program never calls through it.
+<!-- test: an-extension-function-alias-over-a-bound-interface-runs -->
+A function alias over the associated type, with a member taking it, compiles for a conformer that binds it to an interface.
 ```maxon
 interface Named
 	function label() returns String
@@ -7441,7 +7214,7 @@ end 'Source'
 extension Source
 	typealias ItemFn = function(Item) returns Count
 
-	function apply(f ItemFn) returns Count
+	function apply(f ItemFn) returns Count where Item implements Droppable
 		return f(self.first())
 	end 'apply'
 end 'Source'
@@ -7469,16 +7242,15 @@ end 'Other'
 function main() returns ExitCode
 	let impl = Impl.create()
 	let other = Other.create()
-	return impl.first().label().byteLength() - other.first().label().byteLength()
+	return try impl.first().label().byteLength() - other.first().label().byteLength() otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:21:30: Unsupported: a function type's parameter declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a function value is called indirectly, through a call that reserves no adjacent slot for the witness half. Declare the parameter at a concrete type, or pass the interface to a named function DIRECTLY, whose signature reserves the adjacent slot
+```exitcode
+0
 ```
 
-<!-- test: error.an-extension-tuple-alias-over-a-bound-interface-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-A tuple alias holding the associated type is refused at the alias, whatever member uses it.
+<!-- test: an-extension-tuple-alias-over-a-bound-interface-runs -->
+A tuple alias holding the associated type is built by a member and read by another for a conformer that binds it to an interface.
 ```maxon
 interface Named
 	function label() returns String
@@ -7505,9 +7277,9 @@ extension Source
 		return (self.first(), weight)
 	end 'paired'
 
-	function weighed(weight Count) returns Count
+	function weighed(weight Count) returns Count where Item implements Named, Item implements Droppable
 		let pair = self.paired(weight)
-		return pair.0.label().byteLength() + pair.1
+		return try pair.0.label().byteLength() + pair.1 otherwise panic("out of range")
 	end 'weighed'
 end 'Source'
 
@@ -7527,13 +7299,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:21:24: Unsupported: a tuple element declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a tuple is a synthesized struct, so an element is a field slot: one machine word. Declare the element at a concrete type, or pass the interface alongside the tuple as a PARAMETER of a named function, which carries its witness as an adjacent argument
+```exitcode
+0
+```
+```stdout
+15
 ```
 
-<!-- test: error.an-iterable-conformer-binding-its-element-to-an-interface-is-refused-at-the-binding -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-`extension Iterable` in the library stores `Element` as a container element, so every `Iterable` conformer that binds it to an interface is refused at that binding.
+<!-- test: an-iterable-conformer-binding-its-element-to-an-interface-runs -->
+`extension Iterable` in the library stores `Element` as a container element, and an `Iterable` conformer binds it to an interface. The cursor holds the `Named` it lends, `current()` lends it back, and the program reads its label through the iterator.
 ```maxon
 interface Named
 	function label() returns String
@@ -7550,17 +7324,18 @@ type Thing implements Named
 end 'Thing'
 
 type ThingCursor implements Iterator with Named
+	var item as Named
 	var done as bool
 
 	static function create() returns Self
-		return Self{done: false}
+		return Self{item: Thing.create(), done: false}
 	end 'create'
 
-	function current() returns Named
-		return Thing.create()
+	function current() returns borrowed Named
+		return self.item
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.done 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -7583,17 +7358,15 @@ function main() returns ExitCode
 	let cursor = try things.createIterator() otherwise 'e'
 		return 1
 	end 'e'
-	return cursor.current().label().byteLength() - 5
+	return try cursor.current().label().byteLength() - 5 otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:36:39: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
-error E2015: stdlib/Interfaces.maxon:204:47: Unsupported: a function type's parameter declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a function value is called indirectly, through a call that reserves no adjacent slot for the witness half. Declare the parameter at a concrete type, or pass the interface to a named function DIRECTLY, whose signature reserves the adjacent slot
+```exitcode
+0
 ```
 
-<!-- test: error.a-generic-conformer-binding-an-interface-is-reported-once-however-many-instances -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-A generic conformer binds `Item` to an interface and is instantiated over two element types: the one binding is reported once.
+<!-- test: a-generic-conformer-binding-an-interface-runs-for-two-instances -->
+A generic conformer binds `Item` to an interface and is instantiated over two element types: each runs the extension's member.
 ```maxon
 interface Named
 	function label() returns String
@@ -7616,7 +7389,7 @@ end 'Source'
 extension Source
 	typealias ItemArray = Array with Item
 
-	function collected() returns Count
+	function collected() returns Count where Item implements Droppable
 		var xs = ItemArray{}
 		return xs.count()
 	end 'collected'
@@ -7625,7 +7398,7 @@ end 'Source'
 type Box uses T implements Source with Named
 	let value as T
 
-	static function create(value T) returns Self
+	static function create(consumes value T) returns Self
 		return Self{value: value}
 	end 'create'
 
@@ -7637,16 +7410,15 @@ end 'Box'
 function main() returns ExitCode
 	let a = Box.create(1 as Count)
 	let b = Box.create("two")
-	return a.collected() + b.collected()
+	return try a.collected() + b.collected() otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:29:40: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
-<!-- test: error.an-enum-conformer-binding-an-interface-is-refused-at-the-binding -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-An interface extension's members reach an enum conformer as they reach a type, so the alias it stores is instantiated for the enum's binding of `Item` to an interface, which is refused at the binding as a type's is.
+<!-- test: an-enum-conformer-binding-an-interface-runs -->
+An interface extension's members reach an enum conformer as they reach a type, so the alias it stores is instantiated for the enum's binding of `Item` to an interface, and runs.
 ```maxon
 interface Named
 	function label() returns String
@@ -7669,7 +7441,7 @@ end 'Source'
 extension Source
 	typealias ItemArray = Array with Item
 
-	function collected() returns Count
+	function collected() returns Count where Item implements Droppable
 		var xs = ItemArray{}
 		return xs.count()
 	end 'collected'
@@ -7686,16 +7458,15 @@ end 'Mode'
 
 function main() returns ExitCode
 	let mode = Mode.plain
-	return mode.collected()
+	return try mode.collected() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:28:34: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
-<!-- test: error.a-conformer-in-the-earlier-file-binding-an-interface-that-an-extension-in-a-later-file-stores-is-refused -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-The conformer is declared in `a.maxon` and the extension in `main.maxon`: the one E2015 is at the conformer's binding.
+<!-- test: a-conformer-in-the-earlier-file-binding-an-interface-runs-an-extension-in-a-later-file -->
+The conformer is declared in `a.maxon` and the extension in `main.maxon`: the extension's member runs for the conformer.
 ```maxon
 // --- file: a.maxon
 interface Named
@@ -7730,7 +7501,7 @@ end 'Impl'
 extension Source
 	typealias ItemArray = Array with Item
 
-	function collected() returns Count
+	function collected() returns Count where Item implements Droppable
 		var xs = ItemArray{}
 		return xs.count()
 	end 'collected'
@@ -7744,8 +7515,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:21:34: Unsupported: a container's element type declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and an element slot is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+0
 ```
 
 <!-- test: a-generic-type-reaching-itself-with-its-parameters-permuted-runs -->

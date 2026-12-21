@@ -264,7 +264,6 @@ Directory not found
 ```
 
 <!-- test: list-an-unreadable-directory-is-access-denied -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 A directory the process may not list is `accessDenied`, never `notFound`: a caller that cannot tell a missing directory from
 one it may not read cannot report the reason. The case denies itself the listing (a deny entry for Everyone on Windows,
 mode 000 elsewhere), asks the host's own lister whether the denial binds this process, lists the directory, then restores
@@ -911,7 +910,6 @@ end 'main'
 ```
 
 <!-- test: remove-tree-reports-what-it-cannot-remove -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 A directory the process may not list cannot be emptied. `removeTree` reports it, removes what it can around it,
 and leaves the directories above it standing. The case denies itself the listing (a deny entry for Everyone on
 Windows, mode 000 elsewhere), asks the host's own lister whether the denial binds this process, then restores access
@@ -1062,7 +1060,6 @@ a denial that did not bind is explained true
 ```
 
 <!-- test: remove-tree-waiting-for-busy-reports-a-refusal-of-another-class-at-once -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 Only a file refused as busy is waited for. A directory the process may not list stays for another reason, so a call
 given a minute to wait reports it and returns without spending the minute: the case fails if the call takes half of
 it. It denies itself the listing as `remove-tree-reports-what-it-cannot-remove` does, asks the host's own lister
@@ -1223,7 +1220,6 @@ A file another process holds open without sharing its deletion is waited for unt
 passes; the two cases below hold one with a PowerShell child that opens it sharing reads only.
 
 <!-- test: remove-tree-waiting-for-busy-waits-for-a-file-held-without-delete-sharing -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The child announces once it holds the file and lets go of it after a fixed hold. A one-pass call made at once
 reports exactly the held file, which shows the file is busy and that the one-pass call does not wait; the waiting
@@ -1322,7 +1318,6 @@ the holder ended cleanly true
 ```
 
 <!-- test: remove-tree-waiting-for-busy-answers-a-file-still-held-at-the-deadline -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The child holds the file until its stdin closes, so the file is still busy when the deadline passes: the call
 answers the held file, having spent at least its deadline and not ten times it. The case then releases the child,
@@ -1416,7 +1411,6 @@ the holder ended once released true
 ```
 
 <!-- test: remove-tree-waiting-for-busy-waits-for-a-directory-a-process-runs-in -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A directory that is another process's working directory is busy to a delete (`DirectoryDeleteError.busy`) and is
 waited for as a busy file is. The PowerShell child makes the held directory its working directory, announces, and
@@ -1521,7 +1515,6 @@ the holder ended cleanly true
 ```
 
 <!-- test: remove-tree-waiting-for-busy-removes-the-entries-of-a-directory-a-process-ran-in -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A directory that is another process's working directory is busy to a delete even while it holds entries, and once the
 process lets it go a delete finds it not empty: the waiting call then removes its entries and the directory, as it

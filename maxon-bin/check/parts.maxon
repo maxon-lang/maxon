@@ -142,6 +142,17 @@ function movePart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	return withFact(s, fact: OwnFact.partly(path.root, site: site, moves: moves))
 end 'movePart'
 
+// movedPartRefusal is the message of a use of path, a part of the local that move m took a part out of: how path lies to the
+// field m took (that very field, a part inside it, or a field that overlaps it), where it went, and what to do.
+function movedPartRefusal(o Ownership, p ast.Project, ms ast.ModuleState, m OwnMove, path AccessPath, inside bool, remedy String) returns String
+	let moved = moveText(o, p: p, ms: ms, m: m, root: path.root)
+	let read = pathText(o, p: p, ms: ms, path: path)
+	var relation = "overlaps '{moved}', which was moved"
+	if inside then relation = "lies inside '{moved}', which was moved"
+	if not inside and read == moved then relation = "was moved"
+	return "'{read}' {relation} into {m.dest.text()} at line {lineOf(o, p: p, ms: ms, site: m.site)}; assign '{moved}' again {remedy}"
+end 'movedPartRefusal'
+
 // readPart is a read of a field path of a local, which needs no part of that place to be gone. It is false when the
 // local has lost none of its fields, and the caller then reads the local as a whole.
 function readPart(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, s OwnState) returns bool
@@ -151,8 +162,7 @@ function readPart(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.
 	let fact = s.factOf(path.root)
 	for i in 0 upto fact.moves.count() 'each'
 		if fact.moves.get(i).overlapsPath(path) 'gone'
-			let moved = moveText(o, p: p, ms: ms, m: fact.moves.get(i), root: path.root)
-			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errUseAfterMove, msg: "'{pathText(o, p: p, ms: ms, path: path)}' overlaps '{moved}', which was moved into {fact.moves.get(i).dest.text()} at line {lineOf(o, p: p, ms: ms, site: fact.moves.get(i).site)}; assign '{moved}' again before using it")
+			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errUseAfterMove, msg: movedPartRefusal(o, p: p, ms: ms, m: fact.moves.get(i), path: path, inside: false, remedy: "before using it"))
 			break 'each'
 		end 'gone'
 	end 'each'
@@ -179,8 +189,7 @@ function assignPart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		end 'same' else if depth > path.steps.count() 'inside'
 			under.push(fact.moves.get(i).clone())
 		end 'inside' else 'around'
-			let moved = moveText(o, p: p, ms: ms, m: fact.moves.get(i), root: path.root)
-			fail(o, p: p, site: site, code: diag.errUseAfterMove, msg: "'{pathText(o, p: p, ms: ms, path: path)}' lies inside '{moved}', which was moved into {fact.moves.get(i).dest.text()} at line {lineOf(o, p: p, ms: ms, site: fact.moves.get(i).site)}; assign '{moved}' again first")
+			fail(o, p: p, site: site, code: diag.errUseAfterMove, msg: movedPartRefusal(o, p: p, ms: ms, m: fact.moves.get(i), path: path, inside: true, remedy: "first"))
 			return Option.some(s.clone())
 		end 'around'
 	end 'each'
@@ -254,24 +263,24 @@ end 'requireCaseDroppable'
 function requireHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, ob OwnObliged, s OwnState, kind OwnDropKind)
 	let name = o.c.typing.localAt(ob.local as Count).name.clone()
 	let ty = o.c.typing.localAt(ob.local as Count).ty
-	if ast.hasTypeKind(ms.types, reads: p.types, t: ty, kind: ast.TypeKind.builtinPromise) 'promise'
-		if not s.has(ob.local) or s.factOf(ob.local).maybe 'held'
-			promiseDropped(o, p: p, ms: ms, site: site, t: ty, holder: ob.local, name: name, d: OwnDrop.make(kind, name: name.clone()), s: s)
-		end 'held'
+	let promise = ast.hasTypeKind(ms.types, reads: p.types, t: ty, kind: ast.TypeKind.builtinPromise)
+	if not heldAtExit(s, l: ob.local, promise: promise) then return
+	if promise 'promise'
+		promiseDropped(o, p: p, ms: ms, site: site, t: ty, holder: ob.local, name: name, d: OwnDrop.make(kind, name: name.clone()), s: s)
 		return
 	end 'promise'
-	if s.isEmptied(AccessPath.at(ob.local)) then return
 	var gone = emptiedMoves(s, l: ob.local)
-	if s.hasPartial(ob.local) 'partly'
-		let fact = s.factOf(ob.local)
-		gone.append(fact.moves.clone())
-		requireRemainder(o, p: p, ms: ms, site: site, ty: ty, depth: 0 as Count, moves: gone, name: name, kind: kind, destroys: ob.destroys)
-		return
-	end 'partly'
-	if not s.has(ob.local) 'held'
-		requireRemainder(o, p: p, ms: ms, site: site, ty: ty, depth: 0 as Count, moves: gone, name: name, kind: kind, destroys: ob.destroys)
-	end 'held'
+	if s.hasPartial(ob.local) then gone.append(s.factOf(ob.local).moves.clone())
+	requireRemainder(o, p: p, ms: ms, site: site, ty: ty, depth: 0 as Count, moves: gone, name: name, kind: kind, destroys: ob.destroys)
 end 'requireHeld'
+
+// heldAtExit is whether the local l still holds what an exit with the state s drops: a promise that a path has not awaited,
+// cancelled or moved on, or any other value that is not emptied and is held whole or in part.
+function heldAtExit(s OwnState, l ast.LocalID, promise bool) returns bool
+	if promise then return not s.has(l) or s.factOf(l).maybe
+	if s.isEmptied(AccessPath.at(l)) then return false
+	return s.hasPartial(l) or not s.has(l)
+end 'heldAtExit'
 
 // lostOnOnePath is E3919 for what the path with the fact lost and the other path still holds: the merged state says it
 // is gone, so nothing would drop it where the other path holds it, unless what it holds can be dropped.

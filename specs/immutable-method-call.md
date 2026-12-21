@@ -8,16 +8,18 @@ category: semantics
 
 ## Documentation
 
-Calling a receiver-writing method on a `let` value is legal: `let` forbids only reassigning the name, so the method writes the record the name denotes. The receiver-writing methods of the builtin containers are, exactly: `append` on a `String`, and `push`, `set`, `insert`, `append`, `reserve`, `resize`, `clear`, `pop` and `remove` on an `Array`. A method of a declared type — `Set` among them, since `stdlib/Set.maxon` declares it — is receiver-writing when its body writes `self`: `let c = Counter.create(); c.bump()` runs for any user `type Counter` whose `bump` writes a field. Every method that only reads its receiver is legal on any binding.
+A receiver-writing method needs a place to write. The receiver-writing methods of the builtin containers are `push`, `set`, `insert`, `append`, `reserve`, `resize`, `clear`, `pop` and `remove` on an `Array`; a `String` is written by assigning an interpolation to it. A method of a declared type, `Set` among them, since `stdlib/Set.maxon` declares it, is receiver-writing when it is declared `mutates self`. Every method that only reads its receiver is legal on any binding.
 
-A module-level `let` is read-only data. A receiver-writing method on it, or on a field chain rooted at it, is refused: `E3207` for an `Array` method, `E3159` where the method writes a `String` field. A `let` bound to a compile-time constant is immutable image data for the same reason.
+A receiver-writing method is called on a `var`, on a `mutates` parameter, or on a field or an element of one. On a `let` it is refused (`E2013`: declare it with `var`), as it is on a parameter that is not `mutates`, and on a chain through a `static let` or through the result of a call, which is no variable.
 
-A **parameter** is a borrowed reference to the caller's record, so `dest.append(src)` inside a helper is ordinary Maxon, and a caller may hand that parameter a `let` (`parameter-mutation.md`). A `let` that *aliases* a parameter names the same record.
+A **parameter** is a borrowed reference to the caller's record, so a helper that wants to write it takes it `mutates`, or copies it into a `var` first (`parameter-mutation.md`). A `var` that is a copy of a parameter names a record of its own, and the caller's value is unchanged.
+
+## Tests
 
 ## Tests
 
 <!-- test: push-on-let-array-ok -->
-Calling `push` on a `let` array writes the array the name denotes; the `let` only forbids reassigning `arr`.
+Calling `push` on a `var` array writes the array the name denotes; a `let` array refuses it (`E2013`).
 
 ```maxon
 
@@ -36,7 +38,7 @@ end 'main'
 ```
 
 <!-- test: append-on-let-string-error -->
-Calling `append` on a `let` string should produce a compile-time error.
+Reassigning a `let` string is refused (`E2013`): a `let` forbids reassigning the name.
 
 ```maxon
 
@@ -51,8 +53,7 @@ error E2013: specs/immutable-method-call/append-on-let-string-error.maxon:5:2: '
 ```
 
 <!-- test: append-on-string-parameter-ok -->
-A `String` PARAMETER may be appended to. It is not `mutable` — a parameter cannot be rebound — but the
-record it denotes is the caller's and may be written, exactly as an array parameter's is.
+A `String` parameter taken `mutates` may be written: the record it denotes is the caller's `var`, and the caller sees the change.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -72,7 +73,7 @@ end 'main'
 ```
 
 <!-- test: push-on-let-alias-of-parameter-ok -->
-A `let` that ALIASES a parameter names the caller's record, so the push is seen through the caller's `v`.
+A parameter is borrowed, so the helper copies it into a `var` and pushes onto the copy: the copy has one element and the caller's `v` is unchanged.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -95,8 +96,7 @@ end 'main'
 ```
 
 <!-- test: insert-on-let-set-ok -->
-A `Set` is a type the compiler COMPILES: `insert` is an ordinary declared method whose body writes `self`, and
-it writes the record a `let` receiver names.
+A `Set` is a type the compiler compiles: `insert` is an ordinary declared method whose body writes `self`, and it writes the set a `var` receiver names.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -132,7 +132,7 @@ end 'main'
 ```
 
 <!-- test: remove-on-let-set-ok -->
-The `remove` half of the same ruling: `remove` is a write the `let` receiver takes even when it answers false.
+The `remove` half of the same ruling: `remove` is a write the `var` receiver takes even when it answers false.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -176,9 +176,6 @@ end 'main'
 <!-- test: contains-on-let-set-ok -->
 A read-only `Set` method on a `let` receiver is fine.
 
-⚠ The `Set` run cases COMPILE a set, so they stand or fall together on whatever a `Set` instance's
-descriptor costs a target. None of them carries an `unsupported-targets:` marker.
-
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -198,7 +195,7 @@ end 'main'
 ```
 
 <!-- test: set-on-let-array-ok -->
-Calling `set` on a `let` array writes the element.
+Calling `set` on a `var` array writes the element.
 
 ```maxon
 
@@ -256,10 +253,7 @@ end 'main'
 ```
 
 <!-- test: read-on-var-self-field-array-ok -->
-A bare self-field name used as a method RECEIVER must load the FIELD, not the receiver. A self-field
-alias carries no SSA value (`VarInfo.boundValue` is left 0 — and ValueId 0 IS the receiver), so
-dispatching on it would address the enclosing struct's box as if it were the array: `items.count()` would
-read the Bag's second word and answer 0 for an array holding one element, with no diagnostic anywhere.
+A bare self-field name used as a method receiver loads the field, not the receiver: `items.count()` answers the count of the array the field holds, `1` after one push.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -289,9 +283,7 @@ end 'main'
 ```
 
 <!-- test: push-on-var-self-field-array-ok -->
-A `var` FIELD's container may be written through its bare self-field name. The field's own `var`/`let` is
-what decides — the same `layout.fieldIsMutable` column a self-field ASSIGNMENT asks — and not the
-receiver binding, which is a parameter and therefore never `mutable`.
+A `var` field's container may be written through its bare self-field name in a method taken `mutates self`. The field's own `var` is what decides, and not the receiver binding.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -357,7 +349,7 @@ end 'main'
 ```
 
 <!-- test: push-on-let-self-field-array-ok -->
-A `let` FIELD forbids only reassigning the field, so the array it holds may be pushed onto.
+The same program through `b.add(1)`: the array a `var` field holds is pushed onto, and the count is `1`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -391,10 +383,7 @@ end 'main'
 ```
 
 <!-- test: error.push-through-a-field-chain-off-a-static-let -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A chain through a `static let` reaches immutable image data: `Facts.shared.counts` is a chain, so
-the receiver of the push is the field's own record rather than the binding. The push would write a page mapped
-read-only, which is a fault on x64 and, on wasm32-wasi, a silent rewrite of the constant.
+A `static let` is no variable, so a chain through it is refused as the receiver of a writing method: `Facts.shared.counts` is a chain, and the push would write the constant, so it is refused (E2013) rather than written.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -408,11 +397,11 @@ end 'Facts'
 
 function main() returns ExitCode
 	Facts.shared.counts.push(1)
-	return Facts.shared.counts.count() as ExitCode
+	return try Facts.shared.counts.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:12:22: 'push' needs a writable receiver; 'counts' is immutable
+error E2013: <fragment>:12:15: the 'mutates' parameter 'self' changes its argument, so pass a variable, or a field or an element of one
 ```
 
 <!-- test: push-through-a-field-chain-off-a-local-let-ok -->
@@ -469,12 +458,10 @@ end 'main'
 1
 ```
 
-<!-- test: let-record-written-through-a-returned-container -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
-### Writing a `let` Array Through a Call That Returns It
+<!-- test: error.a-container-cannot-be-returned-from-a-borrowed-parameter -->
+### Returning the Array a Call Was Handed
 
-The result of `pass(a)` is the record `a` names, so the push lands in it.
-
+`pass` hands back the array it borrows, which would make its result the record `a` names, so the return is a move out of a borrow and is refused (`E3900`), and the push on the result, which is no variable, is refused as well (`E2013`).
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -488,11 +475,36 @@ end 'pass'
 function main() returns ExitCode
 	let a = IntArray.create(0)
 	pass(a).push(9)
-	return a.count() as ExitCode
+	return try a.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-1
+```maxoncstderr
+error E3900: <fragment>:7:9: 's' is borrowed, not owned, so it cannot be moved into the return value; use 's.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: <fragment>:12:2: the 'mutates' parameter 'self' changes its argument, so pass a variable, or a field or an element of one
+```
+
+<!-- test: error.a-push-through-a-returned-container-is-refused -->
+### Writing an Array Through a Call That Returns It
+
+The result of `pass(a)` is a value of its own, not a variable, so a push has nothing to write and is refused.
+
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+typealias IntArray = Array with Integer
+
+function pass(s IntArray) returns IntArray
+	return s.clone()
+end 'pass'
+
+function main() returns ExitCode
+	let a = IntArray.create(0)
+	pass(a).push(9)
+	return try a.count() as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E2013: <fragment>:12:2: the 'mutates' parameter 'self' changes its argument, so pass a variable, or a field or an element of one
 ```
 
 <!-- test: append-to-a-string-field-off-a-local-let -->
@@ -522,8 +534,8 @@ abXY
 0
 ```
 
-<!-- test: error.append-to-a-string-field-off-a-static-let -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- test: error.assigning-a-string-field-off-a-static-let-is-refused -->
+A `String` is written by assigning an interpolation to it, and the field of a `static let` is not a variable's field: the assignment is refused, since it would change nothing the program keeps.
 ```maxon
 type Holder
 	export var name as String
@@ -531,11 +543,11 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
-	Holder.shared.name.append("XY")
+	Holder.shared.name = "{Holder.shared.name}XY"
 	print("{Holder.shared.name}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:9:21: 'append' needs a writable receiver; 'name' is immutable
+error E2013: <fragment>:8:2: the field 'name' belongs to a temporary value, so assigning it changes nothing; assign it on a variable
 ```

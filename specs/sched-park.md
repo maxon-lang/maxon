@@ -28,7 +28,6 @@ green thread's WAIT does not pin it: a coroutine started before a `sleep` runs d
 
 ## Tests
 <!-- test: sched-park.nested-awaits-through-three-coroutines-complete -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- procs: 1 -->
 **THREE COROUTINES, EACH AWAITING THE NEXT, AND `main` AWAITING THE FIRST.** `askW` awaits the coroutine `askY`,
 which awaits the coroutine `askZ`, which awaits `Z.get`'s reply; `main` sends `Z.get` directly too, so the
@@ -68,7 +67,9 @@ function main() returns ExitCode
 	let chain = async askW(z.handle)
 	let direct = try await z.get() otherwise 0
 	let viaChain = await chain
-	return (direct + viaChain) as ExitCode
+	z.handle.shutdown()
+	z.wait()
+	return try (direct + viaChain) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -76,7 +77,6 @@ end 'main'
 ```
 
 <!-- test: sched-park.nested-awaits-through-three-coroutines-complete-on-four-processors -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- procs: 4 -->
 The same chain at four processors.
 ```maxon
@@ -113,7 +113,9 @@ function main() returns ExitCode
 	let chain = async askW(z.handle)
 	let direct = try await z.get() otherwise 0
 	let viaChain = await chain
-	return (direct + viaChain) as ExitCode
+	z.handle.shutdown()
+	z.wait()
+	return try (direct + viaChain) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -121,7 +123,6 @@ end 'main'
 ```
 
 <!-- test: sched-park.a-coroutine-await-that-needs-main-completes -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- procs: 1 -->
 **A COROUTINE'S AWAIT THAT ONLY `main` CAN ANSWER.** `waitFor` is a coroutine of `main` that awaits
 `Waiter.waitForFile`, which polls for a file `main` writes after its own `sleep(5)`. `main` must wake from that
@@ -157,6 +158,8 @@ function main() returns ExitCode
 	try File.writeText(FilePath from "sched-park-flag-one.txt", content: "x") otherwise ignore
 	let v = await r
 	print("v={v}\n")
+	w.handle.shutdown()
+	w.wait()
 	try File.delete(FilePath from "sched-park-flag-one.txt") otherwise ignore
 	return 0
 end 'main'
@@ -170,7 +173,6 @@ v=1
 ```
 
 <!-- test: sched-park.a-coroutine-await-that-needs-main-completes-on-four-processors -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- procs: 4 -->
 The same shape at four processors.
 ```maxon
@@ -204,6 +206,8 @@ function main() returns ExitCode
 	try File.writeText(FilePath from "sched-park-flag-four.txt", content: "x") otherwise ignore
 	let v = await r
 	print("v={v}\n")
+	w.handle.shutdown()
+	w.wait()
 	try File.delete(FilePath from "sched-park-flag-four.txt") otherwise ignore
 	return 0
 end 'main'
@@ -217,27 +221,24 @@ v=1
 ```
 
 <!-- test: sched-park.main-wakes-on-time-behind-a-long-coroutine-await -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 **`main`'s TEN-MILLISECOND SLEEP ENDS WHILE ITS OWN COROUTINE IS STILL AWAITING A REPLY** that only `main`
-can end. The service polls a flag `main` publishes after its sleep, so a wake that waited for the coroutine would
+can end. The service polls for a file `main` writes after its sleep, so a wake that waited for the coroutine would
 wait for ever and the runner would report the case TIMED OUT; no elapsed time is compared to a threshold, so a
 slow host cannot turn the order into a race. Nothing the service waits on lies under `main`'s wake.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ReleaseCell = SharedValue with bool
 
 service Slow
-	let released as ReleaseCell
+	var n as Integer
 
-	static function create(released ReleaseCell) returns Self
-		return Self{released: released}
+	static function create() returns Self
+		return Self{n: 0}
 	end 'create'
 
 	export function get() returns Integer
-		while not self.released.current() 'untilReleased'
+		while not File.exists(FilePath from "sched-park-flag-late.txt") 'untilReleased'
 			sleep(1)
 		end 'untilReleased'
 		return 7
@@ -249,14 +250,17 @@ function askSlow(s Slow.handle) returns Integer
 end 'askSlow'
 
 function main() returns ExitCode
-	let released = ReleaseCell.create(false)
-	let s = spawn Slow.create(released.clone())
+	try File.delete(FilePath from "sched-park-flag-late.txt") otherwise ignore
+	let s = spawn Slow.create()
 	let r = async askSlow(s.handle)
 	sleep(10)
 	print("woke\n")
-	released.publish(true)
+	try File.writeText(FilePath from "sched-park-flag-late.txt", content: "x") otherwise ignore
 	let v = await r
 	print("v={v}\n")
+	try File.delete(FilePath from "sched-park-flag-late.txt") otherwise ignore
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
@@ -368,7 +372,6 @@ end 'main'
 ```
 
 <!-- test: sched-park.a-timer-lap-that-hands-the-processor-to-a-pinned-thread-wakes-a-machine-for-the-rest -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 2 -->
 <!-- preempt: off -->
 **A LAP THAT FIRES TWO TIMERS AND HANDS ITS PROCESSOR TO A PINNED THREAD STILL PAYS THE WAKE THE SECOND TIMER OWES.**
@@ -386,17 +389,23 @@ stranded signaller has, so a runtime that pays the wake delivers the signal on e
 pays it only in a round the hand-off never reached. The waiter holds its machine and counts turns until the signal
 arrives; the count `handOffTurnCap` ends the wait so a stranded signaller prints the failing round instead of
 hanging. The cap is a number of turns, never a wall-clock budget, and it is far above the turns any
-wake takes.
+wake takes. The signal and the waiter's arming are two words of a `SharedSegment` that `main` publishes each round
+and the two services map by name, the one memory a thread that holds its machine and the thread that must reach it
+share.
 
 ⚠ **SIX ROUNDS, BECAUSE ONE LAP MAY NOT BE THE ONE THAT HANDS OFF.** The monitor starting a machine for an overdue
 timer can fire the two timers one lap apart, and a round spoiled that way passes without reaching the hand-off, on a
 runtime that pays the wake and on one that does not. Each round is on fresh services, the case holds only when every
 round's signaller ran, and the rounds end at the first one that did not.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias HandOffFlag = SharedValue with bool
-
+// native-only: sharedMemory
 typealias HandOffTurns = int(0 to u64.max)
+
+let handOffName = "sched-park-hand-off"
+
+let signalledWord = 0
+
+let armedWord = 8
 
 let handOffLeadMs = 50
 
@@ -415,7 +424,7 @@ end 'handOffRemaining'
 function handOffSpinUntil(deadline InstantMs) returns HandOffTurns
 	var turns = 0 as HandOffTurns
 	while Clock.nowMs() < deadline 'spin'
-		turns = turns + 1
+		turns = try turns + 1 otherwise panic("out of range")
 	end 'spin'
 	return turns
 end 'handOffSpinUntil'
@@ -427,47 +436,55 @@ service HandOffThread
 		return Self{held: 0}
 	end 'create'
 
-	export function waitForTheSignal(wakeAt InstantMs, signalled HandOffFlag, armed HandOffFlag) returns bool
+	export function waitForTheSignal(mutates self, wakeAt InstantMs) returns bool
 		if not Scheduler.pinToMachine() 'refused'
 			return false
 		end 'refused'
-		armed.publish(true)
+		let cells = try SharedSegment.create(handOffName, bytes: 64) otherwise panic("the hand-off words cannot be mapped")
+		try cells.writeWord(armedWord, value: 1) otherwise panic("the armed word is mapped")
 		sleep(handOffRemaining(wakeAt))
-		while not signalled.current() and self.held < handOffTurnCap 'wait'
+		while (try cells.readWord(signalledWord) otherwise panic("the signalled word is mapped")) == 0 and self.held < handOffTurnCap 'wait'
 			self.held = self.held + 1
 		end 'wait'
-		let arrived = signalled.current()
+		let arrived = (try cells.readWord(signalledWord) otherwise panic("the signalled word is mapped")) == 1
 		Scheduler.unpinFromMachine()
 		return arrived
 	end 'waitForTheSignal'
 
-	export function signalAt(wakeAt InstantMs, signalled HandOffFlag) returns bool
+	export function signalAt(wakeAt InstantMs) returns bool
 		if not Scheduler.pinToMachine() 'refused'
 			return false
 		end 'refused'
+		let cells = try SharedSegment.create(handOffName, bytes: 64) otherwise panic("the hand-off words cannot be mapped")
 		sleep(handOffRemaining(wakeAt))
-		signalled.publish(true)
+		try cells.writeWord(signalledWord, value: 1) otherwise panic("the signalled word is mapped")
 		Scheduler.unpinFromMachine()
 		return true
 	end 'signalAt'
 end 'HandOffThread'
 
 function handOffRound() returns bool
-	let signalled = HandOffFlag.create(false)
-	let armed = HandOffFlag.create(false)
-	let dueAt = Clock.nowMs() + handOffLeadMs
+	let cells = try SharedSegment.create(handOffName, bytes: 64) otherwise panic("the hand-off words cannot be mapped")
+	try cells.writeWord(signalledWord, value: 0) otherwise panic("the signalled word is mapped")
+	try cells.writeWord(armedWord, value: 0) otherwise panic("the armed word is mapped")
+	let dueAt = try Clock.nowMs() + handOffLeadMs otherwise panic("out of range")
+	let waiterDueAt = try dueAt + 1 otherwise panic("out of range")
 	let waiter = spawn HandOffThread.create()
 	let signaller = spawn HandOffThread.create()
-	let waiting = try waiter.waitForTheSignal(dueAt + 1, signalled: signalled.clone(), armed: armed.clone()) otherwise panic("an open mailbox with room takes the send")
+	let waiting = try waiter.waitForTheSignal(waiterDueAt) otherwise panic("an open mailbox with room takes the send")
 	var looks = 0 as HandOffTurns
-	while not armed.current() 'armWaiter'
-		looks = looks + 1
+	while (try cells.readWord(armedWord) otherwise panic("the armed word is mapped")) == 0 'armWaiter'
+		looks = try looks + 1 otherwise panic("out of range")
 	end 'armWaiter'
-	_ = handOffSpinUntil(Clock.nowMs() + 2)
-	let signalling = try signaller.signalAt(dueAt, signalled: signalled.clone()) otherwise panic("an open mailbox with room takes the send")
-	_ = handOffSpinUntil(dueAt + 2)
+	_ = handOffSpinUntil(try Clock.nowMs() + 2 otherwise panic("out of range"))
+	let signalling = try signaller.signalAt(dueAt) otherwise panic("an open mailbox with room takes the send")
+	_ = handOffSpinUntil(try dueAt + 2 otherwise panic("out of range"))
 	let arrived = await waiting
 	let sent = await signalling
+	waiter.handle.shutdown()
+	waiter.wait()
+	signaller.handle.shutdown()
+	signaller.wait()
 	return arrived and sent
 end 'handOffRound'
 

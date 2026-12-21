@@ -429,8 +429,8 @@ end 'forms'
   'label'` and stands as a statement, as the value of a `let` or a `var`, on the right of an assignment, and after a
   `return`. The `e` it binds has the one error the `try` covers (a second error type is `E3991`), and need not be matched. A handler that leaves (a `return`, `throw`, `break`, `continue` or `panic`
   on every path) gives the `try` its expression's value; one that runs off its end gives none, so the `try` is a
-  statement of its own (`E3059`, as for `otherwise ignore`). A block handler inside brackets, as in an argument, and
-  in a constant, is not supported.
+  statement of its own (`E3059`, as for `otherwise ignore`). A block handler may stand inside brackets, as in an argument or a
+  constant (see "Layout").
 - **A try before an assignment's target** covers the call that lends the place and passes its failure on before anything
   is written: `try nodes.get(key).visited = true`, where `get` is a `mutates self` method that throws and lends the node
   (see "Ownership"). The target is a field or an element of what the call lends; a try with an `otherwise` there is
@@ -684,7 +684,10 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   storing it in a field or a union payload move it, and so does a conditional or a `match` arm that gives it. Using
   it afterwards is `E3102`, said once of each move, at the first use the check meets, as maxon reports one read of each
   (`Ownership.movesSaid`): a use on another path, such as the way out of a loop that moved it in an earlier iteration,
-  says nothing more; assigning the variable again gives it a value again. A scalar is copied and never
+  says nothing more; assigning the variable again gives it a value again. A `while` loop's condition runs at the top
+  of every pass, where the loop's entry, the end of its body and each `continue` meet, so a move in it meets what an
+  earlier pass, or an earlier run of the condition, moved, as a move in the body does; a body that leaves by `break` on
+  every path runs it once. A scalar is copied and never
   moves, and a fresh value (a call, a literal) needs no move. A conditional's or a match's value is always a fresh
   one, so a place in a branch is moved even where the whole expression is only borrowed.
 - **Moving fields out.** A field of an owned value (a local, a `consumes` parameter, `consumes self`, or `self` in a
@@ -1175,10 +1178,10 @@ end 'wrap'
   (Score, Weight)`, `type Holder uses E implements Cursor with E`. Any other count, none included, is `E2056`
   (`type Broken implements Cursor`: `'Cursor' declares 1 type parameter(s) and is given 0: write 'Cursor with Element'`; any
   `with` at all on an interface that declares none is `E2055`), and each method is
-  checked against the requirement with the bound types in place of the associated ones. A bare `int` or `float` bound
-  there (`implements Taker with float`) is the unnamed full range of its kind, which a method's parameter or result written
-  with any alias of that kind meets (`take(e Real)`, `give() returns Real`), as maxon lets a named value decay into an
-  unnamed slot; an alias bound there is met only by itself. A bound binds them all
+  checked against the requirement with the bound types in place of the associated ones. A bare `int` or `float` names no
+  range, so it binds none, wherever the binding is written (`implements Taker with float`, a bound, an `extends`): `E2061`
+  or `E2062`, as for any type argument. The whole of a kind is `FullRangeInt` or `FullRangeFloat`, and a method's
+  parameter or result meets a requirement over an associated type by the type it is bound to, itself. A bound binds them all
   (`where S implements Cursor with E`, `E2056` otherwise), so a call through it is typed in the generic body once:
   `s.current()` is an `E`. A call infers a type parameter that a bound binds from what the argument's declaration binds
   (`first(IntCur.create(5))` with `where S implements Cursor with E` takes `E` as `Integer`), and an argument whose
@@ -1463,7 +1466,10 @@ end 'main'
 - **Syntax.** `(a, b)` has at least two elements, and `(a)` is a parenthesis. A tuple type is a parenthesized list of two or more
   types, in a signature, a field, a cast and the right-hand side of a `typealias`. As a type argument it takes its own parentheses,
   `Array with ((Count, Count))`, since `Array with (Count, Count)` is two arguments (`E2056`), as in Maxon. An element is `.0`,
-  `.1` and so on, `t.0.1` reaching into a tuple that holds one. The parser tells a tuple from a parenthesis, and a tuple
+  `.1` and so on, `t.0.1` reaching into a tuple that holds one. A position follows the `.` wherever a name does, whatever the
+  value's type is, and the checker decides: it names an element only of a value whose own type is the tuple, so a position past the
+  last element, one of a type parameter (a generic function declares the tuple it is handed, `x (A, B)`, to read its elements), of a
+  record or of a number is `E3997`. The parser tells a tuple from a parenthesis, and a tuple
   assignment from an expression that starts with a parenthesis, by looking for a comma inside the parentheses before it parses them
   (`{atTuple}?` and `{atTupleAssignment}?`, predicates of the grammar that `Parser` decides).
 - **Typing.** A tuple literal takes the type of its context when that is a tuple of as many elements, and checks each element against
@@ -1898,6 +1904,16 @@ method does not see the method. A bare field name in a closure inside an instanc
 closure captures the receiver as it does for `self.field` written out, and the name reads the field of what it captured
 (`NameInfo.selfFieldName` with the closure's local as its holder).
 
+Every spelling of a member of the extended type names the same member and is refused by that member's visibility, with the
+code its explicit spelling gets. In an extension written outside the type's directory a bare name that is a member of the
+type names it whether or not the module may, and a hidden one is refused, never skipped for a declaration of the
+module's own of that name: an unmarked field is `E3014` by its bare name, in a closure, as `self.field = value` of a static
+function, in a raw value, and as a field that a `Self{...}` literal gives (`checkedReadMember`, `nameField`); an unmarked
+static let or typealias of the type, declared in its body or in an extension in the type's directory, is `E3008`, as
+`Self.limit` is, and an exported one is read. Such a member outranks a declaration of the extension's own module of its name,
+exported or not, and the refusal says which declaration it outranks: rename that one, or write it with its module's name
+(`app.limit`). A literal in such an extension may give only the fields its module may name.
+
 An extension of a built-in generic type names its parameters as the built-in table does: `Element` for `Array` and
 `FixedArray`, as maxon's library does. An extension of a typealias is `E2015`, one of an unknown name is `E3011`. A bare
 name in a program's extension that nothing of the program declares may be a `public` typealias that an extension of the
@@ -2013,7 +2029,8 @@ an alias (`FixedArray with Element`) included. Inside an `extension FixedArray`,
 alias (`Vec3.blank()`) passes the alias's count, one through `Self` (or the container's own name) passes the receiver's count from a
 method and its own from a static, a closure carries the count of the function it is written in, and a call through a runtime-sized
 alias, or through `FixedArray` from a function with no count to forward, is maxon's `E2015`. `sizeof` is the bytes of a value as minimaxon lays it out: 1 for a `bool`, a word (8)
-for an integer, a float, an enum, a slot key and a function, a word to each field for a record or a tuple (its box), and a word for
+for an integer, a float, an enum, a slot key and a function, a word to each field for a record or a tuple (the words of its box, which
+a record has whether the compiled code holds it in a box or in place, `ast.heldInPlace`), and a word for
 any other value, which a place holds as the address of its box. Of a concrete type it is an integer constant; of a type that a
 generic's parameters build it is a `Count` that each instance computes from its arguments.
 
@@ -2031,7 +2048,7 @@ assignment, a typealias'd `let`), else the first element's, with a later integer
 no alias, so a literal of them keeps the range it spans, `[1, 2, 3]` being `Array with int(1 to 3)`, which a `let` reads at any alias that holds it
 (`return try [10, 20, 30].get(0) otherwise 0` is an `ExitCode`); a literal inside another takes the whole word instead. A `var` cannot
 start from a collection of bare numbers, which could not take another later (`E2004`, as for `var x = 5`): `var xs = [5 as Count, 6]`. A
-module-level `let` of a literal is a constant that each use builds again.
+module-level `let` of a literal is a constant that each use builds again, so it is no place to write: calling a `mutates self` method on it or passing it to a `mutates` parameter is `E2013`, which names the `let`.
 
 **A `let` of bare numbers is a constant**, as in maxon: a `let`, of a function or of the module, bound to an array, map or tuple
 literal of bare numbers acts like the literal it holds (`check/refits.maxon`). A `let` of a function bound to a conditional whose arms are
@@ -2235,7 +2252,8 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   `for x in xs.drain()` walks an `Array` by moving each element out of its slot to `x`, which owns it for the pass: the
   body may move it on, and a pass that does not drops it. However the walk ends, the array is left at count 0 with its
   buffer, so its capacity takes elements again: a walk that ends early, by a `break`, a `return` or a failure out of the
-  body, drops the elements it has not reached, so such a way out needs them `Droppable` (`E3919` at it). Elements that
+  body, drops the elements it has not reached and the one its variable still holds, so such a way out needs them
+  `Droppable` (`E3919` at it, `E3213` for promises, naming the variable where it holds one). Elements that
   cannot be dropped (owners of services, promises, values with destructors, values holding one) are walked out so: each
   pass owns its element as a local of the body does, and ends it or moves it on (`E3919` otherwise), and once a walk has
   run to its end the array holds nothing, so dropping it, at its scope's end, an assignment or the end of what holds it
@@ -2259,10 +2277,13 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   requirements the loop calls through the table the value carries, one indirect call each for `current()` and `advance()`
   per pass and one for `createIterator()`, with no box made. A cursor declares `current()`, which gives
   the element and cannot fail, and `advance(mutates self) throws IterationError`, which fails past the last one; a
-  collection declares `createIterator()`, which returns a cursor and may throw `IterationError` where it is empty. A
+  collection declares `createIterator()`, which returns a cursor and may throw `IterationError` where it is empty. The
+  loop calls `current()` and then `advance()` on its one cursor at every pass, so either one taking its receiver
+  (`consumes self` or `destructs self`) is `E3996`, since it would leave the next call no cursor. A
   loop over a cursor moves it on in place (a place it is must be mutable, and is held while the body runs); a loop
   over a collection calls `createIterator()` once and owns the cursor, and holds the collection while the body runs where
-  the cursor borrows it (see "Borrowing values"). Each `current()` is a value of its own, owned by
+  the cursor borrows it (see "Borrowing values"), or, where `createIterator()` takes its receiver, moves the collection
+  into it, so a use of the collection after the loop is `E3102`. The collection is passed as the receiver convention of `createIterator()` says, so one that changes its receiver (`mutates self`) takes a place the function may change, as the written call does (`E2013` for a `let` or a `let` parameter, through an interface value as well). Each `current()` is a value of its own, owned by
   `x` until the pass ends, or, where `current()` returns borrowed (a requirement or a method), lent to `x` as an array's
   element is: a borrow of the cursor, which the loop holds, so moving it is `E3900` and `.clone()` the fix. A throw of `createIterator()` or `advance()` ends the loop, and a `createIterator()` that
   throws another error is `E2015`, as is a loop over a value whose type has no protocol (a number), in maxon's
@@ -2747,7 +2768,7 @@ message (see "Frozen values and the engine under services in the IR" in COMPILER
 
 | Written | Means |
 |---|---|
-| `freeze(x)` | takes `x` (`consumes`) and gives a `frozen with T`, an immutable value; `T` is not a plain value (`E3910`) and must be `Droppable`, because the last owner drops it (`E3017`), and what it holds crosses between threads (`ast.unsendable`, `E3171`), since every thread that holds the frozen value reads it; in generic code each instance is judged at its own type arguments (`ir.requireShareable`) |
+| `freeze(x)` | takes `x` (`consumes`) and gives a `frozen with T`, an immutable value; `T` is not a plain value (`E3910`) and must be `Droppable`, because the last owner drops it (`E3017`), and what it holds crosses between threads (`ast.unsendable`, `E3171`), since every thread that holds the frozen value reads it: a function value crosses, so a record that holds one is frozen without `E3171`; in generic code each instance is judged at its own type arguments (`ir.requireShareable`) |
 | `share(f)` | another owner of the frozen value that `f` (a `let` borrow) names; the count goes up by 1 |
 | `thaw(f)` | an owned, mutable deep copy of what a frozen value holds, so `T` must be `Copyable` (`E3017`) |
 
@@ -2843,7 +2864,7 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   - a promise is taken only by a `consumes` parameter (`E3141` at a `let` one).
 - **A promise in a local is linear.** It is never copied, and never dropped there: on every path out of its scope it is awaited, cancelled,
   returned or passed to a `consumes` parameter, else `E3213`. Awaiting or cancelling it again is `E3142`, and awaiting
-  inside a loop one started outside it `E3100` (the loop's paths meeting refuse it no second time). Where paths meet and an await or a cancel consumed it on only some of them, it is consumed for what comes after, as maxon's is: a use of it then is `E3142`, and a way out of its scope, which the other paths would take holding it, is `E3213` (`E3212` for a tied one). A promise whose call lent anything is **tied** to what it borrows: it is bound by the declaration
+  inside a loop one started outside it `E3100` (the loop's paths meeting refuse it no second time). Where paths meet and an await, a cancel, a store or a move spent it on only some of them, it is spent for what comes after, as maxon's is: a use of it then is `E3142` after an await or a cancel and `E3102` after a store or a move, said once, and an exit of its scope that the other paths would take holding it is `E3213` (`E3212` for a tied one), reported at the exit itself, a `return` for one, and at the `let` that bound it where the path falls off the end of the function or its block ends. A promise whose call lent anything is **tied** to what it borrows: it is bound by the declaration
   of a local, which ends inside the scope of everything it borrows, and awaited there; returning it, storing it, passing
   it on or assigning it to a variable declared before it is `E3212`, and so is any drop of it unawaited (an exit, an assignment over it), as maxon's. A
   closure that captures a promise is `E3141` (once: neither its tie nor its drop is refused again): the coroutine belongs
@@ -3700,7 +3721,13 @@ whitespace, blank lines anywhere, CRLF line endings, a missing final newline, an
   one depth over the three, and the next line's indentation is none. A line break joins only inside brackets that close
   later in the file: after one that never closes, the line ends there, as if the bracket were not there, so the parser
   refuses that line and reads the declarations after it. The line of a `#if` or `#elseif` never joins the next, so a
-  condition with a bracket left open is the directive's to refuse.
+  condition with a bracket left open is the directive's to refuse. A `match` or a block handler (`otherwise 'label'`,
+  `otherwise (e) 'label'`) written inside brackets keeps its lines: the first break at the depth of a `match` or of a handler's
+  label (the one straight after `otherwise` or `otherwise (e)`; neither `match` nor `otherwise` after a `.` or before a `:`), where
+  a label ends the line, ends a line as any line ends, and the lines that follow are indented as a block's are, one tab deeper than the code line the statement starts
+  on, until the line of its closing `end`, which stands at that indentation and goes on in the brackets (`f(match a 'm'`,
+  the arms, `end 'm', 2)`); `fmt` writes the header, the arms and the `end` on lines of their own, and what follows
+  the `end` on its line.
 - A comment is a `//` comment: on its own line, indented like the line after it, or after code, separated from
   it by one space. A `/* */` comment is whitespace to the compiler, wherever it stands, and a block comment inside an
   interpolation is accepted; one that the file ends is `E1007`. `fmt` writes a block comment as `//` lines (one for each of its lines,
@@ -3739,14 +3766,14 @@ so a formatter bug never changes a program.
 
 A parameter takes a default with `= expr` after its type (`function connect(port Port = 80, retries Retries = 3)`), on any
 parameter that is not `mutates` or `sets`, and on a function or a method but not on an interface requirement, a union case or a
-closure (`E2015`). The default is an expression of the module that declares the function, written and resolved there without the
+closure (`E2015`, which names the parameter and says to remove the default and pass the place at each call; the call that leaves the argument out is not refused again for it). The default is an expression of the module that declares the function, written and resolved there without the
 parameters, and a call that leaves the argument out evaluates it, in that module, as an argument of its own (a default naming a
 constant, an enum case or a `static let` reads it there). It is typed against the parameter's type where the function is checked
 (ownership and ranges too, as the argument of a call), and the call keeps `0` in `CallInfo.ordered` for it, which lowering fills
 from `ParamSpec.defaultExpr`. What it may wait for and send is the reader's, and a default that is a function value is the
 argument the call passes (see "Services", stored code). A call may leave out any parameter that has a default; the first argument may be named when the
 first parameter has a default (`connect(retries: 5)`), a later argument is always named, and a missing parameter with no default
-is `E3036` as before.
+is `E3036` as before, which counts the arguments the author writes and names the range from the parameters with no default to all of them (`'connect' expects 0 to 2 argument(s) but 3 were provided`).
 
 A default that is the plain name `__line__` or `__file__` alone is the position of the call that leaves the argument out, as
 maxon's is (`specs/source-location-defaults.md`): the line of the name the call calls (`Tree.reportStartOf` of the call, so a
@@ -3982,8 +4009,7 @@ so a process the program starts, which inherits the variable, stays dark, and so
 (`ir.debugStreamNameBlob`), the empty name of id 0 first, which a reader of the stream finds where the entry's first
 instruction takes its address, never by its magic alone, since a program's own data may hold those bytes. Under the interpreter the
 producer is dark. The log family is written, and the scheduler's by a build given `--async-trace` (`runtime/schedtrace.maxon`, an
-entry of each event that the monitor prints as the trace's line, `<event> g=<id> p=<id>`); the memory manager's events are not, so
-the spec tests that read them (`MmTrace`) stay skipped (see "Where it differs from Maxon" in DIFFERENCES.md: there is no
+entry of each event that the monitor prints as the trace's line, `<event> g=<id> p=<id>`); the memory manager's events are not (see "Where it differs from Maxon" in DIFFERENCES.md: there is no
 per-allocation trace).
 `maxon monitor [--filter=log|sched|all] <exe> [args...]` is maxon's `maxon monitor` (`maxon-bin/driver/monitor.maxon`, over
 the debugger's reader of the stream, which `maxon debug --trace` drains too): it

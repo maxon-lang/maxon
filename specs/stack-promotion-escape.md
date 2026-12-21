@@ -5,46 +5,33 @@ keywords: [stack, allocation, escape-analysis, optimization, memory-safety]
 category: optimization
 ---
 
-# Stack Promotion — the escape routes, as behaviour
+# Stack Promotion: the escape routes, as behaviour
 
-**This spec exists because `stack-promotion.md` cannot see its own subject.**
+## Documentation
 
-Every one of that file's six cases pins nothing but an `exitcode`. All six are **green against a compiler that promotes nothing**, so
-they cannot tell the escape analysis from a no-op. Its Documentation claims the cases use `MmTrace: true` to check that a promoted struct
-produces no heap-allocation trace; no case carries that marker and the compiler's `SpecParser` does not know it.
-So that file pins that promotion is *harmless*, and nothing anywhere pins that it is *correct*.
+A record that does not outlive the function that builds it may live in that function's frame. A record that does outlive
+it must not: a wrong choice is not a slow program, it is a dangling pointer, and nothing else would report it. These cases
+pin the behaviour: each program's exit code is what it is only if the record is still intact where the program reads it,
+and each pins `exitcode`, never stdout alone, because an unpinned exit code leaves the leak gate disarmed and a leak is how
+a wrong choice shows up when it does not corrupt anything outright.
 
-**A wrong promotion is not a slow program — it is a dangling pointer**, and the compiler has no diagnostic
-to fall back on. So the cases below are built the other way round: each one is a program whose **exit code
-changes** if a specific escape route stops being detected, and each one fails against a compiler with
-that rule removed:
+The first group builds records that stay in their function and reads them back whole. The second group names one way a record
+leaves its function each: merged by a branch, handed to a callee that keeps a copy, stored into a field of a record the caller
+owns, pushed into an array, captured by a closure that is returned. Each program calls a function that fills the frame the
+building function used, so a record left in a dead frame reads back wrong.
 
-| the rule that is removed | what the compiler without it does |
-|---|---|
-| the local-escape verdict (a record reaching a phi) | **exit 101** — the drop runs `__mm_free` over stack memory |
-| the callee-retains verdict | **a silent wrong answer, 19 where 18 is right** — the callee's `__mm_retain` writes a refcount into the neighbouring record's payload |
-| the spill-slot reservation | **an access violation** — a spilled value is given the slot a live record occupies |
-
-⚠ **Every case pins `exitcode`, never stdout alone.** An unpinned exit code leaves the leak gate disarmed,
-and a leak is exactly how a mis-promotion shows up when it does not corrupt anything outright.
-
-The first group must promote and still be right; the second group names one escape route each, and each is a
-route the analysis must refuse.
-
-⚠ **CLOSURE CAPTURE IS A STORE.** A record captured by a closure is written into the closure's own record
-with a `storeIndirect` whose VALUE is the captured record, so the analysis refuses it by the same rule as a
-store into another record. The closure owns its environment and may be returned or stored, so the captured
+A record captured by a closure is stored into the closure's own record, and a closure may be returned or stored, so the captured
 record can outlive the frame that built it.
+
+A green thread's stack is a fixed reserve that never moves, so a record in a frame of a green thread keeps its address through
+a deep recursion.
 
 ## Tests
 
-### Promoted, and still correct
+### A record that stays in its function
 
 <!-- test: promoted-record-in-a-loop-reuses-one-slot -->
-A promotion site inside a loop writes THE SAME frame slot every iteration, where the heap would hand out
-fresh memory each time. That is safe only because a record carried across the back edge is refused, so no
-iteration's record is still live when the next one overwrites it — and this is the program that would read a
-stale record if that ever stopped being true.
+A record built inside a loop is read in the same iteration that built it, and each iteration's record is as the loop wrote it: the program sums the two fields of each of six records.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -71,10 +58,7 @@ end 'main'
 ```
 
 <!-- test: promoted-record-reads-back-every-field -->
-A heap record arrives ZEROED from `__mm_alloc`; a frame slot arrives holding whatever the last call left
-there. So a promoted record is only safe if the construction writes every byte of it, and this reads all
-four fields back with distinct bit values — a slot the constructor failed to cover would show up as one of
-them being wrong rather than as a crash.
+A record's fields all hold what its construction wrote: four fields with distinct bit values are read back and summed, so a field left unwritten or read from the wrong place is a wrong exit code.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -99,10 +83,7 @@ end 'main'
 ```
 
 <!-- test: promoted-record-survives-register-pressure -->
-A promoted record lives in a frame slot, and so does a SPILLED value. They must never be given the same
-slot: the promoted region is reserved out of the register allocator's range, so the record takes the low
-slots and the first spill starts above them. This function holds enough values live at once to force real
-spilling around a live promoted record.
+A record that stays live while the function holds enough other values to spill keeps its fields: sixteen values are live at once beside the record, and the sum reads them all back.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -145,12 +126,10 @@ end 'main'
 42
 ```
 
-### Not promoted — one escape route each
+### A record that leaves its function, one way each
 
 <!-- test: escape-across-a-branch-merge -->
-Two records merged by a branch reach the same binding, so neither may be promoted: the merged value is
-dropped once, and the drop cannot know which of the two it holds. Promote either and `__mm_decref` runs over
-a frame address — exit 101, the leak gate firing on a corrupted allocation count.
+Two records merged by a branch reach one binding, and the one that is dropped is the one the branch chose: `pick(false)` reads the first record, `pick(true)` the second, and the program ends with no leak.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -180,10 +159,7 @@ end 'main'
 ```
 
 <!-- test: escape-into-a-retaining-callee -->
-A record handed to a callee that RETAINS it — here by returning it, which makes the caller's reference
-outlive the call — may not be promoted. This is the worst failure mode the analysis has: a compiler that
-promotes it does not crash, it answers **19 where 18 is right**, because the callee's `__mm_retain` writes a
-refcount into the frame bytes just below the record's address, which is the neighbouring record's payload.
+A record handed to a callee that returns a copy of it is still the caller's own afterwards: the two records and their copies are read back, 18 in all, and the program ends with no leak.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -213,15 +189,7 @@ end 'main'
 ```
 
 <!-- test: escape-into-a-parameters-field -->
-A record stored into a field of a record its caller owns outlives every frame, including the one that built it. The store
-is the record as a VALUE rather than as an address — the same shape as storing it into a container or into
-another record's field.
-
-⚠ **`churn` is what makes this case DECISIVE, and it is not decoration.** Without a call between the store
-and the read, a wrongly promoted record still answers correctly: `stash`'s frame is dead but nobody has
-written over it yet. `churn` holds enough values live to spill, so it writes exactly the frame bytes the
-dead record occupied. Against a compiler that promotes it: 101 with the call, and a correct 11 without
-it — the difference between a test and a test that can fail.
+A record stored into a field of a record its caller owns outlives the function that built it. `churn` is called between the store and the read so that the frame the building function used has been reused by then: the read still gives 11.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -279,9 +247,7 @@ end 'main'
 ```
 
 <!-- test: escape-into-a-container -->
-A container stores the POINTER, so a record pushed into one outlives the frame that built it. The push
-reaches a compiler runtime entry, whose body is installed after the analysis has run and which therefore has
-no parameter summary at all — the unknown-callee arm, which is the one every runtime door goes through.
+A record pushed into an array outlives the function that built it. `churn` is called between the push and the read so that the building function's frame has been reused by then: the read still gives 42.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -333,9 +299,7 @@ end 'main'
 ```
 
 <!-- test: escape-into-a-returned-closure -->
-A record captured by a closure is stored into the closure's own record, and a returned closure outlives the
-frame that built both. Promoting the record would leave the closure reading a frame slot `churn` has since
-reused.
+A record captured by a closure lives as long as the closure, which is returned. `churn` is called after the closure is made so that the frame that built it has been reused by then: calling the closure still gives 42.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -384,53 +348,8 @@ end 'main'
 42
 ```
 
-<!-- test: reference-identity-is-never-promoted -->
-<!-- skip: minimaxon has no identity operator -->
-`is` compares record ADDRESSES, so it is the one operator that can tell a frame slot from a heap box. A
-record reaching an `is` is never promoted, which is what makes the two storage shapes indistinguishable
-here: two separate constructions are never identical, and an alias always is, whichever storage they use.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-type Point
-	export var x as Integer
-	export var y as Integer
-
-	static function create(x Integer, y Integer) returns Self
-		return Self{x: x, y: y}
-	end 'create'
-end 'Point'
-
-function main() returns ExitCode
-	let a = Point.create(1, y: 2)
-	let b = Point.create(1, y: 2)
-	let c = a
-	var score = 0 as Integer
-	// TODO: minimaxon has no identity operator
-	if a is b 'distinctRecordsAreNotIdentical'
-		score = score + 1
-	end 'distinctRecordsAreNotIdentical'
-	// TODO: minimaxon has no identity operator
-	if a is c 'anAliasIsIdentical'
-		score = score + 40
-	end 'anAliasIsIdentical'
-	return score + 2
-end 'main'
-```
-```exitcode
-42
-```
-
 <!-- test: green-threads-disable-promotion -->
-A green thread's stack GROWS BY RELOCATION: it is copied to a larger region, rsp and the saved-frame-pointer
-chain are rebased, and the old pages are FREED. Everything addressed off the frame pointer survives that; a
-frame ADDRESS already materialized into a register does not, and nothing enumerates registers to fix. So a
-program that runs green threads promotes nothing at all.
-
-⚠ **THE RECURSION IS WHAT MAKES THIS CASE DECISIVE.** A shallow green thread never outgrows its initial 2 KB
-stack, so a wrongly promoted record is never relocated and answers correctly — 42 either way.
-`deep(400)` forces several relocations while the record is live across the call. With the gate
-removed it is **a segmentation fault**, the record's address left pointing into freed pages.
+A record that is live across a deep recursion on a green thread keeps its fields. The green thread's stack is a fixed reserve that never moves, so the record's address stays valid: `deep(400)` runs while the record is live and the result is 42.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

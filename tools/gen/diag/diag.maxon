@@ -1,18 +1,16 @@
 // The generator of the diagnostics: the code constants of maxon-bin/diag and the table of what each code refuses (a line a code,
-// which `describeCode` reads) from maxon-bin/diag/codes.tsv, their message functions from maxon-bin/diag/messages.tsv, and the
-// table of code pairs that `fix specs` skips from maxon-bin/driver/skips.tsv, which names codes of the first. With --maxon <maxon repository> it writes nothing and checks the code table against maxon's
-// ErrorCodeRegistry.maxon instead.
+// which `describeCode` reads) from maxon-bin/diag/codes.tsv, and their message functions from maxon-bin/diag/messages.tsv. With
+// --maxon <maxon repository> it writes nothing and checks the code table against maxon's ErrorCodeRegistry.maxon instead.
 
 let generatorName = "diag"
 
-// Tables are the three tables read and checked against each other.
+// Tables are the two tables read and checked against each other.
 type Tables
 	var codes as CodeRows
 	var messages as Messages
-	var skips as SkipRows
 
-	static function make(consumes codes CodeRows, consumes messages Messages, consumes skips SkipRows) returns Tables
-		return Tables{codes: codes, messages: messages, skips: skips}
+	static function make(consumes codes CodeRows, consumes messages Messages) returns Tables
+		return Tables{codes: codes, messages: messages}
 	end 'make'
 end 'Tables'
 
@@ -20,7 +18,6 @@ end 'Tables'
 export union DiagError implements Error
 	codes(error CodeError)
 	messages(error MessageError)
-	skips(error SkipError)
 	registry(error RegistryError)
 	file(error output.FileError)
 	outside(error output.OutsideError)
@@ -29,7 +26,6 @@ export union DiagError implements Error
 		return match self 'error'
 			codes(error) gives error.text()
 			messages(error) gives error.text()
-			skips(error) gives error.text()
 			registry(error) gives error.text()
 			file(error) gives error.text()
 			outside(error) gives error.text()
@@ -37,7 +33,7 @@ export union DiagError implements Error
 	end 'text'
 end 'DiagError'
 
-// run is every output of the three tables of the repository at root, or, given a maxon repository, none: the code table is then checked against
+// run is every output of the two tables of the repository at root, or, given a maxon repository, none: the code table is then checked against
 // the repository's registry.
 export function run(root String, consumes maxon Option with String) returns output.Outputs throws DiagError
 	let tables = try readTables(root)
@@ -51,7 +47,7 @@ export function run(root String, consumes maxon Option with String) returns outp
 	return output.Outputs.create(0)
 end 'run'
 
-// readTables reads the three tables from the repository at root.
+// readTables reads the two tables from the repository at root.
 function readTables(root String) returns Tables throws DiagError
 	let codesText = try output.readText(root, path: codesPath) otherwise (error) 'codesUnread'
 		throw DiagError.file(error)
@@ -65,13 +61,7 @@ function readTables(root String) returns Tables throws DiagError
 	let messages = try parseMessages(messagesText, codes: codes) otherwise (error) 'messages'
 		throw DiagError.messages(error)
 	end 'messages'
-	let skipsText = try output.readText(root, path: skipsPath) otherwise (error) 'skipsUnread'
-		throw DiagError.file(error)
-	end 'skipsUnread'
-	let skips = try parseSkips(skipsText, codes: codes) otherwise (error) 'skips'
-		throw DiagError.skips(error)
-	end 'skips'
-	return Tables.make(codes, messages: messages, skips: skips)
+	return Tables.make(codes, messages: messages)
 end 'readTables'
 
 // generate is every output of the tables.
@@ -80,7 +70,6 @@ function generate(root String, tables Tables) returns output.Outputs throws Diag
 	outs.push(output.Output.make(codesOutput.clone(), code: emitCodes(tables.codes)))
 	outs.push(output.Output.make(descriptionsOutput.clone(), code: emitDescriptions(tables.codes)))
 	outs.push(output.Output.make(messagesOutput.clone(), code: emitMessages(tables.messages)))
-	outs.push(output.Output.make(skipsOutput.clone(), code: emitSkips(tables.skips)))
 	return try output.withOutside(root, generator: generatorName, outputs: outs) otherwise (error) 'outside'
 		throw DiagError.outside(error)
 	end 'outside'

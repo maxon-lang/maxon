@@ -89,7 +89,6 @@ error E2016: <fragment>:3:10: invalid character literal: unknown escape sequence
 ```
 
 <!-- test: brace-escape-refused-in-byte-string -->
-<!-- skip: language difference: a brace escape in a byte string is the unknown escape of a string (E2001), where maxon refuses it as unsupported (E2015) (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ### `\{` is not an escape in a byte string literal
 
 The same rule holds for a byte string: a `b"…"` blob does not interpolate, so it has no more use for a
@@ -104,7 +103,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:3:10: Unsupported: the escape sequence '\{' in a byte string literal is not a recognized escape
+error E2001: <fragment>:3:10: unknown escape sequence '\{'
 ```
 
 <!-- test: unescaped-brace-is-an-ordinary-character -->

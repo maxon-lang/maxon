@@ -9,6 +9,7 @@ let functionPaths = ["maxon-bin/ast/builtins_functions.tsv", "maxon-bin/ast/buil
 enum FunctionRowKind
 	function = tsv.Shape.of(10)
 	raw = tsv.Shape.of(4)
+	unprovided = tsv.Shape.of(5)
 	family = tsv.Shape.of(2)
 	parameter = tsv.Shape.of(4)
 end 'FunctionRowKind'
@@ -256,6 +257,22 @@ end 'FunctionRow'
 
 typealias Functions = Array with FunctionRow
 
+// UnprovidedRow is a member that maxon's compiler provides on a type and this one deliberately does not: the row of the owner's
+// key and the member's name, why it is not provided and what a program writes instead.
+type UnprovidedRow
+	export var line as Count
+	export var owner as String
+	export var name as String
+	export var why as String
+	export var instead as String
+
+	static function fromRow(row tsv.Row) returns UnprovidedRow
+		return UnprovidedRow{line: row.line, owner: row.column(1), name: row.column(2), why: row.column(3), instead: row.column(4)}
+	end 'fromRow'
+end 'UnprovidedRow'
+
+typealias Unprovideds = Array with UnprovidedRow
+
 // Receiver is how a function row's method takes its receiver, as the receiver cell spells it. A String-backed enum, since
 // `static` is a keyword and so names no case.
 enum Receiver
@@ -277,10 +294,11 @@ end 'receiverWords'
 // FunctionTables are the rows of the tables of the built-in functions and the families they declare.
 type FunctionTables
 	export var rows as Functions
+	export var unprovided as Unprovideds
 	export var families as Families
 
-	static function make(consumes rows Functions, consumes families Families) returns FunctionTables
-		return FunctionTables{rows: rows, families: families}
+	static function make(consumes rows Functions, consumes unprovided Unprovideds, consumes families Families) returns FunctionTables
+		return FunctionTables{rows: rows, unprovided: unprovided, families: families}
 	end 'make'
 end 'FunctionTables'
 
@@ -333,18 +351,19 @@ end 'FunctionError'
 // readFunctions are the rows of every table of the built-in functions, in order.
 function readFunctions(root String) returns FunctionTables throws FunctionError
 	var fs = Functions.create(0)
+	var unprovided = Unprovideds.create(0)
 	var families = Families.create(0)
 	for path in functionPaths 'tables'
 		let src = try output.readText(root, path: path) otherwise (error) 'unread'
 			throw FunctionError.file(error)
 		end 'unread'
-		try parseFunctions(fs, families: families, src: src, path: path)
+		try parseFunctions(fs, unprovided: unprovided, families: families, src: src, path: path)
 	end 'tables'
-	return FunctionTables.make(fs, families: families)
+	return FunctionTables.make(fs, unprovided: unprovided, families: families)
 end 'readFunctions'
 
 // parseFunctions adds the rows of a table's text to the rows read before it.
-function parseFunctions(mutates fs Functions, mutates families Families, src String, path String) throws FunctionError
+function parseFunctions(mutates fs Functions, mutates unprovided Unprovideds, mutates families Families, src String, path String) throws FunctionError
 	for row in tsv.rows(src) 'rows'
 		let kind = try FunctionRowKind.fromName(row.column(0)) otherwise throw FunctionError.cell(path.clone(), error: row.notWord(0, words: FunctionRowKind.allCaseNames))
 		try row.shaped(kind.rawValue) otherwise (error) 'shape'
@@ -355,6 +374,7 @@ function parseFunctions(mutates fs Functions, mutates families Families, src Str
 			family or
 			parameter then try addFamilyRow(families, row: row, path: path, isFamily: kind == FunctionRowKind.family)
 			raw then try addRaw(fs, row: row, path: path)
+			unprovided then unprovided.push(UnprovidedRow.fromRow(row))
 		end 'kind'
 	end 'rows'
 end 'parseFunctions'

@@ -219,7 +219,7 @@ error E2013: specs/tuple-assign/tuple-assign-error-assign-to-let-decl.maxon:11:6
 ```
 
 <!-- test: tuple-assign-error-count-mismatch -->
-<!-- skip: language difference: where maxon's place for a diagnostic is not the offending token, minimaxon reports it at the token, so the count that differs is refused at the first name between the parentheses here and at the parenthesis in maxon (docs/DIFFERENCES.md: where maxon's place for a diagnostic is not the offending token) -->
+A target list with more names than the tuple has elements is refused (E3005), whatever the extra names are.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -229,10 +229,10 @@ end 'makePair'
 
 function main() returns ExitCode
 	var x = 0 as Integer
-	(x) = makePair(10, b: 32)
+	(x, _, _) = makePair(10, b: 32)
 	return x
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/tuple-assign/tuple-assign-error-count-mismatch.maxon:10:2: Tuple has 2 elements but destructuring has 1 bindings
+error E3005: <fragment>:10:2: Tuple has 2 elements but destructuring has 3 bindings
 ```

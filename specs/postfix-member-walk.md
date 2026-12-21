@@ -16,14 +16,12 @@ receiver may be a binding (`s.byteLength()`), but it may equally be a **literal*
 (`Leaf.make(1).bump().bump().size()`).
 
 Every one of those is the same question — *what type is this value, and what does that type call
-this member?* — so the parser answers it in exactly one place (`Parser.dispatchMethodOnReceiver`),
-reached both by the binding door (`dispatchMethodOnBinding`, which additionally owns the
-live-binding guard, the self-field materialization, the blame name and the E3070 subject) and
-by the postfix loop.
+this member?* — and it has one answer wherever the value came from. A method that changes its receiver
+(`mutates self`) needs a variable, or a field or an element of one, to change, so a temporary is refused
+there (`E2013`).
 
-A chain of FIELDS walks as a chain (`o.inner.x`); the walk stops one hop short of a
-`.member(`, so the receiver of the call is an ordinary value and the same dispatcher decides what
-the member is.
+A chain of FIELDS walks as a chain (`o.inner.x`); a `.member(` after it is called on the value the chain
+reached, and the type of that value decides what the member is.
 
 ## Tests
 
@@ -568,22 +566,19 @@ end 'main'
 5
 ```
 
-<!-- test: mutating-method-on-a-temporary -->
-<!-- skip: language difference: a String is built by interpolation, so there is no String.append, of a temporary or of a place (docs/DIFFERENCES.md: A String is built by interpolation) -->
-⭐ **A mutating method on a temporary is LEGAL, and that is the provenance argument paying out.**
-The receiver is bound to no name, so no `let` promises anything about it and there is nothing for
-E3197 to blame — the empty blame name is the correct answer rather than a missing one. The clone is
-then dropped at statement end, so a leak here is exit 101 and the untouched `s` still reads 3.
+<!-- test: error.a-mutating-method-on-a-temporary-is-refused -->
+A mutating method changes its receiver, so the receiver is a variable, or a field or an element of one. `s.clone()` is a
+temporary bound to no name, so `push` on it is refused: nothing could read what it changed.
 ```maxon
 
 function main() returns ExitCode
-	let s = "abc"
-	s.clone().append("XYZ")
-	return s.byteLength()
+	let s = [1, 2, 3]
+	s.clone().push(2)
+	return 0
 end 'main'
 ```
-```exitcode
-3
+```maxoncstderr
+error E2013: <fragment>:5:4: the 'mutates' parameter 'self' changes its argument, so pass a variable, or a field or an element of one
 ```
 
 <!-- test: error.unknown-field-on-a-call-result -->

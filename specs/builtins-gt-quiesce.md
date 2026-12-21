@@ -12,24 +12,18 @@ category: system
 `__Builtins.gtQuiesce()` parks the calling green thread until nothing else can run, and answers how many green
 threads still own a slot in the scheduler's live count. It takes no arguments and answers an `int`.
 
-Every `__Builtins` member is library-tier: only a source file under `stdlib/` or `runtime/` may call one,
-and a call from anywhere else is E3185. The cases below call the intrinsics themselves, so they compile in
-the library tier (`<!-- tier: stdlib -->`). A program calls `Scheduler.quiesce()`, which answers a
-`GreenThreadCount`.
+Every `__Builtins` member is library-tier: only a source file under `stdlib/` or `runtime/` may call one, and a
+call from anywhere else is `E3185`. The cases below call the intrinsics themselves, so they compile in the library
+tier (`<!-- tier: stdlib -->`). A program calls `Scheduler.quiesce()`, which answers a `GreenThreadCount`.
 
-It is not the exit drain. It releases no registry slot, runs no global cleanup and stops no worker, so the
-program carries on afterwards exactly as it was.
+It is not the exit drain. It releases no registry slot, runs no global cleanup and stops no worker, so the program
+carries on afterwards exactly as it was.
 
-The wait ends at the moment every machine is idle with nothing pending, and the answer is the live count then:
-`0` when every other green thread has finished, and otherwise the count that is left, which a program that asks
-is told where one that does not is a scheduler deadlock. A machine waiting for its pinned thread's next turn
-counts as idle. A coroutine still unwinding after its promise was dropped, and a green thread inside a kernel
-call, keep the wait open until they are done. A coroutine whose promise has been dropped answers at once,
-without waiting, with the live count at that moment, at least `0`.
-
-## Targets
-
-wasm32-wasi has no green threads, so a program naming it is refused at the call (E3104).
+The wait ends at the moment every machine is idle with nothing pending, and the answer is the live count then: `0`
+when every other green thread has finished, and otherwise the count that is left, which a program that asks is told
+where one that does not is a scheduler deadlock. A machine waiting for its pinned thread's next turn counts as
+idle. A green thread inside a kernel call keeps the wait open until it is done. A coroutine whose promise has been
+cancelled answers at once, without waiting, with the live count at that moment, at least `0`.
 
 ## Tests
 
@@ -362,56 +356,6 @@ end 'main'
 ```
 ```exitcode
 42
-```
-
-<!-- test: builtins-gt-quiesce.waits-for-a-renounced-coroutine-to-finish-unwinding -->
-<!-- skip: language difference: p.cancel() waits for a coroutine that has started, where maxon's returns at once and lets the coroutine run on behind it, so what the coroutine prints after its cancel comes before what the caller prints after it (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-<!-- procs: 1 -->
-The wait answers at the moment every machine is idle, so a coroutine whose promise was dropped holds it open until
-it has run out. `sleeper` is parked on a timer without end (`ForeverMs`) when `startAndDrop` returns and scope exit drops its promise, so only the drop can end its sleep. The
-drop gives up the promise's slot in the live count and readies the sleeper with its sleep ended early, so the count
-is already zero when `main` waits. The wait still parks `main`, the sleeper prints its line as it finishes, and only
-then does the wait answer `0`.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-function sleeper() returns Integer
-	sleep(ForeverMs)
-	print("the sleeper finished\n")
-	return 1
-end 'sleeper'
-
-function fast() returns Integer
-	Scheduler.yield()
-	return 42
-end 'fast'
-
-function startAndDrop() returns Integer
-	let s = async sleeper()
-	let q = async fast()
-	let answer = await q
-	let finished = 1 if s.isComplete() else 0
-	s.cancel()
-	return answer + finished
-end 'startAndDrop'
-
-function main() returns ExitCode
-	let answer = startAndDrop()
-	print("answered {answer}\n")
-	let outstanding = Scheduler.quiesce()
-	print("quiesced {outstanding}\n")
-	print("after the wait\n")
-	return 0
-end 'main'
-```
-```stdout
-answered 42
-the sleeper finished
-quiesced 0
-after the wait
-```
-```exitcode
-0
 ```
 
 <!-- test: builtins-gt-quiesce.answers-while-a-pinned-thread-waits-for-its-machine -->

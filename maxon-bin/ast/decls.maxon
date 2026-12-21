@@ -307,19 +307,19 @@ export typealias DeclIndex = table.StringMap with DeclOrdinal
 
 export typealias DeclRefIndex = table.StringMap with DeclRef
 
-// NestedAlias is a typealias that the body of a type, or an extension, declares: its owner as that spells it, the name it
-// has there, and its place among the module's declarations.
-export type NestedAlias
+// NestedMember is a typealias or a static let that the body of a type, or an extension, declares: its owner as that spells it,
+// the name it has there, and its place among the module's declarations.
+export type NestedMember
 	export var owner as String
 	export var member as String
 	export var ordinal as DeclOrdinal
 
-	export static function make(consumes owner String, consumes member String, ordinal DeclOrdinal) returns NestedAlias
-		return NestedAlias{owner: owner, member: member, ordinal: ordinal}
+	export static function make(consumes owner String, consumes member String, ordinal DeclOrdinal) returns NestedMember
+		return NestedMember{owner: owner, member: member, ordinal: ordinal}
 	end 'make'
-end 'NestedAlias'
+end 'NestedMember'
 
-export typealias NestedAliasList = Array with NestedAlias
+export typealias NestedMemberList = Array with NestedMember
 
 export type FileSpan
 	export var path as String
@@ -578,7 +578,7 @@ function isSameTarget(target MadeFor, other MadeFor) returns bool
 end 'isSameTarget'
 
 // Module is a module of the project: where it is and the modules under it, and the products of its parse (its files,
-// declarations, their names and the typealiases its types nest) and of its resolve or its bodies (its tree), frozen when the
+// declarations, their names and the typealiases and static lets its types nest) and of its resolve or its bodies (its tree), frozen when the
 // stage that made them ended, so that a task that waited on the stage shares them.
 export type Module
 	export var id as diag.ModuleID
@@ -611,9 +611,10 @@ export type Module
 	export var tree as frozen with Tree
 	export var decls as frozen with DeclList
 	export var names as frozen with DeclIndex
-	// nested are the typealiases that the module's type bodies and extensions declare, which a bare name finds in an extension of
-	// their owner.
-	export var nested as frozen with NestedAliasList
+	// nestedAliases and nestedStatics are the typealiases and the static lets that the module's type bodies and extensions
+	// declare, which a bare name finds in an extension of their owner.
+	export var nestedAliases as frozen with NestedMemberList
+	export var nestedStatics as frozen with NestedMemberList
 	// fileScopeMembers are the typealiases of a type without type parameters that a bare name of the module finds
 	// (indexFileScopeMembers).
 	export var fileScopeMembers as frozen with DeclIndex
@@ -625,7 +626,7 @@ export type Module
 	export var surface as frozen with Surface
 
 	export static function new(id diag.ModuleID, consumes path String, consumes files FileSpanList) returns Module
-		return Module{id: id, path: path, dir: "", tier: ModuleTier.new(), sourceDigest: table.Digest.none(), targetReads: TargetReads.none(), declaredReads: TargetReads.none(), parsedFor: MadeFor.none, madeFor: MadeFor.none, namedFor: freeze(VersionList.create(0)), filePaths: StringList.create(0), childNames: StringList.create(0), childIDs: Array.create(0), leaves: LibraryLeaves.new(), files: freeze(files), tree: freeze(Tree.new(id, text: "", lineTable: LineTable.empty())), decls: freeze(DeclList.create(0)), names: freeze(DeclIndex.new()), nested: freeze(NestedAliasList.create(0)), fileScopeMembers: freeze(DeclIndex.new()), tables: ModuleTables.new(), points: freeze(PointTable.empty()), surface: freeze(Surface.whole())}
+		return Module{id: id, path: path, dir: "", tier: ModuleTier.new(), sourceDigest: table.Digest.none(), targetReads: TargetReads.none(), declaredReads: TargetReads.none(), parsedFor: MadeFor.none, madeFor: MadeFor.none, namedFor: freeze(VersionList.create(0)), filePaths: StringList.create(0), childNames: StringList.create(0), childIDs: Array.create(0), leaves: LibraryLeaves.new(), files: freeze(files), tree: freeze(Tree.new(id, text: "", lineTable: LineTable.empty())), decls: freeze(DeclList.create(0)), names: freeze(DeclIndex.new()), nestedAliases: freeze(NestedMemberList.create(0)), nestedStatics: freeze(NestedMemberList.create(0)), fileScopeMembers: freeze(DeclIndex.new()), tables: ModuleTables.new(), points: freeze(PointTable.empty()), surface: freeze(Surface.whole())}
 	end 'new'
 
 	// readsOfTarget is what the module's stages read whose answer another target gives otherwise: its stages' targetReads, and
@@ -665,12 +666,13 @@ export type Module
 	// viewOf is the module as a task sees it that waited on the stages that made tree and, where parsed, on its parse: where it
 	// is, and those products, shared, with tables, a view of its tables.
 	export function viewOf(consumes viewTree frozen with Tree, parsed bool, consumes viewTables ModuleTables) returns Module
-		var view = Module{id: id, path: path.clone(), targetReads: targetReads.clone(), declaredReads: declaredReads.clone(), parsedFor: parsedFor.clone(), madeFor: madeFor.clone(), namedFor: share(namedFor), dir: dir.clone(), tier: tier.clone(), sourceDigest: sourceDigest.clone(), filePaths: filePaths.clone(), childNames: childNames.clone(), childIDs: childIDs.clone(), leaves: leaves.clone(), files: share(files), tree: viewTree, decls: share(decls), names: share(names), nested: share(nested), fileScopeMembers: share(fileScopeMembers), tables: viewTables, points: share(points), surface: share(surface)}
+		var view = Module{id: id, path: path.clone(), targetReads: targetReads.clone(), declaredReads: declaredReads.clone(), parsedFor: parsedFor.clone(), madeFor: madeFor.clone(), namedFor: share(namedFor), dir: dir.clone(), tier: tier.clone(), sourceDigest: sourceDigest.clone(), filePaths: filePaths.clone(), childNames: childNames.clone(), childIDs: childIDs.clone(), leaves: leaves.clone(), files: share(files), tree: viewTree, decls: share(decls), names: share(names), nestedAliases: share(nestedAliases), nestedStatics: share(nestedStatics), fileScopeMembers: share(fileScopeMembers), tables: viewTables, points: share(points), surface: share(surface)}
 		if not parsed 'unparsed'
 			view.files = freeze(FileSpanList.create(0))
 			view.decls = freeze(DeclList.create(0))
 			view.names = freeze(DeclIndex.new())
-			view.nested = freeze(NestedAliasList.create(0))
+			view.nestedAliases = freeze(NestedMemberList.create(0))
+			view.nestedStatics = freeze(NestedMemberList.create(0))
 			view.fileScopeMembers = freeze(DeclIndex.new())
 		end 'unparsed'
 		return view
@@ -683,7 +685,8 @@ export type Module
 		files = freeze(exchange(made.files, value: FileSpanList.create(0)))
 		decls = freeze(exchange(made.decls, value: DeclList.create(0)))
 		names = freeze(exchange(made.names, value: DeclIndex.new()))
-		nested = freeze(exchange(made.nested, value: NestedAliasList.create(0)))
+		nestedAliases = freeze(exchange(made.nestedAliases, value: NestedMemberList.create(0)))
+		nestedStatics = freeze(exchange(made.nestedStatics, value: NestedMemberList.create(0)))
 		fileScopeMembers = freeze(exchange(made.fileScopeMembers, value: DeclIndex.new()))
 		if tier.isCounted() then points = freeze(mintPoints(tree, decls: decls))
 		sourceDigest = made.sourceDigest.clone()
@@ -729,28 +732,25 @@ end 'NameUse'
 export typealias NameUses = Array with NameUse
 
 // ParsedModule is a module's source as its parse makes it, which the parse owns and writes: its files, its tree, its
-// declarations, their names and the typealiases its types nest.
+// declarations, their names and the typealiases and static lets its types nest.
 export type ParsedModule
 	export var files as FileSpanList
 	export var tree as Tree
 	export var decls as DeclList
 	export var names as DeclIndex
-	export var nested as NestedAliasList
+	export var nestedAliases as NestedMemberList
+	export var nestedStatics as NestedMemberList
 	// fileScopeMembers are the typealiases of an instance or a function that the body of a type without type parameters
 	// declares, by the bare name that any file of the module writes for them (indexFileScopeMembers).
 	export var fileScopeMembers as DeclIndex
 	// sourceDigest is the digest of the module's source (project.sourceDigest) when the parse was asked for it, and none otherwise.
 	export var sourceDigest as table.Digest
-	// nameUses are the names that the module's code writes, its interpolations included, in neither its comments nor the text of
-	// its strings, which the driver reads the module's words of the library from (libindex.maxon), and what the module's shown text
-	// names (SurfaceDraft), and lets go.
-	export var nameUses as NameUses
 	// leftOut is the text of the module that the build compiles none of, in the order of the text: its directives and the branches
 	// the build leaves out, which its surface is made without (SurfaceDraft).
 	export var leftOut as Extents
 
 	export static function new(id diag.ModuleID, consumes files FileSpanList) returns ParsedModule
-		return ParsedModule{files: files, tree: Tree.new(id, text: "", lineTable: LineTable.empty()), decls: DeclList.create(0), names: DeclIndex.new(), nested: NestedAliasList.create(0), fileScopeMembers: DeclIndex.new(), sourceDigest: table.Digest.none(), nameUses: NameUses.create(0), leftOut: Extents.create(0)}
+		return ParsedModule{files: files, tree: Tree.new(id, text: "", lineTable: LineTable.empty()), decls: DeclList.create(0), names: DeclIndex.new(), nestedAliases: NestedMemberList.create(0), nestedStatics: NestedMemberList.create(0), fileScopeMembers: DeclIndex.new(), sourceDigest: table.Digest.none(), leftOut: Extents.create(0)}
 	end 'new'
 
 	export function appendRawDecl(mutates self, consumes d Decl)
@@ -768,6 +768,13 @@ export type ParsedModule
 			return Option.none
 		end 'first'
 		let held = names.valueAt(dupSlot)
+		let heldStub = tree.isAbandoned(declAt(held as Count).nodeID())
+		let stub = tree.isAbandoned(declAt(ord as Count).nodeID())
+		if heldStub or stub 'abandoned'
+			// A declaration that a syntax error abandoned stands by its name alone, so it never contests the name of one that is written.
+			if heldStub and not stub then names.insert(n, value: ord)
+			return Option.none
+		end 'abandoned'
 		if not precedes(ord, b: held) then return Option.some(ord)
 		names.insert(n, value: ord)
 		return Option.some(held)

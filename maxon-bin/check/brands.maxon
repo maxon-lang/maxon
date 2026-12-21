@@ -162,7 +162,7 @@ end 'funcPositionBrand'
 // a brand, where the tuple of a parameter or of the result of the function carries other brands than the typealias records
 // for that position (declareFuncAliasBrands), as maxon's function types compare their tuples, brands and all. The message
 // names both shapes, each tuple by its items' brands. wrong says where the value goes, reported at at.
-function refusesFunctionBrands(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, expected ast.TypeID, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList) returns bool
+function refusesFunctionBrands(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, expected ast.TypeID, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList) returns bool
 	if expected == ast.noType or not typeHasKind(p, ms: ms, t: expected, kind: ast.TypeKind.funcTy) or not ast.funcIsBrand(ms.types, reads: p.types, t: expected) then return false
 	let fn = functionOfValue(c, p: p, ms: ms, e: e)
 	if fn == ast.noFunc then return false
@@ -171,7 +171,7 @@ function refusesFunctionBrands(c Checker, p ast.Project, ms ast.ModuleState, e a
 	var clashes = false
 	var want = BrandColumn.create(0)
 	var have = BrandColumn.create(0)
-	for i in 0 upto n + 1 'positions'
+	for i in 0 upto table.successor(n) 'positions'
 		let declared = funcPositionBrand(p, ms: ms, t: expected, index: i)
 		let given = valueParamBrand(p, ms: ms, fn: fn, index: i) if i < n else ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retBrand
 		if declared != ast.noBrand and isTupleKind(p, ms: ms, b: given) and brandsConflict(c, p: p, ms: ms, expected: declared, got: given) then clashes = true
@@ -179,21 +179,27 @@ function refusesFunctionBrands(c Checker, p ast.Project, ms ast.ModuleState, e a
 		have.push(given if isTupleKind(p, ms: ms, b: given) else ast.noBrand)
 	end 'positions'
 	if not clashes then return false
-	checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.words(funcBrandsName(p, ms: ms, t: expected, brands: want), got: funcBrandsName(p, ms: ms, t: ast.nodeType(c.typing, node: e), brands: have), advice: MismatchAdvice.none), errs: errs)
+	let names = clashBrandColumns(c, p: p, ms: ms, a: expected, aBrands: want, b: ast.nodeType(c.typing, node: e), bBrands: have)
+	checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.words(names.first, got: names.second, advice: MismatchAdvice.none), errs: errs)
 	return true
 end 'refusesFunctionBrands'
 
 // funcBrandsName is how a message names the function type t whose positions, its parameters and then its result, carry
-// brands: its shape (ast.funcShapeNamed), with each position named by its brand (nameOfType).
-function funcBrandsName(p ast.Project, ms ast.ModuleState, t ast.TypeID, brands BrandColumn) returns String
+// brands: its shape (ast.funcShapeNamed), with each position named by its brand (nameOfType) as q tells it.
+function funcBrandsName(p ast.Project, ms ast.ModuleState, t ast.TypeID, brands BrandColumn, q ast.Qualifiers) returns String
 	let n = ast.funcParamCount(ms.types, reads: p.types, t: t)
 	var names = ast.StringList.create(0)
-	for i in 0 upto n 'params'
-		names.push(nameOfType(p, ms: ms, t: ast.funcParamType(ms.types, reads: p.types, t: t, index: i), b: try brands.get(i) otherwise panic("brands: index out of range")))
-	end 'params'
-	names.push(nameOfType(p, ms: ms, t: ast.funcResult(ms.types, reads: p.types, t: t), b: try brands.get(n) otherwise panic("brands: index out of range")))
+	for i in 0 upto table.successor(n) 'positions'
+		names.push(nameOfType(p, ms: ms, t: positionType(p, ms: ms, t: t, index: i), b: try brands.get(i) otherwise panic("brands: index out of range"), q: q))
+	end 'positions'
 	return ast.funcShapeNamed(ms.types, reads: p.types, t: t, names: names)
 end 'funcBrandsName'
+
+// positionType is the type at index among the positions of the function type t, its parameters and then its result.
+function positionType(p ast.Project, ms ast.ModuleState, t ast.TypeID, index Count) returns ast.TypeID
+	if index < ast.funcParamCount(ms.types, reads: p.types, t: t) then return ast.funcParamType(ms.types, reads: p.types, t: t, index: index)
+	return ast.funcResult(ms.types, reads: p.types, t: t)
+end 'positionType'
 
 // BrandColumn is a brand for each position of a function type, its parameters and then its result.
 typealias BrandColumn = Array with ast.Brand
@@ -447,24 +453,24 @@ end 'tupleItemType'
 
 // brandedTypeName is how nameOfType names the type t of a value or place of brand b: by the typealias the brand names, and
 // a tuple written out by its items, each by the brand its declaration records.
-function brandedTypeName(p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Brand) returns String
-	if not ast.isTupleBrand(b) then return brandName(p, ms: ms, b: b, t: t)
+function brandedTypeName(p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Brand, q ast.Qualifiers) returns String
+	if not ast.isTupleBrand(b) then return brandName(p, ms: ms, b: b, t: t, q: q)
 	var names = ast.StringList.create(0)
 	for i in 0 upto tupleItemCount(p, ms: ms, t: t) 'items'
-		names.push(nameOfType(p, ms: ms, t: tupleItemType(p, ms: ms, t: t, index: i), b: declaredItemBrand(p, ms: ms, b: b, index: i)))
+		names.push(nameOfType(p, ms: ms, t: tupleItemType(p, ms: ms, t: t, index: i), b: declaredItemBrand(p, ms: ms, b: b, index: i), q: q))
 	end 'items'
 	return ast.tupleSpelling(names)
 end 'brandedTypeName'
 
 // valueName is how a message names the type t of a value of brand b: as nameOfType names it, and a tuple literal of the
 // module by the brands its items carry.
-function valueName(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Brand) returns String
-	if not isLiteralBrand(c, ms: ms, b: b) then return nameOfType(p, ms: ms, t: t, b: b)
+function valueName(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Brand, q ast.Qualifiers = ast.Qualifiers.none()) returns String
+	if not isLiteralBrand(c, ms: ms, b: b) then return nameOfType(p, ms: ms, t: t, b: b, q: q)
 	let items = ast.tupleExprElemsRef(ms.tree(), id: ast.tupleBrandNode(b))
 	var names = ast.StringList.create(0)
 	for i in 0 upto ms.tree().listLen(items) 'items'
 		let item = ms.tree().listAt(items, index: i) as ast.NodeID
-		names.push(valueName(c, p: p, ms: ms, t: ast.nodeType(c.typing, node: item), b: brandOf(c, p: p, ms: ms, e: item)))
+		names.push(valueName(c, p: p, ms: ms, t: ast.nodeType(c.typing, node: item), b: brandOf(c, p: p, ms: ms, e: item), q: q))
 	end 'items'
 	return ast.tupleSpelling(names)
 end 'valueName'
@@ -496,32 +502,15 @@ function memberNamed(p ast.Project, ms ast.ModuleState, owner String, t ast.Type
 end 'memberNamed'
 
 // brandName is how a message names the typealias of brand b, by its declared name (`Holder.Items` for one a type's body
-// declares), a view by its type and the typealias it views, and a member t that the typealias of an instance gives by that
-// typealias and the member's name (`IntWrapper.Idx`).
-function brandName(p ast.Project, ms ast.ModuleState, b ast.Brand, t ast.TypeID) returns String
-	if ast.isMemberBrand(b) then return memberNamed(p, ms: ms, owner: brandName(p, ms: ms, b: ast.memberOwnerBrand(b), t: t), t: t)
+// declares) as q tells it, a view by its type and the typealias it views, and a member t that the typealias of an instance
+// gives by that typealias and the member's name (`IntWrapper.Idx`).
+function brandName(p ast.Project, ms ast.ModuleState, b ast.Brand, t ast.TypeID, q ast.Qualifiers = ast.Qualifiers.none()) returns String
+	if ast.isMemberBrand(b) then return memberNamed(p, ms: ms, owner: brandName(p, ms: ms, b: ast.memberOwnerBrand(b), t: t, q: q), t: t)
 	if ast.isViewBrand(b) then return "{viewTypeName} (the view of {ast.declName(p, ref: ast.brandDecl(b))})"
-	return ast.declName(p, ref: ast.brandDecl(b))
+	return q.ofDecl(ast.brandDecl(b), name: ast.declName(p, ref: ast.brandDecl(b)))
 end 'brandName'
 
 let viewTypeName = "__ManagedMemory"
-
-// brandNameBeside is how a message names the typealias of brand b beside that of other: by its name, unless the two
-// would print alike, as two declarations of one name in two modules do (a program's own StringArray and the library's),
-// where each is named as maxon names it, with its module before it (`stdlib.StringArray`, `convert.StringArray`) and the
-// root's bare. A member is named through the instance's typealias so.
-function brandNameBeside(p ast.Project, ms ast.ModuleState, b ast.Brand, other ast.Brand, t ast.TypeID) returns String
-	if ast.isMemberBrand(b) 'member'
-		let beside = ast.memberOwnerBrand(other) if ast.isMemberBrand(other) else other
-		return memberNamed(p, ms: ms, owner: brandNameBeside(p, ms: ms, b: ast.memberOwnerBrand(b), other: beside, t: t), t: t)
-	end 'member'
-	let name = brandName(p, ms: ms, b: b, t: t)
-	if ast.isViewBrand(b) or name != brandName(p, ms: ms, b: other, t: t) then return name
-	let ref = ast.brandDecl(b)
-	if ref.module == diag.stdlibID then return "{ast.stdlibQualifier}.{name}"
-	if p.moduleAt(ast.modIndex(ref.module)).isQualifierRoot() then return name
-	return "{ast.qualifierOf(p, m: p.moduleAt(ast.modIndex(ref.module)))}.{name}"
-end 'brandNameBeside'
 
 // brandSpelling is how the code of the module being checked writes the typealias of brand b: bare where the module or the
 // library declares it, and with its module otherwise. A member is written through the typealias of its instance.
@@ -535,73 +524,58 @@ function brandSpelling(c Checker, p ast.Project, ms ast.ModuleState, b ast.Brand
 	return "{ast.qualifierOf(p, m: p.moduleAt(ast.modIndex(ref.module)))}.{name}"
 end 'brandSpelling'
 
+// brandClash names the two sides of the conflict between the brand expected at a place of the type place and the brand of the
+// value, and is none where they agree.
+function brandClash(mutates c Checker, p ast.Project, ms ast.ModuleState, expected ast.Brand, place ast.TypeID, value ast.NodeID) returns Option with ClashNames
+	let got = brandOf(c, p: p, ms: ms, e: value)
+	if not brandsConflict(c, p: p, ms: ms, expected: expected, got: got) then return Option.none
+	let valueType = ast.nodeType(c.typing, node: value)
+	return Option.some(clashNames(c, p: p, ms: ms, a: brandPlaceType(p, ms: ms, expected: expected, place: place, valueType: valueType), b: valueType, aBrand: expected, bBrand: got))
+end 'brandClash'
+
+// brandPlaceType is the type that names a place of the brand expected and the type place, which holds a value of the type
+// valueType. A member brand names the owner alone: its member is the place's, and where a variable took the brand from a value
+// the place is not one (it holds a wider type), that value's. A tuple's brand names no type of its own, so the value's type is
+// both.
+function brandPlaceType(p ast.Project, ms ast.ModuleState, expected ast.Brand, place ast.TypeID, valueType ast.TypeID) returns ast.TypeID
+	if ast.isMemberBrand(expected) then return place if ast.isInstanceMember(ms.types, reads: p.types, t: place) else valueType
+	if isTupleKind(p, ms: ms, b: expected) then return valueType
+	return brandTarget(p, ms: ms, b: expected)
+end 'brandPlaceType'
+
 // refusesBrand refuses the value e at a place of brand expected and type place that carries another brand (brandsConflict),
 // which a cast to the place's typealias re-brands at no cost, and is what fix writes. wrong says where the value goes,
 // reported at at.
-function refusesBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, expected ast.Brand, place ast.TypeID, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList) returns bool
+function refusesBrand(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, expected ast.Brand, place ast.TypeID, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList) returns bool
 	if expected == ast.noBrand then return false
 	if e != 0 and ms.tree().kindOf(e) == ast.NodeKind.collectionLitExpr then return refusesElementBrands(c, p: p, ms: ms, literal: e, expected: ast.elemBrandOf(p, ms: ms, b: expected), place: place, errs: errs)
 	if e != 0 and ms.tree().kindOf(e) == ast.NodeKind.tupleExpr and isTupleKind(p, ms: ms, b: expected) 'tupleLiteral'
 		return refusesTupleLiteralBrands(c, p: p, ms: ms, literal: e, expected: expected, wrong: wrong, at: at, errs: errs)
 	end 'tupleLiteral'
-	let got = brandOf(c, p: p, ms: ms, e: e)
-	if not brandsConflict(c, p: p, ms: ms, expected: expected, got: got) then return false
-	if isTupleKind(p, ms: ms, b: expected) 'tuple'
-		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: tupleClashWords(c, p: p, ms: ms, e: e, expected: expected, got: got, wrong: wrong), errs: errs)
-		return true
-	end 'tuple'
-	let t = ast.nodeType(c.typing, node: e)
-	// A member brand names the owner alone: its member is the place's, and where a variable took the brand from a value the
-	// place is not one (it holds a wider type), that value's.
-	let expectedTy = place if ast.isInstanceMember(ms.types, reads: p.types, t: place) else t
-	let want = brandNameBeside(p, ms: ms, b: expected, other: got, t: expectedTy)
-	var fix = diag.Fix.none()
-	// Where the two print alike the bare name in this module may be the other declaration, so no cast is offered.
-	if not ast.isViewBrand(expected) and want == brandName(p, ms: ms, b: expected, t: expectedTy) 'cast'
-		// A view is re-branded through its array, `(bytes as ByteArray).slice(...)`, a view held in a local not at all.
-		let site = viewArray(c, p: p, ms: ms, e: e) if isViewValue(c, p: p, ms: ms, e: e) else e
-		// A re-brand converts nothing, so it keeps every value.
-		if site != 0 then fix = castFix(ms.tree(), e: site, target: brandSpelling(c, p: p, ms: ms, b: expected, t: expectedTy), keepsValue: true)
-	end 'cast'
-	checkFailFixed(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.words(want, got: brandNameBeside(p, ms: ms, b: got, other: expected, t: t), advice: MismatchAdvice.none), fix: fix, errs: errs)
+	match consumes brandClash(c, p: p, ms: ms, expected: expected, place: place, value: e) 'clash'
+		some(names) then failBrandConflict(c, p: p, ms: ms, e: e, expected: expected, place: place, names: names, wrong: wrong, at: at, errs: errs)
+		none then return false
+	end 'clash'
 	return true
 end 'refusesBrand'
 
-// tupleClashWords is the refusal of the value e, whose tuple carries the brand got, at a place of the tuple brand expected:
-// each tuple named by its items, and, where the two print alike, each by where the first brands that conflict are declared.
-function tupleClashWords(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, expected ast.Brand, got ast.Brand, wrong Mismatch) returns String
-	var want = valueName(c, p: p, ms: ms, t: ast.nodeType(c.typing, node: e), b: expected)
-	var have = valueName(c, p: p, ms: ms, t: ast.nodeType(c.typing, node: e), b: got)
-	let conflict = firstConflict(c, p: p, ms: ms, expected: expected, got: got)
-	if want == have and conflict.isSome() 'alike'
-		let pair = conflict.unwrap()
-		want = "{want} ({declarationOrigin(p, ms: ms, ref: ast.brandDecl(pair.expected))})"
-		have = "{have} ({declarationOrigin(p, ms: ms, ref: ast.brandDecl(pair.got))})"
-	end 'alike'
-	return wrong.words(want, got: have, advice: MismatchAdvice.none)
-end 'tupleClashWords'
-
-// BrandPair is the brands that two places put against each other.
-type BrandPair
-	var expected as ast.Brand
-	var got as ast.Brand
-
-	static function make(expected ast.Brand, got ast.Brand) returns BrandPair
-		return BrandPair{expected: expected, got: got}
-	end 'make'
-end 'BrandPair'
-
-// firstConflict is the first two typealiases, among the items of the tuple brands expected and got, that brandsConflict
-// puts against each other.
-function firstConflict(c Checker, p ast.Project, ms ast.ModuleState, expected ast.Brand, got ast.Brand) returns Option with BrandPair
-	if not brandsConflict(c, p: p, ms: ms, expected: expected, got: got) then return Option.none
-	if not isTupleKind(p, ms: ms, b: expected) then return Option.some(BrandPair.make(expected, got: got))
-	for i in 0 upto tupleKindItems(p, ms: ms, b: expected) 'items'
-		let found = firstConflict(c, p: p, ms: ms, expected: itemBrandOf(c, p: p, ms: ms, b: expected, index: i), got: itemBrandOf(c, p: p, ms: ms, b: got, index: i))
-		if found.isSome() then return found
-	end 'items'
-	return Option.none
-end 'firstConflict'
+// failBrandConflict reports the value e at a place of brand expected and type place, whose names are the sides of their
+// conflict, with the cast that re-brands it where one is offered.
+function failBrandConflict(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, expected ast.Brand, place ast.TypeID, names ClashNames, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList)
+	if isTupleKind(p, ms: ms, b: expected) 'tuple'
+		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.words(names.first, got: names.second, advice: MismatchAdvice.none), errs: errs)
+		return
+	end 'tuple'
+	var fix = diag.Fix.none()
+	// Where the two print alike the bare name in this module may be the other declaration, so no cast is offered.
+	if not ast.isViewBrand(expected) and not names.apart 'cast'
+		// A view is re-branded through its array, `(bytes as ByteArray).slice(...)`, a view held in a local not at all.
+		let site = viewArray(c, p: p, ms: ms, e: e) if isViewValue(c, p: p, ms: ms, e: e) else e
+		// A re-brand converts nothing, so it keeps every value.
+		if site != 0 then fix = castFix(ms.tree(), e: site, target: brandSpelling(c, p: p, ms: ms, b: expected, t: brandPlaceType(p, ms: ms, expected: expected, place: place, valueType: ast.nodeType(c.typing, node: e))), keepsValue: true)
+	end 'cast'
+	checkFailFixed(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.words(names.first, got: names.second, advice: MismatchAdvice.none), fix: fix, errs: errs)
+end 'failBrandConflict'
 
 // isViewValue is whether the value of e is a view of an array.
 function isViewValue(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
@@ -633,7 +607,7 @@ end 'viewArray'
 
 // refusesTupleLiteralBrands refuses the tuple literal at a place of the tuple brand expected where an item carries another
 // brand than the place's item, naming both tuples: a literal carries no brand of its own, but its items keep theirs.
-function refusesTupleLiteralBrands(c Checker, p ast.Project, ms ast.ModuleState, literal ast.NodeID, expected ast.Brand, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList) returns bool
+function refusesTupleLiteralBrands(mutates c Checker, p ast.Project, ms ast.ModuleState, literal ast.NodeID, expected ast.Brand, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList) returns bool
 	let items = ast.tupleExprElemsRef(ms.tree(), id: literal)
 	var clashes = false
 	for i in 0 upto ms.tree().listLen(items) 'items'
@@ -642,7 +616,7 @@ function refusesTupleLiteralBrands(c Checker, p ast.Project, ms ast.ModuleState,
 	end 'items'
 	if not clashes then return false
 	let t = ast.nodeType(c.typing, node: literal)
-	checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.words(valueName(c, p: p, ms: ms, t: t, b: expected), got: operandName(c, p: p, ms: ms, e: literal, t: t), advice: MismatchAdvice.none), errs: errs)
+	failMismatch(c, p: p, ms: ms, at: at, node: literal, src: t, target: t, brand: expected, wrong: wrong, advice: MismatchAdvice.none, fix: diag.Fix.none(), errs: errs)
 	return true
 end 'refusesTupleLiteralBrands'
 
@@ -650,7 +624,7 @@ end 'refusesTupleLiteralBrands'
 // elements of the place the literal goes to: a literal carries no brand of its own, and maxon judges each element as `push`
 // judges the value it stores. An element that is itself written from a literal (`B from [1]`) is a literal there too, and
 // carries none, as in maxon.
-function refusesElementBrands(c Checker, p ast.Project, ms ast.ModuleState, literal ast.NodeID, expected ast.Brand, place ast.TypeID, mutates errs diag.ErrorList) returns bool
+function refusesElementBrands(mutates c Checker, p ast.Project, ms ast.ModuleState, literal ast.NodeID, expected ast.Brand, place ast.TypeID, mutates errs diag.ErrorList) returns bool
 	if expected == ast.noBrand then return false
 	let elementPlace = ast.typeArgAt(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: place), index: 0)
 	let elems = ast.collectionLitExprElemsRef(ms.tree(), id: literal)
@@ -704,11 +678,10 @@ end 'refusesAssignedBrand'
 // brand of those before, which the arm's own brand becomes where they carried none (MatchState.brand).
 function refusesJoinedBrand(mutates c Checker, p ast.Project, ms ast.ModuleState, joined ast.Brand, value ast.NodeID, clash Clash, off diag.U32, mutates errs diag.ErrorList) returns bool
 	if joined == ast.noBrand then return false
-	let got = brandOf(c, p: p, ms: ms, e: value)
-	if not brandsConflict(c, p: p, ms: ms, expected: joined, got: got) then return false
-	let a = valueName(c, p: p, ms: ms, t: ast.nodeType(c.typing, node: value), b: joined)
-	let b = valueName(c, p: p, ms: ms, t: ast.nodeType(c.typing, node: value), b: got)
-	failJoined(c, off: off, clash: clash, first: a, second: b, errs: errs)
+	match consumes brandClash(c, p: p, ms: ms, expected: joined, place: ast.nodeType(c.typing, node: value), value: value) 'clash'
+		some(names) then failJoined(c, off: off, clash: clash, first: names.first, second: names.second, errs: errs)
+		none then return false
+	end 'clash'
 	return true
 end 'refusesJoinedBrand'
 
@@ -744,12 +717,13 @@ end 'paramBrand'
 // refusesOperandBrands refuses the operator e of the numbers of the types l and r whose operands carry brands that conflict
 // (brandsConflict): a number's brand is the instance its typealias came through, and the two instances' typealiases are one
 // type, so the types do not tell them apart (requireOneAlias does for the typealiases of no instance).
-function refusesOperandBrands(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, op String, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns bool
+function refusesOperandBrands(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, op String, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns bool
 	if not isNumberType(p, ms: ms, t: l) or not isNumberType(p, ms: ms, t: r) then return false
 	let left = operandBrand(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l)
 	let right = operandBrand(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e), t: r)
 	if not brandsConflict(c, p: p, ms: ms, expected: left, got: right) then return false
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errTypeMismatch, msg: diag.operandAliasMismatch(op, left: brandNameBeside(p, ms: ms, b: left, other: right, t: l), right: brandNameBeside(p, ms: ms, b: right, other: left, t: r)), errs: errs)
+	let names = clashNames(c, p: p, ms: ms, a: l, b: r, aBrand: left, bBrand: right)
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errTypeMismatch, msg: diag.operandAliasMismatch(op, left: names.first, right: names.second), errs: errs)
 	return true
 end 'refusesOperandBrands'
 

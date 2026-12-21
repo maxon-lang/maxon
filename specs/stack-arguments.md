@@ -9,67 +9,34 @@ category: functions
 
 ## Documentation
 
-A calling convention passes the first few arguments in registers and the rest on the stack. the compiler's
-custom x64 ABI has **six** integer argument registers and **six** float ones, counted independently;
-AAPCS64 has eight of each. An argument past its file's registers is written by the caller into an
-outgoing stack slot and read back by the callee out of the caller's frame.
+A calling convention passes the first few arguments in registers and the rest on the stack. On x64 the compiler's
+custom ABI has six integer argument registers and six float ones, counted independently; AAPCS64 has eight of each.
+An argument past its file's registers is written by the caller into an outgoing stack slot and read back by the
+callee out of the caller's frame.
 
-The rule that decides where an argument goes is stated once, in `abiFileSlotIndex` /
-`abiArgIsOnStack` / `abiStackSlotsBefore`, and BOTH ends of a call consult it. That matters more than
-it looks: a caller and a callee that disagree about one argument do not fail to compile, they compute
-a different answer.
+The caller and the callee agree on where every argument goes, so a function takes each argument it is passed whatever
+its position, its type and the target. Two properties are specific to the stack half:
 
-Two properties are specific to the stack half and are what these tests pin:
+- **The two register files share one stack area.** A float at source position 1 following an integer is float-slot 0,
+  but there is one outgoing region with one 8-byte stride, so an overflowing float takes the next slot after an
+  overflowing integer.
+- **A stack argument never destroys an argument register.** Placing a stack argument takes a register, and an
+  argument register an earlier move already loaded is not overwritten by it, so every argument of a wide call arrives
+  as it was written.
 
-**The two register files share ONE stack area.** Registers are two independent counters — a float at
-source position 1 following an integer is float-slot 0 — but there is only one outgoing region and
-one 8-byte stride, so an overflowing float takes the next slot after an overflowing integer.
+A managed argument (a `String`, an `Array`) is passed by pointer like any other 8-byte value, so a stack slot changes
+nothing about who owns it: the callee consumes it and drops it exactly as it would one arriving in a register. The
+tests that pass managed values through stack slots are therefore also leak tests.
 
-**A stack argument's placement cannot destroy an argument register.** Materializing a stack argument's
-value takes a register the allocator picks, and an argument register that an earlier move already loaded
-is not a *value* — nothing marks it live from that move to the call — so nothing about SSA stops a store
-from silently overwriting one.
+A signature of 65 parameters, or of 66 with the last two
+defaulted, compiles and takes each argument.
 
-⭐⭐ **TWO INDEPENDENT CURES ANSWER THAT, AND EACH ONE ALONE IS SUFFICIENT.** They are
-`emitArgMovesByFloatMask`'s two-phase order (every stack store emitted before every register move, so no
-argument register exists yet while the stores run) and `sweepEstablishedRegisters`'s `establishedAtDef`
-forbid (a value defined while an argument register is pending may not be coloured onto it).
+These cases run on every target and give the same answers. What differs per target is where the boundary falls: six
+registers per file on x64 and eight on AAPCS64, so the seven- and eight-argument cases overflow on x64 and still fit in
+registers on arm64, while the twenty-two-argument one overflows everywhere. `wasm32-wasi`'s parameters are plain locals
+with no register file at all.
 
-- **Two-phase order removed, forbid intact** — source-order emission. The emitted code
-  CHANGES (`movRegImm32 rax, 0` becomes `rcx, 0` in both `x64-stack-arg-disp32` cases) and every answer in
-  this file and that one stays RIGHT. The forbid catches it.
-- **Forbid removed, two-phase order intact** — the emitted code is BYTE-IDENTICAL, in both files. With the
-  stores first the forbid has nothing to forbid.
-- **BOTH removed** — three cases go red at once: `x64-stack-arg-disp32/seventeenth-param-at-rbp-128` returns **400 instead of 200**,
-  `params-straddling-rbp-128-boundary` 210 instead of 150, and `every-argument-of-a-wide-call-is-distinct`
-  below 272 instead of 253.
-
-⇒ **The property IS pinned, by those three cases**, and no single-mechanism sabotage can show it — which is
-why a case has to be seen red against BOTH cures removed before it can be believed to pin anything here.
-
-⛔ **AN EIGHT-ARGUMENT CLOBBER CASE PINS NOTHING.** The clobber is emitted by the CALLER, so a legal
-version is easy to write (the callee reads all eight parameters behind a guard and returns only the
-third), but **eight arguments do not create enough register pressure for the clobber to be observable at
-all**: such a case stays GREEN with both cures removed. At 22 arguments it goes red, and is then a second
-spelling of `every-argument-of-a-wide-call-is-distinct`.
-
-A managed argument (a `String`, an `Array`) is passed by pointer like any other 8-byte value, so a
-stack slot changes nothing about who owns it: the callee consumes it and drops it exactly as it would
-one arriving in rcx. The tests that pass managed values through stack slots are therefore also leak
-tests — the suite fails a program that ends with a live allocation.
-
-**Targets.** These cases are calling-convention BEHAVIOUR rather than encoding detail, so they run on
-EVERY target, unmarked — nothing here is x64-specific, and the answers below are the convention's, not
-one ABI's.
-
-What DOES differ per target is where the boundary falls, and that is the point rather than an
-inconvenience: the capacity the shared rule is asked against is **six** per file on x64
-(`x64RegisterArgCapacity`) and **eight** on AAPCS64 (`arm64RegisterArgCapacity`, x0–x7 / d0–d7), so the
-seven- and eight-argument cases overflow on x64 and still fit in registers on arm64, while the
-twenty-two-argument one overflows everywhere. `wasm32-wasi`'s parameters are plain locals with no
-register file at all, so it covers the front-end half — the ABI slot count, the diagnostics — and
-nothing about slots. Each target's emitted code shows where ITS boundary falls: the same source,
-the same answer, three different placements.
+## Tests
 
 ## Tests
 
@@ -271,23 +238,21 @@ end 'main'
 156
 ```
 
-<!-- test: argument-slots-are-capped-and-the-cap-is-stated -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-The remaining ceiling is the width of the per-argument float mask that routes each argument to its
-register file, not a register count — and it is diagnosed rather than silently miscompiled.
+<!-- test: a-function-of-sixty-five-parameters-takes-every-argument -->
+A function of 65 parameters, more than a call's registers and the first stack slots can hold, takes every argument in its own slot: the first and the last are read back as they were passed, and the call returns their sum.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 function tooWide(p1 Integer, p2 Integer, p3 Integer, p4 Integer, p5 Integer, p6 Integer, p7 Integer, p8 Integer, p9 Integer, p10 Integer, p11 Integer, p12 Integer, p13 Integer, p14 Integer, p15 Integer, p16 Integer, p17 Integer, p18 Integer, p19 Integer, p20 Integer, p21 Integer, p22 Integer, p23 Integer, p24 Integer, p25 Integer, p26 Integer, p27 Integer, p28 Integer, p29 Integer, p30 Integer, p31 Integer, p32 Integer, p33 Integer, p34 Integer, p35 Integer, p36 Integer, p37 Integer, p38 Integer, p39 Integer, p40 Integer, p41 Integer, p42 Integer, p43 Integer, p44 Integer, p45 Integer, p46 Integer, p47 Integer, p48 Integer, p49 Integer, p50 Integer, p51 Integer, p52 Integer, p53 Integer, p54 Integer, p55 Integer, p56 Integer, p57 Integer, p58 Integer, p59 Integer, p60 Integer, p61 Integer, p62 Integer, p63 Integer, p64 Integer, p65 Integer) returns Integer
-	return p1 + p65
+	return try p1 + p65 otherwise panic("out of range")
 end 'tooWide'
 
 function main() returns ExitCode
-	return 0
+	return try tooWide(1, p2: 2, p3: 3, p4: 4, p5: 5, p6: 6, p7: 7, p8: 8, p9: 9, p10: 10, p11: 11, p12: 12, p13: 13, p14: 14, p15: 15, p16: 16, p17: 17, p18: 18, p19: 19, p20: 20, p21: 21, p22: 22, p23: 23, p24: 24, p25: 25, p26: 26, p27: 27, p28: 28, p29: 29, p30: 30, p31: 31, p32: 32, p33: 33, p34: 34, p35: 35, p36: 36, p37: 37, p38: 38, p39: 39, p40: 40, p41: 41, p42: 42, p43: 43, p44: 44, p45: 45, p46: 46, p47: 47, p48: 48, p49: 49, p50: 50, p51: 51, p52: 52, p53: 53, p54: 54, p55: 55, p56: 56, p57: 57, p58: 58, p59: 59, p60: 60, p61: 61, p62: 62, p63: 63, p64: 64, p65: 65) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/stack-arguments/argument-slots-are-capped-and-the-cap-is-stated.maxon:4:10: Unsupported: a function with 65 argument slots — more than the 64 a call can carry. A signature's slots are its declared parameters plus the hidden ones the ABI adds (a witness per interface-typed parameter, a layout descriptor for a generic that reads one or calls a function that does, one witness per `where` constraint), and the limit is the width of the per-argument float mask that routes each one to its register file
+```exitcode
+66
 ```
 
 <!-- test: a-spawn-passes-its-overflow-arguments-on-the-new-threads-stack -->
@@ -315,10 +280,7 @@ end 'main'
 ```
 
 <!-- test: every-argument-of-a-wide-call-is-distinct -->
-Twenty-two arguments, every one a DIFFERENT value, summed. The `x64-stack-arg-disp32` cases
-pass zeros everywhere but the boundary, so they catch a wrong displacement at one slot; this one
-catches a wrong slot ANYWHERE, because no two arguments can be swapped, duplicated or dropped without
-moving the total.
+Twenty-two arguments, every one a different value, summed: no two arguments can be swapped, duplicated or dropped without moving the total, so a wrong slot anywhere changes the answer.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -334,48 +296,50 @@ end 'main'
 253
 ```
 
-<!-- test: stack-arguments.error.a-free-function-defaulting-its-sixty-fifth-parameter-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
+<!-- test: stack-arguments.a-free-function-defaulting-its-last-two-parameters-takes-the-defaults -->
 <!-- process: own -->
-A free function with 66 parameters, the last two defaulted, is past the 64 argument slots a call can carry, so the declaration is refused whatever its defaults are.
+A free function of 66 parameters, the last two defaulted, is called with the first 64 and takes the defaults for the rest; it returns its first argument.
 ```maxon
 function wide(p0 Count, p1 Count, p2 Count, p3 Count, p4 Count, p5 Count, p6 Count, p7 Count, p8 Count, p9 Count, p10 Count, p11 Count, p12 Count, p13 Count, p14 Count, p15 Count, p16 Count, p17 Count, p18 Count, p19 Count, p20 Count, p21 Count, p22 Count, p23 Count, p24 Count, p25 Count, p26 Count, p27 Count, p28 Count, p29 Count, p30 Count, p31 Count, p32 Count, p33 Count, p34 Count, p35 Count, p36 Count, p37 Count, p38 Count, p39 Count, p40 Count, p41 Count, p42 Count, p43 Count, p44 Count, p45 Count, p46 Count, p47 Count, p48 Count, p49 Count, p50 Count, p51 Count, p52 Count, p53 Count, p54 Count, p55 Count, p56 Count, p57 Count, p58 Count, p59 Count, p60 Count, p61 Count, p62 Count, p63 Count, p64 Count = 0, p65 Count = 0) returns Count
 	return p0
 end 'wide'
 
 function main() returns ExitCode
-	return 0
+	return try wide(5, p1: 2, p2: 3, p3: 4, p4: 5, p5: 6, p6: 7, p7: 8, p8: 9, p9: 10, p10: 11, p11: 12, p12: 13, p13: 14, p14: 15, p15: 16, p16: 17, p17: 18, p18: 19, p19: 20, p20: 21, p21: 22, p22: 23, p23: 24, p24: 25, p25: 26, p26: 27, p27: 28, p28: 29, p29: 30, p30: 31, p31: 32, p32: 33, p33: 34, p34: 35, p35: 36, p36: 37, p37: 38, p38: 39, p39: 40, p40: 41, p41: 42, p42: 43, p43: 44, p44: 45, p45: 46, p46: 47, p47: 48, p48: 49, p49: 50, p50: 51, p51: 52, p52: 53, p53: 54, p54: 55, p55: 56, p56: 57, p57: 58, p58: 59, p59: 60, p60: 61, p61: 62, p62: 63, p63: 64) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:2:10: Unsupported: a function with 66 argument slots — more than the 64 a call can carry. A signature's slots are its declared parameters plus the hidden ones the ABI adds (a witness per interface-typed parameter, a layout descriptor for a generic that reads one or calls a function that does, one witness per `where` constraint), and the limit is the width of the per-argument float mask that routes each one to its register file
+```exitcode
+5
 ```
 
-<!-- test: stack-arguments.error.a-method-defaulting-its-sixty-fifth-parameter-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
+<!-- test: stack-arguments.a-method-defaulting-its-last-two-parameters-takes-the-defaults -->
 <!-- process: own -->
-A method with 66 parameters, the last two defaulted, is past the argument slots a call can carry, so the declaration is refused.
+A method of 66 parameters, the last two defaulted, is called with the first 64 and takes the defaults for the rest; it returns its receiver's field plus its first argument.
 ```maxon
 type Holder
 	var seed as Count
 
+	static function create(seed Count) returns Self
+		return Self{seed: seed}
+	end 'create'
+
 	function wide(p0 Count, p1 Count, p2 Count, p3 Count, p4 Count, p5 Count, p6 Count, p7 Count, p8 Count, p9 Count, p10 Count, p11 Count, p12 Count, p13 Count, p14 Count, p15 Count, p16 Count, p17 Count, p18 Count, p19 Count, p20 Count, p21 Count, p22 Count, p23 Count, p24 Count, p25 Count, p26 Count, p27 Count, p28 Count, p29 Count, p30 Count, p31 Count, p32 Count, p33 Count, p34 Count, p35 Count, p36 Count, p37 Count, p38 Count, p39 Count, p40 Count, p41 Count, p42 Count, p43 Count, p44 Count, p45 Count, p46 Count, p47 Count, p48 Count, p49 Count, p50 Count, p51 Count, p52 Count, p53 Count, p54 Count, p55 Count, p56 Count, p57 Count, p58 Count, p59 Count, p60 Count, p61 Count, p62 Count, p63 Count, p64 Count = 0, p65 Count = 0) returns Count
-		return self.seed + p0
+		return try self.seed + p0 otherwise panic("out of range")
 	end 'wide'
 end 'Holder'
 
 function main() returns ExitCode
-	return 0
+	let holder = Holder.create(3)
+	return try holder.wide(5, p1: 2, p2: 3, p3: 4, p4: 5, p5: 6, p6: 7, p7: 8, p8: 9, p9: 10, p10: 11, p11: 12, p12: 13, p13: 14, p14: 15, p15: 16, p16: 17, p17: 18, p18: 19, p19: 20, p20: 21, p21: 22, p22: 23, p23: 24, p24: 25, p25: 26, p26: 27, p27: 28, p28: 29, p29: 30, p30: 31, p31: 32, p32: 33, p33: 34, p34: 35, p35: 36, p36: 37, p37: 38, p38: 39, p39: 40, p40: 41, p41: 42, p42: 43, p43: 44, p44: 45, p45: 46, p46: 47, p47: 48, p48: 49, p49: 50, p50: 51, p51: 52, p52: 53, p53: 54, p54: 55, p55: 56, p56: 57, p57: 58, p58: 59, p59: 60, p60: 61, p61: 62, p62: 63, p63: 64) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:5:11: Unsupported: a function with 67 argument slots — more than the 64 a call can carry. A signature's slots are its declared parameters plus the hidden ones the ABI adds (a witness per interface-typed parameter, a layout descriptor for a generic that reads one or calls a function that does, one witness per `where` constraint), and the limit is the width of the per-argument float mask that routes each one to its register file
+```exitcode
+8
 ```
 
-<!-- test: stack-arguments.error.a-static-defaulting-its-sixty-fifth-parameter-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
+<!-- test: stack-arguments.a-static-defaulting-its-last-two-parameters-takes-the-defaults -->
 <!-- process: own -->
-A static with 66 parameters, the last two defaulted, is past the argument slots a call can carry, so the declaration is refused.
+A static of 66 parameters, the last two defaulted, is called with the first 64 and takes the defaults for the rest; it returns its first argument.
 ```maxon
 type Holder
 	var seed as Count
@@ -386,9 +350,9 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
-	return 0
+	return try Holder.wide(5, p1: 2, p2: 3, p3: 4, p4: 5, p5: 6, p6: 7, p7: 8, p8: 9, p9: 10, p10: 11, p11: 12, p12: 13, p13: 14, p14: 15, p15: 16, p16: 17, p17: 18, p18: 19, p19: 20, p20: 21, p21: 22, p22: 23, p23: 24, p24: 25, p25: 26, p26: 27, p27: 28, p28: 29, p29: 30, p30: 31, p31: 32, p32: 33, p33: 34, p34: 35, p35: 36, p36: 37, p37: 38, p38: 39, p39: 40, p40: 41, p41: 42, p42: 43, p43: 44, p44: 45, p45: 46, p46: 47, p47: 48, p48: 49, p49: 50, p50: 51, p51: 52, p52: 53, p53: 54, p54: 55, p55: 56, p56: 57, p57: 58, p58: 59, p59: 60, p60: 61, p61: 62, p62: 63, p63: 64) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:5:18: Unsupported: a function with 66 argument slots — more than the 64 a call can carry. A signature's slots are its declared parameters plus the hidden ones the ABI adds (a witness per interface-typed parameter, a layout descriptor for a generic that reads one or calls a function that does, one witness per `where` constraint), and the limit is the width of the per-argument float mask that routes each one to its register file
+```exitcode
+5
 ```

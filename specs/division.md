@@ -42,54 +42,28 @@ proves non-zero — a non-zero literal, or a ranged type whose range excludes 0 
 its tests; every divide in THIS file is deliberately over a provably non-zero divisor, so the
 sequence they emit is the unguarded one.
 
-⚠ **`/` AND `mod` PART WAYS AT `i64.min` BY `-1`.** `a mod -1` is `0` for every `a`, so `mod` guards
-its divisor against `-1` as well as `0` and answers `0`. `i64.min / -1` has no representable quotient:
-it panics `integer overflow` with the standard backtrace and exits 2, on every target. `DivisionByZero`
-is about the DIVISOR and does not cover it, so a `try` around the divide does not catch it.
-`specs/safety.md` owns both rules and their cases; the `mod` guard's COST is below, and it is nothing
-at all wherever the divisor's type or value rules `-1` out.
+⚠ **`/` AND `mod` PART WAYS AT `i64.min` BY `-1`.** `a mod -1` is `0` for every `a`, so `mod` answers `0` and cannot fail.
+`i64.min / -1` has no representable quotient: the divide fails with an overflow, which the `try` around it
+catches as it does a zero divisor. `specs/safety.md` owns both rules and their cases. Wherever the divisor's type or value rules
+`-1` out, the divide has no failure edge at all.
 
-The guard, where one is needed, costs **three instructions and no branch** — `cmp divisor, 0`, a
-`setcc` materializing the answer, and `or safe, divisor, flag`. The `idiv` then runs on `safe`, which
-is the divisor itself whenever it is non-zero (the flag is 0) and 1 when it is zero, whose quotient the
-`try` fork discards. So a checked divide is still an `idiv` under exactly the `RAX`/`RDX` constraint
-described above; it is not a call, and the fixed-register cases below would still be testing that
-instruction if they were written with a `try`.
+A divide that can fail carries its failures in the IR (`--emit-ir`): a `guard` of the divisor against `0` ahead of the
+`div`, and, for a signed quotient whose divisor might be `-1` and whose dividend might be `i64.min`, an `else` edge on the `div`
+itself. So a checked divide is still an `idiv` under exactly the `RAX`/`RDX` constraint described above; it is not a call, and the
+fixed-register cases below would still be testing that instruction if they were written with a `try`.
 
-⭐ **`mod`'s SECOND GUARD COSTS FOUR MORE INSTRUCTIONS, ALSO WITHOUT A BRANCH, AND ONLY WHERE THE
-DIVISOR MIGHT BE `-1`.** `cmp divisor, -1` · a `setcc` · `add mask, isNegOne, -1` (so `mask` is 0 when
-the divisor is `-1` and all-ones otherwise) · `and safeDividend, dividend, mask`. The `idiv` then
-divides **0** whenever the divisor is `-1`, whose remainder is the `0` the language promises and whose
-quotient cannot overflow. It masks the DIVIDEND rather than fixing up the divisor because the answer
-is dividend-independent, and it reuses the one `-1` constant for both the compare and the decrement —
-which is why the third instruction is an `add` and not a `sub`.
+⚠ **THE PROOF IS WHAT KEEPS A FAILURE EDGE OFF THE COMMON PATH, and every divide in this file is evidence: none of them
+has one.** A divisor that is a literal other than `0` and `-1`, or a ranged type whose range excludes `0` and `-1` —
+`int(1 to 1000)` included — makes the `div` bare: no `guard`, no `else`.
 
-⚠ **THE PROOF IS WHAT KEEPS IT OFF THE COMMON PATH, and every divide in this file is evidence: none
-of them emits it.** A divisor that is a literal OTHER THAN `-1`, or a variable the
-parser folded to one, or a ranged type whose range excludes `-1` — `int(1 to 1000)` included — emits none
-of those four instructions. `/` never emits them at all.
+⚠ **A LITERAL `-1` DIVISOR OF `mod` ANSWERS `0` FOR ANY DIVIDEND.** `100 / (10 mod -1)` is E3103, a division by a constant zero,
+rather than a run-time throw. `safety.md`'s `mod-by-a-minus-one-literal-is-zero` pins the answer for a dividend the
+compiler cannot see.
 
-⭐ **`/` HAS A GUARD OF ITS OWN AT THE SAME PAIR, AND IT IS A BRANCH TO A PANIC.** A signed quotient whose
-divisor might be `-1` and whose dividend might be `i64.min` tests `(dividend xor i64.min) or (divisor xor
--1)` against `0` and branches to `panic: integer overflow` ahead of the divide — one compare-and-branch on
-the hot path, because there is no quotient to repair the operands toward. The same proof removes it: a
-divisor excluding `-1`, or a dividend whose type or value excludes `i64.min`, and the divide is bare —
-which is every divide in this file, so none of them emits it. `safety.md`'s two
-`…-int-min-over-minus-one` cases are the ones that do.
-
-⚠ **A LITERAL `-1` IS THE EXCEPTION, AND IT IS NOT OPTIMIZED AWAY: `a mod -1` EMITS THE GUARD AND AN
-`idiv` FOR AN ANSWER THAT IS STATICALLY `0`.** The guard fires on the value the compiler can see, so the
-emitted code is the same eight instructions any other unprovable divisor gets — visible in the
-emitted code of `safety.md`'s `mod-by-a-minus-one-literal-is-zero`. The parser DOES fold the result into its
-constant domain (which is what keeps `100 / (10 mod -1)` an E3103 rather than a runtime throw), but
-`foldConstants` — rewriting a folded expression to a single `mov` — is deliberately deferred for the whole
-language (`FoldConstOperands`' header), and a `mod` by `-1` is not the place to make an exception.
-
-⚠ **`safe` IS A FRESH SSA VALUE, NOT AN OVERWRITE OF THE DIVISOR** — and the emitted code shows the allocator
-reusing the divisor's register for it whenever the divisor is dead after the divide, which is the
-correct thing to do and looks alarming. `divisor-is-read-after-a-checked-divide` below is what turns
-that from a reading of the emitted code into a checked claim: a divisor still live afterwards must come back
-UNCHANGED, including the zero that took the error edge.
+⚠ **A DIVISOR THAT IS LIVE AFTER A CHECKED DIVIDE COMES BACK UNCHANGED.** The register allocator may reuse the divisor's register
+for the divide's result whenever the divisor is dead after it, which is the correct thing to do and looks alarming.
+`divisor-is-read-after-a-checked-divide` below is what turns that from a reading of the emitted code into a checked claim: a divisor
+still live afterwards must come back UNCHANGED, including the zero that took the error edge.
 
 ## Tests
 
@@ -291,13 +265,9 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: checked-divide-with-a-managed-value-live-across-the-fork -->
 An OWNED String is live when the divide forks, so it flows to BOTH edges — and each edge must release
-it exactly once. That is the drop-set shape `desugarTry` splits per edge, and getting it wrong is a
+it exactly once. Getting that wrong is a
 leak (exit 101) or a double free (a poison fault), never a wrong answer, which is why an exit code
 alone would not catch it. The divisor is non-zero, so the OK edge is the one taken.
-
-⚠ The `try` wraps the DIVIDE, not the interpolation. `try ("q={100 / d}\n") otherwise …` is **E3055**
-— correctly: the group's outermost operation there is `__str_*`, which cannot fail, so the `try` has
-nothing to attach to. The rule is `rewriteLastCallToTryCall`'s and it is not division-specific.
 ```maxon
 function opaque(x Integer) returns Integer
 	return x
@@ -325,8 +295,7 @@ q=25
 <!-- test: checked-divide-error-edge-reassigns-a-managed-var -->
 The ERROR edge is the one taken here, and its handler REASSIGNS an owned String — dropping the one
 the var held and taking a new one — inside the handler's own scope frame. The `(e)` binding
-discriminates `divisionByZero`, so the caught error's type is the one `runtimeThrowsClause` answers
-with and not an untyped flag.
+discriminates `divisionByZero`, so the caught error is a typed one and not an untyped flag.
 ```maxon
 function opaque(x Integer) returns Integer
 	return x
@@ -409,26 +378,15 @@ typealias Integer = int(i64.min to i64.max)
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⚠ **A WINDOWS-LANE READING.** `return 4000000000` is E3005 on every other target —
 `ExitCode` is `int(0 to 255)` there — so those lanes cannot express this program, which is what the
-`unsupported-targets:` restriction says. It cannot be re-pinned on wasm through any other type, and the reason it
-cannot (plus the array-element route that looks like a substitute and measurably is not) is stated once,
-in `exit-code-range.md`'s *"What the narrowing costs the other lanes"*.
+`unsupported-targets:` restriction says. The six cases that pin a value above the POSIX range, and why no other
+type can carry them, are listed in `exit-code-range.md`'s *"What the narrowing costs the other lanes"*.
 
-⭐⭐ **THE OPERANDS' STORAGE WIDTH IS NOT THE DIVISION'S WIDTH.** `div`/`mod` are the two Std ops
-that carry no operand type, so a backend has to take the width from somewhere — and taking it from the
-LEFT OPERAND is what this case refuses. An `ExitCode` is a **u32** (`valueTagToStdType`), an int→int
-promotion emits NO conversion op (the value keeps the width its DEFINING op gave it while its consumer
-treats it as a machine word), and on a target whose locals are typed the two disagree: taking the width
-from the operand, `wasm32-wasi` would divide at 32 bits and SIGNED, so `4000000000 / 7` would answer
-`4252829111` where x64 — which divides in 64-bit registers whatever the Std type says — answers
-`571428571`. Every narrow value the compiler mints is
-UNSIGNED and zero-extended (see `coerceOnStack`), so the machine-word answer is the language's one.
+⭐⭐ **A NARROW OPERAND DIVIDES AT THE MACHINE WORD.** An `ExitCode` is an unsigned 32-bit value here, and
+`4000000000` has its top bit set. The divide is at 64 bits on the zero-extended value, so `4000000000 / 7` answers
+`571428571`; a 32-bit SIGNED divide would read the dividend as negative and answer something else.
 
-⚠ **THE REMAINDER IS RIGHT EVEN UNDER THAT READING, AND FOR A REASON WORTH KEEPING IN THE CASE.** The
-`mod` reads the OVERFLOW GUARD's `safe = dividend and mask`, a `binOp` that carries its own i64 operand
-type — so the guard hands the `mod` a full-width value and its width is never taken from the u32, while
-the `/` has no such op in front of it and would read the u32 directly. Both are asserted because that
-asymmetry is the whole shape of the defect: a rule keyed on the `mod` path would change nothing, and one
-that only widened the operands of ops that happen to sit behind a guard would leave `q` wrong.
+⚠ **THE REMAINDER IS ASSERTED TOO.** `4000000000 mod 7` is right whatever width the divide takes its operands at, and
+both are asserted so that a rule that read the width right for `mod` and wrong for `/` still fails the case, through `q`.
 ```maxon
 function big() returns ExitCode
 	return 4000000000
@@ -497,7 +455,6 @@ z=111
 ```
 
 <!-- test: an-unsigned-remainder-at-u64-max-is-not-the-overflow-case -->
-<!-- skip: language difference: a cast between a signed and an unsigned integer type is checked and fails with overflow where the value is outside the target, where maxon's reinterprets the bits (docs/DIFFERENCES.md: Signed arithmetic does not wrap) -->
 ⭐⭐ **THE `-1` OVERFLOW GUARD MUST NOT FIRE ON AN UNSIGNED `mod`, AND IT ANSWERS `0` IF IT DOES.** `mod`
 has a guard because `idiv` raises `#DE` on `i64.min mod -1`, and the guard's answer at that
 divisor is `0` — correct, because `a mod -1` is `0` for every signed `a`. Read UNSIGNED the same bit
@@ -505,19 +462,21 @@ pattern is `u64.max`, and `5 mod u64.max` is **5**: the divisor is simply larger
 So the guard is not merely unnecessary there — applying it is a WRONG ANSWER, which is why an unsigned
 remainder is excluded from it by its OPCODE rather than by a second reading of the operand ranges.
 
-The dividend is a plain literal and the divisor's range excludes 0, so this is a BARE divide: no
-`try`, no error flag, and nothing between the two operands and the instruction.
+The divisor is `u64.max`, which a cast from a negative value cannot produce (a cast that does not fit fails), so it
+is handed through a function that gives it back. The dividend is a plain literal and the divisor's range excludes
+0, so the division is a BARE divide: no `try`, no error flag, and nothing between the two operands and the
+instruction.
 ```maxon
 typealias NonZeroWord = int(1 to u64.max)
 
-typealias Any64 = int(i64.min to i64.max)
+typealias Any64 = int(0 to u64.max)
 
 function ident(v Any64) returns Any64
 	return v
 end 'ident'
 
 function main() returns ExitCode
-	let big = ident(-1) as NonZeroWord
+	let big = try ident(u64.max) as NonZeroWord otherwise panic("out of range")
 	print("r={5 mod big}\n")
 	print("q={5 / big}\n")
 	return 0
@@ -591,11 +550,15 @@ typealias UnsignedArray = Array with Unsigned
 typealias UBigDivisor = int(2 to u64.max)
 
 function refUDiv(n Unsigned, d UBigDivisor) returns Unsigned
-	return (n / (d as Unsigned))
+	var held = UnsignedArray.create(0)
+	held.push(d as Unsigned)
+	return try n / held.get(0) otherwise panic("a divisor that is never zero")
 end 'refUDiv'
 
 function refUMod(n Unsigned, d UBigDivisor) returns Unsigned
-	return (n mod (d as Unsigned))
+	var held = UnsignedArray.create(0)
+	held.push(d as Unsigned)
+	return try n mod held.get(0) otherwise panic("a divisor that is never zero")
 end 'refUMod'
 
 function dividendsAround(d UBigDivisor) returns UnsignedArray
@@ -697,8 +660,7 @@ end 'main'
 ```
 
 <!-- test: signed-divisors-near-two-to-the-62-point-5-and-i64-min -->
-<!-- skip: language difference: signed arithmetic whose result is past the range of its type fails with overflow even at the full word, where maxon's wraps as the instruction does (docs/DIFFERENCES.md: Signed arithmetic does not wrap) -->
-Signed constant divisors where the old refinement declined agree with the hardware divide.
+Signed constant divisors near the edges of the word divide as a reference divide by a divisor proven non-zero does. A dividend that would not fit the word is left out of the list, as a sum or difference that overflows fails.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
@@ -709,41 +671,59 @@ typealias PosDivisor = int(2 to i64.max)
 typealias NegDivisor = int(i64.min to -2)
 
 function refDiv(n Word, d PosDivisor) returns Word
-	return try (n / (d as Word)) otherwise panic("d is never zero")
+	var held = WordArray.create(0)
+	held.push(d as Word)
+	return try n / held.get(0) otherwise panic("a divisor that is never zero")
 end 'refDiv'
 
 function refMod(n Word, d PosDivisor) returns Word
-	return try (n mod (d as Word)) otherwise panic("d is never zero")
+	var held = WordArray.create(0)
+	held.push(d as Word)
+	return try n mod held.get(0) otherwise panic("a divisor that is never zero")
 end 'refMod'
 
 function refDivNeg(n Word, d NegDivisor) returns Word
-	return try (n / (d as Word)) otherwise panic("d is never zero")
+	var held = WordArray.create(0)
+	held.push(d as Word)
+	return try n / held.get(0) otherwise panic("a divisor that is never zero")
 end 'refDivNeg'
 
 function refModNeg(n Word, d NegDivisor) returns Word
-	return try (n mod (d as Word)) otherwise panic("d is never zero")
+	var held = WordArray.create(0)
+	held.push(d as Word)
+	return try n mod held.get(0) otherwise panic("a divisor that is never zero")
 end 'refModNeg'
 
+function pushSum(mutates ns WordArray, a Word, b Word)
+	let sum = try a + b otherwise return
+	ns.push(sum)
+end 'pushSum'
+
+function pushDifference(mutates ns WordArray, a Word, b Word)
+	let difference = try a - b otherwise return
+	ns.push(difference)
+end 'pushDifference'
+
 function dividends(d Word) returns WordArray
-	let ns = WordArray.create(0)
+	var ns = WordArray.create(0)
 	let m = i64.min as Word
 	let x = i64.max as Word
 	ns.push(0)
 	ns.push(1)
 	ns.push(-1)
 	ns.push(m)
-	ns.push(m + 1)
+	pushSum(ns, a: m, b: 1)
 	ns.push(x)
-	ns.push(x - 1)
+	pushDifference(ns, a: x, b: 1)
 	ns.push(d)
-	ns.push(d - 1)
-	ns.push(d + 1)
-	ns.push(0 - d)
-	ns.push(1 - d)
-	ns.push(-1 - d)
-	ns.push(x - d)
-	ns.push(m + d)
-	ns.push(d + d)
+	pushDifference(ns, a: d, b: 1)
+	pushSum(ns, a: d, b: 1)
+	pushDifference(ns, a: 0, b: d)
+	pushDifference(ns, a: 1, b: d)
+	pushDifference(ns, a: -1, b: d)
+	pushDifference(ns, a: x, b: d)
+	pushSum(ns, a: m, b: d)
+	pushSum(ns, a: d, b: d)
 	ns.push(m / 2)
 	ns.push(x / 2)
 	return ns

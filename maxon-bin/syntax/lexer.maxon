@@ -177,6 +177,43 @@ end 'codepointText'
 
 typealias Closes = Array with bool
 
+// KeptBlock is a match or a handler written inside brackets, whose lines end as any line does: depth is the number of brackets
+// open around it, and base the indentation of the code line it opens on, which its closing line is not deeper than.
+type KeptBlock
+	var depth as Count
+	var base as Count
+
+	static function make(depth Count, base Count) returns KeptBlock
+		return KeptBlock{depth: depth, base: base}
+	end 'make'
+end 'KeptBlock'
+
+typealias KeptBlocks = Array with KeptBlock
+
+// afterDot is whether the token at `at` follows a `.`, which makes a word the name of a member.
+function afterDot(toks Tokens, at Count) returns bool
+	return at > 0 and (try toks.get(table.predecessor(at)) otherwise panic("tokens: index out of range")).kind == TokenKind.dot
+end 'afterDot'
+
+// followsHandlerBinding is whether the tokens before the one at `at` are `otherwise (name)`, the binding after which a label
+// names the block of a handler. The parser and the lexer decide it alike.
+function followsHandlerBinding(toks Tokens, at Count) returns bool
+	if at < 4 then return false
+	let closing = at - 1
+	let name = closing - 1
+	let opening = name - 1
+	return (try toks.get(opening - 1) otherwise panic("toks: index out of range")).kind == TokenKind.kw_otherwise and (try toks.get(opening) otherwise panic("toks: index out of range")).kind == TokenKind.lParen and (try toks.get(name) otherwise panic("toks: index out of range")).kind == TokenKind.name and (try toks.get(closing) otherwise panic("toks: index out of range")).kind == TokenKind.rParen
+end 'followsHandlerBinding'
+
+// labelsHandler is whether the label at `at` can name the block of a `try` expression's handler: it stands straight after
+// `otherwise`, or after the binding `otherwise (name)`, and that `otherwise` is no member's name after a `.`.
+function labelsHandler(toks Tokens, at Count) returns bool
+	if at == 0 then return false
+	var keyword = table.predecessor(at)
+	if followsHandlerBinding(toks, at: at) then keyword = try at - 4 otherwise panic("a binding stands before its label")
+	return (try toks.get(keyword) otherwise panic("tokens: index out of range")).kind == TokenKind.kw_otherwise and not afterDot(toks, at: keyword)
+end 'labelsHandler'
+
 // Hold is where the lexer goes back to when the brackets of a line it joins never close: the first break it joined there,
 // with its counts at that break.
 type Hold
@@ -188,9 +225,11 @@ type Hold
 	var depth as Count
 	var brackets as Count
 	var began as Count
+	var indent as Count
+	var headers as Offsets
 
 	static function make() returns Hold
-		return Hold{at: 0 as Count, tokens: 0 as Count, lines: 0 as Count, errors: 0 as Count, bang: 0 as Count, depth: 0 as Count, brackets: 0 as Count, began: 0 as Count}
+		return Hold{at: 0 as Count, tokens: 0 as Count, lines: 0 as Count, errors: 0 as Count, bang: 0 as Count, depth: 0 as Count, brackets: 0 as Count, began: 0 as Count, indent: 0 as Count, headers: Offsets.create(0)}
 	end 'make'
 end 'Hold'
 
@@ -219,6 +258,11 @@ type Lexer
 	var rewinds as Count
 	// indent is the indentation, in tabs, of the last code line.
 	var indent as Count
+	// headers are the bracket depths of the `match`es whose first break at that depth is not yet read, innermost last; blocks
+	// are the matches and handlers that a header's break has opened inside brackets, innermost last. Both are empty outside
+	// brackets, and a bracket's close ends what stood in it.
+	var headers as Offsets
+	var blocks as KeptBlocks
 	// began is where the code line being read starts, its indentation included; lines holds every code line read, which the
 	// lexer alone decides where they end (ast.Tree.lines).
 	var began as Count
@@ -230,7 +274,7 @@ type Lexer
 	var bang as diag.ErrorList
 
 	static function make(file Count, pos Count, limit Count, inline bool) returns Lexer
-		return Lexer{file: file, pos: pos, limit: limit, inline: inline, depth: 0 as Count, brackets: 0 as Count, opener: 0 as Count, openerToken: 0 as Count, holding: false, held: Hold.make(), decided: false, closing: Closes.create(0), closingFrom: 0 as Count, rewinds: 0 as Count, indent: 0 as Count, began: 0 as Count, tokens: Tokens.create(0), lines: ast.LineSpans.create(0), errors: diag.ErrorList.create(0), bang: diag.ErrorList.create(0)}
+		return Lexer{file: file, pos: pos, limit: limit, inline: inline, depth: 0 as Count, brackets: 0 as Count, opener: 0 as Count, openerToken: 0 as Count, holding: false, held: Hold.make(), decided: false, closing: Closes.create(0), closingFrom: 0 as Count, rewinds: 0 as Count, indent: 0 as Count, headers: Offsets.create(0), blocks: KeptBlocks.create(0), began: 0 as Count, tokens: Tokens.create(0), lines: ast.LineSpans.create(0), errors: diag.ErrorList.create(0), bang: diag.ErrorList.create(0)}
 	end 'make'
 
 	// fail records the error at the offset, which is what the lexer then throws.
@@ -256,6 +300,8 @@ type Lexer
 		holding = false
 		decided = false
 		indent = 0 as Count
+		headers.truncate(0)
+		blocks.truncate(0)
 		var codeFrom = from
 		if startsWithByteOrderMark(src.text, at: from, limit: until) then codeFrom = try from + byteOrderMarkLength otherwise panic("a source offset overflows")
 		pos = afterShebang(src.text, from: codeFrom, until: until)
@@ -311,6 +357,7 @@ type Lexer
 				throw self.fail(src, message: "a line is indented with a space; indent with tabs only", at: first)
 			end 'space'
 			pos = at
+			self.endBlocks(tabs)
 			let deeper = table.successor(indent)
 			if tabs > deeper 'tooDeep'
 				throw self.fail(src, message: "a line is indented more than one tab deeper than the line above", at: lineBegin)
@@ -368,7 +415,7 @@ type Lexer
 	// every bracket open at it closes later in the file; after one that never closes, the line ends there, as if the bracket
 	// were not there, so the parser refuses that line alone. The lexer joins at first, holding the first break of the
 	// brackets, and only a file that ends with a bracket open since that break, or that fails since it, sends the lexer
-	// back there once, with every bracket after it decided.
+	// back there once, with every bracket it read since decided.
 	function lexLine(mutates self, src Source) throws SyntaxError
 		let lineFirst = tokens.count()
 		var refused = false
@@ -423,8 +470,13 @@ type Lexer
 			end 'scanned'
 			pos = i
 			if kind == TokenKind.newline 'newline'
-				// A joined break is whitespace, and the next line's leading whitespace is no indentation.
-				if depth > 0 and self.joins(lineFirst, at: start) then continue 'tokens'
+				if depth > 0 and self.joins(lineFirst, at: start) 'inside'
+					// A joined break is whitespace, and the next line's leading whitespace is no indentation.
+					if not self.keepsBreak() then continue 'tokens'
+					try self.recordLine(src, start: start, stop: i)
+					try self.lineStart(src)
+					continue 'tokens'
+				end 'inside'
 				try self.endLine(src, start: start, stop: i)
 				return
 			end 'newline' else if opensBracket(kind) 'open'
@@ -438,6 +490,7 @@ type Lexer
 				if depth > 0 'inside'
 					depth = depth - 1
 					if depth == 0 then holding = false
+					self.leaveDepth()
 				end 'inside'
 				brackets = table.successor(brackets)
 			end 'close' else if kind == TokenKind.label or kind == TokenKind.testName 'label'
@@ -446,7 +499,9 @@ type Lexer
 				i = table.predecessor(i)
 				// A test name holds no newline, so its text runs to its end.
 				if kind == TokenKind.testName then _ = try textRunEnd(src, errs: errors, file: file, from: start, limit: i, close: ast.byteNewline)
-			end 'label'
+			end 'label' else if kind == TokenKind.kw_match and depth > self.blockDepth() 'header'
+				if self.startsMatchHeader(src, stop: i) then headers.push(depth)
+			end 'header'
 			try self.emit(src, kind: kind, start: start, stop: i)
 		end 'tokens'
 		// The brackets held never closed: lexLine goes back to their first break before the line ends.
@@ -457,19 +512,86 @@ type Lexer
 		end 'unended'
 	end 'lexTokens'
 
-	// endLine ends the code line being read with the newline from start until stop.
+	// endLine ends the code line being read, and every bracket still open in it, with the newline from start until stop.
 	function endLine(mutates self, src Source, start Count, stop Count) throws SyntaxError
 		depth = 0 as Count
+		headers.truncate(0)
+		blocks.truncate(0)
+		try self.recordLine(src, start: start, stop: stop)
+	end 'endLine'
+
+	// recordLine emits the newline from start until stop and records the code line it ends.
+	function recordLine(mutates self, src Source, start Count, stop Count) throws SyntaxError
 		try self.emit(src, kind: TokenKind.newline, start: start, stop: stop)
 		lines.push(ast.LineSpan.make(try began as diag.U32 otherwise panic("a line starts past U32"), until: try start as diag.U32 otherwise panic("a line ends past U32")))
-	end 'endLine'
+	end 'recordLine'
+
+	// blockDepth is the bracket depth that the lines of the innermost kept block stand at, and 0 outside every one.
+	function blockDepth() returns Count
+		if blocks.count() == 0 then return 0 as Count
+		return (try blocks.get(table.predecessor(blocks.count())) otherwise panic("blocks: index out of range")).depth
+	end 'blockDepth'
+
+	// startsMatchHeader is whether the `match` that ends at stop starts a header that a label ends: it is neither the name of a
+	// member after a `.` nor the name of an argument before a `:`.
+	function startsMatchHeader(src Source, stop Count) returns bool
+		if afterDot(tokens, at: tokens.count()) then return false
+		var at = stop
+		while at < limit and (src.text.byteAt(at) == byteSpace or src.text.byteAt(at) == byteTab) 'blank'
+			at = table.successor(at)
+		end 'blank'
+		return at >= limit or src.text.byteAt(at) != byteColon
+	end 'startsMatchHeader'
+
+	// keepsBreak is whether the break inside brackets, which the brackets close after, ends a line as any line ends: the break
+	// at the depth of a block the lexer keeps, or the first break at the depth of a `match` or a block handler whose label ends
+	// the line, which opens that block. A `match` is a header until the first break at its depth, whatever ends the line there;
+	// a handler is no header but by its label, which stands straight after `otherwise` or its binding. Every other break joins
+	// the next line.
+	function keepsBreak(mutates self) returns bool
+		if depth == self.blockDepth() then return true
+		var matches = false
+		while headers.count() > 0 and (try headers.get(table.predecessor(headers.count())) otherwise panic("headers: index out of range")) == depth 'headers'
+			_ = headers.pop()
+			matches = true
+		end 'headers'
+		let last = table.predecessor(tokens.count())
+		if (try tokens.get(last) otherwise panic("tokens: index out of range")).kind != TokenKind.label then return false
+		if not matches and not labelsHandler(tokens, at: last) then return false
+		blocks.push(KeptBlock.make(depth, base: indent))
+		return true
+	end 'keepsBreak'
+
+	// endBlocks ends the kept blocks that a code line indented with tabs closes: the line of a block's closing `end` is no
+	// deeper than the line the block opened on, and goes on in the brackets that held the block.
+	function endBlocks(mutates self, tabs Count)
+		while blocks.count() > 0 and tabs <= (try blocks.get(table.predecessor(blocks.count())) otherwise panic("blocks: index out of range")).base 'closing'
+			_ = blocks.pop()
+		end 'closing'
+	end 'endBlocks'
+
+	// leaveDepth ends the headers and the kept blocks that stood in a bracket that has just closed.
+	function leaveDepth(mutates self)
+		while headers.count() > 0 and (try headers.get(table.predecessor(headers.count())) otherwise panic("headers: index out of range")) > depth 'headers'
+			_ = headers.pop()
+		end 'headers'
+		while blocks.count() > 0 and self.blockDepth() > depth 'blocks'
+			_ = blocks.pop()
+		end 'blocks'
+	end 'leaveDepth'
 
 	// joins is whether the break at `at`, inside brackets, joins the next line to this one. Brackets close in the order
 	// they opened, so every bracket open at the break closes later exactly when the opener does.
 	function joins(mutates self, lineFirst Count, at Count) returns bool
 		// A directive line never joins the next: a condition with a bracket left open is the directive's to refuse.
 		if self.opensDirective(lineFirst) then return false
-		if decided then return try closing.get(try opener - closingFrom otherwise panic("a bracket opens before the first one decided")) otherwise panic("a bracket was read past the ones decided")
+		if decided 'decided'
+			let place = try opener - closingFrom otherwise panic("a bracket opens before the first one decided")
+			if place < closing.count() then return closing.get(place)
+			// A read that failed on the lines it joined went back, and the lines it then reads go on past where it failed: the
+			// brackets there were never read, so none decided them, and this one is held as any is.
+			decided = false
+		end 'decided'
 		if not holding 'hold'
 			holding = true
 			held.at = at
@@ -480,6 +602,11 @@ type Lexer
 			held.depth = depth
 			held.brackets = brackets
 			held.began = began
+			held.indent = indent
+			held.headers.truncate(0)
+			for place in headers 'headers'
+				held.headers.push(place)
+			end 'headers'
 		end 'hold'
 		return true
 	end 'joins'
@@ -519,6 +646,12 @@ type Lexer
 		depth = held.depth
 		brackets = held.brackets
 		began = held.began
+		indent = held.indent
+		headers.truncate(0)
+		for place in held.headers 'headers'
+			headers.push(place)
+		end 'headers'
+		blocks.truncate(0)
 	end 'rewind'
 
 	// opensDirective is whether the line whose first token is the one at first is a `#if`.

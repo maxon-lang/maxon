@@ -9,32 +9,29 @@ category: control-flow
 
 # Iterating a field of the enclosing `self`
 
-A `for … in <array>` holds its own counted reference to the record it starts on, takes a counted
-reference to each element it hands the body, and re-reads that record's live count on every step.
-A field of the enclosing type can be named **two** ways as a source (`items`, `self.items`) and
-**four** ways as a write (`items = …`, `self.items = …`, `items.clear()`, `self.items.clear()`), and
-all eight programs compile and behave alike:
+A `for … in <array>` borrows the array it walks while the body runs, so a body that changes that storage is
+refused with `E3186`, where the write is written. A field of the enclosing type can be named **two** ways as a
+source (`items`, `self.items`) and **four** ways as a write (`items = …`, `self.items = …`, `items.clear()`,
+`self.items.clear()`), and all eight programs are refused alike, at the write:
 
-- an **assignment** rebinds the field, and the loop keeps walking the record it started on, to that
-  record's end;
-- a **mutating method** changes the record the loop walks: after `clear()` the next step sees a
-  count of 0 and the loop ends.
+- an **assignment** rebinds the field the loop is reading;
+- a **mutating method** changes the array the loop is reading.
 
-Either way the element the body already holds stays valid.
+Any other field of `self` stays writable in the body, and the iterated field is writable again after the
+loop. A body that must change the field loops over a copy, `for x in self.items.clone()`.
 
 ```text
 for it in items 'scan'
-    items = Labels.create()   // the loop still walks the old record
+    items = Labels.create()   // E3186
     print("{it}\n")
 end 'scan'
 ```
 
 ## Tests
 
-<!-- test: iterated-self-field-bare-source-bare-assign-walks-the-old-record -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-The bare source, the bare write. Both elements of the old record are visited, and the field ends
-up holding the fresh empty array: `21 + 22 + 0`.
+<!-- test: error.iterated-self-field-bare-source-bare-assign-is-refused -->
+The bare source, the bare write: the loop borrows the array of the field while the body runs, so a
+body that rebinds the field is refused where it writes.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -44,39 +41,34 @@ type Bag
 	export var items as Labels
 
 	static function create() returns Self
-		let a = Labels.create(0)
+		var a = Labels.create(0)
 		a.push("first heap element {40 + 2}")
 		a.push("second heap element {40 + 5}")
 		return Self{items: a}
 	end 'create'
 
-	function sum() returns Tally
+	function sum(mutates self) returns Tally
 		var total = 0 as Tally
 		for it in items 'scan'
 			items = Labels.create(0)
 			print("{it}\n")
-			total = total + (it.byteLength() as Tally)
+			total = try total + (it.byteLength() as Tally) otherwise panic("out of range")
 		end 'scan'
-		return total + (items.count() as Tally)
+		return try total + (items.count() as Tally) otherwise panic("out of range")
 	end 'sum'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
-	return b.sum() as ExitCode
+	var b = Bag.create()
+	return try b.sum() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-43
-```
-```stdout
-first heap element 42
-second heap element 45
+```maxoncstderr
+error E3186: <fragment>:19:4: 'self.items' is borrowed by the enclosing loop over 'self.items', which lends its elements while the body runs; loop over a copy: 'for x in self.items.clone()', or change it after the loop
 ```
 
-<!-- test: iterated-self-field-bare-source-explicit-assign-walks-the-old-record -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-The bare source, the `self.`-spelled write — the same storage, so the same answer.
+<!-- test: error.iterated-self-field-bare-source-explicit-assign-is-refused -->
+The bare source, the `self.`-spelled write — the same storage, so the same refusal.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -86,39 +78,34 @@ type Bag
 	export var items as Labels
 
 	static function create() returns Self
-		let a = Labels.create(0)
+		var a = Labels.create(0)
 		a.push("first heap element {40 + 2}")
 		a.push("second heap element {40 + 5}")
 		return Self{items: a}
 	end 'create'
 
-	function sum() returns Tally
+	function sum(mutates self) returns Tally
 		var total = 0 as Tally
 		for it in items 'scan'
 			self.items = Labels.create(0)
 			print("{it}\n")
-			total = total + (it.byteLength() as Tally)
+			total = try total + (it.byteLength() as Tally) otherwise panic("out of range")
 		end 'scan'
-		return total + (items.count() as Tally)
+		return try total + (items.count() as Tally) otherwise panic("out of range")
 	end 'sum'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
-	return b.sum() as ExitCode
+	var b = Bag.create()
+	return try b.sum() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-43
-```
-```stdout
-first heap element 42
-second heap element 45
+```maxoncstderr
+error E3186: <fragment>:19:9: 'self.items' is borrowed by the enclosing loop over 'self.items', which lends its elements while the body runs; loop over a copy: 'for x in self.items.clone()', or change it after the loop
 ```
 
-<!-- test: iterated-self-field-explicit-source-bare-assign-walks-the-old-record -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-The `self.`-spelled source, the bare write.
+<!-- test: error.iterated-self-field-explicit-source-bare-assign-is-refused -->
+The `self.`-spelled source, the bare write: the same storage, so the same refusal.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -128,38 +115,33 @@ type Bag
 	export var items as Labels
 
 	static function create() returns Self
-		let a = Labels.create(0)
+		var a = Labels.create(0)
 		a.push("first heap element {40 + 2}")
 		a.push("second heap element {40 + 5}")
 		return Self{items: a}
 	end 'create'
 
-	function sum() returns Tally
+	function sum(mutates self) returns Tally
 		var total = 0 as Tally
 		for it in self.items 'scan'
 			items = Labels.create(0)
 			print("{it}\n")
-			total = total + (it.byteLength() as Tally)
+			total = try total + (it.byteLength() as Tally) otherwise panic("out of range")
 		end 'scan'
-		return total + (items.count() as Tally)
+		return try total + (items.count() as Tally) otherwise panic("out of range")
 	end 'sum'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
-	return b.sum() as ExitCode
+	var b = Bag.create()
+	return try b.sum() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-43
-```
-```stdout
-first heap element 42
-second heap element 45
+```maxoncstderr
+error E3186: <fragment>:19:4: 'self.items' is borrowed by the enclosing loop over 'self.items', which lends its elements while the body runs; loop over a copy: 'for x in self.items.clone()', or change it after the loop
 ```
 
-<!-- test: iterated-self-field-explicit-source-explicit-assign-walks-the-old-record -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
+<!-- test: error.iterated-self-field-explicit-source-explicit-assign-is-refused -->
 Both halves spelled with `self.`.
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -170,40 +152,35 @@ type Bag
 	export var items as Labels
 
 	static function create() returns Self
-		let a = Labels.create(0)
+		var a = Labels.create(0)
 		a.push("first heap element {40 + 2}")
 		a.push("second heap element {40 + 5}")
 		return Self{items: a}
 	end 'create'
 
-	function sum() returns Tally
+	function sum(mutates self) returns Tally
 		var total = 0 as Tally
 		for it in self.items 'scan'
 			self.items = Labels.create(0)
 			print("{it}\n")
-			total = total + (it.byteLength() as Tally)
+			total = try total + (it.byteLength() as Tally) otherwise panic("out of range")
 		end 'scan'
-		return total + (items.count() as Tally)
+		return try total + (items.count() as Tally) otherwise panic("out of range")
 	end 'sum'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
-	return b.sum() as ExitCode
+	var b = Bag.create()
+	return try b.sum() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-43
-```
-```stdout
-first heap element 42
-second heap element 45
+```maxoncstderr
+error E3186: <fragment>:19:9: 'self.items' is borrowed by the enclosing loop over 'self.items', which lends its elements while the body runs; loop over a copy: 'for x in self.items.clone()', or change it after the loop
 ```
 
-<!-- test: iterated-self-field-bare-source-bare-call-ends-the-iteration -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-A mutating METHOD on the iterated field changes the record the loop walks: the element already
-read stays valid, and the next step sees the cleared count and ends.
+<!-- test: error.iterated-self-field-bare-source-bare-call-is-refused -->
+A mutating METHOD on the iterated field changes the array the loop borrows, so the call is refused
+where it is written.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -213,38 +190,34 @@ type Bag
 	export var items as Labels
 
 	static function create() returns Self
-		let a = Labels.create(0)
+		var a = Labels.create(0)
 		a.push("first heap element {40 + 2}")
 		a.push("second heap element {40 + 5}")
 		return Self{items: a}
 	end 'create'
 
-	function sum() returns Tally
+	function sum(mutates self) returns Tally
 		var total = 0 as Tally
 		for it in items 'scan'
 			items.clear()
 			print("{it}\n")
-			total = total + (it.byteLength() as Tally)
+			total = try total + (it.byteLength() as Tally) otherwise panic("out of range")
 		end 'scan'
-		return total + (items.count() as Tally)
+		return try total + (items.count() as Tally) otherwise panic("out of range")
 	end 'sum'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
-	return b.sum() as ExitCode
+	var b = Bag.create()
+	return try b.sum() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-21
-```
-```stdout
-first heap element 42
+```maxoncstderr
+error E3186: <fragment>:19:4: 'self.items' is borrowed by the enclosing loop over 'self.items', which lends its elements while the body runs; loop over a copy: 'for x in self.items.clone()', or change it after the loop
 ```
 
-<!-- test: iterated-self-field-bare-source-explicit-call-ends-the-iteration -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-The chain spelling of the same call. It reaches a different door and must reach the same answer.
+<!-- test: error.iterated-self-field-bare-source-explicit-call-is-refused -->
+The chain spelling of the same call. It reaches a different door and must reach the same refusal.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -254,37 +227,33 @@ type Bag
 	export var items as Labels
 
 	static function create() returns Self
-		let a = Labels.create(0)
+		var a = Labels.create(0)
 		a.push("first heap element {40 + 2}")
 		a.push("second heap element {40 + 5}")
 		return Self{items: a}
 	end 'create'
 
-	function sum() returns Tally
+	function sum(mutates self) returns Tally
 		var total = 0 as Tally
 		for it in items 'scan'
 			self.items.clear()
 			print("{it}\n")
-			total = total + (it.byteLength() as Tally)
+			total = try total + (it.byteLength() as Tally) otherwise panic("out of range")
 		end 'scan'
-		return total + (items.count() as Tally)
+		return try total + (items.count() as Tally) otherwise panic("out of range")
 	end 'sum'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
-	return b.sum() as ExitCode
+	var b = Bag.create()
+	return try b.sum() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-21
-```
-```stdout
-first heap element 42
+```maxoncstderr
+error E3186: <fragment>:19:9: 'self.items' is borrowed by the enclosing loop over 'self.items', which lends its elements while the body runs; loop over a copy: 'for x in self.items.clone()', or change it after the loop
 ```
 
-<!-- test: iterated-self-field-explicit-source-bare-call-ends-the-iteration -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
+<!-- test: error.iterated-self-field-explicit-source-bare-call-is-refused -->
 The `self.`-spelled source with the bare call.
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -295,37 +264,33 @@ type Bag
 	export var items as Labels
 
 	static function create() returns Self
-		let a = Labels.create(0)
+		var a = Labels.create(0)
 		a.push("first heap element {40 + 2}")
 		a.push("second heap element {40 + 5}")
 		return Self{items: a}
 	end 'create'
 
-	function sum() returns Tally
+	function sum(mutates self) returns Tally
 		var total = 0 as Tally
 		for it in self.items 'scan'
 			items.clear()
 			print("{it}\n")
-			total = total + (it.byteLength() as Tally)
+			total = try total + (it.byteLength() as Tally) otherwise panic("out of range")
 		end 'scan'
-		return total + (items.count() as Tally)
+		return try total + (items.count() as Tally) otherwise panic("out of range")
 	end 'sum'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
-	return b.sum() as ExitCode
+	var b = Bag.create()
+	return try b.sum() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-21
-```
-```stdout
-first heap element 42
+```maxoncstderr
+error E3186: <fragment>:19:4: 'self.items' is borrowed by the enclosing loop over 'self.items', which lends its elements while the body runs; loop over a copy: 'for x in self.items.clone()', or change it after the loop
 ```
 
-<!-- test: iterated-self-field-explicit-source-explicit-call-ends-the-iteration -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
+<!-- test: error.iterated-self-field-explicit-source-explicit-call-is-refused -->
 Both halves of the call spelled with `self.`.
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -336,33 +301,30 @@ type Bag
 	export var items as Labels
 
 	static function create() returns Self
-		let a = Labels.create(0)
+		var a = Labels.create(0)
 		a.push("first heap element {40 + 2}")
 		a.push("second heap element {40 + 5}")
 		return Self{items: a}
 	end 'create'
 
-	function sum() returns Tally
+	function sum(mutates self) returns Tally
 		var total = 0 as Tally
 		for it in self.items 'scan'
 			self.items.clear()
 			print("{it}\n")
-			total = total + (it.byteLength() as Tally)
+			total = try total + (it.byteLength() as Tally) otherwise panic("out of range")
 		end 'scan'
-		return total + (items.count() as Tally)
+		return try total + (items.count() as Tally) otherwise panic("out of range")
 	end 'sum'
 end 'Bag'
 
 function main() returns ExitCode
-	let b = Bag.create()
-	return b.sum() as ExitCode
+	var b = Bag.create()
+	return try b.sum() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-21
-```
-```stdout
-first heap element 42
+```maxoncstderr
+error E3186: <fragment>:19:9: 'self.items' is borrowed by the enclosing loop over 'self.items', which lends its elements while the body runs; loop over a copy: 'for x in self.items.clone()', or change it after the loop
 ```
 
 <!-- test: unrelated-self-field-stays-writable -->

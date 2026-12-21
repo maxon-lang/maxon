@@ -50,11 +50,11 @@ directory, so the scope of a declaration is decided by where it sits and how vis
 | two nominal declarations (`type` / `enum` / `union` / `interface`) of an author program in two directories | legal — each is `dir.Name` |
 | an author declaration and a standard-library one | legal — each is named, `dir.Name` and `stdlib.Name` |
 
-What a legal pair costs is paid at the READ: a file reads its own directory's declaration of the name bare,
-else the project root's, else the one declaration it may name; a file whose directory and the root declare
-none, and that may name two, is E3063, and qualifies (`specs/top-level-name-scope.md`,
-`specs/typealias-collision.md`). A standard-library declaration is never one of the two: beside it, the
-author's declaration is what the bare name means. Two declarations of one name that denote different KINDS
+What a legal pair costs is paid at the READ: a file reads its own directory's declaration of the name bare, and
+another directory's by its directory path; a bare name that only other directories declare is refused, and the
+message names each qualified spelling (`specs/top-level-name-scope.md`, `specs/typealias-collision.md`). A
+standard-library declaration is never one of the two: beside it, the author's declaration is what the bare name
+means. Two declarations of one name that denote different KINDS
 are kept apart the same way, so a file whose only visible `Handler` is `typealias Handler = int(0 to 10)`
 casts `5 as Handler` against that alias, whatever a file it cannot see declares as `Handler`.
 
@@ -124,31 +124,17 @@ a second guarantee: a `.` occurs in no source identifier and therefore in no com
 a witness label cannot be spelled by a DIFFERENT conformer/interface pair either. An `interface` is
 exactly where that matters — see *The WITNESS-TABLE label joins TWO names* below.
 
-## Two INSTANTIATIONS that compile to one name are still E3006
+## Two INSTANTIATIONS whose names join to the same text are two types
 
-A prefix cures a contest with a declaration, because there is a declaration to move out of the way.
-Two instantiations that build the same string have no such asymmetry, and the join makes it possible on
-its own: `_` is a legal character in a type name, so the join is **not injective** — `Pair with
-(Box_Int, Str)` and `Pair with (Box, Int_Str)` both compile to `Pair_Box_Int_Str`. One
-`__destruct_Pair_Box_Int_Str` survives and each pair's fields are released through the OTHER pair's
-per-field callees. Without this rule: build exit 0, no diagnostic, **SIGSEGV**.
+`_` is a legal character in a type name, so the underscore-joined spelling of an instantiation is **not
+injective** — `Pair with (Box_Int, Str)` and `Pair with (Box, Int_Str)` both read `Pair_Box_Int_Str`. An
+instance is identified by its base and its arguments, not by that text, so the two are two types and
+neither is refused: each pair keeps its own layout and releases its fields through its own fields' destructors.
 
-**That is E3006**, reported at the `typealias` that names the later of the two — the line the author
-wrote last, the same choice every collision in this file makes. The claimant that SETTLES a name is the
-first one, and a rejected claimant never displaces it, so a THIRD instantiation of one compiled name is
-reported against the same incumbent the second was, at its own line, rather than against a claimant
-that was itself refused.
-
-Each written instantiation records a source anchor of its own: a top-level `typealias` at its name, and an
-instantiation NESTED inside its arguments (`Wrap with (Pair with …)`) at its own base name. The report
-lands at the later claimant's first written site and names the other claimant, so a nested claimant is
-blamed at its own `Pair`, not at the enclosing alias, whose own instantiation is fine. Only an
-instantiation written nowhere has no anchor, and then the report is whole-program (`line == 0`, the
-anchorless form E3001 uses).
-
-It is decided in the FRONT END, over the interned instantiations, **not** at symbol-emission time: a
-diagnostic raised where the symbol is minted has no user span to land on, and would blame a file the
-author never opened.
+The same holds for any number of claimants, for an instantiation NESTED inside the arguments of another
+(`Wrap with (Pair with …)`), for two nested ones inside two different outer generics, for a declared
+`type Pair_Box_Int_Str` beside the two, and for an alias a conforming `extension` mints once per
+conforming type.
 
 ## The WITNESS-TABLE label joins TWO names, so it joins them with a character no name can hold
 
@@ -280,25 +266,12 @@ error E3005: lib/specs/type-name-collision/error.a-struct-of-a-name-a-private-al
 ```
 
 <!-- test: crossfile-type-and-file-private-typealias-coexist -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-Across directories, with an unmarked alias at the root. The struct registry is bare, so if it were
-consulted first `b.maxon`'s own `typealias Box` would be unreachable from `b.maxon` itself: the cast below
-would be rejected with `E3009: Cannot cast from int to struct`, against a `type` declared in a directory it
-never names, and an `E3006` would blame the pair as a duplicate.
+A `type Box` of `lib/` and an unmarked `typealias Box` of the root coexist: neither declaration is a duplicate of
+anything, since directories are separate scopes. `lib/main.maxon` names `Box` and means the struct, its own
+directory's declaration, while `b.maxon` means its own alias by the same spelling in the same program.
 
-**Neither declaration is a duplicate of anything.** Directories are separate scopes: the alias is the root's
-and the struct is `lib/`'s. A file in `lib/` sees both and means its own directory's, and `b.maxon`, outside
-`lib/`, cannot see the struct. `b.maxon`'s cast resolves against `b.maxon`'s own alias, which is the
-reader-file rule the ranged registry applies, applied to the CASCADE that picks which registry answers. The
-exported pair that genuinely does collide is the next test.
-
-`lib/main.maxon` names `Box` too, and means the STRUCT — its own directory's declaration — while
-`b.maxon` means its own alias by the same spelling in the same program. That is the whole claim, and it
-is why main constructs one rather than merely calling into `b.maxon`: a case where nobody outside
-`lib/a.maxon` names `Box` would be answered by the compiler without ever deciding which declaration it meant.
-
-⚠ `b.maxon`'s door returns `ExitCode` and its `Box` is read inside `useIt`, so no signature `lib/` calls
-names the alias.
+The root's `fromB` reads its `Box` inside `useIt` and hands the boundary an `ExitCode`, so no signature `lib/` calls
+names the alias. `fromB` is `public`, since `lib/` calls it and an `export` of the root reaches no other module.
 ```maxon
 // --- file: lib/a.maxon
 typealias Small = int(0 to 100)
@@ -318,14 +291,14 @@ function useIt() returns Box
 	return 5
 end 'useIt'
 
-function fromB() returns ExitCode
+public function fromB() returns ExitCode
 	return useIt() as ExitCode
 end 'fromB'
 
 // --- file: lib/main.maxon
 function main() returns ExitCode
 	let boxed = Box.create(3)
-	return fromB() + (boxed.v as ExitCode)
+	return try export.fromB() + (boxed.v as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -506,9 +479,9 @@ error E3006: <fragment>:8:6: duplicate definition of 'Box' — already declared 
 
 
 <!-- test: error.duplicate-type-crossfile -->
-<!-- skip: language difference: a duplicate is recovered from, so the errors that follow it are reported too, beside its E3006 at maxon's place, where maxon stops at the duplicate (docs/DIFFERENCES.md: A duplicate is recovered from, so the errors that follow it are reported too) -->
-The same duplicate across two files. A `type` has no directory-local form to fall back on — the registry
-is bare and whole-program — so this is a collision wherever the two declarations sit.
+A `type Box` declared twice in two files of one directory is a duplicate (E3006), at the later declaration, and
+the errors that follow are reported with it: the two unmarked `Small` aliases are a duplicate too (E3061), and each
+exported field that names `Small` names an unexported alias (E3167).
 ```maxon
 // --- file: a.maxon
 typealias Small = int(0 to 100)
@@ -530,7 +503,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
+error E3167: <fragment>:6:18: exported field 'Box.v' names unexported typealias 'Small' in its type
+error E3061: <fragment>:10:11: Duplicate typealias 'Small'
 error E3006: <fragment>:12:13: duplicate definition of 'Box' — already declared as `type Box`
+error E3167: <fragment>:13:18: exported field 'Box.w' names unexported typealias 'Small' in its type
 ```
 
 <!-- test: two-directories-each-export-a-type-of-one-name -->
@@ -567,16 +543,12 @@ end 'main'
 42
 ```
 
-<!-- test: error.two-directories-each-declare-a-type-of-one-name-beside-two-extensions-declaring-its-alias -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
+<!-- test: two-directories-each-declare-a-type-of-one-name-beside-two-extensions-declaring-its-alias -->
 Two copies of a `type` that declares a generic-instance alias, in two directories, beside two copies of an
-`extension` of an interface both implement that declares the same alias. Each extension publishes `Items` onto both
-directories' `Box`, after the two `type` declarations have already contested it, and the second extension reads
-`Items` while the first extension's declaration is filed. The exported methods the extensions publish name a
-unmarked alias, so the program is refused with E3167 for each pair of method and type, and the compiler does not
-abort.
+`extension` of an interface both implement that declares the same alias. Each directory's extension publishes its own
+`Items`, and the program compiles: each `Box` answers the methods of its directory's extension.
 ```maxon
-// --- file: seq.maxon
+// --- file: base/seq.maxon
 export typealias Digit = int(0 to 9)
 
 export interface Seq uses Item
@@ -584,27 +556,35 @@ export interface Seq uses Item
 end 'Seq'
 
 // --- file: a/box.maxon
-export type Box implements Seq with Digit
-	typealias Items = Array with Digit
-	export var n as Digit
+export type Box implements base.Seq with base.Digit
+	typealias Items = Array with base.Digit
+	export var n as base.Digit
 
-	export function first() returns Digit
+	export static function create(n base.Digit) returns Self
+		return Self{n: n}
+	end 'create'
+
+	export function first() returns base.Digit
 		return self.n
 	end 'first'
 end 'Box'
 
 // --- file: b/box.maxon
-export type Box implements Seq with Digit
-	typealias Items = Array with Digit
-	export var n as Digit
+export type Box implements base.Seq with base.Digit
+	typealias Items = Array with base.Digit
+	export var n as base.Digit
 
-	export function first() returns Digit
+	export static function create(n base.Digit) returns Self
+		return Self{n: n}
+	end 'create'
+
+	export function first() returns base.Digit
 		return self.n
 	end 'first'
 end 'Box'
 
 // --- file: a/ext.maxon
-export extension Seq
+export extension base.Seq
 	export typealias Items = Array with Item
 
 	export function all() returns Items
@@ -615,7 +595,7 @@ export extension Seq
 end 'Seq'
 
 // --- file: b/ext.maxon
-export extension Seq
+export extension base.Seq
 	export typealias Items = Array with Item
 
 	export function twice() returns Items
@@ -628,14 +608,15 @@ end 'Seq'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return 0
+	let left = a.Box.create(4)
+	let right = b.Box.create(5)
+	let lefts = left.all()
+	let rights = right.twice()
+	return try (lefts.count() + rights.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3167: a/<fragment>:35:18: exported function 'a.Box.all' names unexported typealias 'Items' in its return type
-error E3167: a/<fragment>:35:18: exported function 'a.b.Box.all' names unexported typealias 'Items' in its return type
-error E3167: b/<fragment>:46:18: exported function 'b.a.Box.twice' names unexported typealias 'Items' in its return type
-error E3167: b/<fragment>:46:18: exported function 'b.Box.twice' names unexported typealias 'Items' in its return type
+```exitcode
+3
 ```
 
 <!-- test: two-directories-each-declare-a-private-type-of-one-name -->
@@ -805,9 +786,8 @@ error E3061: b/specs/type-name-collision/error.duplicate-alias-same-file-while-a
 
 
 <!-- test: error.duplicate-generic-alias-same-file-while-another-file-declares-it -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-The same hole for the GENERIC-INSTANCE form. The directory-local carve-out must not hand a generic alias
-a way to stay unchecked for duplication.
+The same hole for the GENERIC-INSTANCE form: `b/b.maxon` declares `G` twice in one file, which is a duplicate
+(E3061) whether or not another directory declares a `G` of its own.
 ```maxon
 // --- file: base/base.maxon
 
@@ -818,14 +798,14 @@ end 'Bx'
 // --- file: a/a.maxon
 typealias Small = int(0 to 100)
 
-typealias G = Bx with Small
+typealias G = base.Bx with Small
 
 // --- file: b/b.maxon
 typealias Small = int(0 to 100)
 
-typealias G = Bx with Small
+typealias G = base.Bx with Small
 
-typealias G = Bx with Small
+typealias G = base.Bx with Small
 
 // --- file: main.maxon
 function main() returns ExitCode
@@ -833,8 +813,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3062: a/<fragment>:10:11: unused typealias: 'G'
-error E3061: b/<fragment>:15:11: Duplicate typealias 'G'
+error E3061: b/<fragment>:18:11: Duplicate typealias 'G'
 ```
 
 
@@ -933,22 +912,19 @@ end 'main'
 
 
 <!-- test: crossfile-generic-alias-same-name-crosses-a-declared-signature -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-The BOUND on a repair, and the condition it isolates: one alias name,
-two different instances, a value crossing from the file that made it into the file that means the other
-one. A callee's recorded RETURN type is re-scoped into its
-DECLARING file before any file is parsed, so a crossing that goes through a declared signature is right
-here and may not become wrong: `take` is resolved by name, its parameter is checked against the signature
-it actually has, and 7 comes back.
+One alias name, two different instances, a value crossing from the module that made it into the module that means
+the other one. `b` means `ByteArray` as `Array with String`, and `a` as the library's `ByteArray`. A crossing through
+a declared signature is right: `take` is resolved by name, its parameter is checked against the signature it
+actually has, and 7 comes back.
 ```maxon
-// --- file: a.maxon
-function makeA() returns ByteArray
-	let xs = ByteArray.create(0)
+// --- file: a/a.maxon
+export function makeA() returns ByteArray
+	var xs = ByteArray.create(0)
 	xs.push(7)
 	return xs
 end 'makeA'
 
-function take(t ByteArray) returns ExitCode
+export function take(t ByteArray) returns ExitCode
 	return (try t.get(0) otherwise 0) as ExitCode
 end 'take'
 
@@ -956,16 +932,16 @@ end 'take'
 typealias ByteArray = Array with String
 
 export function fromB() returns ExitCode
-	let own = ByteArray.create(0)
+	var own = ByteArray.create(0)
 	own.push("ab")
-	print("{try own.get(0) otherwise ""}\n")
-	let t = makeA()
-	return take(t)
+	print("{own.get(0)}\n")
+	let t = a.makeA()
+	return a.take(t)
 end 'fromB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return fromB()
+	return b.fromB()
 end 'main'
 ```
 ```exitcode
@@ -976,32 +952,28 @@ ab
 ```
 
 
-<!-- test: error.crossfile-generic-and-ranged-alias-the-unused-ranged-one-is-reported -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-One name, two alias FORMS in two files, and only one of them is spelled. `a.maxon` names its own
-generic-instance `Thing`; `b.maxon`'s ranged `Thing` is written nowhere, so E3062 is what that
-declaration has earned. The cross-file credit a generic-instance alias gets is keyed on the bare
-NAME, and a ranged alias sharing that name is a different declaration in a different file that the
-spelling never reached.
+<!-- test: an-unused-typealias-beside-a-same-named-typealias-of-another-module-is-accepted -->
+One name, two alias FORMS in two modules, and only one of them is spelled. `a` names its own generic-instance
+`Thing`; `b`'s ranged `Thing` is written nowhere, and is accepted: an unused alias is no error.
 ```maxon
 // --- file: base/base.maxon
 
-export type Bx uses T
+export type Bx uses T where T implements Copyable
 	export var value as T
 
-	export static function create(v T) returns Self
+	export static function create(consumes v T) returns Self
 		return Self{value: v}
 	end 'create'
 
 	export function get() returns T
-		return self.value
+		return self.value.clone()
 	end 'get'
 end 'Bx'
 
 // --- file: a/a.maxon
 typealias Small = int(0 to 100)
 
-typealias Thing = Bx with Small
+typealias Thing = base.Bx with Small
 
 export function fromA() returns ExitCode
 	let b = Thing.create(7)
@@ -1017,39 +989,36 @@ end 'fromB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return fromA() + fromB()
+	return try a.fromA() + b.fromB() otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3062: b/<fragment>:24:11: unused typealias: 'Thing'
+```exitcode
+9
 ```
 
 
-<!-- test: error.crossfile-generic-and-ranged-alias-the-unused-generic-one-is-reported -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-The same pair the other way round, and it fails the same way. `b.maxon` spells `Thing` meaning its
-OWN ranged alias; `a.maxon`'s generic-instance `Thing` is written nowhere. A spelling credits the
-declaration it resolves to and no other, so the file that wrote the name decides what the name meant
-there — the generic declaration it never referred to is unused.
+<!-- test: a-spelling-means-its-own-modules-alias-beside-an-unused-generic-alias-of-another-module -->
+The same pair the other way round. `b` spells `Thing` meaning its own ranged alias, as the type argument of `Held`;
+the generic-instance `Thing` of `a` is written nowhere. A spelling means the declaration of the module that wrote
+it, so `Held` is a `Bx` of the ranged alias and `fromB` reads 2, and the unused alias of `a` is accepted.
 ```maxon
 // --- file: base/base.maxon
-
-export type Bx uses T
+export type Bx uses T where T implements Copyable
 	export var value as T
 
-	export static function create(v T) returns Self
+	export static function create(consumes v T) returns Self
 		return Self{value: v}
 	end 'create'
 
 	export function get() returns T
-		return self.value
+		return self.value.clone()
 	end 'get'
 end 'Bx'
 
 // --- file: a/a.maxon
 typealias Small = int(0 to 100)
 
-typealias Thing = Bx with Small
+typealias Thing = base.Bx with Small
 
 export function fromA() returns ExitCode
 	return 7
@@ -1058,7 +1027,7 @@ end 'fromA'
 // --- file: b/b.maxon
 typealias Thing = int(0 to 10)
 
-typealias Held = Bx with Thing
+typealias Held = base.Bx with Thing
 
 export function fromB() returns ExitCode
 	let b = Held.create(2)
@@ -1067,40 +1036,36 @@ end 'fromB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return fromA() + fromB()
+	return try a.fromA() + b.fromB() otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3062: a/<fragment>:16:11: unused typealias: 'Thing'
+```exitcode
+9
 ```
 
-
 <!-- test: error.crossfile-generic-and-ranged-alias-a-third-file-spells-it -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-In both pairs above the file that spells `Thing` also declares one of the two forms, so the reader's
-own declaration answers. Here `c.maxon` declares neither, and both declarations are unmarked, so
-no declaration of `Thing` is visible to it. A non-exported alias is unreachable from another file:
-the spelling in `c.maxon` is refused with the hidden-name refusal, it credits neither declaration,
-and both are reported unused.
+`c` declares neither `Thing`, and both declarations are unmarked in `a` and `b`, so no declaration of `Thing` is
+visible to it. The spelling in `c` is refused as an undefined name that another module's name would answer, and
+`a`'s alias is not exported.
 ```maxon
 // --- file: base/base.maxon
 
-export type Bx uses T
+export type Bx uses T where T implements Copyable
 	export var value as T
 
-	export static function create(v T) returns Self
+	export static function create(consumes v T) returns Self
 		return Self{value: v}
 	end 'create'
 
 	export function get() returns T
-		return self.value
+		return self.value.clone()
 	end 'get'
 end 'Bx'
 
 // --- file: a/a.maxon
 typealias Small = int(0 to 100)
 
-typealias Thing = Bx with Small
+typealias Thing = base.Bx with Small
 
 export function fromA() returns ExitCode
 	return 1
@@ -1121,13 +1086,12 @@ end 'fromC'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return fromA() + fromB() + fromC()
+	return try a.fromA() + b.fromB() + c.fromC() otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3062: a/<fragment>:16:11: unused typealias: 'Thing'
-error E3062: b/<fragment>:23:11: unused typealias: 'Thing'
-error E3008: c/<fragment>:31:10: typealias 'Thing' is not exported
+error E2004: c/specs/type-name-collision/error.crossfile-generic-and-ranged-alias-a-third-file-spells-it.maxon:34:10: Undefined variable 'Thing': 'Thing' is not exported from module a: mark it 'export' to use it from module c; 'Thing' is not exported from module b: mark it 'export' to use it from module c
+error E3008: c/specs/type-name-collision/error.crossfile-generic-and-ranged-alias-a-third-file-spells-it.maxon:34:10: 'Thing' is not exported from module a: mark it 'export' to use it from module c
 ```
 
 
@@ -1235,14 +1199,11 @@ end 'main'
 ```
 
 
-<!-- test: error.two-instantiations-compile-to-one-name -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3006: it names an instance by joining the base and its arguments with '_', which two instances can share), which this compiler does not share: an instance's link name writes its arguments in brackets (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-No declared type is involved at all: the base name and the arguments are joined with `_`, and `_` is a
-legal character in a type name, so the join is **not injective**. `Pair with (Box_Int, Str)` and `Pair
-with (Box, Int_Str)` both compile to `Pair_Box_Int_Str`, one `__destruct_Pair_Box_Int_Str` survives,
-and each pair's two fields are released through the OTHER pair's per-field callees. Without the
-rule: build exit 0, no diagnostic, **SIGSEGV**. It is reported at the `typealias`
-that names the later instantiation, for the reason the whole file reports at the later declaration.
+<!-- test: two-instantiations-with-one-joined-name-keep-their-own-fields -->
+`Pair with (Box_Int, Str)` and `Pair with (Box, Int_Str)` join their base and arguments into the same
+underscore-joined text, `Pair_Box_Int_Str`, and `_` is a legal character in a type name. They are two types:
+each pair keeps its own fields and releases them through its own fields' destructors, so both read back what
+they were built from and the program ends with nothing leaked.
 ```maxon
 type Str
 	export var s as String
@@ -1284,7 +1245,7 @@ type Pair uses A, B
 	export var first as A
 	export var second as B
 
-	static function create(first A, second B) returns Self
+	static function create(consumes first A, consumes second B) returns Self
 		return Self{first: first, second: second}
 	end 'create'
 end 'Pair'
@@ -1296,11 +1257,16 @@ typealias P2 = Pair with (Box, Int_Str)
 function main() returns ExitCode
 	let a = P1.create(Box_Int.make(), second: Str.make())
 	let b = P2.create(Box.make(), second: Int_Str.make())
+	print("{a.first.s}{a.first.t}{a.first.u} {a.second.s} {b.first.s} {b.second.s}{b.second.t}{b.second.u}\n")
 	return 4
 end 'main'
+
 ```
-```maxoncstderr
-error E3006: <fragment>:43:11: duplicate definition of 'Pair_Box_Int_Str' — the generic instantiations `Pair with (Box_Int, Str)` and `Pair with (Box, Int_Str)` compile to that same name
+```exitcode
+4
+```
+```stdout
+cccccc a b dddddd
 ```
 
 
@@ -1337,38 +1303,62 @@ end 'main'
 ```
 
 
-<!-- test: error.nested-instantiation-reported-at-its-own-name -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-A NESTED instantiation records a source anchor of its own, at its base name, as a top-level
-`typealias X = Base with Args` does at its name. When the newcomer is the nested one the report lands
-at that nested `Pair` and names the INCUMBENT too, rather than at the enclosing `Wrap` alias, whose own
-instantiation is fine.
+<!-- test: a-nested-instantiation-keeps-its-own-fields-beside-an-alias-of-the-same-joined-name -->
+A NESTED instantiation joins to the same text as an alias's: `Pair with (Box, Int_Str)` inside `Wrap` and
+`P1 = Pair with (Box_Int, Str)` both join to `Pair_Box_Int_Str`. Each is its own type, so the nested pair and the
+alias's pair read back their own fields.
 ```maxon
-typealias Small = int(0 to 100)
-
-type Box
-	export var v as Small
-end 'Box'
-
 type Str
-	export var v as Small
+	export var s as String
+
+	static function make() returns Self
+		return Self{s: "a"}
+	end 'make'
 end 'Str'
 
+type Box
+	export var s as String
+
+	static function make() returns Self
+		return Self{s: "b"}
+	end 'make'
+end 'Box'
+
 type Box_Int
-	export var v as Small
+	export var s as String
+	export var t as String
+	export var u as String
+
+	static function make() returns Self
+		return Self{s: "c", t: "cc", u: "ccc"}
+	end 'make'
 end 'Box_Int'
 
 type Int_Str
-	export var v as Small
+	export var s as String
+	export var t as String
+	export var u as String
+
+	static function make() returns Self
+		return Self{s: "d", t: "dd", u: "ddd"}
+	end 'make'
 end 'Int_Str'
 
 type Pair uses X, Y
 	export var first as X
 	export var second as Y
+
+	static function create(consumes first X, consumes second Y) returns Self
+		return Self{first: first, second: second}
+	end 'create'
 end 'Pair'
 
 type Wrap uses Z
 	export var only as Z
+
+	static function create(consumes only Z) returns Self
+		return Self{only: only}
+	end 'create'
 end 'Wrap'
 
 typealias P1 = Pair with (Box_Int, Str)
@@ -1376,45 +1366,76 @@ typealias P1 = Pair with (Box_Int, Str)
 typealias W1 = Wrap with (Pair with (Box, Int_Str))
 
 function main() returns ExitCode
-	return 0
+	let a = P1.create(Box_Int.make(), second: Str.make())
+	let w = W1.create(Pair.create(Box.make(), second: Int_Str.make()))
+	print("{a.first.s}{a.first.t}{a.first.u} {a.second.s} {w.only.first.s} {w.only.second.s}{w.only.second.t}{w.only.second.u}\n")
+	return 5
 end 'main'
+
 ```
-```maxoncstderr
-error E3062: <fragment>:29:11: unused typealias: 'P1'
-error E3006: <fragment>:30:27: duplicate definition of 'Pair_Box_Int_Str' — the generic instantiations `Pair with (Box_Int, Str)` and `Pair with (Box, Int_Str)` compile to that same name
+```exitcode
+5
+```
+```stdout
+cccccc a b dddddd
 ```
 
 
-<!-- test: error.an-alias-written-after-a-nested-instantiation-is-reported-at-its-own-name -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-The mirror: the nested instantiation is written first, so the alias is the later claim and the report
-lands at the alias's own name.
+<!-- test: a-nested-instantiation-written-after-an-alias-of-the-same-joined-name-keeps-its-own-fields -->
+The same two instantiations with the alias written after the nested one: the order the declarations are written in
+takes no part, and each reads back its own fields.
 ```maxon
-typealias Small = int(0 to 100)
-
-type Box
-	export var v as Small
-end 'Box'
-
 type Str
-	export var v as Small
+	export var s as String
+
+	static function make() returns Self
+		return Self{s: "a"}
+	end 'make'
 end 'Str'
 
+type Box
+	export var s as String
+
+	static function make() returns Self
+		return Self{s: "b"}
+	end 'make'
+end 'Box'
+
 type Box_Int
-	export var v as Small
+	export var s as String
+	export var t as String
+	export var u as String
+
+	static function make() returns Self
+		return Self{s: "c", t: "cc", u: "ccc"}
+	end 'make'
 end 'Box_Int'
 
 type Int_Str
-	export var v as Small
+	export var s as String
+	export var t as String
+	export var u as String
+
+	static function make() returns Self
+		return Self{s: "d", t: "dd", u: "ddd"}
+	end 'make'
 end 'Int_Str'
 
 type Pair uses X, Y
 	export var first as X
 	export var second as Y
+
+	static function create(consumes first X, consumes second Y) returns Self
+		return Self{first: first, second: second}
+	end 'create'
 end 'Pair'
 
 type Wrap uses Z
 	export var only as Z
+
+	static function create(consumes only Z) returns Self
+		return Self{only: only}
+	end 'create'
 end 'Wrap'
 
 typealias W1 = Wrap with (Pair with (Box, Int_Str))
@@ -1422,51 +1443,83 @@ typealias W1 = Wrap with (Pair with (Box, Int_Str))
 typealias P1 = Pair with (Box_Int, Str)
 
 function main() returns ExitCode
-	return 0
+	let a = P1.create(Box_Int.make(), second: Str.make())
+	let w = W1.create(Pair.create(Box.make(), second: Int_Str.make()))
+	print("{a.first.s}{a.first.t}{a.first.u} {a.second.s} {w.only.first.s} {w.only.second.s}{w.only.second.t}{w.only.second.u}\n")
+	return 5
 end 'main'
 ```
-```maxoncstderr
-error E3062: <fragment>:29:11: unused typealias: 'W1'
-error E3006: <fragment>:30:11: duplicate definition of 'Pair_Box_Int_Str' — the generic instantiations `Pair with (Box, Int_Str)` and `Pair with (Box_Int, Str)` compile to that same name
+```exitcode
+5
+```
+```stdout
+cccccc a b dddddd
 ```
 
-
-<!-- test: error.nested-instantiations-compile-to-one-name -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-The corner where NEITHER claimant is named by a `typealias`: both colliding instantiations are nested,
-inside two DIFFERENT outer generics, so the outer pair does not collide. The later-written one is
-reported at its own base name, naming both instantiations, because pointing at either enclosing alias
-would blame a line that is correct.
+<!-- test: nested-instantiations-in-two-outer-generics-keep-their-own-fields -->
+Neither claimant of the joined text is named by a `typealias` of its own: `Pair with (Box_Int, Str)` and
+`Pair with (Box, Int_Str)` are each nested, inside two DIFFERENT outer generics, `Wrap` and `Hold`. Each outer holds
+its own pair, and the two read back their own fields.
 ```maxon
-typealias Small = int(0 to 100)
-
-type Box
-	export var v as Small
-end 'Box'
-
 type Str
-	export var v as Small
+	export var s as String
+
+	static function make() returns Self
+		return Self{s: "a"}
+	end 'make'
 end 'Str'
 
+type Box
+	export var s as String
+
+	static function make() returns Self
+		return Self{s: "b"}
+	end 'make'
+end 'Box'
+
 type Box_Int
-	export var v as Small
+	export var s as String
+	export var t as String
+	export var u as String
+
+	static function make() returns Self
+		return Self{s: "c", t: "cc", u: "ccc"}
+	end 'make'
 end 'Box_Int'
 
 type Int_Str
-	export var v as Small
+	export var s as String
+	export var t as String
+	export var u as String
+
+	static function make() returns Self
+		return Self{s: "d", t: "dd", u: "ddd"}
+	end 'make'
 end 'Int_Str'
 
 type Pair uses X, Y
 	export var first as X
 	export var second as Y
+
+	static function create(consumes first X, consumes second Y) returns Self
+		return Self{first: first, second: second}
+	end 'create'
 end 'Pair'
 
 type Wrap uses Z
 	export var only as Z
+
+	static function create(consumes only Z) returns Self
+		return Self{only: only}
+	end 'create'
 end 'Wrap'
 
 type Hold uses Z
 	export var only as Z
+
+	static function create(consumes only Z) returns Self
+		return Self{only: only}
+	end 'create'
 end 'Hold'
 
 typealias W1 = Wrap with (Pair with (Box_Int, Str))
@@ -1474,51 +1527,87 @@ typealias W1 = Wrap with (Pair with (Box_Int, Str))
 typealias H1 = Hold with (Pair with (Box, Int_Str))
 
 function main() returns ExitCode
-	return 0
+	let w = W1.create(Pair.create(Box_Int.make(), second: Str.make()))
+	let h = H1.create(Pair.create(Box.make(), second: Int_Str.make()))
+	print("{w.only.first.s}{w.only.first.t}{w.only.first.u} {w.only.second.s} {h.only.first.s} {h.only.second.s}{h.only.second.t}{h.only.second.u}\n")
+	return 6
 end 'main'
+
 ```
-```maxoncstderr
-error E3062: <fragment>:33:11: unused typealias: 'W1'
-error E3006: <fragment>:34:27: duplicate definition of 'Pair_Box_Int_Str' — the generic instantiations `Pair with (Box_Int, Str)` and `Pair with (Box, Int_Str)` compile to that same name
+```exitcode
+6
+```
+```stdout
+cccccc a b dddddd
 ```
 
 
-<!-- test: error.three-instantiations-compile-to-one-name -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-The THIRD claimant, which is a different question from the second: each newcomer is measured against
-the declaration that SETTLED the name, never against the one immediately before it, so a rejected
-claimant does not become the incumbent. Both `Q2` and `Q3` are reported, each at its own line and each
-naming `Q1` — `Pair_A_B_C_D` splits three ways because `_` is a legal name character.
+<!-- test: three-instantiations-with-one-joined-name-keep-their-own-fields -->
+`Pair_A_B_C_D` splits three ways because `_` is a legal name character: `Pair with (A_B_C, D)`,
+`Pair with (A_B, C_D)` and `Pair with (A, B_C_D)` join to the same text. The three are three types, each with
+the fields of its own arguments.
 ```maxon
-typealias Small = int(0 to 100)
-
 type A
-	export var v as Small
+	export var s as String
+
+	static function make() returns Self
+		return Self{s: "1"}
+	end 'make'
 end 'A'
 
 type B_C_D
-	export var v as Small
+	export var s as String
+	export var t as String
+	export var u as String
+
+	static function make() returns Self
+		return Self{s: "2", t: "22", u: "222"}
+	end 'make'
 end 'B_C_D'
 
 type A_B
-	export var v as Small
+	export var s as String
+	export var t as String
+
+	static function make() returns Self
+		return Self{s: "3", t: "33"}
+	end 'make'
 end 'A_B'
 
 type C_D
-	export var v as Small
+	export var s as String
+	export var t as String
+
+	static function make() returns Self
+		return Self{s: "4", t: "44"}
+	end 'make'
 end 'C_D'
 
 type A_B_C
-	export var v as Small
+	export var s as String
+	export var t as String
+	export var u as String
+
+	static function make() returns Self
+		return Self{s: "5", t: "55", u: "555"}
+	end 'make'
 end 'A_B_C'
 
 type D
-	export var v as Small
+	export var s as String
+
+	static function make() returns Self
+		return Self{s: "6"}
+	end 'make'
 end 'D'
 
 type Pair uses X, Y
 	export var first as X
 	export var second as Y
+
+	static function create(consumes first X, consumes second Y) returns Self
+		return Self{first: first, second: second}
+	end 'create'
 end 'Pair'
 
 typealias Q1 = Pair with (A_B_C, D)
@@ -1528,50 +1617,77 @@ typealias Q2 = Pair with (A_B, C_D)
 typealias Q3 = Pair with (A, B_C_D)
 
 function main() returns ExitCode
-	return 0
+	let one = Q1.create(A_B_C.make(), second: D.make())
+	let two = Q2.create(A_B.make(), second: C_D.make())
+	let three = Q3.create(A.make(), second: B_C_D.make())
+	print("{one.first.s}{one.first.t}{one.first.u}{one.second.s} {two.first.s}{two.first.t}{two.second.s}{two.second.t} {three.first.s}{three.second.s}{three.second.t}{three.second.u}\n")
+	return 7
 end 'main'
+
 ```
-```maxoncstderr
-error E3062: <fragment>:33:11: unused typealias: 'Q1'
-error E3006: <fragment>:34:11: duplicate definition of 'Pair_A_B_C_D' — the generic instantiations `Pair with (A_B_C, D)` and `Pair with (A_B, C_D)` compile to that same name
-error E3006: <fragment>:35:11: duplicate definition of 'Pair_A_B_C_D' — the generic instantiations `Pair with (A_B_C, D)` and `Pair with (A, B_C_D)` compile to that same name
+```exitcode
+7
+```
+```stdout
+5555556 333444 1222222
 ```
 
 
-<!-- test: error.two-instantiations-compile-to-one-name-a-declaration-also-holds -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-Both mechanisms at once, and the pair check has to survive the prefix. `type Pair_Box_Int_Str` is
-declared, so BOTH instantiations are moved into the reserved space — and they land on the *same*
-reserved name, because the prefix is a function of the string and the string is what was ambiguous.
-The declaration is legal and stays legal; the pair still collides and is still reported, at the later
-`typealias`. The name in the message is the name they actually compile to, `__`-prefix and all: saying
-`Pair_Box_Int_Str` would name the declared struct, which is not what collided.
+<!-- test: two-instantiations-with-one-joined-name-beside-a-declared-type-of-that-name -->
+A declared `type Pair_Box_Int_Str` is legal beside two instantiations that join to its name. All three are
+distinct types: the declared one keeps its field, and each pair keeps its own.
 ```maxon
-typealias Small = int(0 to 100)
-
 type Str
-	export var v as Small
+	export var s as String
+
+	static function make() returns Self
+		return Self{s: "a"}
+	end 'make'
 end 'Str'
 
 type Box
-	export var v as Small
+	export var s as String
+
+	static function make() returns Self
+		return Self{s: "b"}
+	end 'make'
 end 'Box'
 
 type Box_Int
-	export var v as Small
+	export var s as String
+	export var t as String
+	export var u as String
+
+	static function make() returns Self
+		return Self{s: "c", t: "cc", u: "ccc"}
+	end 'make'
 end 'Box_Int'
 
 type Int_Str
-	export var v as Small
+	export var s as String
+	export var t as String
+	export var u as String
+
+	static function make() returns Self
+		return Self{s: "d", t: "dd", u: "ddd"}
+	end 'make'
 end 'Int_Str'
 
 type Pair_Box_Int_Str
-	export var v as Small
+	export var s as String
+
+	static function make() returns Self
+		return Self{s: "z"}
+	end 'make'
 end 'Pair_Box_Int_Str'
 
 type Pair uses X, Y
 	export var first as X
 	export var second as Y
+
+	static function create(consumes first X, consumes second Y) returns Self
+		return Self{first: first, second: second}
+	end 'create'
 end 'Pair'
 
 typealias P1 = Pair with (Box_Int, Str)
@@ -1579,12 +1695,19 @@ typealias P1 = Pair with (Box_Int, Str)
 typealias P2 = Pair with (Box, Int_Str)
 
 function main() returns ExitCode
-	return 0
+	let a = P1.create(Box_Int.make(), second: Str.make())
+	let b = P2.create(Box.make(), second: Int_Str.make())
+	let d = Pair_Box_Int_Str.make()
+	print("{a.first.s}{a.first.t}{a.first.u} {a.second.s} {b.first.s} {b.second.s}{b.second.t}{b.second.u} {d.s}\n")
+	return 8
 end 'main'
+
 ```
-```maxoncstderr
-error E3062: <fragment>:29:11: unused typealias: 'P1'
-error E3006: <fragment>:30:11: duplicate definition of '__Pair_Box_Int_Str' — the generic instantiations `Pair with (Box_Int, Str)` and `Pair with (Box, Int_Str)` compile to that same name
+```exitcode
+8
+```
+```stdout
+cccccc a b dddddd z
 ```
 
 
@@ -2463,36 +2586,26 @@ end 'main'
 ```
 
 
-<!-- test: crossfile-return-type-is-the-declaring-files-meaning -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-⭐⭐ **A CALLEE'S RETURN TYPE IS A SLOT OF THE FILE THAT DECLARED IT, NEVER OF THE FILE CALLING IT** —
-the shape neither of the coexistence cases above reaches, and the one where getting it wrong is SILENT.
-`a.maxon` means an unmarked root `int(0 to 5)` by `Widget` and `lib/b.maxon` an unmarked `type` of the same name;
-the two coexist because they belong to two directories. `lib/main.maxon` declares NEITHER, and the
-RECORD `fromB` hands it has to be read as `lib/b.maxon`'s `Widget` — a name folded whole-program, or resolved
-in the caller's scope, would give `lib/main.maxon` the integer meaning and dereference a record through it.
-
-Read with the caller's file it would be **a false `E3005` return-type mismatch**, and through the field read below it would dereference the integer as a record — **exit 139,
-clean compile, no diagnostic.**
-
-⚠ `a.maxon` reads its own name INSIDE the body and hands the boundary an `ExitCode`, so the root's meaning never crosses a signature. The contested pair is unchanged: one name, two files, two meanings.
-
-⚠ `lib/b.maxon`'s declarations are unmarked and the files that read them sit in `lib/`, so `a.maxon`, outside `lib/`, never sees them, and a file that sees both means the one in its own directory.
+<!-- test: a-callees-return-type-is-its-declaring-modules-declaration -->
+A callee's return type is a slot of the module that declared it, never of the module calling it. `a` means an
+unmarked `int(0 to 5)` by `Widget` and `lib` an unmarked `type` of the same name; the two coexist because they
+belong to two modules. `main.maxon` declares neither, and the RECORD `fromB` hands it is read as `lib`'s `Widget`:
+had the name resolved in the caller's scope, the integer meaning would have dereferenced a record through it.
 ```maxon
-// --- file: a.maxon
+// --- file: a/a.maxon
 typealias Widget = int(0 to 5)
 
 function seed() returns ExitCode
 	return 3
 end 'seed'
 
-function fromA() returns ExitCode
-	let w = seed() as Widget
+export function fromA() returns ExitCode
+	let w = try seed() as Widget otherwise panic("out of range")
 	return w as ExitCode
 end 'fromA'
 
 // --- file: lib/b.maxon
-typealias Slot = int(0 to 100)
+export typealias Slot = int(0 to 100)
 
 type Widget
 	export var value as Slot
@@ -2502,14 +2615,14 @@ type Widget
 	end 'create'
 end 'Widget'
 
-function fromB() returns Widget
+export function fromB() returns Widget
 	return Widget.create(9)
 end 'fromB'
 
-// --- file: lib/main.maxon
+// --- file: main.maxon
 function main() returns ExitCode
-	let boxed = fromB()
-	return fromA() + (boxed.value as ExitCode)
+	let boxed = lib.fromB()
+	return try a.fromA() + (boxed.value as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2517,41 +2630,33 @@ end 'main'
 ```
 
 
-<!-- test: crossfile-return-type-through-two-alias-forms -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-The same rule through the arm that has no nominal declaration in it at all — a RANGED alias in one file
-against a TUPLE alias in another. It is a different code path (a tuple alias resolves to the tuple's own
-`structRef`, not to a declared `type`), so narrowing only the nominal side of the cascade leaves it open:
-the tuple `fromB` returns would be read as `lib/main.maxon`'s meaning of `Pair`, and a caller that folded the
-name would bind an integer to a two-slot destructuring.
-
-⚠ `a.maxon` reads its own name INSIDE the body and hands the boundary an `ExitCode`, so the root's meaning never crosses a signature. The contested pair is unchanged: one name, two files, two meanings.
-
-⚠ `lib/b.maxon`'s declarations are unmarked and the files that read them sit in `lib/`, so `a.maxon`, outside `lib/`, never sees them, and a file that sees both means the one in its own directory.
+<!-- test: a-callees-return-type-through-two-alias-forms-is-its-declaring-modules -->
+The same rule through a RANGED alias in one module against a TUPLE alias in another: the tuple `fromB` returns is
+read as `lib`'s `Pair`, and not as the integer meaning of `Pair` that `a` gives the name.
 ```maxon
-// --- file: a.maxon
+// --- file: a/a.maxon
 typealias Pair = int(0 to 5)
 
 function seed() returns ExitCode
 	return 4
 end 'seed'
 
-function fromA() returns ExitCode
-	let p = seed() as Pair
+export function fromA() returns ExitCode
+	let p = try seed() as Pair otherwise panic("out of range")
 	return p as ExitCode
 end 'fromA'
 
 // --- file: lib/b.maxon
-typealias Pair = (ExitCode, ExitCode)
+export typealias Pair = (ExitCode, ExitCode)
 
-function fromB() returns Pair
+export function fromB() returns Pair
 	return (7, 9)
 end 'fromB'
 
-// --- file: lib/main.maxon
+// --- file: main.maxon
 function main() returns ExitCode
-	let p = fromB()
-	return fromA() + p.0 + p.1
+	let p = lib.fromB()
+	return try a.fromA() + p.0 + p.1 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2701,45 +2806,39 @@ end 'main'
 ```
 
 
-<!-- test: crossfile-return-type-that-is-an-enum-in-its-own-file -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-⭐ **A COEXISTING NAME WHOSE DECLARING FILE MEANS AN `enum`, IN A RETURN TYPE.** Nothing in the suite put
-this shape in front of the code: an enum and a union are the two kinds that stay a bare `named` through
-resolution (`resolveNamedStruct` normalizes a struct, `resolveNamedAlias` the function/generic/tuple forms,
-`resolveFloatAliasType` a float alias — none of them touches an enum), so a repair that erases whatever is
-still `named` at the crossing erases them too, **even when the reader and the declaring file agree.**
-
-⚠ `lib/b.maxon`'s declarations are unmarked and the files that read them sit in `lib/`, so `a.maxon`, outside `lib/`, never sees them, and a file that sees both means the one in its own directory.
+<!-- test: a-callees-return-type-that-is-an-enum-is-its-declaring-modules -->
+A coexisting name whose declaring module means an `enum`, in a return type: `lib`'s `Level` is an enum and `a`'s is
+an integer range, and the enum value `fromB` returns is read as the enum by the module that calls `rankOf` on it.
 ```maxon
-// --- file: a.maxon
+// --- file: a/a.maxon
 typealias Level = int(0 to 5)
 
 function seed() returns ExitCode
 	return 3
 end 'seed'
 
-function fromA() returns ExitCode
-	let l = seed() as Level
+export function fromA() returns ExitCode
+	let l = try seed() as Level otherwise panic("out of range")
 	return l as ExitCode
 end 'fromA'
 
 // --- file: lib/b.maxon
-enum Level
+export enum Level
 	low = 1
 	high = 9
 end 'Level'
 
-function fromB() returns Level
+export function fromB() returns Level
 	return Level.high
 end 'fromB'
 
-function rankOf(l Level) returns ExitCode
-	return l.rawValue
+export function rankOf(l Level) returns ExitCode
+	return try l.rawValue as ExitCode otherwise panic("out of range")
 end 'rankOf'
 
-// --- file: lib/main.maxon
+// --- file: main.maxon
 function main() returns ExitCode
-	return fromA() + rankOf(fromB())
+	return try a.fromA() + lib.rankOf(lib.fromB()) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2747,47 +2846,43 @@ end 'main'
 ```
 
 
-<!-- test: crossfile-return-type-that-is-a-boxed-union-in-its-own-file -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-⭐⭐ **THE SILENT ONE: a BOXED union crossing a file boundary as a returned TEMPORARY.** `holds(s String)`
-gives the union a heap box, so the caller adopts the result and drops it once. Erase the type at the
-crossing and the box is never enrolled — no diagnostic, no output, **exit 139** — which is why this case
-returns a value that depends on the payload rather than merely compiling.
-
-⚠ `lib/b.maxon`'s declarations are unmarked and the files that read them sit in `lib/`, so `a.maxon`, outside `lib/`, never sees them, and a file that sees both means the one in its own directory.
+<!-- test: a-callees-return-type-that-is-a-boxed-union-is-its-declaring-modules -->
+A BOXED union crossing a module boundary as a returned temporary: `holds(s String)` gives the union a heap box, so
+the caller adopts the result and drops it once. The value the case returns depends on the payload, so a union read as
+`a`'s integer `Container` would show.
 ```maxon
-// --- file: a.maxon
+// --- file: a/a.maxon
 typealias Container = int(0 to 5)
 
 function seed() returns ExitCode
 	return 2
 end 'seed'
 
-function fromA() returns ExitCode
-	let c = seed() as Container
+export function fromA() returns ExitCode
+	let c = try seed() as Container otherwise panic("out of range")
 	return c as ExitCode
 end 'fromA'
 
 // --- file: lib/b.maxon
-union Container
+export union Container
 	empty
 	holds(s String)
 end 'Container'
 
-function makeB() returns Container
+export function makeB() returns Container
 	return Container.holds("xyzz")
 end 'makeB'
 
-function widthOf(c Container) returns ExitCode
+export function widthOf(c Container) returns ExitCode
 	match c 'kind'
 		empty then return 0
-		holds(s) then return s.count() as ExitCode
+		holds(s) then return try s.count() as ExitCode otherwise panic("out of range")
 	end 'kind'
 end 'widthOf'
 
-// --- file: lib/main.maxon
+// --- file: main.maxon
 function main() returns ExitCode
-	return fromA() + widthOf(makeB())
+	return try a.fromA() + lib.widthOf(lib.makeB()) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2795,40 +2890,35 @@ end 'main'
 ```
 
 
-<!-- test: crossfile-float-alias-against-a-nominal-declaration -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-A FLOAT ranged alias in the contest. `resolveFloatAliasType` reaches the ranged registry through
-`aliasOf`, which is reader-aware about the RANGE and must be about the KIND too — otherwise `lib/b.maxon`'s
-own `returns Level` would be resolved against `a.maxon`'s float alias, and the refusal would land
-**inside `lib/b.maxon`, about a declaration its author never saw.**
-
-⚠ `lib/b.maxon`'s declarations are unmarked and the files that read them sit in `lib/`, so `a.maxon`, outside `lib/`, never sees them, and a file that sees both means the one in its own directory.
+<!-- test: a-float-alias-beside-a-same-named-enum-of-another-module -->
+A FLOAT ranged alias in one module and an enum of the same name in another: `lib`'s `returns Level` means its own
+enum, and the float alias of `a` takes no part in it.
 ```maxon
-// --- file: a.maxon
+// --- file: a/a.maxon
 typealias Level = float(0.0 to 5.0)
 
-function scaledA() returns ExitCode
-	let v = 2.5 as Level
-	return trunc(v * 2.0) as ExitCode
+export function scaledA() returns ExitCode
+	let v = try 2.5 as Level otherwise panic("out of range")
+	return try trunc(v * 2.0) as ExitCode otherwise panic("out of range")
 end 'scaledA'
 
 // --- file: lib/b.maxon
-enum Level
+export enum Level
 	low = 1
 	high = 9
 end 'Level'
 
-function fromB() returns Level
+export function fromB() returns Level
 	return Level.high
 end 'fromB'
 
-function rankOf(l Level) returns ExitCode
-	return l.rawValue
+export function rankOf(l Level) returns ExitCode
+	return try l.rawValue as ExitCode otherwise panic("out of range")
 end 'rankOf'
 
-// --- file: lib/main.maxon
+// --- file: main.maxon
 function main() returns ExitCode
-	return scaledA() + rankOf(fromB())
+	return try a.scaledA() + lib.rankOf(lib.fromB()) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2836,52 +2926,45 @@ end 'main'
 ```
 
 
-<!-- test: crossfile-indirect-call-through-a-contested-returning-alias -->
-<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (docs/DIFFERENCES.md: Modules do not depend on each other in a cycle) -->
-An INDIRECT call through a function-alias value whose return type is a coexisting name. The result's type
-is a slot of the file that declared the ALIAS, not of the file making the call — and `lib/c.maxon` below
-declares neither `Token` nor `Cb`, so a call scoped by the caller resolved `Token` to `lib/b.maxon`'s struct
-and handed back the integer 3 wearing a record's type.
-
-⚠ `callIt` is `export` and its parameter's type `Cb` returns `Token`, so `ext/a.maxon`'s `Token` must be `export` too (E3167). `lib/b.maxon` then sees both declarations, and its bare `Token` is its own, the one in its directory. `ext/a.maxon`, outside `lib/`, never sees `lib/b.maxon`'s unmarked declarations, so its bare `Token` is its own.
+<!-- test: an-indirect-call-through-a-function-alias-returning-a-coexisting-name-is-the-aliases-modules -->
+An INDIRECT call through a function-alias value whose return type is a name another module declares too. The
+result's type is a slot of the module that declared the ALIAS, not of the module making the call: `lib` declares its
+own `Token`, a record, and `callIt` there calls a `Cb` of `ext`, whose `Token` is an integer. A call scoped by the
+caller would resolve `Token` to `lib`'s struct and hand back the integer 3 wearing a record's type.
 ```maxon
 // --- file: ext/a.maxon
 export typealias Token = int(0 to 5)
 
 export typealias Cb = function() returns Token
 
-function three() returns Token
+export function three() returns Token
 	return 3
 end 'three'
 
-export function goA() returns ExitCode
-	return callIt(three)
-end 'goA'
-
 // --- file: lib/b.maxon
-typealias Slot = int(0 to 100)
+export typealias Slot = int(0 to 100)
 
 type Token
 	export var value as Slot
 
-	static function create(value Slot) returns lib.Token
+	static function create(value Slot) returns Token
 		return Self{value: value}
 	end 'create'
 end 'Token'
 
-function fromB() returns lib.Token
-	return lib.Token.create(9)
+export function fromB() returns Token
+	return Token.create(9)
 end 'fromB'
 
 // --- file: lib/c.maxon
-export function callIt(f Cb) returns ExitCode
+export function callIt(f ext.Cb) returns ExitCode
 	return f()
 end 'callIt'
 
-// --- file: lib/main.maxon
+// --- file: main.maxon
 function main() returns ExitCode
-	let boxed = fromB()
-	return goA() + (boxed.value as ExitCode)
+	let boxed = lib.fromB()
+	return try lib.callIt(ext.three) + (boxed.value as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2889,57 +2972,36 @@ end 'main'
 ```
 
 
-<!-- test: crossfile-boxed-union-temporary-is-discarded-by-a-stranger -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-⭐⭐ **THE SILENT SHAPE, AND THE ONE THE LOUD UNION CASE ABOVE CANNOT REACH.** `lib/main.maxon` declares
-NEITHER claimant and mentions `Container` only in `relay`'s signature — a function nothing calls — so the
-boxed union arrives as a DISCARDED owned temporary and every check that would have refused it is bypassed.
+<!-- test: a-boxed-union-temporary-discarded-by-another-module-is-the-declaring-modules -->
+A BOXED union returned as a TEMPORARY that the calling module discards. `root` declares neither claimant of
+`Container`: `a`'s is an integer range and `lib`'s a union whose `holds(s String)` has a heap box. The discarded box
+is released once, and `a`'s `return 2 as Container` is read as the integer.
 
-The fault this guards is not in `lib/main.maxon` at all: were `a.maxon`'s `return 2 as Container` classified
-by the whole-program enum registry, it would find `lib/b.maxon`'s BOXED union, and the return path would emit
-**`__mm_retain` on the integer 2** — `x64.movRegImm32 rcx, 2` / `x64.callDirect __mm_retain`, in a function
-whose own file has no union in it. **Exit 139, clean compile, no output**, against a control that differs
-only in the name.
-
-⚠ `lib/b.maxon`'s declarations are unmarked and the files that read them sit in `lib/`, so `a.maxon`, outside `lib/`, never sees them, and a file that sees both means the one in its own directory.
+The callee has an effect, since a discarded result of a pure function is refused (E3064).
 ```maxon
-// --- file: a.maxon
+// --- file: a/a.maxon
 typealias Container = int(0 to 5)
 
-function fromA() returns ExitCode
+export function fromA() returns ExitCode
 	return 2 as Container
 end 'fromA'
 
 // --- file: lib/b.maxon
-union Container
+export union Container
 	empty
 	holds(s String)
 end 'Container'
 
-// `main.maxon` DISCARDS this function's result, which is the whole shape this case is about — so the
-// callee must have an effect, or the discard is E3064 (`specs/discarded-results.md`) and the
-// program never reaches the union it exists to exercise.
-function fromB(mutates fromBCalls Count) returns Container
-	fromBCalls = fromBCalls + 1
+export function fromB(mutates fromBCalls Count) returns Container
+	fromBCalls = try fromBCalls + 1 otherwise panic("out of range")
 	return Container.holds("hi")
 end 'fromB'
 
-function valueOf(c Container) returns ExitCode
-	match c 'pick'
-		empty then return 0
-		holds(s) then return 3 if s.equals("hi") else 0
-	end 'pick'
-end 'valueOf'
-
-// --- file: lib/main.maxon
-function relay(c Container) returns ExitCode
-	return valueOf(c)
-end 'relay'
-
+// --- file: main.maxon
 function main() returns ExitCode
 	var fromBCalls = 0 as Count
-	_ = fromB(fromBCalls)
-	return 5 + fromA()
+	_ = lib.fromB(fromBCalls)
+	return try 5 + a.fromA() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3428,21 +3490,12 @@ error E3219: k/<fragment>:21:6: unused type: 'Handler' is not exported and nothi
 
 
 <!-- test: error.crossfile-a-service-throws-a-contested-name -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
-⭐ **A SERVICE MESSAGE IS A SIGNATURE, AND IT ANSWERS AT THE SAME DOOR.** `divide` is on `Calc`'s message
-surface, so whoever spawns a `Calc` has to be able to name what the message takes, returns and throws —
-and `b.maxon` writes all three over declarations of its own that no other file can see. Four positions,
-four diagnostics, in signature order: the two parameters, the return type, then the throws clause.
-
-⛔ **E3167 STANDS IN FRONT OF E3113 HERE, AND THE E3113 ROAD IS NOT REACHABLE FROM A LEGAL PROGRAM.**
-`b.maxon`'s ranged `Fault` names no enum or union, while `a.maxon`'s unmarked `enum Fault` is a
-declaration `b.maxon` cannot name, so E3113 would refuse the clause even though an `enum Fault` exists in
-the program. That shape cannot be rebuilt around E3167 in one directory: an EXPORTED `typealias Fault`
-beside an `enum Fault` there is a duplicate definition (E3006), so the throws clause cannot name a visible
-ranged `Fault` while the enum exists. The enum is unmarked so `b.maxon` cannot see it at all: the ranged `Fault` is the only one
-`b.maxon` can name.
-`ServiceCompanions.serviceReplyErrorLayout` resolves the clause's `Fault` in any file rather than through
-the message's reader, and is harmless only while a refusal holds here; the refusal is E3167's.
+A SERVICE MESSAGE is a signature, and it is held to the same rule: `divide` is on `Calc`'s message surface, so whoever
+spawns a `Calc` has to be able to name what the message takes and throws, and `b` writes them over declarations of its
+own that no other module can see. The two parameters and the throws clause are refused (E3167), and the throws
+clause names a ranged alias, not an enum or a union (E3113); the exported function's return type may be less
+visible than the function. The enum `Fault` of `a` is unmarked, so `b` cannot name it: the ranged `Fault` is the
+only one `b` can name.
 ```maxon
 // --- file: a/a.maxon
 enum Fault implements Error
@@ -3469,16 +3522,16 @@ end 'Calc'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let h = spawn Calc.create()
+	let h = spawn b.Calc.create()
 	let v = try await h.divide(10, by: 2) otherwise return 70
 	return v as ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3167: b/<fragment>:19:18: exported function 'b.Calc.divide' names unexported typealias 'Integer' in the type of parameter 'n'
-error E3167: b/<fragment>:19:18: exported function 'b.Calc.divide' names unexported typealias 'Integer' in the type of parameter 'by'
-error E3167: b/<fragment>:19:18: exported function 'b.Calc.divide' names unexported typealias 'Integer' in its return type
-error E3167: b/<fragment>:19:18: exported function 'b.Calc.divide' names unexported typealias 'Fault' in its throws clause
+error E3113: b/<fragment>:20:18: 'throws Fault' names no declared enum or union. A caught error is decoded off the DECLARED clause, so the clause has to name the type whose cases it decodes into
+error E3167: b/<fragment>:20:18: exported function 'b.Calc.divide' names unexported typealias 'Fault' in its throws clause
+error E3167: b/<fragment>:20:18: exported function 'b.Calc.divide' names unexported typealias 'Integer' in the type of parameter 'by'
+error E3167: b/<fragment>:20:18: exported function 'b.Calc.divide' names unexported typealias 'Integer' in the type of parameter 'n'
 ```
 
 <!-- test: a-service-throws-an-enum-qualified-past-another-directorys-alias -->
@@ -3722,10 +3775,9 @@ end 'main'
 23
 ```
 
-<!-- test: error.a-bare-name-two-directories-export-is-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-`a/` and `b/` each export a `Box`, and `app/main.maxon` sees both: a bare `Box` could mean either, so it is
-E3063 at the name and lists both qualified spellings.
+<!-- test: error.a-bare-name-two-modules-export-is-refused-at-a-static-call-base -->
+`a/` and `b/` each export a `Box`, and `app/main.maxon` names neither: a bare `Box` as a static call's base is refused
+at the name, and the message lists both qualified spellings.
 ```maxon
 // --- file: a/a.maxon
 export type Box
@@ -3752,7 +3804,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3063: app/<fragment>:22:12: Ambiguous type name 'Box': more than one visible declaration matches it. Qualify it as one of: a.Box, b.Box
+error E2004: app/<fragment>:22:12: Undefined variable 'Box': a declaration of another module is named with its module, as 'a.Box' or 'b.Box'
 ```
 
 <!-- test: a-root-unmarked-type-and-a-subdirectorys-of-one-name-coexist -->
@@ -3790,23 +3842,19 @@ end 'runSub'
 42
 ```
 
-<!-- test: a-root-unmarked-type-and-a-subdirectorys-export-of-one-name-are-both-qualified -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-The root declares an unmarked `type Box` and `sub/` exports another. `other/o.maxon` sees both, so it qualifies:
-the root's is `export.Box` and the subdirectory's `sub.Box`.
+<!-- test: a-root-types-public-name-and-a-subdirectorys-export-of-one-name-are-both-qualified -->
+The root declares a `public type Box` and `sub/` exports another. `other/o.maxon` sees both, so it qualifies: the
+root's is `export.Box` and the subdirectory's `sub.Box`. The root's is `public`, since an `export` of the root
+reaches no other module.
 ```maxon
-// --- file: main.maxon
-type Box
+// --- file: box.maxon
+public type Box
 	export var v as ExitCode
 
-	static function create() returns Self
+	export static function create() returns Self
 		return Self{v: 40}
 	end 'create'
 end 'Box'
-
-function main() returns ExitCode
-	return fromOther()
-end 'main'
 
 // --- file: sub/box.maxon
 export type Box
@@ -3819,8 +3867,13 @@ end 'Box'
 
 // --- file: other/o.maxon
 export function fromOther() returns ExitCode
-	return export.Box.create().v + sub.Box.create().w
+	return try export.Box.create().v + sub.Box.create().w otherwise panic("out of range")
 end 'fromOther'
+
+// --- file: app/main.maxon
+function main() returns ExitCode
+	return other.fromOther()
+end 'main'
 ```
 ```exitcode
 42
@@ -3869,21 +3922,16 @@ a missing
 b missing
 ```
 
-<!-- test: error.extension-alias-pair-compiling-to-one-name -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3006: it names an instance by joining the base and its arguments with '_', which two instances can share), which this compiler does not share: an instance's link name writes its arguments in brackets (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-⭐ The same non-injective `_` join as `error.two-instantiations-compile-to-one-name`, reached through the
-door that case cannot reach: a `typealias` declared INSIDE an `extension`, minted once per conforming
-type rather than once where it is written. `Both = Pair with (K, V)` is one line of source, and
-`One implements Duo with (A_B, C)` and `Two implements Duo with (A, B_C)` make it two instantiations
-that both join to `Pair_A_B_C`. Unchecked, the second mint clobbers the first registration, so `One`'s
-`Both` is laid out as `Pair with (A, B_C)` and `p.y.only` reads the wrong field — the program compiles
-and prints `2 77` where it packs `20 77`.
+<!-- test: extension-alias-pair-with-one-joined-name-keeps-each-conforming-types-layout -->
+A `typealias` declared INSIDE an `extension` is minted once per conforming type rather than once where it is
+written. `Both = Pair with (K, V)` is one line of source, and `One implements Duo with (A_B, C)` and `Two
+implements Duo with (A, B_C)` make it two instantiations that both join to the underscore-joined `Pair_A_B_C`.
+They are two types: `One`'s `Both` is laid out as `Pair with (A_B, C)` and `Two`'s as `Pair with (A, B_C)`, so
+the callers read `20` and `77` out of the pairs the extension's `packed` hands back, and not one pair's layout
+through the other's.
 
-The body reaches `Pair` through `Both.make(...)` rather than a struct literal because an inner alias
-naming a USER generic keeps E3076 — see `specs/inner-alias-construction.md`. That refusal is
-correct and unrelated to the join this case pins; a literal here would report it instead, and the
-E3006 would never be reached.
-
+The extension body only builds and returns the pair: a generic body is checked once against its bounds, so it
+cannot read `p.y.only` of a type parameter, and the concrete callers read the fields.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -3925,7 +3973,7 @@ type Pair uses X, Y
 	export var x as X
 	export var y as Y
 
-	static function make(x X, y Y) returns Self
+	static function make(consumes x X, consumes y Y) returns Self
 		return Pair{x: x, y: y}
 	end 'make'
 end 'Pair'
@@ -3938,10 +3986,9 @@ end 'Duo'
 extension Duo
 	typealias Both = Pair with (K, V)
 
-	function packedSecond() returns Num
-		let p = Both.make(first(), y: second())
-		return p.y.only
-	end 'packedSecond'
+	function packed() returns Both
+		return Both.make(first(), y: second())
+	end 'packed'
 end 'Duo'
 
 type One implements Duo with (A_B, C)
@@ -3973,12 +4020,17 @@ type Two implements Duo with (A, B_C)
 end 'Two'
 
 function main() returns ExitCode
-	print("{One.create().packedSecond()} {Two.create().packedSecond()}\n")
+	let one = One.create().packed()
+	let two = Two.create().packed()
+	print("{one.y.only} {two.y.only}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3006: <fragment>:53:12: duplicate definition of 'Pair_A_B_C' — the generic instantiations `Pair with (A_B, C)` and `Pair with (A, B_C)` compile to that same name
+```exitcode
+0
+```
+```stdout
+20 77
 ```
 
 <!-- test: a-throws-clause-beside-the-librarys-type-names-the-authors -->
@@ -4181,9 +4233,9 @@ true
 ```
 
 <!-- test: an-authors-error-leaves-a-service-send-error-conforming -->
-<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (docs/DIFFERENCES.md: Services) -->
-An author `Error` beside the library's. A service message's send error still conforms to the library's
-`Error`, so a function may declare `throws Calc.divide.sendError` and propagate it.
+An author `Error` beside the library's. A service message's send error still conforms to the library's `Error`, so
+a function may declare `throws SendError` and propagate it. `Calc` takes no value that cannot be dropped, so its
+send fails with `SendError`, which carries no arguments back. The owner ends the service with `shutdown` and `wait`.
 ```maxon
 interface Error
 	function code() returns bool
@@ -4214,7 +4266,7 @@ service Calc
 	end 'divide'
 end 'Calc'
 
-function divided(h Calc.handle) returns Integer throws Calc.divide.sendError
+function divided(h Calc.handle) returns Integer throws SendError
 	let p = try h.divide(3, by: 1)
 	return try await p otherwise 0
 end 'divided'
@@ -4223,6 +4275,8 @@ function main() returns ExitCode
 	let h = spawn Calc.create()
 	let q = try divided(h) otherwise panic("cannot fail")
 	print("{q}\n")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
@@ -4882,9 +4936,9 @@ error E3008: a/specs/type-name-collision/error.an-unmarked-type-named-bare-outsi
 error E3008: a/specs/type-name-collision/error.an-unmarked-type-named-bare-outside-its-subtree-is-refused.maxon:12:32: 'Thing' is not exported from module b: mark it 'export' to use it from module a
 ```
 
-<!-- test: an-unmarked-type-named-through-its-directory-is-reachable-from-a-subdirectory -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-Inside the declaring directory's subtree the qualified spelling of an unmarked type reaches it.
+<!-- test: error.an-unmarked-type-is-not-reached-from-a-subdirectory-through-its-directory -->
+An unmarked type is its module's alone: a subdirectory is a module of its own, and `b.Thing` from `b/inner/` is
+refused, since `Thing` is not exported from `b`.
 ```maxon
 // --- file: b/thing.maxon
 type Thing
@@ -4902,8 +4956,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-1
+```maxoncstderr
+error E3008: b/inner/specs/type-name-collision/error.an-unmarked-type-is-not-reached-from-a-subdirectory-through-its-directory.maxon:13:10: 'Thing' is not exported from module b: mark it 'public' to use it from module b.inner, which lies under module b's directory: an 'export' that only a module there names is unused (E3092)
 ```
 
 <!-- test: a-directory-qualified-alias-is-a-top-level-cast-target -->
@@ -5220,7 +5274,6 @@ end 'main'
 ```
 
 <!-- test: a-panic-in-a-contested-types-method-names-the-type-by-its-directory -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 `a/` and `b/` each export a `type Box`, and `a/`'s `explode` panics. The stack trace names the frame through the
 directory that declares the type, `a.Box.explode`, as an author writes it, and never through the compiler's own
 spelling of the contested name.
@@ -5252,7 +5305,7 @@ function main() returns ExitCode
 	let other = b.Box.make()
 	let box = a.Box.make()
 	//
-	return box.explode() + other.w
+	return try box.explode() + other.w otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

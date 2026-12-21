@@ -10,11 +10,11 @@ category: concurrency
 ## Documentation
 
 ⚖ **A SERVICE MESSAGE RUNS ON A GREEN THREAD THE SCHEDULER MAY PUT ON ANY OS THREAD, SO THE ONLY MODULE-LEVEL
-STATE IT CAN REACH IS A `let`.** A module-level `var` and a `static var` do not exist
-(`specs/module-var-removed.md`), and a module-level `let` and a `static let` are the shared words: each is
-immutable image data, one copy every thread reads, and a word written once before any green thread exists has no
-second writer to race. An initializer calls nothing (E3220), so a global can neither build a record at run time nor
-start a service.
+STATE IT CAN REACH IS A `let`.** A module-level `var` and a `static var` do not exist (`specs/module-var-removed.md`),
+and a module-level `let` and a `static let` are the shared words: each is immutable image data, one copy every
+thread reads, and a word written once before any green thread exists has no second writer to race. An initializer
+may call nothing but a literal factory (`E3220`), so a global can neither build a record at run time nor start a
+service.
 
 ### What makes a type a service
 
@@ -31,16 +31,11 @@ start a service.
 |---|---|
 | a handler writes `self.<field>` | **legal** — a service's fields are reached by one green thread |
 | a handler reads a module-level `let` | **legal** — a `let` is immutable image data, so no handler steps a count on it |
-| a global initializer calls a function, `spawn` included | **refused** (E3220) — an initializer calls nothing, so no service starts before `main` |
+| a global initializer calls a function, `spawn` included | **refused** (`E3220`) — so no service starts before `main` |
 
-⇒ **Mutable state a service shares with its callers is a field of the service, reached through a reply, an
-argument, or a `SharedValue`.** A reply is a `Promise` the awaiter owns, so the answer does not depend on how
-many processors serviced the work (`specs/sched-default-procs.md`).
-
-⚠ **NO CASE HERE IS MARKED FOR wasm32-wasi.** E3104 for `__cown_spawn` and `__cown_send` is reported only when
-the program has no other diagnostic, so an `error.*` case prints its pinned stderr alone on wasm as on every
-native lane. Every accepted case that spawns is answered with E3104, which the harness counts as a SKIP naming
-the case.
+⇒ **Mutable state a service shares with its callers is a field of the service, reached through a message: a reply
+or an argument.** A reply is a `Promise` the awaiter owns, so the answer does not depend on how many processors
+serviced the work (`specs/sched-default-procs.md`).
 
 ## Tests
 
@@ -294,7 +289,6 @@ n=8
 ```
 
 <!-- test: error.a-global-initializer-may-not-start-a-service -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 **A GLOBAL INITIALIZER MAY NOT START A SERVICE.** `Box.start` spawns `Reader`, and a spawn is a call: no initializer
 makes one, so a service starts in `main`, or in a function `main` calls.
 ```maxon
@@ -307,8 +301,8 @@ service Reader
 		return Self{asked: 0}
 	end 'create'
 
-	export function read() returns Integer
-		self.asked = self.asked + 1
+	export function read(mutates self) returns Integer
+		self.asked = try self.asked + 1 otherwise panic("out of range")
 		return roster.count()
 	end 'read'
 end 'Reader'
@@ -336,7 +330,7 @@ typealias Integer = int(i64.min to i64.max)
 typealias NameArray = Array with String
 ```
 ```maxoncstderr
-error E3220: <fragment>:27:11: the initializer of 'box' calls 'Box.start': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:27:11: the initializer of 'box' calls 'Box.start': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: a-handler-reads-a-module-let-during-the-exit-drain -->

@@ -10,8 +10,8 @@ category: language
 ## Documentation
 
 A `static let` is initialized by a constant, an array literal, a collection conversion, or a struct literal of
-the type whose body declares it. An initializer calls no function: a call is E3220, so write a literal, or build
-the value where it is used. The cases here pin the VALUE every such initializer leaves in its slot;
+the type whose body declares it. An initializer calls nothing but a literal factory (a static `create`-style function whose body is one
+`return Self{...}`), `create` of an Array or a FixedArray, or a case of a union: any other call is E3220, so write a literal, or build the value where it is used. The cases here pin the VALUE every such initializer leaves in its slot;
 `specs/lazy-static-observable.md` pins what a value cannot show, and the one exception to a slot being kept: a
 standard-library static that nothing reads is not emitted at all, initializer included.
 
@@ -26,11 +26,11 @@ end 'MyType'
 
 ### Semantics
 
-- An initializer calls nothing (E3220), so it is a function of the program text alone, in dependency order
+- An initializer calls nothing but a literal factory (E3220), so it is a function of the program text alone, in dependency order
   whether or not anything reads the field, a standard-library static aside (`specs/lazy-static-observable.md`)
 - Every read answers with the value the initializer left
 - Assigning to a `static let` is E2013 (`specs/static-variables.md`)
-- A `static let` holds immutable data, so a function that hands it back declares `returns immutable`
+- A `static let` is read-only data, so a function that hands it back returns it as a value of its own
 - A constant initializer is folded at compile time
 
 ### Use Cases
@@ -41,7 +41,7 @@ Sharing one computed value:
 type CharacterSet
 	static let cachedWhitespaces = CharacterSet{chars: CharSet from ['\t'], categoryMask: 8388608}
 
-	public static function whitespaces() returns immutable CharacterSet
+	public static function whitespaces() returns CharacterSet
 		return CharacterSet.cachedWhitespaces
 	end 'whitespaces'
 end 'CharacterSet'
@@ -49,9 +49,8 @@ end 'CharacterSet'
 
 ## Tests
 
-<!-- test: error.a-static-initialized-by-a-function-call-is-refused -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-### A static initialized by a function call is refused
+<!-- test: a-static-initialized-by-a-literal-factory-call-is-built -->
+### A static initialized by a literal factory call
 
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -70,11 +69,15 @@ type Config
 end 'Config'
 
 function main() returns ExitCode
-	return Config.getValue()
+	print("{Config.getValue()}")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:5:21: the initializer of 'Config.value' calls 'Config.makeValue': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```stdout
+42
+```
+```exitcode
+0
 ```
 
 <!-- test: lazy-static.multiple-fields -->
@@ -188,7 +191,6 @@ true false true
 ```
 
 <!-- test: error.a-static-initialized-by-a-free-function-is-refused -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 ### A static initialized by a free function is refused
 
 A bare call inside a type body names the free function, and a free function is a call like any other.
@@ -223,7 +225,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:14:26: the initializer of 'Registry.cachedPair' calls 'buildPair': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:14:26: the initializer of 'Registry.cachedPair' calls 'buildPair': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: lazy-static.two-loads-in-one-function -->
@@ -423,11 +425,10 @@ end 'main'
 2
 ```
 
-<!-- test: error.struct-literal-field-is-a-call -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-### A struct literal whose field is a static factory call is refused
+<!-- test: struct-literal-field-is-a-literal-factory-call -->
+### A struct literal whose field is a static factory call is built with the literal
 
-A field is an ARGUMENT, and a call among the arguments is a call in the initializer.
+A field is an ARGUMENT, and a literal factory called among the arguments is built with the rest of the literal.
 
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -442,6 +443,7 @@ end 'Inner'
 
 type Outer
 	export var inner as Inner
+
 	static let base = Outer{inner: Inner.create(7)}
 
 	static function get() returns Count
@@ -454,8 +456,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:15:20: the initializer of 'Outer.base' calls 'Inner.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```stdout
+7
+```
+```exitcode
+0
 ```
 
 <!-- test: lazy-static.struct-literal-field-default -->
@@ -642,7 +647,6 @@ An initializer is its whole token range, so a token left over after the expressi
 rather than ignored, in the words a body's binding gets (`specs/top-level-let.md`).
 
 <!-- test: error.static-field-init-trailing-tokens -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -667,7 +671,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/lazy-static/error.static-field-init-trailing-tokens.maxon:13:30: unexpected token: 'zzz'
+error E2010: <fragment>:13:30: Expected the end of the line but got 'zzz'
 ```
 
 ### A constant of a union held in no box, and what reads it

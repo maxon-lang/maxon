@@ -1,79 +1,30 @@
 ---
 feature: inline-records
 status: experimental
-keywords: [type, inline, packed, word, bits, ranged, sizeof, memory]
+keywords: [type, packed, word, bits, ranged, sizeof, memory]
 category: memory
 ---
 
 ## Documentation
 
-# Inline packed records
+# Records of words
 
-A `type` whose whole shape fits one machine word is not a heap record: its value IS the word. The
-qualification is inferred, with no new syntax and no annotation — a type qualifies when **every** field is
-`let`, **every** field's declared type is an unsigned zero-based ranged alias (`int(0 to N)`), a `bits(n)`
-alias or `bool`, the type takes no type parameters and carries no `where` clause, it has at least one
-field, and the fields' storage widths sum to **64 bits or fewer**. A field's storage width is the array
-element ladder the language already uses: `int(0 to 1)` and `bool` take 1 bit, `int(0 to 3)` 2,
-`int(0 to 15)` 4, `int(0 to u8.max)` 8, `int(0 to u16.max)` 16, `int(0 to u32.max)` 32, anything wider 64,
-and `bits(n)` takes its own `n`.
+A `type` whose every field is a word that has nothing to drop (a ranged integer, a `bits(n)` alias, a `bool`) and which declares no destructor is held in place wherever a function holds it. A literal, a `.clone()`, a local, a parameter, a result, an element of an array, a field of a record and a captured variable allocate nothing: an array keeps the words of its elements in its own buffer, and a call passes them as it passes numbers. A program that counts its allocations with `HeapStats.allocationsLive()` reads the same count before and after building, passing, cloning and pushing such records.
 
-A field's alias is resolved **as the file declaring the `type` sees the name**, exactly as that field's
-range check resolves it. A name two files declare differently is therefore two aliases, and whether a
-type qualifies is decided by the declaration in scope where the type is written.
+Each field takes a word of its own, whatever its range: `sizeof` of a record is eight bytes for each field, so a record of two `int(0 to u32.max)` fields is 16 and a `bits(64)` field alone is 8. An array of such a record has the same size per element.
 
-The word is laid out **first field in the low bits, each following field immediately above it**. The first
-field occupies bits `0 .. w0-1`, the second `w0 .. w0+w1-1`, and so on. A `Self{…}` assembles the word by
-shifting each field into its place — each field range-checked at its door exactly as a heap record's is —
-and a field read extracts it with a shift and a mask.
+A field's range is checked where the value arrives, as for every record: a literal past the range is refused (`E3005`), as is a value of another type, and a computed value that may not fit is refused (`E3057`). A field's alias is resolved as the file declaring the `type` sees the name.
 
-Because the value is a word and not a box:
+`==` on a record calls the type's own `equals`, and a type without one is refused (`E3005`). `Hashable` and `Equatable` conformance is the ordinary rule, so such a record is a `Map` key like any other, and a record that implements an interface widens into it. A union case may hold one.
 
-- `sizeof(T)` is **8**, whatever the fields sum to.
-- A local, a parameter and a return are the word itself. A field of a heap record is one 8-byte slot, and
-  `Array with T` is a dense 8-byte trivial element.
-- Nothing is allocated, retained, released, cloned or destroyed: there is no `__clone_` and no
-  `__destruct_`, and a module-level `let` of one is image data with nothing to run before `main`.
-- `clone()` is the **identity** — the copy is the same word.
-- `is` and `is not` are **refused with E3068**, the diagnostic every primitive already gets: there is no
-  record for two names to share.
-- `==` keeps the ordinary record rule — it calls the type's own `equals`, and a type without one is E3005.
-  `Hashable` and `Equatable` conformance is unchanged, so an inline record is a `Map` key like any other.
-
-**Enum fields do not qualify.** A type with an enum field is a heap record, as is every type that fails
-any part of the rule above — a `var` field, a signed or non-zero-based range, a type parameter, or fields
-summing past 64 bits.
+There is no identity operator: `is` after an operand is a syntax error (`E2010`), so two names are compared by value.
 
 ## Tests
 
-<!-- test: inline-records.two-u32-fields-are-one-word -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
-Two 32-bit fields sum to exactly 64 bits, so `Pair` is one word and `sizeof` is 8; as a two-slot heap
-record the program would exit 16.
-```maxon
-typealias Half = int(0 to u32.max)
-
-type Pair
-	export let lo as Half
-	export let hi as Half
-
-	static function create(lo Half, hi Half) returns Self
-		return Self{lo: lo, hi: hi}
-	end 'create'
-end 'Pair'
-
-function main() returns ExitCode
-	return sizeof(Pair)
-end 'main'
-```
-```exitcode
-8
-```
+## Tests
 
 <!-- test: inline-records.no-allocation-for-an-inline-record -->
-A hundred inline records are a hundred words, so the live allocation count does not move; a `create`
-that boxed would make the program exit 100. The holder is reserved before the first reading so no buffer
-growth lands between the two.
+A hundred records of two word fields are built into a reserved array, so the live allocation count does not move; a `create` that allocated would make the program exit 100. The array is reserved before the first reading so no buffer growth lands between the two.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -111,9 +62,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.mixed-widths-round-trip -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
-Five fields of five different widths sum to 31 bits and pack into one word, so the exit code is 8; a
-five-slot heap record would read the values back correctly and exit with that record's size instead.
+Five fields of five different widths read back as written, and the record is five words, so the exit code is 40. The wide fields carry every bit set, so a read that masked short would print the wrong number.
 ```maxon
 typealias Quad = int(0 to 3)
 
@@ -144,7 +93,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-8
+40
 ```
 ```stdout
 true 3 15 255 65535
@@ -152,10 +101,7 @@ false 0 0 0 0
 ```
 
 <!-- test: inline-records.bits-alias-field -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
-Four `bits(n)` fields sum to 56 bits, so `Packed` is one word and the exit code is 8; a four-slot heap
-record would exit with its size instead. The two wide fields carry every bit set, so a field read
-that sign-extended or masked short would print the wrong number.
+Four `bits(n)` fields read back as written, and the record is four words, so the exit code is 32. The two wide fields carry every bit set, so a read that sign-extended or masked short would print the wrong number.
 ```maxon
 typealias Nib4 = bits(4)
 
@@ -181,17 +127,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-8
+32
 ```
 ```stdout
 15 9 4294967295 65535
 ```
 
-<!-- test: inline-records.array-of-inline-records-is-eight-byte-strided -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
+<!-- test: inline-records.array-of-word-records-pushes-allocate-nothing -->
 <!-- tier: stdlib -->
-An inline record is a trivial 8-byte element, so 500 pushes into a reserved array allocate nothing; a
-boxed element has the same 8-byte stride (a pointer), but boxing every element would exit 3.
+A record of two word fields is held in an array's buffer in place, two words to an element, so 500 pushes into a reserved array allocate nothing and the stride is 16 bytes; boxing every element would exit 3.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -207,14 +151,14 @@ end 'Pair'
 typealias PairArray = Array with Pair
 
 function main() returns ExitCode
-	let arr = PairArray.create(0)
+	var arr = PairArray.create(0)
 	arr.reserve(500)
 	let before = HeapStats.allocationsLive()
 	for i in 0 upto 500 'push'
 		arr.push(Pair.create(i, hi: i))
 	end 'push'
 	let after = HeapStats.allocationsLive()
-	if arr.managed.elementSize() != 8 'stride'
+	if arr.managed.elementSize() != 16 'stride'
 		return 2
 	end 'stride'
 	if after != before 'alloc'
@@ -222,7 +166,7 @@ function main() returns ExitCode
 	end 'alloc'
 	var sum = 0 as Half
 	for p in arr 'read'
-		sum = sum + p.lo
+		sum = try sum + p.lo otherwise panic("out of range")
 	end 'read'
 	if sum != 124750 'values'
 		return 4
@@ -235,10 +179,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.map-key-survives-rehash -->
-An inline record on the primitive road is a `Map` key that is copied rather than retained, and
-building 500 of them allocates nothing — boxing each key would exit 2. The keys are
-built into a reserved holder and measured there, apart from the inserts, because the map's own columns
-allocate whatever the key is.
+A record of word fields is a `Map` key that is copied rather than retained, and building 500 of them allocates nothing; allocating each key would exit 2. The keys are built into a reserved array and measured there, apart from the inserts, because the map's own columns allocate whatever the key is.
 ```maxon
 typealias Coord = int(0 to u16.max)
 
@@ -295,9 +236,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.a-static-let-is-image-data -->
-CONTROL: a `static let` of an inline record is a constant word laid down with the program, so
-nothing is live when `main` starts. A `static let` record is image data whether or not it is a word, and
-the case holds that property for a value that is not a record at all.
+Control: a `static let` of such a record is a constant laid down with the program, so nothing is live when `main` starts. A `static let` record is image data whether or not its fields are words, and the case holds that property for a value that is not a record at all.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -323,8 +262,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.passed-and-returned-through-functions -->
-An inline record crosses a call door as a word in a register, so neither call allocates; a `create` in
-the callee that boxed would exit 2.
+Such a record crosses a call as numbers do, so neither call allocates; a `create` in the callee that allocated would exit 2.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -364,11 +302,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.captured-by-a-closure -->
-CONTROL: a captured inline record is a word in the environment, so calling the closure allocates nothing.
-A boxed record would read the same — it does not escape `main`, so the promoter would put it on the
-stack — and the case holds the reading where the promoter has nothing to do.
-The bracket is around the CALLS, not around the closure literal, because the environment itself is a box
-whatever it holds.
+Control: a captured record of words is held in the closure's environment, so calling the closure allocates nothing. The bracket is around the calls, not around the closure literal, because the environment itself is allocated whatever it holds.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -405,7 +339,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.clone-is-the-identity -->
-Cloning a word is copying it, so `clone()` allocates nothing; minting a second box would exit 2.
+Cloning a record of words copies the words, so `clone()` allocates nothing; making a second allocation would exit 2.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -440,7 +374,6 @@ end 'main'
 ```
 
 <!-- test: inline-records.is-on-an-inline-record-is-refused -->
-<!-- skip: minimaxon has no identity operator -->
 Two inline records are two words and there is no record for the two names to share, so `is` is
 refused with the diagnostic every primitive already gets.
 ```maxon
@@ -458,7 +391,6 @@ end 'Pair'
 function main() returns ExitCode
 	let a = Pair.create(1, hi: 2)
 	let b = Pair.create(1, hi: 2)
-	// TODO: minimaxon has no identity operator
 	if a is b 'same'
 		return 1
 	end 'same'
@@ -466,12 +398,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3068: specs/inline-records/inline-records.is-on-an-inline-record-is-refused.maxon:16:7: 'is' requires reference types (structs), not primitive values
+error E2010: <fragment>:16:7: Expected a label but got 'is'
 ```
 
 <!-- test: inline-records.try-otherwise-over-a-factory-returning-one -->
-A throwing factory hands back a word on the success path and the `otherwise` arm supplies another, so
-neither arm allocates; boxing both branches would exit 2.
+A throwing factory hands back its record on the success path and the `otherwise` arm supplies another, so neither arm allocates; allocating in both branches would exit 2.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -523,8 +454,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.a-var-field-stays-a-heap-record -->
-CONTROL: a mutable field disqualifies the type — a word has nowhere to be written through — so `Pair` is
-a two-slot heap record.
+Control: a record of two `Half` fields is two words, so `sizeof` is 16 whether the fields are `var` or `let`.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -542,8 +472,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.a-signed-field-stays-a-heap-record -->
-CONTROL: a signed range is not zero-based, so it has no storage width on the packing ladder and the type
-stays a heap record.
+Control: a record of two signed fields is two words, 16, like any other record of two fields.
 ```maxon
 typealias Signed = int(i64.min to i64.max)
 
@@ -565,8 +494,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.sixty-five-bits-stays-a-heap-record -->
-CONTROL: 64 bits plus one is past the word, and the bound is the SUM rather than any single field, so a
-whole-word pattern beside a single flag stays a heap record.
+Control: a whole-word field beside a single flag is a word for each, so `sizeof` is 16.
 ```maxon
 typealias Word = bits(64)
 
@@ -587,14 +515,8 @@ end 'main'
 16
 ```
 
-<!-- test: inline-records.a-generic-type-stays-a-heap-record -->
-<!-- skip: language difference: a record of words is held in place, an array's element too, so making one and pushing it allocates nothing (docs/DIFFERENCES.md: A record of words is not a heap allocation where a function holds it) -->
-CONTROL: a type with a type parameter never qualifies, even at an instance whose arguments would qualify
-on their own, so constructing one still takes a box. The control is read as an allocation rather than as a
-`sizeof`, because `sizeof` on a generic instance answers the SLOT that holds it — 8 either way — and says
-nothing about whether a box was minted. The box is pushed into a reserved array so the value is HELD: a
-held element escapes, and an escaping record is never stack-promoted, so the one allocation is the
-generic's own and the reading cannot be flattened by the promoter.
+<!-- test: inline-records.a-generic-record-of-words-allocates-nothing-when-held -->
+A record of two `Half` fields held by a generic type: a record of words is held in place, so constructing an instance and pushing it into a reserved array allocates nothing, as it does for a type that is not generic. The instance is pushed so the value is held and the reading cannot be flattened by a promotion.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -602,8 +524,8 @@ type Box uses T
 	export let a as T
 	export let b as T
 
-	static function create(a T, b T) returns Self
-		return Self{a: a, b: b}
+	static function create(a T, b T) returns Self where T implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
 end 'Box'
 
@@ -612,7 +534,7 @@ typealias HalfBox = Box with Half
 typealias HalfBoxArray = Array with HalfBox
 
 function main() returns ExitCode
-	let holder = HalfBoxArray.create(0)
+	var holder = HalfBoxArray.create(0)
 	holder.reserve(4)
 	let before = HeapStats.allocationsLive()
 	holder.push(HalfBox.create(1, b: 2))
@@ -620,7 +542,7 @@ function main() returns ExitCode
 	if holder.count() != 1 'held'
 		return 1
 	end 'held'
-	if (after - before) != 1 'alloc'
+	if (try after - before otherwise panic("out of range")) != 0 'alloc'
 		return 2
 	end 'alloc'
 	return 0
@@ -631,8 +553,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.a-nonzero-lower-bound-stays-a-heap-record -->
-CONTROL: the ladder is defined on zero-based ranges only — a range starting at 1 carries an offset a shift
-and mask cannot express — so the type stays a heap record.
+Control: a range that starts at 1 takes a word like any other, so two such fields are 16.
 ```maxon
 typealias Tri = int(1 to 3)
 
@@ -654,8 +575,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.field-range-check-at-the-door -->
-CONTROL: a field's declared range is checked where the value arrives whether the record is a word or a
-box, and a literal past the range is refused before the program runs.
+Control: a field's declared range is checked where the value arrives, and a literal past the range is refused before the program runs.
 ```maxon
 typealias Quad = int(0 to 3)
 
@@ -677,10 +597,8 @@ end 'main'
 error E3005: specs/inline-records/inline-records.field-range-check-at-the-door.maxon:9:15: Value 4 is outside the range of 'Quad' (int(0 to 3))
 ```
 
-<!-- test: inline-records.runtime-field-range-check -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-CONTROL: a sum of two in-range values of the field's own alias, which the compiler cannot fold, panics at the field's
-door in the factory. The second field is checked as readily as the first.
+<!-- test: inline-records.error.a-sum-that-may-not-fit-the-second-field-is-refused -->
+A sum of two in-range values of the field's own alias, written for the second field of a record, may not fit it: the sum is refused where it is written (E3057), and no check at the field's door runs at run time.
 ```maxon
 typealias Nib = int(0 to 15)
 
@@ -698,20 +616,12 @@ function main() returns ExitCode
 	return d.a + d.b
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at inline-records.runtime-field-range-check.test:9: Range check failed: value outside typealias 'Nib'
-Stack trace:
-  in Duo.create
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:9:26: the result of '+' may be above the maximum of Nib, 15; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
-<!-- test: inline-records.runtime-first-field-range-check -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-CONTROL: the first field's door is the same door.
+<!-- test: inline-records.error.a-sum-that-may-not-fit-the-first-field-is-refused -->
+The same sum written for the first field is refused in the same way (E3057).
 ```maxon
 typealias Nib = int(0 to 15)
 
@@ -729,20 +639,12 @@ function main() returns ExitCode
 	return d.a + d.b
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at inline-records.runtime-first-field-range-check.test:9: Range check failed: value outside typealias 'Nib'
-Stack trace:
-  in Duo.create
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:9:20: the result of '+' may be above the maximum of Nib, 15; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: inline-records.as-a-field-of-a-heap-record -->
-CONTROL: a qualifying type held by a heap record is one 8-byte slot either way — the word itself, or a
-pointer to a box — so the outer record's size is the same.
+Control: a record of two words held by another record is one slot of it, so the outer record's size is two slots, 16.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -775,7 +677,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.equals-still-dispatches -->
-CONTROL: `==` on a record calls the type's own `equals`, and an inline record is no exception.
+Control: `==` on a record calls the type's own `equals`, and a record of words is no exception.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -806,8 +708,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.no-equals-is-still-refused -->
-CONTROL: a type with no `equals` cannot be compared, and packing it into a word does not silently give it
-word equality.
+Control: a type with no `equals` cannot be compared, and holding its words in place does not give it word equality.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -834,8 +735,7 @@ error E3005: specs/inline-records/inline-records.no-equals-is-still-refused.maxo
 ```
 
 <!-- test: inline-records.as-an-existential -->
-CONTROL: an inline record widens into an interface the way a primitive with an extension conformance does,
-and the method dispatches through the table.
+Control: a record of words widens into an interface, and the method dispatches through the interface.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -873,9 +773,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.a-sole-whole-word-field -->
-CONTROL: one 64-bit field is the whole word, so the literal is the field's own value retagged and the read
-is the word unmasked — the two branches a multi-field record never reaches. Every bit is set, so a read
-that masked, shifted or sign-extended would print a different number.
+Control: one 64-bit field is the whole record, so the literal is the field's own value and the read is the word unmasked. Every bit is set, so a read that masked, shifted or sign-extended would print a different number, and the size is 8.
 ```maxon
 typealias Word = bits(64)
 
@@ -901,8 +799,7 @@ end 'main'
 ```
 
 <!-- test: inline-records.as-a-union-payload -->
-CONTROL: a union payload at an inline record is a SCALAR payload — the word sits in the case's slot with
-nothing to retain or drop — so the case round-trips through a `match` and both fields read back.
+Control: a union payload that is a record of words has nothing to retain or drop, so the case round-trips through a `match` and both fields read back.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -933,19 +830,15 @@ end 'main'
 ```
 
 <!-- test: inline-records.a-contested-alias-is-read-in-the-declaring-file -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
-A field's storage width is read through the alias the DECLARING file means, not through a fold over
-every file's declaration. `wide/wide.maxon` declares `Wide` as the whole signed span and never names `Packed`;
-`packed/packed.maxon`, in another directory, declares its own `Wide` and the type built on it, so `Packed` is two 32-bit fields in one
-word. Both declarations are unmarked, so each file sees one `Wide`. A width folded across both files
-would take the machine word for `Wide`, put the pair at 128 bits and leave `Packed` a heap record.
+A field's range is read through the alias the declaring file means. `wide/wide.maxon` declares `Wide` as the whole signed span and never names `Packed`; `packed/packed.maxon`, in another directory, declares its own `Wide` and the type built on it, so `Packed` is two fields of `int(0 to u32.max)`. Both declarations are unmarked, so each file sees one `Wide`, and `main` names each through its module. `Packed` is two words, so its size is 16.
 ```maxon
 // --- file: wide/wide.maxon
 typealias Wide = int(i64.min to i64.max)
 
 export function widest(v ExitCode) returns ExitCode
 	let w = v as Wide
-	return (w - 1) as ExitCode
+	let below = w - 1
+	return try below as ExitCode otherwise panic("out of range")
 end 'widest'
 
 // --- file: packed/packed.maxon
@@ -956,7 +849,7 @@ export type Packed
 	let hi as Wide
 
 	export static function create(lo Count, hi Count) returns Self
-		return Self{lo: lo as Wide, hi: hi as Wide}
+		return Self{lo: try lo as Wide otherwise panic("out of range"), hi: try hi as Wide otherwise panic("out of range")}
 	end 'create'
 end 'Packed'
 
@@ -976,24 +869,23 @@ end 'packedFault'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let p = Packed.create(4294967295, hi: 7)
-	let fault = packedFault(p)
+	let p = packed.Packed.create(4294967295, hi: 7)
+	let fault = packed.packedFault(p)
 	if fault != 0 'fault'
 		return fault
 	end 'fault'
-	if widest(100) != 99 'wide'
+	if wide.widest(100) != 99 'wide'
 		return 3
 	end 'wide'
-	return packedSize()
+	return packed.packedSize()
 end 'main'
 ```
 ```exitcode
-8
+16
 ```
 
 <!-- test: inline-records.a-factory-handed-another-inline-record-for-a-field -->
-A field declared at a ranged alias handed a whole inline record is the argument mismatch, E3005, not a
-constant folded from the other record's word.
+A field declared at a ranged alias handed a whole record is the argument mismatch, E3005, not a value taken from the other record.
 ```maxon
 typealias Half = int(0 to u32.max)
 

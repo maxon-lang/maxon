@@ -2641,21 +2641,21 @@ export function funcResult(tt TypeSlot, reads TypeTable, t TypeID) returns TypeI
 end 'funcResult'
 
 // funcTypeSpelling is how a message spells a function type, as maxon's do: its brand's name, or its shape.
-function funcTypeSpelling(tt TypeSlot, reads TypeTable, t TypeID) returns String
+function funcTypeSpelling(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers) returns String
 	if funcIsBrand(tt, reads: reads, t: t) 'brand'
-		return typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).name.clone()
+		return q.ofDecl(funcBrandDecl(tt, reads: reads, t: t), name: typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).name)
 	end 'brand'
-	return funcShapeSpelling(tt, reads: reads, t: t)
+	return funcShapeSpelling(tt, reads: reads, t: t, q: q)
 end 'funcTypeSpelling'
 
 // funcShapeSpelling is the shape of a function type, 'fn(Count, mutates Box) returns Count', which a message names
 // where two function types differ by more than their brands.
-export function funcShapeSpelling(tt TypeSlot, reads TypeTable, t TypeID) returns String
+export function funcShapeSpelling(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers = Qualifiers.none()) returns String
 	var names = StringList.create(0)
 	for i in 0 upto funcParamCount(tt, reads: reads, t: t) 'params'
-		names.push(typeName(tt, reads: reads, t: funcParamType(tt, reads: reads, t: t, index: i)))
+		names.push(typeName(tt, reads: reads, t: funcParamType(tt, reads: reads, t: t, index: i), q: q))
 	end 'params'
-	names.push(typeName(tt, reads: reads, t: funcResult(tt, reads: reads, t: t)))
+	names.push(typeName(tt, reads: reads, t: funcResult(tt, reads: reads, t: t), q: q))
 	return funcShapeNamed(tt, reads: reads, t: t, names: names)
 end 'funcShapeSpelling'
 
@@ -3221,53 +3221,111 @@ export function tupleSpelling(items StringList) returns String
 	return "({items.joined(separator: ", ")})"
 end 'tupleSpelling'
 
-export function typeName(tt TypeSlot, reads TypeTable, t TypeID) returns String
+// A Qualifier is the words that a message puts before and after the name of one declaration, or of one type that no
+// declaration made, where it names two types side by side that would print alike.
+type Qualifier
+	var decl as DeclRef
+	var ty as TypeID
+	var before as String
+	var after as String
+
+	static function make(decl DeclRef, ty TypeID, consumes before String, consumes after String) returns Qualifier
+		return Qualifier{decl: DeclRef.make(decl.module, ordinal: decl.ordinal), ty: ty, before: before, after: after}
+	end 'make'
+end 'Qualifier'
+
+typealias QualifierList = Array with Qualifier
+
+// Qualifiers are the words that tell apart the names that a message gives two types: the module before a declaration of
+// another module, the file or "built in" after one that has no other. They are made by the one renderer of such a pair
+// (check.clashNames), which every name reads.
+export type Qualifiers
+	var entries as QualifierList
+
+	export static function none() returns Qualifiers
+		return Qualifiers{entries: QualifierList.create(0)}
+	end 'none'
+
+	export function isEmpty() returns bool
+		return entries.count() == 0
+	end 'isEmpty'
+
+	// addDecl puts the words around the name of the declaration decl.
+	export function addDecl(mutates self, decl DeclRef, consumes before String, consumes after String)
+		entries.push(Qualifier.make(decl, ty: noType, before: before, after: after))
+	end 'addDecl'
+
+	// addType puts the words around the name of the type ty, which no declaration made.
+	export function addType(mutates self, ty TypeID, consumes before String, consumes after String)
+		entries.push(Qualifier.make(DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), ty: ty, before: before, after: after))
+	end 'addType'
+
+	// ofDecl is name, the name of the declaration decl, with its words.
+	export function ofDecl(decl DeclRef, name String) returns String
+		for q in entries 'each'
+			if q.ty == noType and q.decl.equals(decl) then return "{q.before}{name}{q.after}"
+		end 'each'
+		return name.clone()
+	end 'ofDecl'
+
+	// ofType is name, the name of the type t, with its words: those of its declaration, or of the type itself where none made it.
+	export function ofType(tt TypeSlot, reads TypeTable, t TypeID, name String) returns String
+		if typeEntry(tt, reads: reads, t: t).hasDecl then return self.ofDecl(typeEntry(tt, reads: reads, t: t).decl, name: name)
+		for q in entries 'each'
+			if q.ty == t then return "{q.before}{name}{q.after}"
+		end 'each'
+		return name.clone()
+	end 'ofType'
+end 'Qualifiers'
+
+function typeNames(tt TypeSlot, reads TypeTable, ts TypeIDList, q Qualifiers) returns StringList
+	var names = StringList.create(0)
+	for each in ts 'each'
+		names.push(typeName(tt, reads: reads, t: each, q: q))
+	end 'each'
+	return names
+end 'typeNames'
+
+// typeName is the name of the type t as the author writes it, each type named by what q says of it.
+export function typeName(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers = Qualifiers.none()) returns String
 	if t == noType then return "<invalid>"
 	let k = typeKind(tt, reads: reads, t: t)
-	if k == TypeKind.funcTy then return funcTypeSpelling(tt, reads: reads, t: t)
+	if k == TypeKind.funcTy then return funcTypeSpelling(tt, reads: reads, t: t, q: q)
 	if (k == TypeKind.builtinService or k == TypeKind.builtinOwner) and typeEntry(tt, reads: reads, t: t).typeArgs.count() == 1 'service'
 		// The handle of an instance is written `Box.handle with Small`, its arguments after the member.
 		let state = typeEntry(tt, reads: reads, t: t).typeArgAt(0)
 		let member = serviceHandleMember if k == TypeKind.builtinService else serviceOwnerMember
-		if typeEntry(tt, reads: reads, t: state).typeArgs.count() == 0 then return "{typeName(tt, reads: reads, t: state)}.{member}"
-		var argNames = StringList.create(0)
-		for arg in typeEntry(tt, reads: reads, t: state).typeArgs 'args'
-			argNames.push(typeName(tt, reads: reads, t: arg))
-		end 'args'
-		return instanceSpelling("{typeEntry(tt, reads: reads, t: state).name}.{member}", args: argNames)
+		if typeEntry(tt, reads: reads, t: state).typeArgs.count() == 0 then return "{typeName(tt, reads: reads, t: state, q: q)}.{member}"
+		return instanceSpelling("{q.ofType(tt, reads: reads, t: state, name: typeEntry(tt, reads: reads, t: state).name)}.{member}", args: typeNames(tt, reads: reads, ts: typeEntry(tt, reads: reads, t: state).typeArgs, q: q))
 	end 'service'
 	if k == TypeKind.intRange 'rng'
-		if typeEntry(tt, reads: reads, t: t).name != "" then return typeEntry(tt, reads: reads, t: t).name.clone()
+		if typeEntry(tt, reads: reads, t: t).name != "" then return q.ofType(tt, reads: reads, t: t, name: typeEntry(tt, reads: reads, t: t).name)
 		return intSpelling(tt, reads: reads, t: t)
 	end 'rng'
 	if k == TypeKind.floatRange and typeEntry(tt, reads: reads, t: t).name == "" 'anonFloat'
 		return floatSpelling(tt, reads: reads, t: t)
 	end 'anonFloat'
 	if isTupleType(tt, reads: reads, t: t) and typeEntry(tt, reads: reads, t: t).typeArgs.count() > 0 'tuple'
-		var items = StringList.create(0)
-		for item in typeEntry(tt, reads: reads, t: t).typeArgs 'each'
-			items.push(typeName(tt, reads: reads, t: item))
-		end 'each'
-		return tupleSpelling(items)
+		return tupleSpelling(typeNames(tt, reads: reads, ts: typeEntry(tt, reads: reads, t: t).typeArgs, q: q))
 	end 'tuple'
 	if statesCount(tt, reads: reads, t: t) 'counted'
-		return countedSpelling(typeEntry(tt, reads: reads, t: t).name, count: "{statedCount(tt, reads: reads, t: t)}", element: typeName(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(0)))
+		return countedSpelling(q.ofType(tt, reads: reads, t: t, name: typeEntry(tt, reads: reads, t: t).name), count: "{statedCount(tt, reads: reads, t: t)}", element: typeName(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(0), q: q))
 	end 'counted'
 	if typeEntry(tt, reads: reads, t: t).typeArgs.count() > 0 'inst'
 		var argNames = StringList.create(0)
 		var spelled = typeEntry(tt, reads: reads, t: t).typeArgs.count()
 		if hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.builtinPromise) and promiseError(tt, reads: reads, t: t) == noType then spelled = 1
 		if isTableType(tt, reads: reads, t: t) 'table'
-			argNames.push(typeName(tt, reads: reads, t: tableKeyType(tt, reads: reads, t: t)))
-			argNames.push(typeName(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: 0)))
-			return instanceSpelling(typeEntry(tt, reads: reads, t: t).name, args: argNames)
+			argNames.push(typeName(tt, reads: reads, t: tableKeyType(tt, reads: reads, t: t), q: q))
+			argNames.push(typeName(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: 0), q: q))
+			return instanceSpelling(q.ofType(tt, reads: reads, t: t, name: typeEntry(tt, reads: reads, t: t).name), args: argNames)
 		end 'table'
 		for i in 0 upto spelled 'each'
-			argNames.push(typeName(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(i)))
+			argNames.push(typeName(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(i), q: q))
 		end 'each'
-		return instanceSpelling(typeEntry(tt, reads: reads, t: t).name, args: argNames)
+		return instanceSpelling(q.ofType(tt, reads: reads, t: t, name: typeEntry(tt, reads: reads, t: t).name), args: argNames)
 	end 'inst'
-	return typeEntry(tt, reads: reads, t: t).name.clone()
+	return q.ofType(tt, reads: reads, t: t, name: typeEntry(tt, reads: reads, t: t).name)
 end 'typeName'
 
 /// FuncSlot is one slot of the function table: the built-ins' in sharedSlot, and each module's functions, methods,
@@ -3878,7 +3936,7 @@ end 'builtinOfElementwise'
 // the elements of an instance of Array whose elements it does not compare in place, for which the call runs the library's
 // elementwiseMethod, and the equals of an array of bools.
 function runsBuiltin(p Project, ms ModuleState, t TypeID, fid FuncID) returns bool
-	let op = funcEntry(ms.funcs, funcReads: p.funcs, f: fid).intrinsic
+	let op = listedFuncEntry(ms.funcs, funcReads: p.funcs, f: fid).intrinsic
 	if not elementwiseMethod(op).isSome() then return true
 	for elem in typeEntry(ms.types, reads: p.types, t: contentType(ms.types, reads: p.types, t: t)).typeArgs 'element'
 		// A bool is Equatable and not Hashable, so an array of bools meets no condition of the library's conformance and has

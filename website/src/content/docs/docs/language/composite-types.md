@@ -38,9 +38,9 @@ end 'main'
 - A field without a default names its type after `as` (`var x as Coord`); a field with a default takes its
   type from the default (see [Required Field Initialization](#required-field-initialization)). The type is an
   alias, `bool`, a type, or another named type — a bare `int` or `float` is refused.
-- **An unmarked field is visible to its type's declaring directory** and that directory's subdirectories:
+- **An unmarked field is visible to its type's declaring directory**:
   a method of another type, a free function and an `extension` written there all read and write it. Reading
-  or writing it from any other directory is **E3014** (`field 'Box.v' is not exported`).
+  or writing it from any other directory, a subdirectory included, is **E3014** (`field 'Box.v' is not exported`).
 - A type cannot contain itself, directly or through other types: `var next as Node` inside `Node` is
   **E4014** (`recursive type references are not allowed`). Use a container such as `Array with Node` or an
   index.
@@ -127,7 +127,7 @@ function main() returns ExitCode
 end 'main'
 ```
 
-- An unmarked method is visible to its declaring directory's subtree, like a top-level declaration; its
+- An unmarked method is visible to its declaring directory, like a top-level declaration; its
   visibility does not inherit from the type's. Calling it from another directory is **E3008**.
 - A local declaration inside a method (a `let`/`var`, parameter, pattern binding or loop variable) may not
   reuse a field's name (**E3006**).
@@ -453,13 +453,14 @@ A `fromString` that does not throw `ParseError` is **E3016**.
 
 ### Initializing From Literals
 
-A type can be written from a string or character literal with `Type from "…"`, which calls its
+A type can be written from a string literal with `Type from "…"`, which calls its
 `static function init(value String) returns Self`. The type must declare the conformance:
 
 | Interface | Literal | Requirement |
 |-----------|---------|-------------|
 | `InitableFromStringLiteral` | `T from "text"` | `static function init(value String) returns Self` |
-| `InitableFromCharLiteral` | `T from 'c'` | `static function init(value Character) returns Self` |
+
+`Type from 'c'` is not supported: `from` takes a string literal (**E3005**).
 
 ```maxon
 type Wrapper implements InitableFromStringLiteral
@@ -488,8 +489,8 @@ exactly as many elements as the alias holds (a [runtime-sized](/docs/language/ex
 as many as its literal writes). When that element is itself an array alias, each element is a
 value of it: another `Alias from [ ... ]`, a bare `[ ... ]` that takes its element type from the alias, or
 a local of the inner alias — `Rows from [Ints from [1, 2], [3], row]` over `typealias Rows = Array with
-Ints`. `Set` and `List` also take any `Array` value, under the bare name or an alias: `Set from names` builds
-a set of `names`' elements, and an alias head takes an `Array` of exactly its element; any other source is **E3005**.
+Ints`. `Set` and `List` take the literal itself, under the bare name or an alias: an `Array` value after `from`
+(`Set from names`) is **E3005**, and a set or list is filled from one by inserting or appending each element.
 An `Array` or `FixedArray` alias head takes an array literal. A type that declares `implements InitableFromArrayLiteral with
 Element` takes `Type from [ ... ]`, which is `Type.init(value ElementArray)` over the literal:
 
@@ -1099,9 +1100,8 @@ end 'main'
 
 A tuple is a record with one owner, like a `type`. Assigning a tuple moves it, and so does a cast between tuple
 types, which builds a new one only when an element converts (see [Tuple Casts](#tuple-casts)); a tuple holding
-managed values (strings, records) releases them when its owner drops it. A returned pair is the one
-exception: a two-element tuple of register-wide elements (a whole-word integer or a `bool`), returned by a
-function that does not throw and whose address is not taken, comes back in the two return registers and
-allocates nothing. Callers may be mixed: a call site that reads the two halves, or returns the pair from
-another such function, takes the registers as they are, and a call site that needs the record (it stores
-the tuple, passes it on as a value, or returns it from a function that throws) builds one from them.
+managed values (strings, records) releases them when its owner drops it. A tuple whose every element is a
+word with nothing to drop (an integer, a float, a `bool`, an enum) is held in place, whatever its length, and
+allocates nothing: a function that returns one writes its words to an area in its caller's frame, whether or
+not the function throws, and every holder that keeps the value copies the words. A tuple with any other
+element is a heap record, and so is the result of an `async` call, whose caller has no frame to lend.

@@ -1,29 +1,27 @@
 ---
 feature: capability-qualifiers
-keywords: [mutable, immutable, isolated, function type, interface, capability, E3210, E3207]
+keywords: [mutates, frozen, function type, interface, conformer, E3005, E3016]
 category: semantics
 ---
 
-# Capability words at boundaries with no body
+# Words at boundaries with no body
 
 ## Documentation
 
 A call through a function value or an interface method has no body the checker can read, so the boundary declares
-what the callee does with its values. The word is written before the type:
+what the callee does with its values:
 
-- `mutable` on a parameter: the callee writes through it. On the receiver it is `mutable self`.
-- `immutable` on a parameter or result: the callee reads frozen data, or hands frozen data back.
-- `isolated` on a result: the result is a region of its own that nothing else reaches.
+- `mutates` on a parameter: the callee writes through it. On the receiver it is `mutates self`.
+- `frozen with T` on a parameter or a result: the callee reads frozen data, or hands frozen data back.
 
-Unmarked parameters of a function type or an interface requirement are read-only, and a function value or a
-conformer that does more than its boundary declares (writes a parameter or its receiver, or returns a result the
-boundary does not promise) is refused at the conversion (`E3210`). A caller trusts the declaration: an argument to
-a `mutable` parameter must be writable, and one to an `immutable` parameter must be frozen (`E3207`).
+A parameter or a result with neither word is read-only or owned, and a function value whose parameters or result differ
+from its function type's is refused at the conversion (`E3005`), as is a conformer's method whose signature differs from
+its requirement's (`E3016`).
 
 ## Tests
 
 <!-- test: capability-qualifiers.a-function-value-that-writes-its-parameter-converts-to-a-mutable-alias -->
-`Step` declares its parameter `mutable`, so `advance` converts to it, and the counter handed through `apply` is written both times.
+`Step` declares its parameter `mutates`, so `advance` converts to it, and the counter handed through `apply` is written both times.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -66,9 +64,8 @@ end 'main'
 0
 ```
 
-<!-- test: capability-qualifiers.a-conformer-that-writes-its-receiver-is-accepted-when-the-requirement-declares-mutable-self -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
-`Grows.grow` declares `mutable self`, so `Bag.grow` conforms, and `stretch` writes the bag it was handed.
+<!-- test: capability-qualifiers.a-conformer-that-writes-its-receiver-is-accepted-when-the-requirement-declares-mutates-self -->
+`Grows.grow` declares `mutates self`, so `Bag.grow`, which writes its receiver, conforms, and `stretch` writes the interface value it was handed: the bag inside it is the one that grew.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -84,8 +81,8 @@ type Bag implements Grows
 		return Self{total: 0}
 	end 'create'
 
-	function grow(by Tally)
-		self.total = self.total + by
+	function grow(mutates self, by Tally)
+		self.total = try self.total + by otherwise panic("out of range")
 	end 'grow'
 
 	function size() returns Tally
@@ -93,13 +90,14 @@ type Bag implements Grows
 	end 'size'
 end 'Bag'
 
-function stretch(g Grows)
+function stretch(mutates g Grows)
 	g.grow(5)
 end 'stretch'
 
 function main() returns ExitCode
-	let bag = Bag.create()
-	stretch(bag)
+	var g = Bag.create() as Grows
+	stretch(g)
+	let bag = try g as Bag otherwise panic("not a bag")
 	print("{bag.size()}\n")
 	return 0
 end 'main'
@@ -111,9 +109,8 @@ end 'main'
 0
 ```
 
-<!-- test: capability-qualifiers.error.a-function-value-whose-result-is-not-declared-isolated-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`Make` promises an isolated result, and `build` does not declare one, so a caller could not rely on it.
+<!-- test: capability-qualifiers.error.a-function-returning-frozen-data-is-refused-where-an-owned-result-is-declared -->
+`Make` promises an owned result the caller may change, and `build` hands back frozen data that other names reach, so a caller could not rely on it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -121,24 +118,21 @@ typealias Tally = int(0 to u64.max)
 typealias Make = function() returns Box
 
 type Box
-	var n as Tally
+	export var n as Tally
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
-
-	function count() returns Tally
-		return self.n
-	end 'count'
 end 'Box'
 
-function build() returns Box
-	return Box.create()
+function build() returns frozen with Box
+	return freeze(Box.create())
 end 'build'
 
 function run(make Make) returns Tally
-	let box = make()
-	return box.count()
+	var box = make()
+	box.n = 3
+	return box.n
 end 'run'
 
 function main() returns ExitCode
@@ -148,11 +142,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: <fragment>:27:14: function value for 'Make' does not declare `returns isolated`, but 'Make' does
+error E3005: <fragment>:25:10: argument type mismatch for 'make': expected 'fn() returns Box', got 'fn() returns frozen with Box'
 ```
 
 <!-- test: capability-qualifiers.a-function-value-declaring-an-isolated-result-converts-to-an-isolated-alias -->
-`fresh` declares `returns isolated`, so it converts to `Make`, and the region it returns is read by a one-call open.
+`fresh` returns an owned `Box`, so it converts to `Make`, and `run` reads the box it hands back.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -193,14 +187,13 @@ end 'main'
 0
 ```
 
-<!-- test: capability-qualifiers.error.a-function-value-whose-result-is-not-declared-immutable-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`Frozen` promises an immutable result, and `current` hands back a mutable field.
+<!-- test: capability-qualifiers.error.a-function-returning-an-owned-box-is-refused-where-a-frozen-result-is-declared -->
+`Frozen` promises a frozen result, and `current` hands back a `Box` its caller owns and may change.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-typealias Frozen = function() returns Box
+typealias Frozen = function() returns frozen with Box
 
 type Box
 	export var n as Tally
@@ -226,11 +219,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: <fragment>:23:14: function value for 'Frozen' does not declare `returns immutable`, but 'Frozen' does
+error E3005: <fragment>:24:10: argument type mismatch for 'look': expected 'fn() returns frozen with Box', got 'fn() returns Box'
 ```
 
 <!-- test: capability-qualifiers.error.a-capability-alias-of-a-value-type-is-refused -->
-A capability alias qualifies a record, and an `int` belongs to no region, so `immutable` on it is refused as it is on a result.
+An alias of `int` names its range in parentheses, so `typealias A = int` is refused where the line ends.
 
 ```maxon
 typealias A = int
@@ -243,9 +236,8 @@ end 'main'
 error E2010: specs/capability-qualifiers/capability-qualifiers.error.a-capability-alias-of-a-value-type-is-refused.maxon:2:18: Expected '(' but got '\n'
 ```
 
-<!-- test: capability-qualifiers.a-tuple-element-qualifier-in-a-parameter-a-field-and-a-result-runs -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
-`(immutable Box, Box)` qualifies its first element wherever a tuple type is written: a parameter, a field and a result all read the frozen element and write the live one.
+<!-- test: capability-qualifiers.a-frozen-tuple-element-in-a-parameter-a-field-and-a-result-runs -->
+`(frozen with Box, Box)` makes its first element frozen wherever a tuple type is written: a parameter, a field and a result all read the frozen element and write the live one, and the live one is owned by the tuple.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -259,31 +251,31 @@ type Box
 end 'Box'
 
 type Holder
-	var pair as (Box, Box)
+	var pair as (frozen with Box, Box)
 
-	static function create(first frozen with Box, second Box) returns Self
-		return Self{pair: (first, second)}
+	static function create(first frozen with Box, consumes second Box) returns Self
+		return Self{pair: (first.clone(), second)}
 	end 'create'
 
-	function weigh() returns Tally
-		self.pair.1.n = self.pair.1.n + 1
-		return self.pair.0.n + self.pair.1.n
+	function weigh(mutates self) returns Tally
+		self.pair.1.n = try self.pair.1.n + 1 otherwise panic("out of range")
+		return try self.pair.0.n + self.pair.1.n otherwise panic("out of range")
 	end 'weigh'
 end 'Holder'
 
-function pairOf(first frozen with Box, second Box) returns (Box, Box)
-	return (first, second)
+function pairOf(first frozen with Box, consumes second Box) returns (frozen with Box, Box)
+	return (first.clone(), second)
 end 'pairOf'
 
-function total(pair (Box, Box)) returns Tally
-	return pair.0.n + pair.1.n
+function total(pair (frozen with Box, Box)) returns Tally
+	return try pair.0.n + pair.1.n otherwise panic("out of range")
 end 'total'
 
 function main() returns ExitCode
 	let frozen = freeze(Box.create(1))
 	let live = Box.create(2)
-	let holder = Holder.create(frozen, second: live)
-	print("{total(pairOf(frozen, second: live))} {holder.weigh()} {live.n}\n")
+	var holder = Holder.create(frozen, second: live.clone())
+	print("{total(pairOf(frozen, second: live.clone()))} {holder.weigh()} {live.n}\n")
 	return 0
 end 'main'
 ```
@@ -291,12 +283,11 @@ end 'main'
 0
 ```
 ```stdout
-3 4 3
+3 4 2
 ```
 
-<!-- test: capability-qualifiers.a-generic-method-with-a-receiver-capability-takes-its-arguments -->
-<!-- skip: receiver capability 'immutable self' is not supported in minimaxon -->
-A receiver capability is not a parameter: a generic method that writes `immutable self` binds its first argument to the first parameter after it.
+<!-- test: capability-qualifiers.a-generic-method-takes-its-arguments-after-the-receiver -->
+A receiver is not a parameter: a generic method binds its first argument to the first parameter it declares.
 
 ```maxon
 typealias Level = int(0 to 100)
@@ -308,8 +299,7 @@ type Box
 		return Self{n: n}
 	end 'create'
 
-	// TODO: receiver capability 'immutable self' is not supported in minimaxon
-	function pick(immutable self, item T, extra Level) uses T returns T
+	function pick(consumes item T, extra Level) uses T returns T
 		if extra > self.n 'taller'
 			return item
 		end 'taller'

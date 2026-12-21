@@ -296,23 +296,22 @@ function failRawUntyped(mutates c Checker, p ast.Project, ms ast.ModuleState, e 
 	return ast.noType
 end 'failRawUntyped'
 
-// rawBackingField is the index of the field named member in the record that the raw values of an enum or a union are, or
-// none: `.name`, `.ordinal` and `.rawValue` are the value's own and are never read from it.
-function rawBackingField(p ast.Project, ms ast.ModuleState, t ast.TypeID, member String) returns Option with Count
+// rawBackingField is the field named member in the record that the raw values of an enum or a union are, as nameField names
+// it: `.name`, `.ordinal` and `.rawValue` are the value's own and are never read from it.
+function rawBackingField(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, member String, mutates errs diag.ErrorList) returns NamedField
 	let nominal = nominalOrigin(p, ms: ms, t: t)
-	if member == "name" or member == "ordinal" or member == "rawValue" or not nominal.isSome() then return Option.none
+	if member == "name" or member == "ordinal" or member == "rawValue" or not nominal.isSome() then return NamedField.absent
 	let orig = nominal.unwrap()
 	if ast.rawKindOf(p, ms: ms, t: orig) != ast.RawKind.value or not typeHasKind(p, ms: ms, t: ast.rawTypeOf(p, ms: ms, t: orig), kind: ast.TypeKind.record) 'noRecord'
-		return Option.none
+		return NamedField.absent
 	end 'noRecord'
-	return ast.fieldIndexOf(ms.types, reads: p.types, t: ast.rawTypeOf(p, ms: ms, t: orig), name: member)
+	return nameField(c, p: p, ms: ms, e: e, record: ast.rawTypeOf(p, ms: ms, t: orig), name: member, errs: errs)
 end 'rawBackingField'
 
 // rawFieldType is the type of the field at index of the raw value of the enum or union t, which a value reads straight off
 // the case: a scalar, since the record it is a field of is made for the read and gone after it.
 function rawFieldType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, index Count, mutates errs diag.ErrorList) returns ast.TypeID
 	let record = ast.rawTypeOf(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t))
-	if refusesHiddenField(c, p: p, ms: ms, e: e, record: record, index: index, errs: errs) then return ast.noType
 	let ft = ast.fieldType(ms.types, reads: p.types, owner: record, index: index)
 	if ast.isManagedType(ms.types, reads: p.types, t: ft) 'managed'
 		let field = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: record)).fieldAt(index).name.clone()
@@ -387,9 +386,10 @@ function checkCaseRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		if rawValuesUntyped(p, ms: ms, t: read.owner) 'untyped'
 			return failRawUntyped(c, p: p, ms: ms, e: e, t: read.owner, errs: errs)
 		end 'untyped'
-		match consumes rawBackingField(p, ms: ms, t: read.owner, member: member) 'backing'
-			some(i) then fieldIndex = i
-			none then return caseNeedsPayload(c, p: p, ms: ms, e: e, read: read, errs: errs)
+		match consumes rawBackingField(c, p: p, ms: ms, e: e, t: read.owner, member: member, errs: errs) 'backing'
+			field(i) then fieldIndex = i
+			refused then return ast.noType
+			absent then return caseNeedsPayload(c, p: p, ms: ms, e: e, read: read, errs: errs)
 		end 'backing'
 		result = rawFieldType(c, p: p, ms: ms, e: e, t: read.owner, index: fieldIndex, errs: errs)
 		if result == ast.noType then return ast.noType

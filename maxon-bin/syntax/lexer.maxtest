@@ -133,7 +133,7 @@ function expectKinds(src String, label String, at Places, kinds Kinds)
 end 'expectKinds'
 
 test 'a bracket that never closes ends its line'
-	expectKinds("let x = f(1,\nfunction g()\n\treturn\nend 'g'\n", label: "unclosed", at: [7, 8, 12, 13], kinds: [TokenKind.newline, TokenKind.kw_function, TokenKind.newline, TokenKind.indent])
+	expectKinds("let x = f(1,\nfunction g()\n\treturn\nend 'g'\n", label: "a bracket that never closes", at: [7, 8, 12, 13], kinds: [TokenKind.newline, TokenKind.kw_function, TokenKind.newline, TokenKind.indent])
 	expectKinds("let a = (\n1)\nlet x = f(\nlet b = [\n2]\n", label: "between", at: [6, 12, 13, 17, 19], kinds: [TokenKind.newline, TokenKind.newline, TokenKind.kw_let, TokenKind.integer, TokenKind.newline])
 	// The inner bracket closes on the next line, but the outer one never does, so the line ends at the first break.
 	expectKinds("let x = f(g(\n1)\nlet y = 2\n", label: "nested", at: [7, 8, 9, 10, 11], kinds: [TokenKind.newline, TokenKind.integer, TokenKind.rParen, TokenKind.newline, TokenKind.kw_let])
@@ -159,7 +159,7 @@ end 'linesOf'
 // closes, which the lexer finds only after reading on and going back, ends its line where it opened, as does a directive's.
 test 'the lexer records each code line it reads'
 	table.assertEqStr(linesOf("f(\n\ta)\n\n// c\nx\n"), expected: " 0-6 13-14", label: "joined")
-	table.assertEqStr(linesOf("let y = 1\n\tlet x = f(\ny\n"), expected: " 0-9 10-21 22-23", label: "unclosed")
+	table.assertEqStr(linesOf("let y = 1\n\tlet x = f(\ny\n"), expected: " 0-9 10-21 22-23", label: "a bracket that never closes")
 	table.assertEqStr(linesOf("#if a\n\tf(\n#endif\nx\n"), expected: " 0-5 6-9 10-16 17-18", label: "directive")
 	table.assertEqStr(linesOf("#if a\n\tf(\n#endif\n\ng(\n\t1)\n"), expected: " 0-5 6-9 10-16 18-24", label: "a bracket closed after one left open")
 end 'the lexer records each code line it reads'
@@ -290,3 +290,44 @@ test 'positions and diag'
 	table.assertEqStr((try errs.get(0) otherwise panic("errs: index out of range")).file, expected: "a.maxon", label: "sort0")
 	table.assertEqStr((try errs.get(1) otherwise panic("errs: index out of range")).file, expected: "b.maxon", label: "sort1")
 end 'positions and diag'
+
+test 'a match written inside brackets keeps the lines of its block'
+	expectKinds("let x = f(match a 'm'\n\tb gives 1\nend 'm', 2)\n", label: "kept", at: [5, 8, 9, 13, 14, 15, 20], kinds: [TokenKind.kw_match, TokenKind.newline, TokenKind.indent, TokenKind.newline, TokenKind.dedent, TokenKind.kw_end, TokenKind.newline])
+	expectKinds("let x = f(try g() otherwise 'h'\n\ti\nend 'h', 2)\n", label: "handler", at: [9, 11, 12, 14, 15, 16], kinds: [TokenKind.kw_otherwise, TokenKind.newline, TokenKind.indent, TokenKind.newline, TokenKind.dedent, TokenKind.kw_end])
+	expectKinds("let x = f(match g('a'\n) 'm'\n\tb gives 1\nend 'm')\n", label: "the label of the header", at: [8, 9, 10, 11, 12], kinds: [TokenKind.label, TokenKind.rParen, TokenKind.label, TokenKind.newline, TokenKind.indent])
+	expectKinds("let x = f(match a 'm'\n\tb gives f(match c 'n'\n\t\td gives 1\n\tend 'n')\nend 'm')\n", label: "nested", at: [8, 9, 17, 18, 21, 22, 23, 24, 27, 28, 29, 32], kinds: [TokenKind.newline, TokenKind.indent, TokenKind.newline, TokenKind.indent, TokenKind.integer, TokenKind.newline, TokenKind.dedent, TokenKind.kw_end, TokenKind.newline, TokenKind.dedent, TokenKind.kw_end, TokenKind.newline])
+end 'a match written inside brackets keeps the lines of its block'
+
+test 'a break that opens no kept block joins as it does in any bracket'
+	expectKinds("let x = f(match: 'a'\n, 2)\n", label: "an argument named match", at: [5, 6, 7, 8], kinds: [TokenKind.kw_match, TokenKind.colon, TokenKind.label, TokenKind.comma])
+	expectKinds("let x = f(g.match 'a'\n, 2)\n", label: "a member named match", at: [7, 8, 9], kinds: [TokenKind.kw_match, TokenKind.label, TokenKind.comma])
+	expectKinds("let x = f(g('a'\n), 2)\n", label: "a character at the end of a line", at: [7, 8, 9], kinds: [TokenKind.label, TokenKind.rParen, TokenKind.comma])
+	expectKinds("let x = f(match a 'm'\n\tb gives 1\nend 'm'\nlet y = 2\n", label: "a bracket that never closes", at: [8, 9, 13, 14, 17, 18], kinds: [TokenKind.newline, TokenKind.indent, TokenKind.newline, TokenKind.dedent, TokenKind.newline, TokenKind.kw_let])
+end 'a break that opens no kept block joins as it does in any bracket'
+
+test 'a match written inside brackets is refused where its lines are written wrong'
+	expectError("let x = f(match a 'm'\n\t\t\tb gives 1\nend 'm')\n", expectedMessage: "a line is indented more than one tab deeper than the line above", label: "an arm too deep")
+	expectError("let x = f(match a 'm'\n  b gives 1\nend 'm')\n", expectedMessage: "a line is indented with a space; indent with tabs only", label: "an arm indented with spaces")
+end 'a match written inside brackets is refused where its lines are written wrong'
+
+test 'the lexer records each line of a block it keeps inside brackets'
+	table.assertEqStr(linesOf("f(match a 'm'\n\tb\nend 'm', 2)\nx\n"), expected: " 0-13 14-16 17-28 29-30", label: "kept")
+end 'the lexer records each line of a block it keeps inside brackets'
+
+test 'a handler that is a value opens no block, whatever label or character ends a line after it'
+	expectKinds("let x = f(try g() otherwise 7, b: 'a'\n)\n", label: "an argument that ends the line", at: [14, 15, 16], kinds: [TokenKind.label, TokenKind.rParen, TokenKind.newline])
+	expectKinds("let cs = [try g() otherwise 'z',\n'b'\n]\n", label: "a character handler and an element that ends the line", at: [9, 10, 11, 12], kinds: [TokenKind.label, TokenKind.comma, TokenKind.label, TokenKind.rBracket])
+	expectKinds("let cs = [try g() otherwise 'z',\n'b'\n]\nlet y = 1\n", label: "the line ends at the bracket", at: [13, 14, 15], kinds: [TokenKind.newline, TokenKind.kw_let, TokenKind.name])
+	expectKinds("let x = f(g.otherwise 'a'\n, 2)\n", label: "a member named otherwise", at: [7, 8, 9], kinds: [TokenKind.kw_otherwise, TokenKind.label, TokenKind.comma])
+	expectKinds("let x = f(try g() otherwise (e) + 'a'\n)\n", label: "a value that starts with a parenthesis", at: [14, 15], kinds: [TokenKind.label, TokenKind.rParen])
+end 'a handler that is a value opens no block, whatever label or character ends a line after it'
+
+test 'a read that fails on the lines it joined goes on past them, and holds the brackets after them as any are'
+	expectKinds("function main() returns ExitCode\n\tprint(match g('a'\n\t\t) 'm'\n\t\t\t1 gives 2\n\t\tend 'm')\n\tprint(f(\n\t\t1))\n\treturn 0\nend 'main'\n", label: "a kept block too deep for the line it opens on", at: [13, 14], kinds: [TokenKind.label, TokenKind.newline])
+end 'a read that fails on the lines it joined goes on past them, and holds the brackets after them as any are'
+
+test 'a header that a later label does not end is dead, and leaves no block to open at a later break'
+	expectKinds("let x = f(match try g() otherwise 'z' 'm'\n\tb gives 1\nend 'm', 'b'\n)\n", label: "a value handler in the subject of a match", at: [12, 13, 14, 23, 24, 25], kinds: [TokenKind.label, TokenKind.newline, TokenKind.indent, TokenKind.label, TokenKind.rParen, TokenKind.newline])
+	expectKinds("let x = f(match a 'm'\n\tb gives 1\nend 'm', 'b'\n)\n", label: "a character after a kept match", at: [16, 17, 18, 19], kinds: [TokenKind.label, TokenKind.comma, TokenKind.label, TokenKind.rParen])
+	expectKinds("let x = f(try g() otherwise 'h'\n\ti\nend 'h', 'b'\n)\n", label: "a character after a kept handler", at: [17, 18, 19, 20], kinds: [TokenKind.label, TokenKind.comma, TokenKind.label, TokenKind.rParen])
+end 'a header that a later label does not end is dead, and leaves no block to open at a later break'

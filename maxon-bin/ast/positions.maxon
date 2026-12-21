@@ -401,18 +401,32 @@ function qualifyFix(p Project, e diag.CompileError) returns diag.Fix
 end 'qualifyFix'
 
 // qualifyHint is how to name the declarations of the bare name that an error did not find that other modules declare, or
-// "" if none does: another module's declarations are always qualified.
+// "" if none does: another module's declarations are always qualified. It offers a spelling only for a declaration whose
+// visibility reaches the module of the error, and says what the visibility of each other one needs, as E3008 does.
 function qualifyHint(p Project, e diag.CompileError) returns String
 	if e.unqualified == "" then return ""
 	var spellings = StringList.create(0)
+	var hidden = StringList.create(0)
 	for modulePlace in 0 upto p.moduleCount() 'each'
 		let candidate = p.moduleAt(modulePlace)
 		if candidate.names.has(e.unqualified) and candidate.id != e.site.module and sameTier(p, candidate: candidate, m: e.site.module) 'declared'
-			spellings.push("'{qualifierOf(p, m: candidate)}.{e.unqualified}'")
+			if isVisibleFrom(p, v: levelOf(candidate, name: e.unqualified), owner: candidate.id, from: e.site.module) 'reached'
+				spellings.push("'{qualifierOf(p, m: candidate)}.{e.unqualified}'")
+			end 'reached' else 'kept'
+				hidden.push(notVisible(p, name: e.unqualified, v: levelOf(candidate, name: e.unqualified), owner: candidate.id, from: e.site.module))
+			end 'kept'
 		end 'declared'
 	end 'each'
-	if spellings.count() == 0 then return ""
-	return ": a declaration of another module is named with its module, as {spellings.joined(separator: " or ")}"
+	var hint = ""
+	if spellings.count() > 0 then hint = ": a declaration of another module is named with its module, as {spellings.joined(separator: " or ")}"
+	for why in hidden 'hidden'
+		if hint == "" 'first'
+			hint = ": {why}"
+		end 'first' else 'next'
+			hint = "{hint}; {why}"
+		end 'next'
+	end 'hidden'
+	return hint
 end 'qualifyHint'
 
 // hiddenElsewhere is why a bare name that an error did not find cannot name what the other modules of the program declare
@@ -435,9 +449,7 @@ export function hiddenElsewhere(p Project, e diag.CompileError) returns Option w
 			return Option.none
 		end 'reached'
 		hiders = hiders + 1
-		if hiders == 1 'first'
-			why = notVisibleText(e.unqualified, v: level, ownerWord: describeModuleOf(p.moduleAt(i)), tree: parentPath(p.moduleAt(i).path), fromWord: describeModuleOf(p.moduleAt(from)))
-		end 'first'
+		if hiders == 1 then why = notVisible(p, name: e.unqualified, v: level, owner: p.moduleAt(i).id, from: m)
 	end 'each'
 	// A name that two modules each keep to themselves is no one declaration's, so it stays unknown, as maxon finds no callee.
 	if hiders != 1 then return Option.none

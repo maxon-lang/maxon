@@ -630,11 +630,23 @@ function fifoTake(holder Count, head Count, tail Count, link Count) returns Coun
 	return first
 end 'fifoTake'
 
-// threadHeapCount is a counter of the running thread's heap, 0 before its first allocation.
-function threadHeapCount(offset Count) returns Count
-	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
+// runningHeapCount is a counter of the heap of a thread's context, 0 before its first allocation.
+function runningHeapCount(context Count, offset Count) returns Count
+	let heap = __Raw.loadWord(context, offset: contextHeapOffset)
 	if heap == noHeap then return 0
 	return __Raw.loadWord(heap, offset: offset)
+end 'runningHeapCount'
+
+// threadHeapCount is a counter of the calling green thread: its running heap's counter plus what the green thread's word at
+// greenOffset adds to it (switchToScheduler), so that it counts what each heap counted while the green thread ran on it and
+// nothing another green thread did on the same heap. Off a green thread, before the scheduler or in a program without it, it is
+// the heap's. No asynchronous stop lands in the runtime's code, so the green thread cannot move between the two reads.
+function threadHeapCount(offset Count, greenOffset Count) returns Count
+	let context = __Raw.threadContext()
+	let count = runningHeapCount(context, offset: offset)
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	if g == noGreen then return count
+	return __Raw.wrappingAdd(count, right: __Raw.loadWord(g, offset: greenOffset))
 end 'threadHeapCount'
 
 // processHeapCount is a counter summed over the heaps that liveBoxes walks. Another thread may add to its own while the sum
@@ -642,7 +654,7 @@ end 'threadHeapCount'
 function processHeapCount(offset Count) returns Count
 	let context = __Raw.threadContext()
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if scheduler == noScheduler then return threadHeapCount(offset)
+	if scheduler == noScheduler then return runningHeapCount(context, offset: offset)
 	var sum = 0 as Count
 	var thread = firstHeapThread(scheduler)
 	while thread != noThread 'threads'
@@ -654,15 +666,15 @@ function processHeapCount(offset Count) returns Count
 end 'processHeapCount'
 
 function heapThreadAllocs() returns Count
-	return threadHeapCount(heapAllocsOffset)
+	return threadHeapCount(heapAllocsOffset, greenOffset: greenHeapAllocsOffset)
 end 'heapThreadAllocs'
 
 function heapThreadFrees() returns Count
-	return threadHeapCount(heapFreesOffset)
+	return threadHeapCount(heapFreesOffset, greenOffset: greenHeapFreesOffset)
 end 'heapThreadFrees'
 
 function heapThreadBytes() returns Count
-	return threadHeapCount(heapAllocBytesOffset)
+	return threadHeapCount(heapAllocBytesOffset, greenOffset: greenHeapBytesOffset)
 end 'heapThreadBytes'
 
 function heapProcessAllocs() returns Count

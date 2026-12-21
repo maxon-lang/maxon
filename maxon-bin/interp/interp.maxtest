@@ -1441,6 +1441,37 @@ test 'a dropped frozen value that a place still holds'
 	expectViolation("frozen held by a place", out: runMain(p, main: b.idle()), kind: "reference count", fragments: says("still referenced", b: "", c: "", d: ""))
 end 'a dropped frozen value that a place still holds'
 
+// lender is a function that lends its one argument back as its result.
+function lender(mutates p ast.Project) returns ir.IrFunction
+	var body = Fn.new(p, name: "lend", convs: convs1(ast.Convention.convLet))
+	let arg = body.param(0, kind: ir.IrKind.kindManaged)
+	var fn = body.ret(arg)
+	fn.lendsResult = true
+	return fn
+end 'lender'
+
+test 'a frozen value that a place holds is lent'
+	var p = ir.irProject()
+	let callee = lender(p)
+	var b = Fn.main(p)
+	let frozen = b.frozenBox()
+	let s = b.slot(ir.IrKind.kindManaged)
+	b.store(s, v: frozen)
+	let lent = b.load(s)
+	b.call(callee.decl, args: ir.regs1(lent))
+	expectClean("frozen lent", out: runAlone(p, main: b.endWith(s), other: callee), exit: 0)
+end 'a frozen value that a place holds is lent'
+
+test 'a frozen value that no place holds is not lent'
+	var p = ir.irProject()
+	let callee = lender(p)
+	var b = Fn.main(p)
+	let frozen = b.frozenBox()
+	b.call(callee.decl, args: ir.regs1(frozen))
+	b.drop(frozen)
+	expectViolation("frozen lent unheld", out: runAlone(p, main: b.idle(), other: callee), kind: "ownership", fragments: says("lends", b: "which nothing owns", c: "", d: ""))
+end 'a frozen value that no place holds is not lent'
+
 test 'a frozen value that no one drops leaks'
 	var p = ir.irProject()
 	var b = Fn.main(p)

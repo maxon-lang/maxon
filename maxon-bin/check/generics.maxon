@@ -226,7 +226,7 @@ function checkInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		if link.bindings.count() != ast.typeEntry(ms.types, reads: p.types, t: link.origin).typeParams.count() then continue 'links'
 		var args = ast.oneType(own)
 		args.append(link.bindings.clone())
-		queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), params: ast.requirementParams(ms.types, reads: p.types, iface: link.origin), args: args)
+		queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), callee: ast.noFunc, params: ast.requirementParams(ms.types, reads: p.types, iface: link.origin), args: args)
 	end 'links'
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
 	let declaredOnly = ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: iface, want: ast.LibraryInterface.anyInterface)
@@ -303,7 +303,7 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	var m as ast.FuncID
 	if declaredOnly 'declared'
 		m = methodNamed(p, ms: ms, t: nt, name: sigName)
-	end 'declared' else if not methodOf(c, p: p, ms: ms, t: nt, name: sigName, node: site, method: m, errs: errs) 'ambiguous'
+	end 'declared' else if not requiredMethodOf(c, p: p, ms: ms, t: nt, name: sigName, node: site, method: m, errs: errs) 'ambiguous'
 		return false
 	end 'ambiguous'
 	// A method a parameter of which an error refused may meet the requirement once it is mended: its error is the one
@@ -432,13 +432,13 @@ end 'refusesElementwiseWitness'
 
 // methodSignatureText is the signature of the method m as an incomplete implementation lists it.
 function methodSignatureText(p ast.Project, ms ast.ModuleState, m ast.FuncID) returns String
-	return signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params, ret: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).retTy, err: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).errTy, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).retBrand)
+	return signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic, selfConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).selfConv, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params, ret: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).retTy, err: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).errTy, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).retBrand)
 end 'methodSignatureText'
 
 // requiredSignatureText is the signature that the requirement req asks of the type own, as requireImplements expects it.
 function requiredSignatureText(p ast.Project, mutates ms ast.ModuleState, req ast.Requirement, own ast.TypeID) returns String
 	let want = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: own, req: req)
-	return signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).isStatic, specs: want.specs, ret: want.result, err: want.thrown, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).retBrand)
+	return signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).isStatic, selfConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).selfConv, specs: want.specs, ret: want.result, err: want.thrown, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).retBrand)
 end 'requiredSignatureText'
 
 // witnessMatches is whether the method m, which meets a requirement for the type own, takes and gives what the requirement
@@ -466,7 +466,7 @@ function witnessMatches(c Checker, p ast.Project, mutates ms ast.ModuleState, m 
 		ret = ast.substituteType(ms.types, reads: p.types, t: ret, params: generics, args: args)
 		err = ast.substituteType(ms.types, reads: p.types, t: err, params: generics, args: args)
 	end 'bound'
-	if not sameSpecs(p, ms: ms, a: specs, b: wantSpecs) or not unnamedSlotMet(p, ms: ms, have: ret, want: wantReturn) or err != wantError then return false
+	if not sameSpecs(p, ms: ms, a: specs, b: wantSpecs) or ret != wantReturn or err != wantError then return false
 	if not meetsResult(p, ms: ms, have: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).result, want: wantResult, t: ret) then return false
 	return sameBrands(c, p: p, ms: ms, specs: specs, want: wantSpecs, ret: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).retBrand, wantRet: wantBrand)
 end 'witnessMatches'
@@ -564,7 +564,7 @@ end 'interfaceRequirementsTaking'
 // requirementText is a requirement as maxon names it beside another: its interface and its signature.
 function requirementText(p ast.Project, ms ast.ModuleState, req ast.Requirement) returns String
 	let f = req.sig
-	return "{ast.typeEntry(ms.types, reads: p.types, t: req.iface).name}.{signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).isStatic, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params, ret: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retTy, err: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).errTy, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retBrand)}"
+	return "{ast.typeEntry(ms.types, reads: p.types, t: req.iface).name}.{signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).isStatic, selfConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).selfConv, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params, ret: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retTy, err: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).errTy, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retBrand)}"
 end 'requirementText'
 
 // sameSpecs is whether two parameter lists take the same types under the same conventions, as maxon matches a conformer's
@@ -572,30 +572,22 @@ end 'requirementText'
 function sameSpecs(p ast.Project, ms ast.ModuleState, a ast.ParamSpecList, b ast.ParamSpecList) returns bool
 	if a.count() != b.count() then return false
 	for i in 0 upto a.count() 'each'
-		if not unnamedSlotMet(p, ms: ms, have: a.get(i).ty, want: b.get(i).ty) or a.get(i).conv != b.get(i).conv then return false
+		if a.get(i).ty != b.get(i).ty or a.get(i).conv != b.get(i).conv then return false
 	end 'each'
 	return true
 end 'sameSpecs'
 
-// unnamedSlotMet is whether a method's parameter or result of type have meets a requirement's of type want: the same type,
-// or, where the requirement's is the unnamed full range of integers or floats (an associated type bound to a bare 'int' or
-// 'float'), an alias of that kind, at a parameter and at the result alike, as maxon's builtinMeetsType lets a named value
-// decay into an unnamed slot.
-function unnamedSlotMet(p ast.Project, ms ast.ModuleState, have ast.TypeID, want ast.TypeID) returns bool
-	if have == want then return true
-	if want == p.builtins.anon64Ty then return typeIsNamedInt(ms.types, reads: p.types, t: have)
-	if want == p.builtins.anonFloatTy then return typeIsNamedFloat(ms.types, reads: p.types, t: have)
-	return false
-end 'unnamedSlotMet'
-
-// signatureText is a method as maxon lists it in an incomplete implementation.
-function signatureText(p ast.Project, ms ast.ModuleState, name String, isStatic bool, specs ast.ParamSpecList, ret ast.TypeID, err ast.TypeID, result ast.ResultConv, retBrand ast.Brand) returns String
+// signatureText is a method as an incomplete implementation lists it: the convention of its receiver and of each parameter is
+// written as the declaration writes it, since two signatures that differ only by one are told apart by it alone.
+function signatureText(p ast.Project, ms ast.ModuleState, name String, isStatic bool, selfConv ast.Convention, specs ast.ParamSpecList, ret ast.TypeID, err ast.TypeID, result ast.ResultConv, retBrand ast.Brand) returns String
 	var parts = ast.StringList.create(0)
+	if not isStatic and selfConv != ast.Convention.convLet then parts.push("{selfConv.keyword()} self")
 	for i in 0 upto specs.count() 'each'
-		if specs.get(i).conv == ast.Convention.convMutates 'written'
-			parts.push("{specs.get(i).name} mutable {nameOfType(p, ms: ms, t: specs.get(i).ty, b: specs.get(i).brand)}")
+		let typed = "{specs.get(i).name} {nameOfType(p, ms: ms, t: specs.get(i).ty, b: specs.get(i).brand)}"
+		if specs.get(i).conv != ast.Convention.convLet 'written'
+			parts.push("{specs.get(i).conv.keyword()} {typed}")
 		end 'written' else 'read'
-			parts.push("{specs.get(i).name} {nameOfType(p, ms: ms, t: specs.get(i).ty, b: specs.get(i).brand)}")
+			parts.push(typed)
 		end 'read'
 	end 'each'
 	var lent = ""
@@ -619,6 +611,7 @@ function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		end 'skipped'
 		let mark = errs.count()
 		c.boundedFn = bounds.get(i).withinFn
+		c.boundCallee = bounds.get(i).callee
 		if bounds.get(i).regionWord.isSome() 'region'
 			requireRegionBound(c, p: p, ms: ms, bound: bounds.get(i), judged: judged, errs: errs)
 		end 'region' else if bounds.get(i).carried 'carried'
@@ -636,6 +629,7 @@ function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		requireMemberRegionBounds(c, p: p, ms: ms, bound: bounds.get(i), judged: judged, errs: errs)
 	end 'members'
 	c.boundedFn = ast.noFunc
+	c.boundCallee = ast.noFunc
 	judgeNamedAssociatedBounds(c, p: p, ms: ms, judged: judged, errs: errs)
 end 'verifyBounds'
 
@@ -960,11 +954,11 @@ end 'sameArgument'
 
 // requireConforms checks one type argument against one bound of its parameter, which the body of inFn gives.
 function requireConforms(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates errs diag.ErrorList)
-	let names = BoundNames.of(p, ms: ms, arg: arg, param: param, iface: iface)
+	let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
 	if iface == p.builtins.awaitableTy and not typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.typeParam) 'awaitable'
 		// Awaitable is a promise's alone: a type has it by being one, and no declaration says it implements it.
 		if not ast.hasTypeKind(ms.types, reads: p.types, t: arg, kind: ast.TypeKind.builtinPromise) 'notPromise'
-			checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "the type argument '{names.arg}' for '{names.param}' must be Awaitable, but only a promise is: use a 'Promise with ...' here", errs: errs)
+			checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "{names.subject} must be Awaitable, but only a promise is: use a 'Promise with ...' here", errs: errs)
 		end 'notPromise'
 		return
 	end 'awaitable'
@@ -1009,7 +1003,7 @@ function refusesLackedCapability(mutates c Checker, p ast.Project, mutates ms as
 	if not judgedHere then return false
 	let lacking = partLacks(c, p: p, ms: ms, need: ast.CapNeed.of(copies), t: arg)
 	if not lacking.missing then return false
-	let names = BoundNames.of(p, ms: ms, arg: arg, param: param, iface: iface)
+	let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
 	failLackedCapability(c, p: p, ms: ms, off: off, names: names, param: param, lacking: lacking, capName: capabilityName(copies), extended: ", which {names.iface} extends", inFn: inFn, errs: errs)
 	return true
 end 'refusesLackedCapability'
@@ -1018,24 +1012,33 @@ end 'refusesLackedCapability'
 // extended says which interface asked it, if not the capability itself.
 function failLackedCapability(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, names BoundNames, param ast.TypeID, lacking LackInfo, capName String, extended String, inFn ast.FuncID, mutates errs diag.ErrorList)
 	let why = lackWhyText(p, ms: ms, info: lacking, capName: capName)
-	checkFailFixed(c.modID, off: off, code: diag.errBoundNotMet, msg: "the type argument '{names.arg}' for '{names.param}' must be {capName}{extended}, but {why}: {boundFixText(p, ms: ms, from: c.modID, param: param, info: lacking, capName: capName)}", fix: lackBoundFix(p, ms: ms, fn: inFn, info: lacking, capName: capName), errs: errs)
+	checkFailFixed(c.modID, off: off, code: diag.errBoundNotMet, msg: "{names.subject} must be {capName}{extended}, but {why}: {boundFixText(p, ms: ms, from: c.modID, param: param, info: lacking, capName: capName)}", fix: lackBoundFix(p, ms: ms, fn: inFn, info: lacking, capName: capName), errs: errs)
 end 'failLackedCapability'
 
-// BoundNames is how a refusal of a type argument against a bound names the argument, its parameter and the bound.
+// BoundNames is how a refusal of a type argument against a bound names the argument, its parameter and the bound, and what
+// the refusal opens with: the type argument, or for a built-in function whose type parameter no program writes (freeze,
+// thaw, share) the value the program gave it.
 type BoundNames
 	let arg as String
 	let param as String
 	let iface as String
+	let subject as String
 
-	static function of(p ast.Project, ms ast.ModuleState, arg ast.TypeID, param ast.TypeID, iface ast.TypeID) returns Self
-		return Self{arg: nameOfType(p, ms: ms, t: arg), param: nameOfType(p, ms: ms, t: param), iface: ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()}
+	static function of(c Checker, p ast.Project, ms ast.ModuleState, arg ast.TypeID, param ast.TypeID, iface ast.TypeID) returns Self
+		let argName = nameOfType(p, ms: ms, t: arg)
+		let paramName = nameOfType(p, ms: ms, t: param)
+		var subject = "the type argument '{argName}' for '{paramName}'"
+		if c.boundCallee != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.boundCallee).intrinsic != ast.Intrinsic.intrNone and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.boundCallee).ownerTy == ast.noType 'builtIn'
+			subject = "the value given to '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.boundCallee).name}'"
+		end 'builtIn'
+		return Self{arg: argName, param: paramName, iface: ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone(), subject: subject}
 	end 'of'
 end 'BoundNames'
 
 // requireConformance is requireConforms past the capabilities, which a frozen value has whatever it holds: its contents are
 // judged by the bounds that the type they are meets.
 function requireConformance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates errs diag.ErrorList)
-	let names = BoundNames.of(p, ms: ms, arg: arg, param: param, iface: iface)
+	let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
 	if isFrozenType(p, ms: ms, t: arg) 'frozen'
 		// A frozen value meets the bounds that the type it holds meets, as maxon's immutable data keeps its type: a call
 		// through the bound runs that type's method on the contents (ir.resolveTarget), which only reads them.
@@ -1098,7 +1101,7 @@ function requireDeclared(mutates c Checker, p ast.Project, mutates ms ast.Module
 		diag.pushConsequence(errs, code: diag.errBoundNotMet, message: unseenConformanceText(c, p: p, ms: ms, arg: arg, iface: iface, param: param), module: c.modID, offset: off)
 		return
 	end 'refused'
-	let names = BoundNames.of(p, ms: ms, arg: arg, param: param, iface: iface)
+	let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
 	let declared = ast.seenBindings(p, ms: ms, from: c.modID, t: arg, origin: ast.originOf(ms.types, reads: p.types, t: iface))
 	// One that binds what the bound does is an extension's that holds only where its 'where' is met (conditionUnmet).
 	if declared.count() > 0 and not bindsAs(p, ms: ms, bindings: declared, iface: iface) 'disagrees'
@@ -1123,7 +1126,7 @@ end 'requireDeclared'
 function requireBoundInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, conditions ast.ParamBoundList, inFn ast.FuncID, mutates errs diag.ErrorList)
 	let lack = instanceWitnessLack(c, p: p, ms: ms, arg: arg, iface: iface)
 	if lack.isSome() 'lacks'
-		let names = BoundNames.of(p, ms: ms, arg: arg, param: param, iface: iface)
+		let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
 		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{names.arg}' must be {names.iface} for '{names.param}', but {lack.unwrap()}", errs: errs)
 		return
 	end 'lacks'

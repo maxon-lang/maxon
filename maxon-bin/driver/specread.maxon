@@ -1,30 +1,12 @@
 // The strict read of a spec file (docs/SPECS.md, "Blocks"). The library's MarkdownDocument.scan finds its structure; this
-// decides what each comment line and block may be, from one table of directives and one of blocks. A kind is read, or known
-// and left for a feature this compiler does not have (a counted skip that names it, directiveSkip and fenceSkip), or
-// refused, naming the line.
-
-let mmTraceDirective = "MmTrace"
+// decides what each comment line and block may be, from one table of directives and one of blocks. A kind is read, or refused,
+// naming the line.
 
 let asyncTraceDirective = "AsyncTrace"
-
-let poisonFreedDirective = "PoisonFreed"
-
-let mmTraceFence = "mm-trace"
-
-let requiredDataFence = "RequiredData"
-
-let requiredRdataFence = "RequiredRdata"
-
-let requiredFunctionsFence = "RequiredFunctions"
-
-let targetIrFence = "TargetIr"
 
 let preemptOffValue = "off"
 
 let processOwnValue = "own"
-
-// stdinHoldValue is the stdin line of a pipe nobody writes, which this runner does not give (directiveSkip).
-let stdinHoldValue = "hold"
 
 // largestProcs is the largest count of processors the scheduler honours from MAXON_MAX_PROCS (runtime/sched.maxon).
 let largestProcs = 2147483647 as Count
@@ -44,41 +26,35 @@ union SpecParse
 	malformed(line Count, reason String)
 end 'SpecParse'
 
-// TraceFamily is a family of maxon's debug stream that a case captures: the memory manager's events, the log, or the
-// scheduler's events. A case captures one.
+// TraceFamily is a family of maxon's debug stream that a case captures: the log, or the scheduler's events. A case captures
+// one.
 enum TraceFamily
-	memory
 	log
 	scheduler
 end 'TraceFamily'
 
-// ConversionMark is a comment line that the conversion of maxon's spec files writes (skips.tsv), which the runner reads beside
-// the directives.
-enum ConversionMark
+// CaseMark is a comment line of a case that leaves it out of a run (skip, manual), which the runner reads beside the
+// directives.
+enum CaseMark
 	skip
 	manual
-	deadline
 
 	function key() returns String
 		return match self 'mark'
 			skip gives skipKey
 			manual gives manualKey
-			deadline gives deadlineKey
 		end 'mark'
 	end 'key'
-end 'ConversionMark'
+end 'CaseMark'
 
 // Directive is a comment line of a case that docs/SPECS.md's directive table documents.
 enum Directive
 	args
 	unsupportedTargets
-	skipOn
-	mmTrace
 	logTrace
 	asyncTrace
 	debugInfo
 	bootstrap
-	poisonFreed
 	network
 	host
 	procs
@@ -93,13 +69,10 @@ enum Directive
 		return match self 'directive'
 			args gives argsDirective
 			unsupportedTargets gives targetsDirective
-			skipOn gives skipOnDirective
-			mmTrace gives mmTraceDirective
 			logTrace gives logTraceDirective
 			asyncTrace gives asyncTraceDirective
 			debugInfo gives debugInfoDirective
 			bootstrap gives bootstrapDirective
-			poisonFreed gives poisonFreedDirective
 			network gives networkDirective
 			host gives hostDirective
 			procs gives procsDirective
@@ -115,15 +88,12 @@ enum Directive
 	// isFlag is whether the directive is its key alone, which it matches by the comment's whole body.
 	function isFlag() returns bool
 		return match self 'directive'
-			mmTrace or
 			logTrace or
 			asyncTrace or
 			debugInfo or
-			bootstrap or
-			poisonFreed gives true
+			bootstrap gives true
 			args or
 			unsupportedTargets or
-			skipOn or
 			network or
 			host or
 			procs or
@@ -138,15 +108,12 @@ enum Directive
 
 	function traceFamily() returns Option with TraceFamily
 		return match self 'directive'
-			mmTrace gives Option.some(TraceFamily.memory)
 			logTrace gives Option.some(TraceFamily.log)
 			asyncTrace gives Option.some(TraceFamily.scheduler)
 			args or
 			unsupportedTargets or
-			skipOn or
 			debugInfo or
 			bootstrap or
-			poisonFreed or
 			network or
 			host or
 			procs or
@@ -159,20 +126,16 @@ enum Directive
 		end 'directive'
 	end 'traceFamily'
 
-	// valueFault is why a case may not carry the directive with this value, or nothing when it may. An unknown value of host
-	// is not one: docs/SPECS.md makes it a skip of its own (directiveSkip).
+	// valueFault is why a case may not carry the directive with this value, or nothing when it may.
 	function valueFault(value String) returns Option with String
 		return match self 'directive'
 			args or
-			host or
-			mmTrace or
 			logTrace or
 			asyncTrace or
 			debugInfo or
-			bootstrap or
-			poisonFreed gives Option.none
+			bootstrap gives Option.none
 			unsupportedTargets gives targetListFault(value)
-			skipOn gives skipOnFault(value)
+			host gives hostFault(value)
 			network gives onlyValueFault(self, value: value, only: networkLiveValue)
 			procs gives procsFault(value)
 			preempt gives onlyValueFault(self, value: value, only: preemptOffValue)
@@ -193,11 +156,6 @@ enum FenceKind
 	stderr
 	compilerError
 	logTrace
-	mmTrace
-	requiredData
-	requiredRdata
-	requiredFunctions
-	targetIr
 
 	function name() returns String
 		return match self 'kind'
@@ -206,93 +164,28 @@ enum FenceKind
 			stderr gives stderrFence
 			compilerError gives compilerErrorFence
 			logTrace gives logTraceFence
-			mmTrace gives mmTraceFence
-			requiredData gives requiredDataFence
-			requiredRdata gives requiredRdataFence
-			requiredFunctions gives requiredFunctionsFence
-			targetIr gives targetIrFence
 		end 'kind'
 	end 'name'
-
-	// pinsResult is whether the block says what the run prints, exits with or is refused with; a block that pins emitted code
-	// says nothing of the run.
-	function pinsResult() returns bool
-		return match self 'kind'
-			exitCode or
-			stdout or
-			stderr or
-			compilerError or
-			logTrace or
-			mmTrace gives true
-			requiredData or
-			requiredRdata or
-			requiredFunctions or
-			targetIr gives false
-		end 'kind'
-	end 'pinsResult'
-
-	// accumulates is whether a case may hold more than one block of the kind.
-	function accumulates() returns bool
-		return match self 'kind'
-			requiredData or
-			requiredRdata or
-			requiredFunctions gives true
-			exitCode or
-			stdout or
-			stderr or
-			compilerError or
-			logTrace or
-			mmTrace or
-			targetIr gives false
-		end 'kind'
-	end 'accumulates'
 
 	function traceFamily() returns Option with TraceFamily
 		return match self 'kind'
 			logTrace gives Option.some(TraceFamily.log)
-			mmTrace gives Option.some(TraceFamily.memory)
 			exitCode or
 			stdout or
 			stderr or
-			compilerError or
-			requiredData or
-			requiredRdata or
-			requiredFunctions or
-			targetIr gives Option.none
+			compilerError gives Option.none
 		end 'kind'
 	end 'traceFamily'
-
-	// unreadReason is why a case that holds the block, written as written, is not run here, or nothing for a block this runner
-	// reads.
-	function unreadReason(written String) returns Option with String
-		return match self 'kind'
-			exitCode or
-			stdout or
-			stderr or
-			compilerError or
-			logTrace gives Option.none
-			mmTrace gives Option.some(perAllocationTraceReason(written))
-			requiredData or
-			requiredRdata or
-			requiredFunctions or
-			targetIr gives Option.some(emittedCodeReason(written))
-		end 'kind'
-	end 'unreadReason'
 end 'FenceKind'
-
-// emittedCodeReason is why a case that pins the code the compiler emits is skipped: this runner reads no such pin.
-function emittedCodeReason(what String) returns String
-	return "pins the code the compiler emits, which returns with the conversion of ir-specs/ (docs/SPECS.md: Pinning emitted code): left for its feature ({what})"
-end 'emittedCodeReason'
 
 // CommentClaim is what claims a comment line of a case.
 union CommentClaim
-	mark(kind ConversionMark)
+	mark(kind CaseMark)
 	directive(kind Directive)
 end 'CommentClaim'
 
 function claimOf(key String) returns Option with CommentClaim
-	for mark in ConversionMark.allCases 'marks'
+	for mark in CaseMark.allCases 'marks'
 		if mark.key() == key then return Option.some(CommentClaim.mark(mark))
 	end 'marks'
 	for directive in Directive.allCases 'directives'
@@ -322,7 +215,7 @@ function claimedKeys() returns String
 	for directive in Directive.allCases 'directives'
 		keys.push(directive.key())
 	end 'directives'
-	for mark in ConversionMark.allCases 'marks'
+	for mark in CaseMark.allCases 'marks'
 		keys.push(mark.key())
 	end 'marks'
 	return keys.joined(separator: ", ")
@@ -365,6 +258,8 @@ end 'EarliestFault'
 function parseSpec(text String, grantsStaging bool) returns SpecParse
 	let doc = MarkdownDocument.scan(text)
 	var earliest = EarliestFault.none()
+	let carriageReturn = firstCarriageReturnLine(text)
+	if carriageReturn.isSome() then earliest.hold(carriageReturn.unwrap(), reason: "the file holds a carriage return: the program's output is compared with the block as written after its own carriage returns are dropped, so a CR LF line ending fails every case; save the file with LF line endings")
 	for block in doc.blocks 'blocks'
 		try checkBlock(block, tests: doc.tests) otherwise (fault) 'refused'
 			earliest.note(fault)
@@ -385,6 +280,17 @@ function parseSpec(text String, grantsStaging bool) returns SpecParse
 		none gives SpecParse.ok(tests)
 	end 'earliest'
 end 'parseSpec'
+
+// firstCarriageReturnLine is the line of the first carriage return of a spec file's text.
+function firstCarriageReturnLine(text String) returns Option with Count
+	var line = 1 as Count
+	for i in 0 upto text.byteLength() 'bytes'
+		let c = text.byteAt(i)
+		if c == carriageReturnByte then return Option.some(line)
+		if c == newlineByte then line = table.successor(line)
+	end 'bytes'
+	return Option.none
+end 'firstCarriageReturnLine'
 
 // checkBlock refuses a block that the file ends inside, one that holds a fence it would be closed by, and, in the Tests
 // section, a tagged block outside any case: there a block that is no case's is prose.
@@ -450,7 +356,7 @@ function readCase(c SpecCase, doc MarkdownDocument, text String, grantsStaging b
 		earliest.note(fault)
 	end 'repeated'
 	if not test.hasSource then earliest.note(SpecFault.refused(line, reason: "the case has no ```{Markdown.maxonFenceTag()} block"))
-	if not pinsResult(test) then earliest.note(SpecFault.refused(line, reason: "the case has no block that says what its run prints, exits with or is refused with"))
+	if test.fences.count() == 0 then earliest.note(SpecFault.refused(line, reason: "the case has no block that says what its run prints, exits with or is refused with"))
 	try checkTraceFamilies(c, doc: doc) otherwise (fault) 'families'
 		earliest.note(fault)
 	end 'families'
@@ -481,13 +387,6 @@ function readComment(mutates test SpecTest, comment PlacedComment, c SpecCase, d
 	if c.firstBlock < c.untilBlock and comment.line > blockAt(doc, at: c.firstBlock).line then throw SpecFault.refused(comment.line, reason: "a comment line after the case's first block: write it between the marker and the first block")
 	try addComment(test, comment: comment)
 end 'readComment'
-
-function pinsResult(test SpecTest) returns bool
-	for fence in test.fences 'fences'
-		if fenceKindOf(fenceBase(fence.name)).unwrap().pinsResult() then return true
-	end 'fences'
-	return false
-end 'pinsResult'
 
 // checkTraceFamilies refuses, at its line, the comment line or block of a case that names a family of the debug stream other than
 // the one a line of the case before it names. The case's comment lines and blocks are taken in the order of their lines.
@@ -585,17 +484,12 @@ function addResult(mutates test SpecTest, block FencedBlock, finish Count) throw
 	test.fences.push(SpecFence.make(block.tag.clone(), line: block.line, open: block.open, start: block.begin, finish: finish, after: block.after))
 end 'addResult'
 
-// checkResultFence refuses a result block of no kind the table holds, one qualified for no target of the compiler, an
-// unqualified block of a kind that is always qualified, and a second block of a kind the case holds one of.
+// checkResultFence refuses a result block of no kind the table holds, one qualified for no target of the compiler, and a second
+// block of a kind the case holds one of.
 function checkResultFence(test SpecTest, block FencedBlock) throws SpecFault
-	let kind = match fenceKindOf(fenceBase(block.tag)) 'kind'
-		some(found) gives found
-		none throws SpecFault.refused(block.line, reason: "the block ```{block.tag} is no kind of block a case holds: {fenceNames()}")
-	end 'kind'
+	if not fenceKindOf(fenceBase(block.tag)).isSome() then throw SpecFault.refused(block.line, reason: "the block ```{block.tag} is no kind of block a case holds: {fenceNames()}")
 	let target = fenceTarget(block.tag)
 	if not target.isEmpty() and not targetNamed(target).isSome() then throw SpecFault.refused(block.line, reason: "the block ```{block.tag} names no target of the compiler: {targetRoster()}")
-	if kind == FenceKind.targetIr and target.isEmpty() then throw SpecFault.refused(block.line, reason: "the block ```{block.tag} names no target: write {targetIrFence}{targetSeparator}<target>")
-	if kind.accumulates() then return
 	for fence in test.fences 'fences'
 		if lowerText(fence.name) == lowerText(block.tag) then throw SpecFault.refused(block.line, reason: "a second ```{block.tag} block: a case holds one")
 	end 'fences'
@@ -609,7 +503,7 @@ function checkRepeatedBlocks(test SpecTest, text String) throws SpecFault
 	end 'fences'
 end 'checkRepeatedBlocks'
 
-// addComment adds a comment line between a test marker and its first block: a mark of the conversion or a directive.
+// addComment adds a comment line between a test marker and its first block: a mark of the case or a directive.
 function addComment(mutates test SpecTest, comment PlacedComment) throws SpecFault
 	try checkCommentLine(comment, what: "the comment line")
 	let body = comment.comment.body.clone()
@@ -622,24 +516,40 @@ function addComment(mutates test SpecTest, comment PlacedComment) throws SpecFau
 	end 'claim'
 end 'addComment'
 
-function addMark(mutates test SpecTest, kind ConversionMark, value Option with String, line Count) throws SpecFault
+function addMark(mutates test SpecTest, kind CaseMark, value Option with String, line Count) throws SpecFault
 	let repeated = match kind 'mark'
 		skip gives false
 		manual gives test.manual
-		deadline gives test.longDeadline
 	end 'mark'
 	if repeated then throw SpecFault.refused(line, reason: "a second {kind.key()} line: a case carries one")
 	match kind 'mark'
 		skip then try addSkip(test, reason: value, line: line)
 		manual then test.manual = true
-		deadline then test.longDeadline = true
 	end 'mark'
 end 'addMark'
 
+// filedIssueMark begins the name of the filed issue that a skipped case waits on, which its number follows.
+let filedIssueMark = "maxon-lang/maxon#"
+
+// addSkip takes a skip line whose case waits on a filed issue that its reason names; any other is refused.
 function addSkip(mutates test SpecTest, reason Option with String, line Count) throws SpecFault
-	if not reason.isSome() then throw SpecFault.refused(line, reason: "{skipKey} takes a reason: write {Markdown.commentText("{skipKey}{directiveSeparator} <reason>")}")
-	test.skips.push(reason.clone().unwrap())
+	let written = match reason 'reason'
+		some(text) gives text.clone()
+		none throws SpecFault.refused(line, reason: "{skipKey} takes a reason: write {Markdown.commentText("{skipKey}{directiveSeparator} <what the case waits for> ({filedIssueMark}N)")}, naming the issue the case waits on")
+	end 'reason'
+	if not namesFiledIssue(written) then throw SpecFault.refused(line, reason: "a case is left out by its target, its host or its flags, never by a skip line: {skipKey} is read only for a case that waits on a filed issue, which its reason names as {filedIssueMark}N")
+	test.skips.push(written)
 end 'addSkip'
+
+// namesFiledIssue is whether reason names a filed issue: filedIssueMark and a digit of its number.
+function namesFiledIssue(reason String) returns bool
+	for at in 0 upto reason.byteLength() 'scan'
+		if not matchesAt(reason, at: at, needle: filedIssueMark) then continue 'scan'
+		let digit = at + filedIssueMark.byteLength()
+		if digit < reason.byteLength() and reason.byteAt(digit) >= zeroByte and reason.byteAt(digit) <= nineByte then return true
+	end 'scan'
+	return false
+end 'namesFiledIssue'
 
 // addDirective adds a directive line, refusing a tier directive in a file that grants no staging, a flag written with a value, a
 // value the directive does not take, a directive the case already carries but env, and an env line that sets a variable a line
@@ -668,8 +578,7 @@ function bodyFault(kind Directive, body String) returns Option with String
 	end 'value'
 end 'bodyFault'
 
-// valueOf is the value of a body that the strict read took to carry one: a directive of a kind that takes a value, or the
-// reason of a skip-on line.
+// valueOf is the value of a body that the strict read took to carry one: a directive of a kind that takes a value.
 function valueOf(body String) returns String
 	return match consumes Markdown.commentValue(body) 'value'
 		some(value) gives value
@@ -707,15 +616,11 @@ function targetListFault(list String) returns Option with String
 	return Option.none
 end 'targetListFault'
 
-// skipOnFault refuses a skip-on line that is not a list of targets, then the reason.
-function skipOnFault(value String) returns Option with String
-	let named = match Markdown.commentValue(value) 'reason'
-		some(reason) gives not reason.isEmpty()
-		none gives false
-	end 'reason'
-	if not named then return Option.some("{skipOnDirective} is a list of targets, then {directiveSeparator} and the reason")
-	return targetListFault(Markdown.commentKey(value))
-end 'skipOnFault'
+// hostFault refuses a host line that names no capability of a host.
+function hostFault(value String) returns Option with String
+	if hostCapabilityNamed(value).isSome() then return Option.none
+	return Option.some("{hostDirective} is one of {hostCapabilityValues()}, not {value}")
+end 'hostFault'
 
 // procsFault refuses a count of processors that is not decimal digits, with an optional `+`, from 1 to largestProcs.
 function procsFault(value String) returns Option with String
@@ -752,10 +657,10 @@ function isVariableName(name String) returns bool
 	return true
 end 'isVariableName'
 
-// stdinFault refuses a stdin line that is neither `hold` nor `after "<line>"`.
+// stdinFault refuses a stdin line that is not `after "<line>"`.
 function stdinFault(value String) returns Option with String
-	if value == stdinHoldValue or stdinAnchor(value).isSome() then return Option.none
-	return Option.some("{stdinDirective} is {stdinHoldValue} or {stdinAfterPrefix}<line>{stdinAfterSuffix}, not {value}")
+	if stdinAnchor(value).isSome() then return Option.none
+	return Option.some("{stdinDirective} is {stdinAfterPrefix}<line>{stdinAfterSuffix}, not {value}")
 end 'stdinFault'
 
 // tierFault refuses a tier that is not the library's root or a module of the library, naming a directory the listing names no

@@ -208,38 +208,34 @@ end 'main'
 ```
 
 <!-- test: function-backing.contested-name-resolves-at-the-declaring-file -->
-<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (docs/DIFFERENCES.md: Modules do not depend on each other in a cycle) -->
-A case's function name is resolved where the ENUM is declared, under the bare-call rule: `doubleFn` is
-declared in `alpha/` (unmarked) and in `beta/` (exported), so from `api/dispatch.maxon` it means
-beta's. The read happens inside `alpha/a.maxon`, where alpha's own `doubleFn` is visible — so a name
-resolved at the reader would answer 30 + 3 instead of 20 + 3.
+A case's function is the one its name means where the ENUM is declared: `api/dispatch.maxon` names `beta.doubleFn`. The read happens inside `alpha/a.maxon`, where alpha's own `doubleFn` is also visible, so a name resolved at the reader would answer 30 + 3 instead of 20 + 3.
 
 ```maxon
 // --- file: alpha/a.maxon
-export typealias Integer = int(i64.min to i64.max)
-
-function doubleFn(x Integer) returns Integer
-	return x * 3
+function doubleFn(x beta.Integer) returns beta.Integer
+	return try x * 3 otherwise panic("out of range")
 end 'doubleFn'
 
-export function viaEnum() returns Integer
-	let f = Op.doubleOp.rawValue
-	return f(10) + doubleFn(1)
+export function viaEnum() returns beta.Integer
+	let f = api.Op.doubleOp.rawValue
+	return try f(10) + doubleFn(1) otherwise panic("out of range")
 end 'viaEnum'
 
 // --- file: beta/ops.maxon
+export typealias Integer = int(i64.min to i64.max)
+
 export function doubleFn(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'doubleFn'
 
 // --- file: api/dispatch.maxon
 export enum Op
-	doubleOp = doubleFn
+	doubleOp = beta.doubleFn
 end 'Op'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return viaEnum() as ExitCode
+	return try alpha.viaEnum() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -247,21 +243,19 @@ end 'main'
 ```
 
 <!-- test: function-backing.error.contested-name-with-two-visible-candidates -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-Two visible declarations of the case's function name are an ambiguity at the enum's declaration, and
-the case is refused rather than bound to either.
+A bare function name backing a case names no function of another module, however many modules declare it: the name is refused at the enum's declaration, and the refusal offers the qualified spellings, `alpha.doubleFn` and `beta.doubleFn`.
 
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(i64.min to i64.max)
 
 export function doubleFn(x Integer) returns Integer
-	return x * 3
+	return try x * 3 otherwise panic("out of range")
 end 'doubleFn'
 
 // --- file: beta/ops.maxon
-export function doubleFn(x Integer) returns Integer
-	return x * 2
+export function doubleFn(x alpha.Integer) returns alpha.Integer
+	return try x * 2 otherwise panic("out of range")
 end 'doubleFn'
 
 // --- file: api/dispatch.maxon
@@ -271,29 +265,27 @@ end 'Op'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let f = Op.doubleOp.rawValue
+	let f = api.Op.doubleOp.rawValue
 	return f(10) as ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3095: api/<fragment>:16:13: Ambiguous bare function name 'doubleFn' backing an enum case: more than one visible declaration matches it. Qualify it as one of: alpha.doubleFn, beta.doubleFn
+error E2004: api/<fragment>:16:13: Undefined variable 'doubleFn': a declaration of another module is named with its module, as 'alpha.doubleFn' or 'beta.doubleFn'
 ```
 
 <!-- test: function-backing.error.contested-name-with-different-results-is-called-from-another-file -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-When the candidates disagree about the result, calling the refused case's value from another file reports
-the ambiguity alone — the call's result is not typed from either candidate.
+When the two modules disagree about the result, calling the refused case's value from another file reports the same refusal alone: the call's result is not typed from either function.
 
 ```maxon
 // --- file: alpha/a.maxon
 export typealias Integer = int(i64.min to i64.max)
 
 export function doubleFn(x Integer) returns Integer
-	return x * 3
+	return try x * 3 otherwise panic("out of range")
 end 'doubleFn'
 
 // --- file: beta/ops.maxon
-export function doubleFn(x Integer) returns String
+export function doubleFn(x alpha.Integer) returns String
 	return "{x}"
 end 'doubleFn'
 
@@ -304,16 +296,15 @@ end 'Op'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let f = Op.doubleOp.rawValue
+	let f = api.Op.doubleOp.rawValue
 	return f(10).byteLength() as ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3095: api/<fragment>:16:13: Ambiguous bare function name 'doubleFn' backing an enum case: more than one visible declaration matches it. Qualify it as one of: alpha.doubleFn, beta.doubleFn
+error E2004: api/<fragment>:16:13: Undefined variable 'doubleFn': a declaration of another module is named with its module, as 'alpha.doubleFn' or 'beta.doubleFn'
 ```
 
 <!-- test: function-backing.error.undeclared-name-is-called-from-another-file -->
-<!-- skip: language difference: where maxon's place for a diagnostic is not the offending token, minimaxon reports it at the token, so the undeclared name is refused at the name here and at the start of its statement in maxon (docs/DIFFERENCES.md: where maxon's place for a diagnostic is not the offending token) -->
 A case backed by a function no file declares is refused where it is declared, and calling its value from
 another file adds nothing to that refusal.
 
@@ -327,17 +318,16 @@ end 'Op'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let f = Op.doubleOp.rawValue
+	let f = api.Op.doubleOp.rawValue
 	return f(10) as ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: api/<fragment>:6:2: Undefined variable 'nosuchFn'
+error E2004: api/<fragment>:6:13: Undefined variable 'nosuchFn'
 ```
 
 <!-- test: function-backing.contested-name-qualified-by-its-directory -->
-The remedy E3095 names is writable in the declaration: a directory-qualified function name backs the case with
-the declaration that directory holds.
+A directory-qualified function name backs the case with the declaration that directory holds, whatever other modules declare the same name.
 
 ```maxon
 // --- file: alpha/a.maxon

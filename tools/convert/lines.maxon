@@ -9,17 +9,14 @@ type SourceLine
 	export var origLine as Count
 	export var todos as StringArray
 	export var removed as bool
-	// keepsSyntax is a line that a spec test expects maxon's parser to refuse (E2010), whose parameters keep maxon's
-	// spelling, so minimaxon's parser refuses it too rather than reading a rewrite that means something.
-	export var keepsSyntax as bool
 
 	static function make(origLine Count) returns SourceLine
-		return SourceLine{indent: "", code: Tokens.create(0), trailing: "", comment: "", blank: false, origLine: origLine, todos: StringArray.create(0), removed: false, keepsSyntax: false}
+		return SourceLine{indent: "", code: Tokens.create(0), trailing: "", comment: "", blank: false, origLine: origLine, todos: StringArray.create(0), removed: false}
 	end 'make'
 
 	// commentOnly is a line of a comment alone, which the layout puts at the indent of the code after it.
 	static function commentOnly(consumes indent String, consumes comment String) returns SourceLine
-		return SourceLine{indent: indent, code: Tokens.create(0), trailing: "", comment: comment, blank: false, origLine: 0, todos: StringArray.create(0), removed: false, keepsSyntax: false}
+		return SourceLine{indent: indent, code: Tokens.create(0), trailing: "", comment: comment, blank: false, origLine: 0, todos: StringArray.create(0), removed: false}
 	end 'commentOnly'
 
 	// isCode is whether the line is kept and holds code.
@@ -392,7 +389,8 @@ function joinBracketLines(src String) returns String
 	let toks = lex(src)
 	var out = ""
 	var bracketDepth = 0 as Count
-	var blockInBracket = 0 as Count
+	var keptDepth = 0 as Count
+	var freshLine = true
 	var unclosedString = false
 	var hoistedComments = StringArray.create(0)
 	var stmtStartPos = 0 as Count
@@ -412,15 +410,23 @@ function joinBracketLines(src String) returns String
 				bracketDepth = bracketDepth - 1
 			end 'close'
 		end 'bracket'
-		if bracketDepth > 0 'inside'
-			if t.kind == TokKind.ident and (t.text == "match" or t.text == "otherwise") and lineEndsWithLabel(toks, from: i) 'block'
-				blockInBracket = try blockInBracket + 1 otherwise panic("out of range")
-			end 'block' else if blockInBracket > 0 and t.kind == TokKind.ident and t.text == "end" 'closes'
-				blockInBracket = blockInBracket - 1
-			end 'closes'
-		end 'inside'
+		if bracketDepth == 0 then keptDepth = 0
+		if bracketDepth > 0 and keptDepth == 0 and t.kind == TokKind.newline and opensKeptBlock(toks, at: i) then keptDepth = 1
+		var text = t.text.clone()
+		if freshLine and keptDepth > 0 'kept'
+			// A block written inside brackets is laid out as any block: the lines of its body one level deeper than the statement,
+			// whatever maxon's author indented them to, and its `end` where the block began.
+			let first = i + 1 if t.kind == TokKind.space else i
+			if kindAt(toks, at: first) != TokKind.newline and kindAt(toks, at: first) != TokKind.lineComment and first < toks.count() 'code'
+				let closes = isWordAt(toks, at: first, word: "end")
+				if closes then keptDepth = keptDepth - 1
+				let indent = "{out.sliceBytes(tabRunStart(out, at: stmtStartPos), endPos: stmtStartPos)}{tabText.repeated(keptDepth)}"
+				text = indent if t.kind == TokKind.space else "{indent}{t.text}"
+				if opensBlockLine(toks, first: first) then keptDepth = try keptDepth + 1 otherwise panic("out of range")
+			end 'code'
+		end 'kept'
 		if t.kind == TokKind.string and t.unclosed then unclosedString = true
-		if bracketDepth > 0 and blockInBracket == 0 'join'
+		if bracketDepth > 0 and keptDepth == 0 'join'
 			if t.kind == TokKind.lineComment 'comment'
 				hoistedComments.push(t.text.trim().clone())
 				i = i + 1
@@ -447,7 +453,8 @@ function joinBracketLines(src String) returns String
 				end 'continued'
 			end 'newline'
 		end 'join'
-		out = "{out}{t.text}"
+		out = "{out}{text}"
+		freshLine = t.kind == TokKind.newline
 		if t.kind == TokKind.newline 'newline'
 			unclosedString = false
 			if bracketDepth == 0 'flush'
@@ -463,14 +470,20 @@ function joinBracketLines(src String) returns String
 	return flushHoisted(out, at: stmtStartPos, indent: stmtIndent, comments: hoistedComments)
 end 'joinBracketLines'
 
-// flushHoisted puts the comments that a joined statement held above it, at its indent.
-// The tabs that the lexer gave the line break before the statement are its indent too, so the comments go before them.
-function flushHoisted(out String, at Count, indent String, comments StringArray) returns String
-	if comments.count() == 0 then return out.clone()
+// tabRunStart is where the run of tabs that ends at at in out begins.
+function tabRunStart(out String, at Count) returns Count
 	var start = at
 	while start > 0 and out.byteAt(start - 1) == tabByte 'tabs'
 		start = start - 1
 	end 'tabs'
+	return start
+end 'tabRunStart'
+
+// flushHoisted puts the comments that a joined statement held above it, at its indent.
+// The tabs that the lexer gave the line break before the statement are its indent too, so the comments go before them.
+function flushHoisted(out String, at Count, indent String, comments StringArray) returns String
+	if comments.count() == 0 then return out.clone()
+	let start = tabRunStart(out, at: at)
 	let lineIndent = "{out.sliceBytes(start, endPos: at)}{indent}"
 	var text = bytesBefore(out, stop: start)
 	for c in comments 'each'
@@ -479,20 +492,117 @@ function flushHoisted(out String, at Count, indent String, comments StringArray)
 	return "{text}{bytesFrom(out, start: start)}"
 end 'flushHoisted'
 
-function lineEndsWithLabel(toks Tokens, from Count) returns bool
-	var lastKind = TokKind.other
-	var any = false
-	var i = from
-	while i < toks.count() and kindAt(toks, at: i) != TokKind.newline 'scan'
+// opensKeptBlock is whether the line break at at, inside brackets, opens a block that the brackets keep: the first break at the
+// depth of a `match` that a label ends, or the break after the label of a block handler. The lexer of maxon-bin decides it
+// the same way (keepsBreak, in syntax/lexer.maxon), so the two change together.
+function opensKeptBlock(toks Tokens, at Count) returns bool
+	let before = codeBefore(toks, at: at, count: 1)
+	if before.count() == 0 or kindAt(toks, at: before.get(0)) != TokKind.label then return false
+	return labelsHandler(toks, at: before.get(0)) or followsMatchHeader(toks, at: before.get(0))
+end 'opensKeptBlock'
+
+// codeBefore holds the places of the last count tokens before at that are no blank, comment or line break, nearest first;
+// fewer where the tokens run out. The lexer reads a break inside brackets as whitespace, which no token stands for.
+function codeBefore(toks Tokens, at Count, count Count) returns Counts
+	var places = Counts.create(0)
+	var i = at
+	while i > 0 and places.count() < count 'back'
+		i = i - 1
 		let kind = kindAt(toks, at: i)
-		if kind != TokKind.space and kind != TokKind.lineComment 'code'
-			lastKind = kind
-			any = true
-		end 'code'
+		if kind != TokKind.space and kind != TokKind.lineComment and kind != TokKind.newline then places.push(i)
+	end 'back'
+	return places
+end 'codeBefore'
+
+// afterDot is whether the token at at follows a `.`, which makes a word the name of a member.
+function afterDot(toks Tokens, at Count) returns bool
+	let before = codeBefore(toks, at: at, count: 1)
+	return before.count() > 0 and kindAt(toks, at: before.get(0)) == TokKind.punct and textAt(toks, at: before.get(0)) == "."
+end 'afterDot'
+
+// labelsHandler is whether the label at at can name the block of a `try` expression's handler: it stands straight after
+// `otherwise`, or after the binding `otherwise (name)`, and that `otherwise` is no member's name after a `.`.
+function labelsHandler(toks Tokens, at Count) returns bool
+	let before = codeBefore(toks, at: at, count: 4)
+	if before.count() == 4 and textAt(toks, at: before.get(0)) == ")" and kindAt(toks, at: before.get(1)) == TokKind.ident and textAt(toks, at: before.get(2)) == "(" and isWordAt(toks, at: before.get(3), word: "otherwise") then return not afterDot(toks, at: before.get(3))
+	return before.count() > 0 and isWordAt(toks, at: before.get(0), word: "otherwise") and not afterDot(toks, at: before.get(0))
+end 'labelsHandler'
+
+// followsMatchHeader is whether a `match` that is no member's name after a `.` and no argument's name before a `:` stands at the
+// depth of the label at at, with no line break between them at that depth.
+function followsMatchHeader(toks Tokens, at Count) returns bool
+	var nested = 0 as Count
+	var i = at
+	while i > 0 'back'
+		i = i - 1
+		let kind = kindAt(toks, at: i)
+		if kind == TokKind.newline and nested == 0 'broken'
+			return false
+		end 'broken' else if kind == TokKind.punct 'bracket'
+			let text = textAt(toks, at: i)
+			if isCloseBracket(text) 'close'
+				nested = try nested + 1 otherwise panic("out of range")
+			end 'close' else if isOpenBracket(text) 'open'
+				if nested == 0 then return false
+				nested = nested - 1
+			end 'open'
+		end 'bracket' else if nested == 0 and isWordAt(toks, at: i, word: "match") and not afterDot(toks, at: i) and not namesArgument(toks, at: i) 'keyword'
+			return true
+		end 'keyword'
+	end 'back'
+	return false
+end 'followsMatchHeader'
+
+// namesArgument is whether the token at at is followed by a `:`, as the name of an argument is.
+function namesArgument(toks Tokens, at Count) returns bool
+	var i = try at + 1 otherwise panic("out of range")
+	while i < toks.count() and kindAt(toks, at: i) == TokKind.space 'blank'
 		i = i + 1
-	end 'scan'
-	return any and lastKind == TokKind.label
-end 'lineEndsWithLabel'
+	end 'blank'
+	return kindAt(toks, at: i) == TokKind.punct and textAt(toks, at: i) == ":"
+end 'namesArgument'
+
+// opensBlockLine is whether the line of a block that brackets keep, which starts at first, opens a block of its own: a bracket
+// that opens a kept block, an `end` that goes on with `else`, or a statement whose header a label ends. A character literal
+// ends a line as a label does, so a label ends a header only after what a header has before its label.
+function opensBlockLine(toks Tokens, first Count) returns bool
+	let newline = nextNewline(toks, from: first)
+	if opensKeptBlock(toks, at: newline) then return true
+	let last = codeBefore(toks, at: newline, count: 1)
+	if last.count() == 0 or kindAt(toks, at: last.get(0)) != TokKind.label then return false
+	let head = codeFrom(toks, at: first, count: 3)
+	if head.count() == 0 then return false
+	if isWordAt(toks, at: head.get(0), word: "end") then return head.count() == 3 and isWordAt(toks, at: head.get(2), word: "else")
+	return startsBlockStatement(toks, at: head.get(0)) and not holdsWord(toks, from: first, until: newline, word: "then")
+end 'opensBlockLine'
+
+// codeFrom holds the places of the first count tokens from at that are no blank or comment, up to the end of the line.
+function codeFrom(toks Tokens, at Count, count Count) returns Counts
+	var places = Counts.create(0)
+	var i = at
+	while i < toks.count() and kindAt(toks, at: i) != TokKind.newline and places.count() < count 'forward'
+		let kind = kindAt(toks, at: i)
+		if kind != TokKind.space and kind != TokKind.lineComment then places.push(i)
+		i = i + 1
+	end 'forward'
+	return places
+end 'codeFrom'
+
+// startsBlockStatement is whether the token at at is the word that starts a statement with a block and a label.
+function startsBlockStatement(toks Tokens, at Count) returns bool
+	for word in ["if", "while", "for", "parallel", "try", "match"] 'words'
+		if isWordAt(toks, at: at, word: word) then return true
+	end 'words'
+	return false
+end 'startsBlockStatement'
+
+// holdsWord is whether the tokens from from until until hold the identifier word.
+function holdsWord(toks Tokens, from Count, until Count, word String) returns bool
+	for i in from upto until 'tokens'
+		if isWordAt(toks, at: i, word: word) then return true
+	end 'tokens'
+	return false
+end 'holdsWord'
 
 function splitLines(src String) returns SourceLines
 	let toks = lex(src)

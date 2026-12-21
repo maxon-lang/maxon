@@ -5,93 +5,40 @@ keywords: [ownership, borrow, temporary, lifetime, array, element, field, use-af
 category: type-system
 ---
 
-# A temporary that yields a borrow outlives the borrow
+# A borrow out of a temporary is read while the temporary lives
 
 ## Documentation
 
-An expression whose result is bound to no name is a **temporary**: the statement that built it owns
-it, and the statement's end is where it is freed. That is correct for a value nothing else points
-into — and WRONG the moment the statement takes a **borrow** out of it, because a borrow is a
-pointer into heap the temporary owns:
+An expression whose result is bound to no name is a **temporary**: the statement that built it owns it, and the
+statement's end is where it is freed. `get`, `first` and `last` lend the element the container KEEPS, and a managed
+field read lends the field the box KEEPS, so a borrow out of a temporary points into heap the temporary owns:
 
 ```text
 typealias Bytes = Array with ByteArray
-let n = try make().get(0) otherwise ByteArray.create(0)   // `make()` is a temporary
-print("{n.count()}")                                     // reads into the freed array
+let n = (try make().get(0) otherwise ByteArray.create(0)).clone()   // `make()` is a temporary
+print("{n.count()}")                                                // reads the clone, never the freed array
 ```
 
-`get`/`first`/`last` hand back the element the container KEEPS (a borrow — the container's own
-`__managed_decref` walk destroys it), and a managed field read hands back the field the box KEEPS. Freed
-at the end of the statement, the container takes the borrowed element with it, and the next read is
-of poisoned memory — `0x3F3F3F3F3F3F3F3F`, `__mm_free`'s fill byte read back as a `count()`. A **wrong answer**, with no crash, no refusal, and no leak: the free is legitimate, so
-nothing in the compiler or the runtime has anything to report.
+A program reads such a borrow inside its statement, copying it out with `clone()` or reducing it to a scalar with
+`count()` or `byteLength()`, and the answer is the element's: `make().get(0)` over an array holding five bytes is
+**5**. The same holds wherever the statement sits (a loop body, a ternary arm, a `match` arm, the right-hand side of
+an `or`, a `while` condition), where the temporary is built and released on the path that reached it, on every trip.
 
-⚖ **The temporary's LIFETIME is extended.** A temporary that yields a
-borrow is promoted from statement-scoped to the **borrower's scope**: it becomes a nameless owned
-binding of the innermost open scope frame, dropped exactly once at that frame's exit, on every path.
-So `make().get(0)` answers **5** and reads as it looks.
+A binding of the borrow ITSELF, for a value that cannot be copied, would outlive the temporary and is refused: a
+promise read out of a temporary array through `get` or `first` is E3927, and the fix the message names is to bind
+the container to a variable first.
 
-It is chosen over the two alternatives:
-
-* **refusing the borrow** — loud and cheap, but it would reject natural code;
-* **retaining at the accessor** — which would make `get` mean two things depending on the
-  receiver's PROVENANCE.
-
-The compiler has no liveness pass at drop-insertion time — it emits drops at parse, statically
-scoped — so the extension is stated in scope terms: **the base's drop moves from the statement to the
-scope.** That is the conservative direction: the worst case is a slightly-later decref, never an early
-free.
-
-### What is promoted, and what is not
-
-The promotion asks ONE question — *"is the value this borrow came out of owned by nothing but the
-current statement?"* — and only an UNCONSUMED owned temporary answers yes. Everything else is
-already correct and stays untouched:
-
-| written | why |
+| written | what it reads |
 |---|---|
-| `make().pop()` / `make().remove(i)` | an owned MOVE-OUT: the runtime nulls the slot, so the element outlives the container by construction |
-| `make().get(0)` on `Array with Integer` | a TRIVIAL element is COPIED out — a bare word, with no pointer to dangle |
-| `let held = make()` then `held.get(0)` | a binding already has scope lifetime; a second enrolment would drop the one record twice |
-| `Leaf.make(4).tally` | a SCALAR field is copied, not borrowed |
-
-A PROMISE element is the exception to the trivial row. It is a bare word with no pointer to dangle, but
-the container's destructor reclaims the green thread it names — so a read of one out of a temporary IS
-promoted, on the same terms as a managed element (`promise-read-out-of-a-temporary-array`). A `pop` or
-`remove` of one is not: that already moves the element out.
-
-### Whose scope, exactly
-
-The **innermost open scope frame** — which is the borrower's, because the binding that takes the
-borrow is declared into that same frame in that same statement. So a promoted record dies at a loop
-body's `end` rather than at the function's, and a `return`, a `throw` and a `break` each release it
-on their own path, through the machinery that already drops every owned binding.
-
-A borrow that leaves the frame is LAUNDERED by machinery that already existed, and the promotion is
-what makes those launders happen while the source is still alive:
-
-| where the borrow goes | who gives it a reference of its own |
-|---|---|
-| a `return` / a `throw` | `promoteBorrowedToOwned` — the hand-off door |
-| a struct field / a union payload / a consuming argument | `moveManagedValueInto` / `transferConsumedArg` |
-| a `var` binding | `declareInitializedBinding`'s borrowed-binding promotion |
-| a `try … otherwise <owned>` | `finishValueTry`'s ok-edge incref |
-| a `match` / ternary arm's `gives` | `settleArmGive` — **new**, and the one that was missing |
-
-A FORK ARM is the one place the answer is not "the enclosing scope": a ternary arm, a `match` arm, a
-short-circuit right-hand side and a `while` CONDITION each run on their own path or on every trip, so
-a record held there is released at **that region's** exit instead — and the give leaving the region is
-laundered first. Both halves are needed and each has its own case below: releasing at the enclosing
-scope instead is a decref on a path that never built the record (the register allocator's *"a use
-dominates its def"*) or a leak that grows with the trip count (exit **101**); releasing without the
-launder is the original use-after-free one construct in.
+| `make().pop()` / `make().remove(i)` | the element is MOVED out, so it is owned and outlives the container |
+| `make().get(0)` on `Array with Integer` | a plain word is COPIED out |
+| `let held = make()` then `held.get(0)` | the binding owns the container and drops it at its own scope exit |
+| `makeHolder().name` | a managed field is lent, and read inside the statement |
 
 ## Tests
 
 <!-- test: element-borrowed-out-of-a-temporary-array -->
-⛔ **THE DEFECT.** `make()` builds an array of `ByteArray`, `get(0)` borrows the element, and the
-array is bound to no name. Before the promotion this printed `4557430888798830399` —
-`0x3F3F3F3F3F3F3F3F`, `__mm_free`'s poison byte filling a word.
+`make()` builds an array of `ByteArray`, `get(0)` borrows the element, and the array is bound to no name. The element is cloned inside the statement and its five bytes are counted afterwards.
 ```maxon
 typealias Bytes = Array with ByteArray
 
@@ -117,8 +64,7 @@ end 'main'
 ```
 
 <!-- test: first-borrowed-out-of-a-temporary-array -->
-`first()` is the same borrow through a different arm, and it read the same poison. Every
-borrow-yielding accessor funnels through one door, so one promotion covers all of them.
+`first()` is the same borrow through a different accessor.
 ```maxon
 typealias Bytes = Array with ByteArray
 
@@ -144,7 +90,7 @@ end 'main'
 ```
 
 <!-- test: last-borrowed-out-of-a-temporary-array -->
-`last()`, the third borrowing arm.
+`last()`, the third borrowing accessor.
 ```maxon
 typealias Bytes = Array with ByteArray
 
@@ -168,10 +114,7 @@ end 'main'
 ```
 
 <!-- test: a-var-binding-of-a-borrow-out-of-a-temporary -->
-A `var` reads the same poison a `let` does. The mutable-binding promotion
-(`declareInitializedBinding`'s `promoteBorrowedBinding`) increfs the borrowed element — but the
-incref lands AFTER the container's drop when the container is statement-scoped, so it increfs freed
-memory. Extending the container's lifetime is what puts the two back in order.
+The element is borrowed out of the temporary, cloned inside the statement, and the clone is bound and counted afterwards: five bytes.
 ```maxon
 typealias Bytes = Array with ByteArray
 
@@ -197,8 +140,7 @@ end 'main'
 ```
 
 <!-- test: a-diverging-otherwise-keeps-the-temporary-alive -->
-The DIVERGING `otherwise` takes a different finish path (`finishTerminatedTry`, no merge phi and no
-incref anywhere), so it is a separate reaching route to the same free — and it read the same poison.
+The diverging `otherwise return 0` leaves the function from the error edge only. On the success edge the element is borrowed out of the temporary, cloned inside the statement and counted: five bytes.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
 
@@ -230,9 +172,7 @@ end 'main'
 ```
 
 <!-- test: a-borrow-out-of-a-temporary-inside-a-ternary-arm -->
-A ternary ARM builds its temporary on one path only, and the borrow escapes the arm through the
-result phi. The promotion must still land the container's drop where the arm's own definition
-reaches it.
+A ternary ARM builds its temporary on one path only, and the clone of the borrowed element leaves the arm as the ternary's result, which is counted after it.
 ```maxon
 typealias Bytes = Array with ByteArray
 
@@ -260,9 +200,7 @@ end 'main'
 ```
 
 <!-- test: a-borrow-out-of-a-temporary-inside-a-loop-body -->
-The borrower's scope is the LOOP BODY's frame, not the function's: the container must drop once per
-iteration at the body's `end`, or a loop that runs a thousand times holds a thousand arrays. Read
-back on the last iteration, so an early free is still the poison.
+The temporary is built once per iteration of a loop body, and the clone of its element is counted on each of the four trips (3 + 3 + 3 + 3). A loop that kept every trip's array alive would leak under the leak check.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
 
@@ -292,8 +230,7 @@ end 'main'
 ```
 
 <!-- test: a-borrow-out-of-a-temporary-returned-out-of-the-frame -->
-A `return` LAUNDERS a borrow into an owned value (`promoteBorrowedToOwned` — the aggregate arm
-increfs). That incref has to run while the container is still alive, which it does.
+A function returns a clone of an element it borrowed out of a temporary array, and the caller counts the five bytes it received.
 ```maxon
 typealias Bytes = Array with ByteArray
 
@@ -323,9 +260,7 @@ end 'main'
 ```
 
 <!-- test: two-borrows-out-of-two-temporaries-in-one-statement -->
-Two temporaries in ONE statement, each yielding its own borrow: both are promoted, and both drop
-exactly once. A promotion that keyed on anything but the value's own identity would drop one twice
-and the other never.
+Two temporaries, each yielding its own borrow, in two consecutive statements: both elements are cloned and counted, and both arrays are released exactly once (2 + 3).
 ```maxon
 typealias Wide = int(i64.min to i64.max)
 
@@ -352,9 +287,7 @@ end 'main'
 ```
 
 <!-- test: the-same-temporary-yields-a-borrow-and-an-owned-value -->
-One temporary, two answers in one statement: `count()` reads it and `get(0)` borrows out of it. The
-promotion is MONOTONE — once a temporary has handed out a borrow it keeps scope lifetime, and the
-scalar read alongside changes nothing.
+`n` is a clone of the element borrowed out of one temporary, and `make().count()` reads the count of another: 5 + 1.
 ```maxon
 typealias Bytes = Array with ByteArray
 
@@ -380,8 +313,7 @@ end 'main'
 ```
 
 <!-- test: a-managed-field-borrowed-out-of-a-temporary-box -->
-A managed FIELD read is the other borrow door, and it is the SAME promotion: the box `makeHolder()`
-built is held to the scope's exit, so the text `name` borrows is live when it is read.
+A managed FIELD read is the other borrow: `makeHolder().name` lends the field of a temporary box, and its clone is read after the statement.
 ```maxon
 type Holder
 	export var name as String
@@ -405,10 +337,7 @@ end 'main'
 ```
 
 <!-- test: every-match-arm-gives-a-borrow-out-of-its-own-temporary -->
-⛔⛔ **NOTHING ELSE MAKES THE RESULT PHI OWNED HERE, SO NOTHING ELSE LAUNDERS THE ARMS.** Each arm
-builds its own box and gives a borrow into it; each box dies at ITS arm's exit, on the edge that
-built it. The give is therefore given a reference of its own at the arm's exit, BEFORE the arm's
-records are released (`settleArmGive`) — without it both arms read `0x3F3F3F3F3F3F3F3F`.
+Each arm builds its own box and gives a clone of the field it lends; each box is released at ITS arm's exit, on the edge that built it, and the text given out is read afterwards (5 and 2).
 ```maxon
 typealias Wide = int(i64.min to i64.max)
 
@@ -450,8 +379,7 @@ end 'main'
 ```
 
 <!-- test: both-ternary-arms-give-a-borrow-out-of-their-own-temporary -->
-The ternary twin of the case above, through the same door: a ternary arm is a fork arm, with an
-owned-binding floor of its own like every other fork region.
+The ternary twin of the case above: each arm builds its own box and gives a clone of its field, and the length of the text given out is read afterwards.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
 
@@ -485,11 +413,7 @@ end 'main'
 ```
 
 <!-- test: a-borrow-out-of-a-temporary-inside-a-while-condition -->
-⛔ **THE RISK INVERTS HERE, AND THE LEAK GATE IS WHAT CATCHES IT.** A `while` condition is
-re-evaluated on every trip, so it builds a FRESH record each time while the promotion records ONE —
-held to the frame's exit, that frees the last trip's record and leaks all the others: exit **101**.
-The condition's records are therefore released per iteration, in the condition's own exit block,
-exactly as its temporaries are. 200 trips, so a per-trip leak is unmissable.
+A `while` condition is re-evaluated on every trip, so it builds a FRESH array each time, and each trip's array must be released on that trip: a condition that released only the last one would leak the others and exit 99 under the leak check. The loop runs 300 trips, so a per-trip leak is unmissable.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
 
@@ -518,9 +442,7 @@ end 'main'
 ```
 
 <!-- test: a-borrow-out-of-a-temporary-inside-a-short-circuit-right-hand-side -->
-The right-hand side of an `and`/`or` runs on ONE path, so a record held for a borrow taken inside it
-must die there too — the frame's exit is a block the skipped path never reached. The rhs has its own
-floor; without it the allocator panics with `seedInUse: a use dominates its def`.
+The right-hand side of an `or` runs only when the left side is false, which it is here, so the temporary it builds is borrowed from, counted and released on that path.
 ```maxon
 typealias Bytes = Array with ByteArray
 
@@ -545,11 +467,7 @@ end 'main'
 ```
 
 <!-- test: control-a-borrow-out-of-a-match-arms-payload-binding -->
-**CONTROL.** A borrow out of an arm's PAYLOAD BINDING rather than out of a temporary. The binding's
-box belongs to the scrutinee, which the `let` outlives, so the arm's exit releases nothing the give
-points into — and the answer was already right. It is here because the settlement rule keys on the
-arm's owned-binding tail, which a payload binding also sits in: the rule must not change what this
-program means.
+**CONTROL.** A borrow out of an arm's PAYLOAD BINDING rather than out of a temporary: the scrutinee `w` owns the box and outlives the `let`, and the arm gives a clone of `h.name`.
 ```maxon
 type Holder
 	export var name as String
@@ -582,13 +500,7 @@ end 'main'
 ```
 
 <!-- test: control-an-arm-giving-a-read-of-an-immutable-global -->
-⛔ **CONTROL: THE SETTLEMENT RULE MAY NOT LAUNDER A READ OF MODULE STORAGE.** The arm holds a managed
-payload binding (`h`), which puts it above its own owned floor — but the give is `A`, a `let`-declared
-top-level array, which outlives every scope and so cannot point into anything the arm releases.
-Laundering it anyway sends it to the merge promotion, whose aggregate arm exists precisely to REFUSE an
-incref of a record the language calls immutable, and this legal program would be refused with
-`E2015 … merging a read of a `let`-declared top-level global into an OWNED result`. It compiles and
-answers 1.
+**CONTROL.** The arm holds a managed payload binding (`h`) and gives `A`, a `let`-declared top-level array that outlives every scope, so the arm's exit releases nothing the give points into. The program compiles and answers 1.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
 
@@ -631,9 +543,7 @@ end 'main'
 ```
 
 <!-- test: control-pop-out-of-a-temporary-is-an-owned-move-out -->
-**CONTROL.** `pop()` MOVES the element out — the runtime nulls the slot, so the element outlives the
-container by construction and the result is already OWNED: a promotion that fired here would keep a container alive for a value it no longer
-holds.
+**CONTROL.** `pop()` MOVES the element out, so the result is owned and the array it left is dropped once: the count is 5.
 ```maxon
 typealias Bytes = Array with ByteArray
 
@@ -660,9 +570,7 @@ end 'main'
 ```
 
 <!-- test: control-a-trivial-element-out-of-a-temporary-is-copied -->
-**CONTROL.** A TRIVIAL element is a bare inline word COPIED out of the slot — there is no pointer to
-dangle, and the accessor returns before any ownership question is asked. Correct before, correct
-after.
+**CONTROL.** A plain `Integer` element is a bare word COPIED out of the slot, so nothing lent can dangle.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
 
@@ -684,10 +592,7 @@ end 'main'
 ```
 
 <!-- test: control-an-element-borrowed-out-of-a-bound-container -->
-**CONTROL, and it is the half that keeps the promotion honest.** The identical read through a NAME
-was already right: the binding owns the record and drops it at ITS scope exit. Enrolling it a second
-time would drop the one record twice — which is why the gate is membership of the pending-temporary
-list (the owned values NO binding owns) and not the owned-heap bit.
+**CONTROL.** The identical read through a NAME: the binding owns the array and drops it at its own scope exit, once.
 ```maxon
 typealias Bytes = Array with ByteArray
 
@@ -713,11 +618,8 @@ end 'main'
 5
 ```
 
-<!-- test: promise-read-out-of-a-temporary-array -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-A promise element is a bare word, so the accessor hands it back through the TRIVIAL arm — and the
-array's destructor still reclaims it (`__gt_promise_drop`). A temporary that hands one out must
-therefore live to the borrower's scope exactly as one holding a managed element does.
+<!-- test: error.a-promise-read-out-of-a-temporary-array-is-refused -->
+A promise element is owned by the array that holds it, and the array here is a temporary that ends with the statement. `get(0)` only lends the promise, so a binding of it would outlive the array that reclaims it, and a promise cannot be copied: the binding is refused, and the fix the message names is to bind the array to a variable first.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -731,24 +633,22 @@ function plain() returns Integer
 end 'plain'
 
 function make() returns IntPromiseArray
-	let s = IntPromiseArray.create(0)
+	var s = IntPromiseArray.create(0)
 	s.push(async plain())
 	return s
 end 'make'
 
 function main() returns ExitCode
 	let p = try make().get(0) otherwise panic("has one")
-	return (await p) as ExitCode
+	return try (await p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-7
+```maxoncstderr
+error E3927: <fragment>:20:14: 'p' is bound to what 'get' lends from this value, which ends with the statement, so 'p' would outlive it; 'Promise with Integer' cannot be copied ('Promise with Integer' owns a coroutine, which exactly one owner awaits), so bind the value to a variable first
 ```
 
-<!-- test: promise-first-out-of-a-temporary-array -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-`first()` takes that same trivial arm and names slot 0 without an index argument, and it owes the
-promotion for the same reason.
+<!-- test: error.a-promise-first-out-of-a-temporary-array-is-refused -->
+`first()` lends the first element the same way `get` does, so a promise read out of a temporary array through it is refused for the same reason.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -762,16 +662,16 @@ function plain() returns Integer
 end 'plain'
 
 function make() returns IntPromiseArray
-	let s = IntPromiseArray.create(0)
+	var s = IntPromiseArray.create(0)
 	s.push(async plain())
 	return s
 end 'make'
 
 function main() returns ExitCode
 	let p = try make().first() otherwise panic("has one")
-	return (await p) as ExitCode
+	return try (await p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-7
+```maxoncstderr
+error E3927: <fragment>:20:14: 'p' is bound to what 'first' lends from this value, which ends with the statement, so 'p' would outlive it; 'Promise with Integer' cannot be copied ('Promise with Integer' owns a coroutine, which exactly one owner awaits), so bind the value to a variable first
 ```

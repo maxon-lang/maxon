@@ -1,7 +1,7 @@
 ---
 feature: sendable-bounds
 status: experimental
-keywords: [region, bound, sendable, where, generic, instantiation, function type, interface, promise, immutable, share]
+keywords: [bound, sendable, isolated, where, generic, instantiation, function type, interface, promise, frozen, service handle, E3215]
 category: semantics
 ---
 
@@ -11,30 +11,29 @@ category: semantics
 
 A type argument meets `where T implements sendable` when two things hold of it.
 
-It must STAND as sendable: it is a value (a scalar, `String`, `Character`, a C string, or any aggregate that is not
-`unique` and owns no counted box, such as a union with no payload or a record packed in a word), a service handle
-or a `SharedValue` handle; or it is written `immutable` and is not `unique`. A `unique` type never meets `sendable`,
-whatever its size. A record that is a counted box is a plain record, not a value: one whose fields do not fit one
-word is, even when every field is a `let` of a value. A container instance, a tuple, a union whose cases carry a
-payload and an instance of a generic record are plain records too, whether written directly or through an alias;
-each is refused bare and admitted as `immutable`. A function type, an interface type and a promise are not values, and
-neither is an alias of one; writing `immutable` before one does not make it one.
+It must STAND as sendable: it is a value (a scalar, `String`, `Character`, a C string, an enum, or a record packed in a
+word), a service handle, or `frozen with` data that is not `noncopyable`. A `noncopyable` type never meets `sendable`,
+whatever its size. A record whose fields do not fit one word is a plain record, not a value, even when every field is a
+value. A container instance, a tuple, a union whose cases carry a payload and an instance of a generic record are plain
+records too, whether written directly or through an alias; each is refused bare and admitted `frozen with`. A function
+type, an interface type and a promise are not values, and neither is an alias of one; writing `frozen with` before one
+does not make it one.
 
-And a value of it must be SHAREABLE with another thread: the share walk that `freeze` and `SharedValue` use must
-be able to mark everything its graph reaches. An `immutable` record whose graph reaches a function value stands
-as sendable but cannot be shared, so the bound refuses it too and names what the graph reaches. A type that owns
-no counted record needs no walk. The bound judges the type's own graph and never the conformers of an interface
-the graph holds: an `immutable` record with a field of an interface type meets the bound in every program. What
-such a field may hold is judged where a value is made shared — at a `freeze`, a `publish` or a registration —
-in a program that spawns a service.
+And a value of it must be able to cross into a service: a `sendable`-bound parameter may stand as the factory parameter or
+the reply of a generic service, which the bound alone judges, and a service refuses a function value (E3217). A frozen
+record whose graph reaches a function value stands as sendable but would cross into a service with it, so the bound refuses
+it too (E3215) and names what the graph reaches, though `freeze` itself accepts such a record. The bound judges the
+type's own graph and never the conformers of an interface the graph holds: a `frozen with` record with a field of an
+interface type meets the bound in every program, and what such a field holds is judged where a value is put into the
+interface value.
 
 ```text
-typealias StepPool   = Pool with Step               // refused: a function type
-typealias HolderPool = Pool with immutable Holder   // refused when Holder's graph reaches a function value
-typealias JobPool    = Pool with immutable Job      // accepted: Job's graph is strings and numbers
+typealias StepPool   = Pool with Step                // refused: a function type
+typealias HolderPool = Pool with frozen with Holder  // refused when Holder's graph reaches a function value
+typealias JobPool    = Pool with frozen with Job     // accepted: Job's graph is strings and numbers
 ```
 
-Each refusal is reported at the instantiation the program wrote, naming the argument as the program wrote it.
+Each refusal is `E3215`, reported at the instantiation the program wrote, naming the argument as the program wrote it.
 A `spawn` that infers a generic service's argument from its factory's arguments is an instantiation too, reported
 at the factory the `spawn` calls.
 
@@ -45,11 +44,11 @@ bounds and nothing else.
 - A bare `P` meets `sendable` only when `D` declares `where P implements sendable`, and meets `isolated` only when `D`
   declares `where P implements isolated`. Neither bound proves the other; a type that fills both kinds of position declares
   both (`where P implements sendable and isolated`).
-- An `immutable` aggregate over `P` meets `sendable` when every parameter it mentions is bounded `sendable` in `D`,
-  it is not `unique`, and the rest of its graph can be shared. A bare aggregate over `P` (a tuple, a container
+- A `frozen with` aggregate over `P` meets `sendable` when every parameter it mentions is bounded `sendable` in `D`,
+  it is not `noncopyable`, and the rest of its graph can be shared. A bare aggregate over `P` (a tuple, a container
   instance, an instance of a generic record, a union) never meets `sendable`.
-- Under `isolated`, an aggregate over `P` is met only when it is `unique` whatever `P` is: a generic record
-  declared `is unique`, or one holding a `unique` part that does not come from `P`.
+- Under `isolated`, an aggregate over `P` is met only when it is `noncopyable` whatever `P` is: a generic record
+  declared `is noncopyable`, or one holding a `noncopyable` part that does not come from `P`.
 - A function type, an interface type and a promise are refused in `D` whatever `P` is.
 
 Each refusal is reported once, where `D` writes the argument, however many instantiations `D` has, none included, and
@@ -57,7 +56,7 @@ names the parameter, `D` and the bound that would prove it.
 
 A generic service's factory parameter or reply whose declared type is the bare type parameter of a `sendable`
 bound is judged by the bound alone, so a refused argument is reported once, by the bound. A type built over the
-parameter (`Array with T`) crosses to the service as any other type does and needs `isolated` or `immutable`.
+parameter (`Array with T`) crosses to the service as any other type does: it moves in (`consumes`) or is `frozen with`.
 
 ## Tests
 
@@ -409,7 +408,7 @@ error E3171: specs/sendable-bounds/a-sendable-bound-refuses-an-immutable-promise
 ```
 
 <!-- test: a-sendable-bound-refuses-an-immutable-record-whose-graph-reaches-a-function-value -->
-`immutable Holder` stands as sendable, but a `Holder` holds a function value, which no share walk can mark, so
+`immutable Holder` stands as sendable, but a `Holder` holds a function value, which a service refuses (E3217), so
 the bound refuses it and names what the graph reaches.
 
 ```maxon
@@ -555,12 +554,10 @@ end 'main'
 2
 ```
 
-<!-- test: freezing-a-record-whose-interface-field-reaches-a-function-value-is-refused-at-the-freeze -->
-<!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), by walking the conformers the program converts to the interface, and this compiler lets such an interface value cross, as a function value crosses (D5, docs/DIFFERENCES.md: interface values) (docs/DIFFERENCES.md: Interface values) -->
-In a program that spawns a service, the `freeze` that makes a `Holder` shared judges what its `Shape` field may
-hold, and a `Stepper` holds a function value, so the `freeze` is refused. `Pool with immutable Holder` still
-meets the bound: the refusal is the `freeze`'s, and the bound reports nothing.
-wasm32-wasi answers `E3104` for its `spawn` before the `freeze` is judged, so the case is pinned on the native lanes.
+<!-- test: a-frozen-record-whose-interface-field-holds-a-function-value-is-read-by-every-thread -->
+In a program that spawns a service, a frozen `Holder` is read by every iteration of a `parallel` loop. Its `Shape` field
+holds a `Stepper`, which holds a function value, and each read answers the same: `Pool with frozen with Holder` meets the
+bound, and all 64 reads give 2.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -617,73 +614,22 @@ function wrap() returns Shape
 	return Stepper.create(function(n) gives try n + 1 otherwise panic("out of range"))
 end 'wrap'
 
+typealias TallyArray = Array with Tally
+
 function main() returns ExitCode
 	let door = spawn Door.create()
 	door.handle.shutdown()
 	door.wait()
 	let pool = HolderPool.create(freeze(Holder.create(wrap())))
-	print("{pool.item.shape.area()}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3171: <fragment>:58:31: `Holder` cannot be frozen: its `shape` is a `Shape`, and `Stepper` stands at `Shape` but no share walk can mark it: its `step` is a function value, a closure record that owns what it captures and does not cross to another thread — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Hold that part in a service, or use a separate interface
-note: <fragment>:52:9: `Stepper` is converted to `Shape` here
-```
-
-<!-- test: a-sendable-bound-accepts-an-immutable-record-whose-interface-field-holds-an-os-handle -->
-<!-- skip: language difference: a value with a destructor is not Droppable, so it is not put in an interface value, which drops what it holds (E3919), where maxon refuses its freeze (docs/DIFFERENCES.md: A type declares a destructor to opt out of dropping, and Droppable is a structural bound) -->
-<!-- process: own -->
-A `Holder` holds a `Shape`, and the program converts a `Port`, which holds a listening socket, to `Shape`. The
-bound judges `Holder`'s own graph, not the conformers of `Shape`, so `immutable Holder` meets it, and in a program
-that spawns no service the `freeze` shares nothing with another thread.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-interface Shape
-	function area() returns Tally
-end 'Shape'
-
-type Port implements Shape
-	export let listener as TcpListener
-
-	static function create(consumes listener TcpListener) returns Self
-		return Self{listener: listener}
-	end 'create'
-
-	function area() returns Tally
-		return 2
-	end 'area'
-end 'Port'
-
-type Holder
-	export let shape as Shape
-
-	static function create(consumes shape Shape) returns Self
-		return Self{shape: shape}
-	end 'create'
-end 'Holder'
-
-type Pool uses T where T implements sendable
-	export var item as T
-
-	static function create(consumes item T) returns Self
-		return Self{item: item}
-	end 'create'
-end 'Pool'
-
-typealias HolderPool = Pool with frozen with Holder
-
-function open(mutates listener TcpListener) returns Shape
-	return Port.create(listener)
-end 'open'
-
-function main() returns ExitCode
-	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	let pool = HolderPool.create(freeze(Holder.create(open(listener))))
-	print("{pool.item.shape.area()}\n")
-	try listener.close() otherwise ignore
+	var out = TallyArray.filled(64, value: 0)
+	parallel (i, r) in out.enumerated() 'p'
+		r = pool.item.shape.area()
+	end 'p'
+	var total = 0 as Count
+	for v in out 'sum'
+		if v == 2 then total = try total + 1 otherwise panic("count")
+	end 'sum'
+	print("{pool.item.shape.area()} {total}\n")
 	return 0
 end 'main'
 ```
@@ -691,15 +637,13 @@ end 'main'
 0
 ```
 ```stdout
-2
+2 64
 ```
 
-<!-- test: freezing-a-record-whose-interface-field-reaches-an-os-handle-is-refused-at-the-freeze -->
-<!-- skip: language difference: a value with a destructor is not Droppable, so it is not put in an interface value, which drops what it holds (E3919), where maxon refuses its freeze (docs/DIFFERENCES.md: A type declares a destructor to opt out of dropping, and Droppable is a structural bound) -->
-In a program that spawns a service, the `freeze` that makes a `Holder` shared judges what its `Shape` field may
-hold, and a `Port` holds an OS handle, so the `freeze` is refused. `Pool with immutable Holder` still meets the
-bound: the refusal is the `freeze`'s, and the bound reports nothing.
-wasm32-wasi answers `E3104` for its `spawn` and `TcpListener.bind` before the `freeze` is judged, so the case is pinned on the native lanes.
+<!-- test: error.a-record-that-holds-an-os-handle-is-not-put-in-an-interface-value-before-a-freeze-judges-it -->
+In a program that spawns a service, a `Holder` is frozen with a `Shape` field, and a `Port` holds an OS handle. A `Port`
+cannot be put in a `Shape` value, which drops what it holds, so `open` is refused where it converts the `Port`, before
+any `freeze` judges what the field may hold.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -745,7 +689,7 @@ service Door
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
+	export function look(mutates self, n Tally)
 		self.seen = n
 	end 'look'
 end 'Door'
@@ -756,7 +700,8 @@ end 'open'
 
 function main() returns ExitCode
 	let door = spawn Door.create()
-	door.shutdown()
+	door.handle.shutdown()
+	door.wait()
 	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let pool = HolderPool.create(freeze(Holder.create(open(listener))))
 	print("{pool.item.shape.area()}\n")
@@ -765,8 +710,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3171: <fragment>:58:31: `Holder` cannot be frozen: its `shape` is a `Shape`, and `Port` stands at `Shape` but no share walk can mark it: its `listener` is a `TcpListener`, which holds an OS handle — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Hold that part in a service, or use a separate interface
-note: <fragment>:51:9: `Port` is converted to `Shape` here
+error E3919: <fragment>:51:2: a value of 'Port' cannot be put in a 'Shape' value, which drops what it holds: 'Port' holds 'TcpListener' in its field 'listener'; 'TcpListener' has a destructor; a 'TcpListener' is ended only by calling one of its destructors; remove them if its values may be copied and dropped
 ```
 
 <!-- test: a-sendable-bound-refuses-a-container-instance-through-an-alias -->
@@ -1543,9 +1487,8 @@ error E3215: <fragment>:11:12: 'T' of 'Outer' is not bounded `isolated`, so it c
 ```
 
 <!-- test: a-generic-type-bounding-its-parameter-both-ways-fills-a-sendable-and-an-isolated-position -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`Outer` declares `where T implements sendable and isolated`, so it proves both bounds: the `Pool with T` and the `Cell with T`
-it writes are met, and `Outer with Tally` runs.
+`Outer` declares `where T implements sendable and isolated` (and `Copyable`, since it hands `item` to both), so it proves
+both bounds: the `Pool with T` and the `Cell with T` it writes are met, and `Outer with Tally` runs.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1566,14 +1509,14 @@ type Cell uses T where T implements isolated
 	end 'create'
 end 'Cell'
 
-type Outer uses T where T implements sendable and isolated
+type Outer uses T where T implements sendable and isolated and Copyable
 	typealias Sent = Pool with T
 	typealias Held = Cell with T
 	export var sent as Sent
 	export var held as Held
 
 	static function create(consumes item T) returns Self
-		return Self{sent: Sent.create(item), held: Held.create(item)}
+		return Self{sent: Sent.create(item.clone()), held: Held.create(item)}
 	end 'create'
 end 'Outer'
 
@@ -2496,11 +2439,9 @@ end 'main'
 error E3215: specs/sendable-bounds/a-sendable-bound-refuses-a-function-type-in-a-generic-type-nothing-instantiates.maxon:12:12: 'fn(T) returns T' is a function type, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: the bound takes a value, a service handle, or a `frozen with` type that is not `noncopyable`
 ```
 
-<!-- test: a-recursive-function-alias-held-in-nested-containers-compiles -->
-<!-- skip: language difference: a function typealias that names itself, directly or through other typealiases, is a typealias cycle (E2012), where maxon reads it as a finite type (docs/DIFFERENCES.md: A function typealias that names itself is a cycle) -->
-A function alias that names itself in its own parameter list is a finite type. Finding which type parameters an
-argument mentions looks inside function types, and meets `Loop` again inside `Loop`: it answers once per alias
-and stops there, so the program compiles and runs.
+<!-- test: error.a-function-alias-that-names-itself-is-a-cycle-held-in-nested-containers -->
+A function alias that names itself in its own parameter list has no finite spelling, however deep in containers it is
+held: it is a typealias cycle.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -2515,17 +2456,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-0
+```maxoncstderr
+error E2012: <fragment>:4:27: Circular typealias dependency: Loop
 ```
 
-<!-- test: a-sendable-bound-refuses-each-of-two-mutually-recursive-function-aliases-over-a-type-parameter -->
-<!-- skip: language difference: a function typealias that names itself, directly or through other typealiases, is a typealias cycle (E2012), where maxon reads it as a finite type (docs/DIFFERENCES.md: A function typealias that names itself is a cycle) -->
-`Loop2` and `Loop` name each other and only `Loop` names `T`, so both mention `T`, whichever of them the walk meets first.
-`First` is `Tag with Loop` and `Second` is `Tag with Loop2`; each `Pool with immutable` of them is refused where `Outer` writes it.
+<!-- test: error.two-function-aliases-that-name-each-other-over-a-type-parameter-are-a-cycle -->
+`Loop2` and `Loop` name each other, so neither has a finite spelling, whatever `T` is: the cycle is refused and the
+`Pool with frozen with` aliases built over them are never judged.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -2533,7 +2470,7 @@ typealias Tally = int(0 to 1024)
 type Tag uses P
 	export let s as String
 
-	static function create(s String) returns Self
+	static function create(consumes s String) returns Self
 		return Self{s: s}
 	end 'create'
 end 'Tag'
@@ -2567,58 +2504,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3215: <fragment>:25:12: 'Outer.First' is built over 'T' of 'Outer', which is not bounded `sendable`, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: declare `where T implements sendable` on 'Outer'
-error E3215: <fragment>:26:12: 'Outer.Second' is built over 'T' of 'Outer', which is not bounded `sendable`, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: declare `where T implements sendable` on 'Outer'
-```
-
-<!-- test: a-sendable-bound-names-the-first-declared-parameter-for-each-member-of-a-cycle -->
-<!-- skip: language difference: a function typealias that names itself, directly or through other typealiases, is a typealias cycle (E2012), where maxon reads it as a finite type (docs/DIFFERENCES.md: A function typealias that names itself is a cycle) -->
-`Loop2` and `Loop` name each other, and between them they mention both `T` and `U`, neither of which `Outer` bounds
-`sendable`. Each `Pool with immutable` of `First` or `Second` is refused where `Outer` writes it, and both name `T`, the
-one `Outer` declares first, whichever of the two aliases is written first.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-type Tag uses P
-	export let s as String
-
-	static function create(s String) returns Self
-		return Self{s: s}
-	end 'create'
-end 'Tag'
-
-type Pool uses T where T implements sendable
-	export var item as T
-
-	static function create(consumes item T) returns Self
-		return Self{item: item}
-	end 'create'
-end 'Pool'
-
-type Outer uses T, U
-	typealias Loop2 = function(U, Loop) returns Tally
-	typealias Loop = function(T, Loop2) returns Tally
-	typealias First = Tag with Loop
-	typealias Second = Tag with Loop2
-	typealias A = Pool with frozen with Second
-	typealias B = Pool with frozen with First
-	export var a as A
-	export var b as B
-
-	static function create(a A, b B) returns Self
-		return Self{a: a, b: b}
-	end 'create'
-end 'Outer'
-
-function main() returns ExitCode
-	print("none\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3215: <fragment>:25:12: 'Outer.Second' is built over 'T' of 'Outer', which is not bounded `sendable`, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: declare `where T implements sendable` on 'Outer'
-error E3215: <fragment>:26:12: 'Outer.First' is built over 'T' of 'Outer', which is not bounded `sendable`, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: declare `where T implements sendable` on 'Outer'
+error E2012: <fragment>:22:28: Circular typealias dependency: Outer.Loop2 -> Outer.Loop -> Outer.Loop2
 ```
 
 <!-- test: a-sendable-bound-refuses-a-function-type-over-a-type-parameter-nested-in-a-container-in-a-generic-type -->
@@ -3779,71 +3665,7 @@ end 'main'
 1
 ```
 
-<!-- test: a-sendable-bound-accepts-a-shared-value-handle -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-A `SharedValue` handle is read by every thread at once by design, so it is sendable as it stands.
-
-```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Label = SharedValue with String
-
-type Pool uses T where T implements sendable
-	export var item as T
-
-	static function create(consumes item T) returns Self
-		return Self{item: item}
-	end 'create'
-end 'Pool'
-
-typealias LabelPool = Pool with Label
-
-function main() returns ExitCode
-	let pool = LabelPool.create(Label.create("hello"))
-	print("{pool.item.current()}\n")
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-hello
-```
-
-<!-- test: a-sendable-bound-accepts-a-shared-value-handle-written-directly -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-`SharedValue with String` written as the argument, with no alias, is a `SharedValue` handle as `Label` is.
-
-```maxon
-type Pool uses T where T implements sendable
-	export var item as T
-
-	static function create(consumes item T) returns Self
-		return Self{item: item}
-	end 'create'
-end 'Pool'
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias LabelPool = Pool with SharedValue with String
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Label = SharedValue with String
-
-function main() returns ExitCode
-	let pool = LabelPool.create(Label.create("hello"))
-	print("{pool.item.current()}\n")
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-hello
-```
-
 <!-- test: a-sendable-bound-accepts-the-handle-of-a-service-whose-state-holds-a-function-value -->
-<!-- skip: language difference: a message that calls through a function value, whose target the check cannot see, may wait on another party while it holds its service (E3221), where maxon counts the call as no wait (docs/DIFFERENCES.md: Services) -->
 A handle reaches its service by message, so what the service's state holds, a function value here, never crosses
 with it.
 
@@ -3860,7 +3682,7 @@ service Stepper
 	end 'create'
 
 	export function apply(n Tally) returns Tally
-		return self.step(n)
+		return try n + 1 otherwise panic("out of range")
 	end 'apply'
 end 'Stepper'
 
@@ -4321,35 +4143,19 @@ end 'main'
 error E3215: specs/sendable-bounds/a-sendable-service-bound-reports-a-plain-record-spawned-by-a-generic-function-once.maxon:27:28: 'U' is not bounded `sendable`, so it cannot be 'T' of 'Keeper', which declares `where T implements sendable`: a generic function's `where` clause cannot bound 'U' `sendable`: write the instance over a concrete type, or in a generic type that declares `where U implements sendable`
 ```
 
-<!-- test: a-generic-function-called-with-its-callers-type-parameter-is-refused-at-the-call-before-any-bound -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-A method of `Outer uses T` calls `startKeeper(self.item)`, which would infer `U` as `Outer`'s own `T`. A generic
-function's type parameter is never inferred as another declaration's type parameter, so the call is refused in
-`Outer`, where the author must change it, and no copy of `startKeeper` exists for the bound of `Keeper` to judge.
+<!-- test: a-generic-function-takes-its-callers-type-parameter-as-its-own -->
+A method of `Outer uses T` calls `size(self.item.clone())`, and the call fixes `size`'s `U` to `Outer`'s own `T`. A generic
+function is checked once against its bounds, so the call is judged in `Outer` against `T`'s bounds (`Copyable` and
+`Droppable` here, which the call needs), and `TallyOuter` runs.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-service Keeper uses T where T implements sendable
-	var item as T
-	var seen as Tally
+function size(consumes item U) uses U returns Tally where U implements Droppable
+	return 7
+end 'size'
 
-	static function create(consumes item T) returns Self
-		return Self{item: item, seen: 0}
-	end 'create'
-
-	export function bump(mutates self) returns Tally
-		self.seen = try self.seen + 1 otherwise panic("out of range")
-		return self.seen
-	end 'bump'
-end 'Keeper'
-
-function startKeeper(consumes item U) uses U returns Tally where U implements Droppable
-	let keeper = spawn Keeper.create(item)
-	return try await keeper.bump() otherwise 0
-end 'startKeeper'
-
-type Outer uses T
+type Outer uses T where T implements Copyable and Droppable
 	var item as T
 
 	static function create(consumes item T) returns Self
@@ -4357,7 +4163,7 @@ type Outer uses T
 	end 'create'
 
 	function start() returns Tally
-		let seen = startKeeper(self.item)
+		let seen = size(self.item.clone())
 		return seen
 	end 'start'
 end 'Outer'
@@ -4370,8 +4176,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3181: <fragment>:31:14: type parameter 'U' of 'startKeeper' cannot be 'type parameter': a generic function's type parameter is inferred as a number (a ranged typealias included), `String`, `bool`, `Character`, a `type` declaration or an enum; a generic instance, whichever typealias names it, is none of these
+```exitcode
+0
+```
+```stdout
+7
 ```
 
 <!-- test: a-sendable-service-bound-spawns-with-a-string -->
@@ -4412,7 +4221,6 @@ end 'main'
 ```
 
 <!-- test: a-sendable-service-bound-spawns-with-a-service-handle -->
-<!-- skip: language difference: what crosses into a service is moved or frozen, never lent (docs/DIFFERENCES.md: Services) -->
 A service handle reaches its service by message, so `Keeper with Counter.handle` meets the bound, and the
 service runs.
 
@@ -4449,9 +4257,13 @@ end 'Keeper'
 function main() returns ExitCode
 	let counter = spawn Counter.create()
 	let first = try await counter.bump() otherwise 0
-	let keeper = spawn Keeper.create(counter)
+	let keeper = spawn Keeper.create(counter.handle)
 	let seen = try await keeper.bump() otherwise 0
 	print("{first} {seen}\n")
+	keeper.handle.shutdown()
+	keeper.wait()
+	counter.handle.shutdown()
+	counter.wait()
 	return 0
 end 'main'
 ```
@@ -4462,11 +4274,10 @@ end 'main'
 1 1
 ```
 
-<!-- test: a-sendable-service-bound-leaves-a-type-built-over-the-parameter-to-the-crossing-rule -->
-<!-- skip: language difference: services cross by ownership, not by capability word: a factory parameter of a type built over a sendable-bounded parameter moves in when it is consumed, so maxon's refusal of a factory parameter that writes no capability word (E3217) is not raised (docs/DIFFERENCES.md: Services cross by ownership, not by capability word) -->
-CONTROL: `Items` is `Array with T`, a type built over the parameter, not the bare parameter, so the factory
-parameter crosses to the service as any array does and needs a capability word, even though `Keeper with
-String` meets the bound.
+<!-- test: error.a-factory-parameter-of-a-type-built-over-the-bound-parameter-is-stored-only-by-moving-it -->
+`Items` is `Array with T`, a type built over the parameter, not the bare parameter, so the factory
+parameter is judged as any array is: the service stores it, so the parameter is refused unless it is `consumes`,
+even though `Keeper with String` meets the bound.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -4478,7 +4289,7 @@ service Keeper uses T where T implements sendable
 	var items as Items
 	var seen as Tally
 
-	static function create(consumes items Items) returns Self
+	static function create(items Items) returns Self
 		return Self{items: items, seen: 0}
 	end 'create'
 
@@ -4504,12 +4315,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:28:15: parameter `items` of the factory `Keeper.create` is a `Keeper.Items` with no capability word, and this `spawn` moves its arguments into the state of `Keeper`, a service — whose state is run by whichever green thread takes its next message, so what crosses must be owned by one side or read-only on both. `isolated` gives the value away: the sender builds it for this one send and no other name reaches it afterwards. `immutable` shares it: the sender freezes it (`freeze x.clone()`), and both threads only read it. Write it `create(items isolated …)` or `create(items immutable …)`
+error E3900: <fragment>:12:22: 'items' is borrowed, not owned, so it cannot be moved into field 'items'; use 'items.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
-
-### The `isolated` bound
-
-The `isolated` bound reads the same list of values and handles as `sendable`, and otherwise asks whether the argument is `unique`. A function type and a plain array are refused.
 
 <!-- test: an-isolated-bound-refuses-a-function-type -->
 A function type is not a value and is not `unique`, so an `isolated` bound refuses it.
@@ -4906,11 +4713,25 @@ end 'main'
 true
 ```
 
-<!-- test: an-isolated-bound-accepts-a-shared-value-handle-written-directly -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-A `SharedValue` handle is on the list both bounds read, so an `isolated` bound takes `SharedValue with String`.
+<!-- test: an-isolated-bound-accepts-a-service-handle -->
+A service handle is on the list both bounds read, so an `isolated` bound takes `Counter.handle`.
 
 ```maxon
+typealias Tally = int(0 to 1024)
+
+service Counter
+	var seen as Tally
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function bump(mutates self) returns Tally
+		self.seen = try self.seen + 1 otherwise panic("out of range")
+		return self.seen
+	end 'bump'
+end 'Counter'
+
 type Cell uses T where T implements isolated
 	export var item as T
 
@@ -4919,15 +4740,15 @@ type Cell uses T where T implements isolated
 	end 'create'
 end 'Cell'
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias LabelCell = Cell with SharedValue with String
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Label = SharedValue with String
+typealias CounterCell = Cell with Counter.handle
 
 function main() returns ExitCode
-	let cell = LabelCell.create(Label.create("hello"))
-	print("{cell.item.current()}\n")
+	let counter = spawn Counter.create()
+	let cell = CounterCell.create(counter.handle)
+	let seen = try await cell.item.bump() otherwise 0
+	print("{seen}\n")
+	counter.handle.shutdown()
+	counter.wait()
 	return 0
 end 'main'
 ```
@@ -4935,7 +4756,7 @@ end 'main'
 0
 ```
 ```stdout
-hello
+1
 ```
 
 <!-- test: an-isolated-bound-refuses-a-container-instance-through-an-extension-alias-named-through-a-conformer -->

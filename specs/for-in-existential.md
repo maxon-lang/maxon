@@ -57,7 +57,6 @@ needs a second witness table travelling with the first, which is the wall `stdli
 ## Tests
 
 <!-- test: existential.cursor-protocol -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
 ⭐ **THE WHOLE FEATURE IN ONE PROGRAM, with no generics and no `Array` anywhere.** `Seq` requires the cursor
 protocol, `Upto` conforms, and `total` takes the EXISTENTIAL. Both protocol calls are witness dispatches.
 ```maxon
@@ -80,7 +79,7 @@ type Upto implements Seq
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -88,16 +87,16 @@ type Upto implements Seq
 	end 'advance'
 end 'Upto'
 
-function total(source Seq) returns Integer
+function total(mutates source Seq) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'total'
 
 function main() returns ExitCode
-	let u = Upto.create(4)
+	var u = Upto.create(4) as Seq
 	print("{total(u)}\n")
 	return 0
 end 'main'
@@ -110,7 +109,6 @@ end 'main'
 ```
 
 <!-- test: existential.cursor-protocol-inherited -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
 The protocol reaches the existential through `extends`. `Counted` declares only `size()`; `current()` and
 `advance()` are `Seq`'s, and the loop finds them because the requirement list is transitive.
 ```maxon
@@ -141,7 +139,7 @@ type Upto implements Counted
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -149,16 +147,16 @@ type Upto implements Counted
 	end 'advance'
 end 'Upto'
 
-function report(source Counted) returns Integer
+function report(mutates source Counted) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
-	return sum + source.size()
+	return try sum + source.size() otherwise panic("out of range")
 end 'report'
 
 function main() returns ExitCode
-	let u = Upto.create(3)
+	var u = Upto.create(3) as Counted
 	print("{report(u)}\n")
 	return 0
 end 'main'
@@ -171,7 +169,6 @@ end 'main'
 ```
 
 <!-- test: existential.generic-conformer -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
 The conformer is a GENERIC type. The compiler compiles one body per generic type, so one
 `__witness_Tagged.Seq` answers for every instantiation — the existential holds a `Tagged with Integer`
 and the loop dispatches through that one table.
@@ -188,7 +185,7 @@ type Tagged uses T implements Seq
 	let limit as Integer
 	let tag as T
 
-	static function create(limit Integer, tag T) returns Self
+	static function create(limit Integer, consumes tag T) returns Self
 		return Self{pos: 1, limit: limit, tag: tag}
 	end 'create'
 
@@ -196,7 +193,7 @@ type Tagged uses T implements Seq
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -206,16 +203,16 @@ end 'Tagged'
 
 typealias IntTagged = Tagged with Integer
 
-function total(source Seq) returns Integer
+function total(mutates source Seq) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'total'
 
 function main() returns ExitCode
-	let t = IntTagged.create(5, tag: 7)
+	var t = IntTagged.create(5, tag: 7) as Seq
 	print("{total(t)}\n")
 	return 0
 end 'main'
@@ -228,7 +225,6 @@ end 'main'
 ```
 
 <!-- test: existential.managed-element -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
 ⚠ **The element is MANAGED.** `current()` returns a `String` the conformer MINTS per call, so the value the
 loop hands the body is an owned heap record that must be released once per trip and not once more. A leak
 or a double release is a non-zero exit here, not a wrong number.
@@ -252,7 +248,7 @@ type Numbered implements Lines
 		return "line number {self.pos} of this managed sequence"
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -260,14 +256,14 @@ type Numbered implements Lines
 	end 'advance'
 end 'Numbered'
 
-function show(source Lines)
+function show(mutates source Lines)
 	for text in source 'walk'
 		print("{text}\n")
 	end 'walk'
 end 'show'
 
 function main() returns ExitCode
-	let n = Numbered.create(3)
+	var n = Numbered.create(3) as Lines
 	show(n)
 	return 0
 end 'main'
@@ -372,7 +368,9 @@ end 'main'
 The existential requires the `Iterable` half instead. `createIterator()` is dispatched once through the
 witness table, in the preheader, and what it returns is a concrete cursor the loop then walks directly. The
 cursor holds the receiver's array, so `Numbers.createIterator` counts as writing its receiver and the requirement
-declares `mutable self`.
+declares `mutates self`. The loop calls it as `source.createIterator()` written out would be, so `total` takes its
+source `mutates`, and a `mutates` parameter of an interface type takes an interface value, so the callers put theirs in
+a `var` with `as Bag`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -417,7 +415,7 @@ type Numbers implements Bag
 	end 'createIterator'
 end 'Numbers'
 
-function total(source Bag) returns Integer
+function total(mutates source Bag) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
 		sum = try sum + item otherwise panic("out of range")
@@ -430,9 +428,9 @@ function main() returns ExitCode
 	filled.push(4)
 	filled.push(5)
 	filled.push(6)
-	let some = Numbers.create(filled)
+	var some = Numbers.create(filled) as Bag
 	print("{total(some)}\n")
-	let none = Numbers.create(IntArray.create(0))
+	var none = Numbers.create(IntArray.create(0)) as Bag
 	print("{total(none)}\n")
 	return 0
 end 'main'
@@ -700,7 +698,6 @@ end 'main'
 ```
 
 <!-- test: existential.managed-element-early-exits -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
 ⚠ **THE PER-TRIP RELEASE ON THE EXITS THE FALL-THROUGH CASE CANNOT REACH.** `giveTemporaryScopeLifetime`
 enumerates three ways a promoted per-trip temporary leaves — a `return`/`throw` out of the body, a `break`,
 and the loop's own `end` — and only the last is exercised by the plain managed case. Each walk here mints
@@ -726,7 +723,7 @@ type Numbered implements Lines
 		return "a managed line long enough to live on the heap, number {self.pos}"
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -734,7 +731,7 @@ type Numbered implements Lines
 	end 'advance'
 end 'Numbered'
 
-function returnsOutOfTheBody(source Lines) returns Integer
+function returnsOutOfTheBody(mutates source Lines) returns Integer
 	for text in source 'walk'
 		if text.byteLength() > 0 'theFirst'
 			return text.byteLength() as Integer
@@ -743,10 +740,10 @@ function returnsOutOfTheBody(source Lines) returns Integer
 	return 0
 end 'returnsOutOfTheBody'
 
-function breaksOutOfTheBody(source Lines) returns Integer
+function breaksOutOfTheBody(mutates source Lines) returns Integer
 	var total = 0 as Integer
 	for text in source 'walk'
-		total = total + (text.byteLength() as Integer)
+		total = try total + (text.byteLength() as Integer) otherwise panic("out of range")
 		if total > 100 'enough'
 			break
 		end 'enough'
@@ -759,8 +756,10 @@ function main() returns ExitCode
 	var returned = 0 as Integer
 	var broke = 0 as Integer
 	while i < 200 'many'
-		returned = returnsOutOfTheBody(Numbered.create(30))
-		broke = breaksOutOfTheBody(Numbered.create(30))
+		var first = Numbered.create(30) as Lines
+		var second = Numbered.create(30) as Lines
+		returned = returnsOutOfTheBody(first)
+		broke = breaksOutOfTheBody(second)
 		i = i + 1
 	end 'many'
 	print("{returned} {broke}\n")
@@ -772,4 +771,65 @@ end 'main'
 ```
 ```stdout
 56 112
+```
+
+<!-- test: error.existential-factory-that-mutates-needs-a-writable-source -->
+An existential `source` whose `createIterator` requirement is `mutates self` is held to what the written
+`source.createIterator()` is held to: a `let` parameter is refused, and so is a `let` local, because the loop would
+change what the witness table's function changes.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Cursor
+	var at as Integer
+
+	static function make() returns Self
+		return Self{at: 0}
+	end 'make'
+
+	function current() returns Integer
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 1 then throw IterationError.exhausted
+		self.at = self.at + 1
+	end 'advance'
+end 'Cursor'
+
+interface Iter
+	function createIterator(mutates self) returns Cursor
+end 'Iter'
+
+type Bag implements Iter
+	var count as Integer
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+
+	function createIterator(mutates self) returns Cursor
+		if self.count < 1000 then self.count = self.count + 100
+		return Cursor.make()
+	end 'createIterator'
+end 'Bag'
+
+function walk(b Iter)
+	for i in b 'each'
+		print("item {i}\n")
+	end 'each'
+end 'walk'
+
+function main() returns ExitCode
+	let b = Bag.create()
+	walk(b)
+	for i in b 'direct'
+		print("direct {i}\n")
+	end 'direct'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/for-in-existential/error.existential-factory-that-mutates-needs-a-writable-source.maxon:39:11: 'b' cannot be changed because 'b' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E2013: specs/for-in-existential/error.existential-factory-that-mutates-needs-a-writable-source.maxon:47:11: 'b' cannot be changed because 'b' is a let; declare it with 'var'
 ```

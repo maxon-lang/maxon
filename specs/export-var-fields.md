@@ -70,7 +70,9 @@ end 'main'
 
 ### Initialization
 
-All fields (exported or not) can be initialized in struct literals, since the type itself determines what fields exist. The visibility only affects access after construction.
+A struct literal gives any field, exported or not, wherever the literal is written in the type's own directory. A literal that an
+`extension` in another directory writes with `Self{...}` gives only the fields that directory may name: an unmarked field
+is `E3014` there, as it is anywhere else. The visibility otherwise affects access after construction.
 
 ## Tests
 

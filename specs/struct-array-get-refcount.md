@@ -1,7 +1,7 @@
 ---
 feature: struct-array-get-refcount
 status: experimental
-keywords: [array, struct, get, refcount, memory]
+keywords: [array, struct, get, ownership, try, otherwise, memory]
 category: memory-safety
 ---
 
@@ -9,11 +9,19 @@ category: memory-safety
 
 ## Documentation
 
-When retrieving struct elements from an array via `get()`, the returned struct pointer must be reference-counted correctly. The array retains its reference to the element, and the caller receives a borrowed reference that must be incref'd to prevent premature deallocation.
+`get()` on an array of structs lends the element: the array keeps owning it and the caller reads it for as long as
+the array lives. A struct read in a loop inside a function, or read twice, is still valid afterwards, and under
+`--count-allocations` the program frees each box exactly once.
 
-A `try arr.get(i) otherwise <fresh owned value>` merges two edges with *different* ownership: the success edge yields a **borrow** the array owns, the error edge a **fresh owned** box. They flow into one binding, so the binding needs one uniform drop discipline. The compiler takes a second owner of the borrowed element on the success edge (`__mm_incref`) and drops the merged binding exactly once at its scope exit. The error-edge fallback is therefore **not** released on the error edge — doing so would free it before the binding is read, a use-after-free.
+A `try arr.get(i) otherwise <value>` merges two edges that own differently: the success edge yields a **borrow** of
+an element the array owns, the error edge a **fresh owned** box. They flow into one binding, which is read after the
+`try` and released once at its scope exit, so the fallback box lives until that read and is not freed on the error
+edge. A fallback that is a live binding (`otherwise fallback`) merges the same way, and with an owned try-result
+(`pop` moves the element out) the fallback's box moves into the merged binding: it is read through the result, and
+each box is freed once on either edge.
 
-⚠ **The `try-otherwise-error-fallback-outlives-read` test below is a guard for that use-after-free, and it PASSES WHETHER OR NOT THE FALLBACK IS FREED EARLY under the shipped allocator** — a bump allocator that never reclaims a freed box leaves the freed bytes intact, so a premature free is invisible to a value check. Only a poisoning `__mm_free` that overwrites a freed payload shows it; the case pins the behaviour so it is not silently broken.
+An `otherwise` fallback that builds a temporary it does not hand back, such as `[1, 2].count()`, releases it on the
+error edge only.
 
 ## Tests
 
@@ -146,7 +154,7 @@ end 'main'
 ```
 
 <!-- test: try-otherwise-error-fallback-outlives-read -->
-The `otherwise` fallback of a `try` over a managed-borrow accessor is a fresh owned box that must live until the merged binding is READ, not be freed on the error edge. Here index 1 is past the end (only slot 0 was pushed), so the error edge runs and the binding is the fallback `Slot.create(-7)`; `result.value` must read `-7`. If the fallback were freed on the error edge before the read, the field read would see a dead box. What matters is that `get` takes its ERROR edge, not which failure sent it there. (See the ⚠ note above: this passes on the shipped allocator regardless — it is a poison-only guard.)
+The `otherwise` fallback of a `try` over a borrowing accessor is a fresh owned box that must live until the merged binding is READ, not be freed on the error edge. Here index 1 is past the end (only slot 0 was pushed), so the error edge runs and the binding is the fallback `Slot.create(-7)`; `result.value` must read `-7`. What matters is that `get` takes its ERROR edge, not which failure sent it there.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -172,7 +180,7 @@ end 'main'
 ```
 
 <!-- test: otherwise-value-expression-allocates -->
-The `otherwise <value>` fallback is an expression, so it may build its OWN owned temporary that it does not hand back — `[1, 2].count()` builds an array and yields a scalar. That temporary runs on the error edge only and must die there, not at the shared statement tail (which the ok edge reaches too — releasing it there is a release of a value that edge never built, a register-allocator "use dominates its def" panic on a valid program). This pins the fallback expression as a fork region alongside a ternary/match arm. Unlike the borrow guard above, getting this wrong is a compiler crash, not a silent free, so this case goes red on it.
+The `otherwise <value>` fallback is an expression, so it may build its OWN owned temporary that it does not hand back: `[1, 2].count()` builds an array and yields a scalar. That temporary exists on the error edge only and is released there, not at the statement tail that the ok edge reaches too. The program returns the fallback's count, 2.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -192,7 +200,7 @@ end 'main'
 ```
 
 <!-- test: otherwise-live-binding-not-double-freed -->
-When the `otherwise` fallback is a live owned BINDING that is read again after the `try`, the error edge ALIASES it rather than moving it — so the merge binding `r` and the source binding `fallback` name the SAME box. If the phi is made owned by moving (the temporary rule), both `r` and `fallback` decref that one box at scope exit — a double-free the leak count catches as exit 101. The cure is the error-edge twin of the ok-edge borrow incref: incref the aliased binding so `r` owns its own reference and `fallback` keeps its own. Unlike the poison-only guard above, getting this wrong exits **101**, and it needs no poison, because a double-free drives the leak count NEGATIVE. `fallback` must still read `99` after the try.
+When the `otherwise` fallback is a live owned BINDING that is read again after the `try`, the merged binding `r` and the source binding `fallback` must each end with a box that is dropped once: a double free exits 101 under the leak check, and `fallback` must still read `99` after the `try`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -218,9 +226,8 @@ end 'main'
 198
 ```
 
-<!-- test: otherwise-live-binding-owned-result -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The same aliased-binding double-free reached through the OTHER arm — an OWNED try-result (`pop` moves the element out) merged with a live-binding fallback. It also exits **101** without the incref, and it exercises a program that would compile with no array-slice site, so it also pins that `__mm_incref` installs whenever the parser emits it (not only under the array runtime). `fallback` reads `99` after the try; `pop` on an empty array takes the error edge.
+<!-- test: otherwise-live-binding-moves-into-an-owned-result -->
+The merge of an OWNED try-result (`pop` moves the element out) with a live-binding fallback. On the error edge the fallback's box is MOVED into the merged binding, and on the success edge it is dropped unused, so each box is freed exactly once on either edge: a program that freed the fallback twice on the error edge exits 101, and one that dropped it on neither leaks (exit 99). The fallback is not read after the `try`; reading it is refused, because its ownership moved to the result.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -234,13 +241,19 @@ end 'Node'
 
 typealias NodeArray = Array with Node
 
-function main() returns ExitCode
-	let a = NodeArray.create(0)
+function pick(mutates a NodeArray) returns Integer
 	let fallback = Node.create(99)
 	let r = try a.pop() otherwise fallback
-	return r.value + fallback.value
+	return r.value
+end 'pick'
+
+function main() returns ExitCode
+	var empty = NodeArray.create(0)
+	var full = NodeArray.create(0)
+	full.push(Node.create(10))
+	return try (pick(empty) + pick(full)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
-198
+109
 ```

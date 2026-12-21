@@ -649,7 +649,9 @@ function holdToShown(p ast.Project, ms ast.ModuleState, fid ast.FuncID)
 	if not ast.hidesAcross(p, ms: ms, f: fid) then return
 	// An instance is of the module that asked for it, and what its module shows is its generic.
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: fid))
-	if not ast.isVisibleFrom(p, v: ast.Visibility.unexported, owner: entry.module, from: ms.module) then panic("driver: module {ms.module} calls '{entry.name}' of module {entry.module}, which the surface of that module hides: the name that the check found it by is to be a check.LanguageMember")
+	// A reader that sees the declaration has the owner's whole source in its key (ast.holdToShown).
+	if ast.seesUnexported(p.moduleAt(ast.modIndex(entry.module)), from: p.moduleAt(ast.modIndex(ms.module))) then return
+	panic("driver: module {ms.module} ({p.moduleAt(ast.modIndex(ms.module)).display()}) calls '{entry.name}' of {p.moduleAt(ast.modIndex(entry.module)).display()}, which the surface of that module hides. {ast.hiddenReadFix}")
 end 'holdToShown'
 
 // waitsOnName is whether another module reads the function fid, where it is of the module of ms, only through a body it copies
@@ -1182,10 +1184,10 @@ function unitIn(entry CachedEntry, setup CacheSetup) returns Option with backend
 	return Option.some(unit)
 end 'unitIn'
 
-// holdToEntry holds unit, which the emit of the module at path made where the compile verifies the cache, to the unit of the
+// holdToEntry holds unit, which the emit of module made where the compile verifies the cache, to the unit of the
 // entry found under its key, which a compile that verifies the cache checked as it read it (ContentsCheck.onRead): a difference
 // is a fault of the key, which leaves out something the unit is made from.
-function holdToEntry(found Option with CachedEntry, unit backend.CodeUnit, setup CacheSetup, path String)
+function holdToEntry(found Option with CachedEntry, unit backend.CodeUnit, setup CacheSetup, module String)
 	var body = table.ByteWriter.new()
 	backend.writeUnit(unit, w: body, modules: setup.modules)
 	let made = String.from(body.bytes)
@@ -1194,7 +1196,7 @@ function holdToEntry(found Option with CachedEntry, unit backend.CodeUnit, setup
 		none panic("driver: a unit is held to an entry that was not found")
 	end 'f'
 	if made != kept 'differs'
-		panic("driver: module {path} compiles to another unit than the build cache's entry under its key, so its key leaves out something its unit is made from")
+		panic("driver: {module} compiles to another unit than the build cache's entry under its key, so its key leaves out something its unit is made from")
 	end 'differs'
 end 'holdToEntry'
 
@@ -1204,7 +1206,7 @@ end 'holdToEntry'
 function holdErrorsToEntry(work ModuleWork, errs diag.ErrorList, mark Count) throws EntryFault
 	if not work.found.isSome() then return
 	for i in mark upto errs.count() 'errors'
-		if errs.get(i).site.module == work.home.module then throw EntryFault.erred(work.home.path(), code: errs.get(i).code.clone())
+		if errs.get(i).site.module == work.home.module then throw EntryFault.erred(work.home.display(), code: errs.get(i).code.clone())
 	end 'errors'
 end 'holdErrorsToEntry'
 
@@ -1214,7 +1216,7 @@ union EntryFault implements Error
 
 	function text() returns String
 		return match self 'fault'
-			erred(module, code) gives "module {module} reports {code}, though the build cache holds an entry under its key, which no compile that finds an error keeps, so its key leaves out something its check reads"
+			erred(module, code) gives "{module} reports {code}, though the build cache holds an entry under its key, which no compile that finds an error keeps, so its key leaves out something its check reads"
 		end 'fault'
 	end 'text'
 end 'EntryFault'

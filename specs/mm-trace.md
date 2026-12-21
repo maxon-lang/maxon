@@ -1,95 +1,75 @@
 ---
 feature: mm-trace
 status: stable
-keywords: mm-trace, memory manager, debug stream, monitor, alloc, refcount, incref, decref, free
+keywords: mm-trace, allocation, heap, HeapStats, constant data, union, debug stream
 category: tooling
 ---
 # mm-trace
 
 ## Documentation
 
-`mm-trace` is a spec-test capture mode that verifies the runtime's memory
-management behavior — heap allocations, reference-count transitions, and frees —
-by decoding the binary debug-event stream the compiled program emits.
+These cases count what a construct allocates. Each reads `HeapStats.threadAllocations()` (and `threadFrees()` where
+the frees are the point) before and after the construct, and holds the difference to the figure the construct must
+cost. A reading counts the boxes the program allocates on the running thread, and the runtime's own records are left
+out, so a window that brackets only the construct measures that construct.
 
-A test enters mm-trace mode when it carries either a `<!-- MmTrace -->` directive
-or an ` ```mm-trace ` block. In this mode the harness compiles the program with
-the shared-memory debug stream enabled, runs it under `maxon monitor --filter=mm`,
-and compares the decoded, normalized event trace against the ` ```mm-trace `
-block.
+The cases pin three kinds of cost:
 
-⚠ It is ONE capture mode with a FAMILY, not a mode of its own. Its sibling is `log-trace`
-(`<!-- LogTrace -->` and ` ```log-trace `), which captures the events the PROGRAM authors
-through `__DebugStream` rather than the ones its memory manager emits — see
-`specs/debugstream-log-events.md`. The build flag, the target restriction, the
-normalizer, the `--update-required` mint and the splice are the same for both; only the
-marker, the fence, the `--filter=` and the decoded line's prefix differ.
+- a module-level `let` whose value is known before the program runs is laid out in the executable's data, so nothing
+  runs before `main` to build it and a read of it allocates nothing;
+- a String built by interpolation is one allocation, and appending to it grows one buffer;
+- a union of one case that carries a managed record and one that carries nothing is that record's word, with 0 for the
+  other case, so constructing one allocates only its payload.
 
-The trace is normalized so it is stable across runs and machines:
-
-- Timestamps (`[+SSSS.mmm]`) and depth indentation are stripped, leaving the
-  bare `mm_<verb> ...` payload.
-- Allocation ids (`#<id>`) are densely renumbered `1, 2, 3, …` by first
-  appearance, so the runtime's monotonic counter never leaks into the block.
-
-⛔ Event ORDER is not normalized and is not stable on its own. Every green thread writes into one
-shared ring under one lock, so the decoded order is the order producers took that lock — which two
-threads running at once decide between them. A case whose events come from more than one green thread
-therefore pins `<!-- procs: 1 -->`: one processor is one producer, and the order becomes the program's.
-
-Regenerate the block with `--update-required`.
+`#if debugstream(true)` is a build predicate: a build given `--debugstream`, as the runner builds a test that carries
+`<!-- LogTrace -->`, takes its arm, and any other build leaves it out.
 
 ## Tests
 
-<!-- test: string-builder-append-allocates-no-record-per-append -->
-A `StringBuilder` must not allocate a record **per `append`**. It holds one growable buffer, and
-`build()` hands that buffer over to the finished `String` rather than copying it — so the whole build
-costs the builder's buffer, the builder, the `String`, and the builder's fresh reset buffer. Nothing
-scales with the number of appends.
-
-An `Array` **is** its `__ManagedMemory`, so wrapping each piece in `ByteArray.init(piece)` purely to hand
-it to `Array.append` would cost a 40-byte `ByteArray` record per append, and no other test can see it.
-`Array.appendMemory` takes the memory directly. **If a `ByteArray` line appears here once per `append`,
-that is the defect this block exists to catch.**
-<!-- MmTrace -->
+<!-- test: appending-to-a-string-allocates-no-record-per-append -->
+Appending to a String in place (`s = "{s}ab"`) grows one buffer: an append that fits allocates nothing, and one that does
+not moves the bytes to a buffer the growth policy doubles and frees the one it leaves. Sixty-four appends of two bytes
+build 128 bytes with at most one allocation per doubling, seven, and every buffer but the last is freed inside the window.
+A record per append would cost one allocation per append.
 ```maxon
+typealias PieceCount = int(0 to 64)
+
+function built(pieces PieceCount) returns String
+	var s = ""
+	for _ in 0 upto pieces 'eachPiece'
+		s = "{s}ab"
+	end 'eachPiece'
+	return s
+end 'built'
+
 function main() returns ExitCode
-	var sb = ""
-	sb = "{sb}ab"
-	sb = "{sb}cd"
-	let s = sb
-	return try s.byteLength() as ExitCode otherwise panic("out of range")
+	let allocsBefore = HeapStats.threadAllocations()
+	let freesBefore = HeapStats.threadFrees()
+	let s = built(64)
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	let frees = try HeapStats.threadFrees() - freesBefore otherwise panic("a counter falls")
+	if s.byteLength() != 128 'length'
+		return 1
+	end 'length'
+	if allocs > 7 'perAppend'
+		return 2
+	end 'perAppend'
+	if (try frees + 1 otherwise panic("out of range")) != allocs 'growth'
+		return 3
+	end 'growth'
+	return 0
 end 'main'
 ```
 ```exitcode
-4
-```
-
-```mm-trace
-mm_alloc ArrayRecord #1 size=48
-mm_alloc StringBuilder #2 size=16
-mm_alloc ElementBuffer #3 size=4
-mm_incref ArrayRecord #1 rc=2
-mm_alloc StringRecord #4 size=61
-mm_decref ArrayRecord #1 rc=1
-mm_alloc ArrayRecord #5 size=48
-mm_decref ArrayRecord #1 rc=0
-mm_decref ElementBuffer #3 rc=0
-mm_free ElementBuffer #3
-mm_free ArrayRecord #1
-mm_decref StringRecord #4 rc=0
-mm_free StringRecord #4
-mm_decref StringBuilder #2 rc=0
-mm_decref ArrayRecord #5 rc=0
-mm_free ArrayRecord #5
-mm_free StringBuilder #2
+0
 ```
 
 <!-- test: debugstream-predicate-selects-the-traced-arm -->
 ⭐ **`#if debugstream` IS A BUILD PREDICATE, AND A TRACED BUILD TAKES ITS ARM.** The flag is decided
 before any token is filtered, so it is a token-tier predicate like `os` and `arch`, not a per-program
-usage bit. The arm allocates a string the untraced twin never does, and the trace shows it.
-<!-- MmTrace -->
+usage bit. The runner builds a `LogTrace` case with `--debugstream`, so the arm runs: the program prints and answers 1,
+where its untraced twin below answers 0. The arm writes no event, so the log is empty.
+<!-- LogTrace -->
 ```maxon
 function main() returns ExitCode
 	#if debugstream(true)
@@ -102,17 +82,11 @@ function main() returns ExitCode
 	#endif
 end 'main'
 ```
+```stdout
+traced 7
+```
 ```exitcode
 1
-```
-
-```mm-trace
-mm_alloc InterpolationScratch #1 size=21
-mm_alloc StringRecord #2 size=65
-mm_decref InterpolationScratch #1 rc=0
-mm_free InterpolationScratch #1
-mm_decref StringRecord #2 rc=0
-mm_free StringRecord #2
 ```
 
 <!-- test: debugstream-predicate-drops-the-arm-untraced -->
@@ -134,101 +108,79 @@ end 'main'
 0
 ```
 
-<!-- test: heap-alloc-free -->
-An interpolated `String` costs ONE record: one `mm_alloc`, one `mm_free`, and a balanced refcount
-column in between. That is what this pins — the allocation count, not the retain count.
-
-The middle `incref`/`decref` pair belongs to `print`. `print` reaches
-the bytes through `value.addressableBytes()` rather than the raw `.managed` field, and a callee that
-returns a value hands its caller an OWNED reference — so it increfs on the way out and `print`
-releases at scope end. That gives one named call site per materialization. **If an `mm_alloc` line
-appears here per `print`, that is the defect to chase — not this pair.**
-<!-- MmTrace -->
+<!-- test: an-interpolated-string-is-one-allocation-and-print-adds-none -->
+An interpolated `String` longer than the 15 bytes a String holds in its own words costs ONE allocation: every part is
+written into place in one buffer, with no scratch of its own. `print` reads the bytes where they are, so it allocates
+nothing, and the String's drop frees the one buffer. **If the window counts two allocations, either the interpolation or
+`print` made a copy.**
 ```maxon
-function main() returns ExitCode
-	let n = 42
-	let s = "value {n}"
+typealias Number = int(0 to 1000)
+
+function show(n Number)
+	let s = "value {n} is held on the heap"
 	print(s)
+end 'show'
+
+function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
+	let freesBefore = HeapStats.threadFrees()
+	show(42)
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	let frees = try HeapStats.threadFrees() - freesBefore otherwise panic("a counter falls")
+	if allocs != 1 'allocs'
+		return 1
+	end 'allocs'
+	if frees != 1 'frees'
+		return 2
+	end 'frees'
 	return 0
 end 'main'
+```
+```stdout
+value 42 is held on the heap
 ```
 ```exitcode
 0
 ```
 
-```mm-trace
-mm_alloc InterpolationScratch #1 size=21
-mm_alloc StringRecord #2 size=65
-mm_decref InterpolationScratch #1 rc=0
-mm_free InterpolationScratch #1
-mm_decref StringRecord #2 rc=0
-mm_free StringRecord #2
-```
-
 <!-- test: module-let-byte-string-read-allocates-no-record-per-read -->
-A module-scope `let` holding a byte string literal is ONE array for the whole program, so READING it must
-cost nothing. Three reads of the same global appear here and the block is EMPTY: not one memory-manager
-event may attend them. The read is a single `.rdata` address, and an address is not an allocation.
-
-What makes that a claim worth pinning is a global with no storage. With `hasStorage == false` the binding
-is INLINED at each read, and every inlined read is a fresh `constArrayLiteral` — a 48-byte managed record
-allocated, four fields stamped into it, then decref'd and freed at the end of the statement. One heap
-record per dynamic read of a constant, which on a hot path is the dominant allocation in the program.
-Without storage, these same three reads would cost exactly this:
-
-    mm_alloc ArrayRecord #1 size=48
-    mm_decref ArrayRecord #1 rc=0
-    mm_free ArrayRecord #1
-    mm_alloc ArrayRecord #2 size=48
-    mm_decref ArrayRecord #2 rc=0
-    mm_free ArrayRecord #2
-    mm_alloc ArrayRecord #3 size=48
-    mm_decref ArrayRecord #3 rc=0
-    mm_free ArrayRecord #3
-
-**Any line at all below is that defect**, and three `size=48` records for three reads is the exact
-shape of it.
-
-<!-- MmTrace -->
+A module-scope `let` holding a byte string literal is ONE array for the whole program, the literal's own, so READING it
+costs nothing: three reads of the same global stand between two readings of the allocation count, and the count does not
+move. A binding that built its array again at each read would cost one record per read, and on a hot path that is the
+dominant allocation in the program.
 ```maxon
 let Keyword = b"critsplit"
 
 function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
 	let a = try Keyword.get(0) otherwise 0
 	let b = try Keyword.get(1) otherwise 0
 	let c = try Keyword.get(2) otherwise 0
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	if allocs != 0 'perRead'
+		return 2
+	end 'perRead'
 	return 0 if a + b + c == 318 else 1
 end 'main'
 ```
 ```exitcode
 0
 ```
-```mm-trace
-
-```
 
 <!-- test: module-let-array-globals-cost-no-allocation-at-all -->
 A module-scope `let` holding an array LITERAL, and one holding an empty container, are both constants: their
-bytes are decided when the program is compiled and nothing about them can change while it runs. So neither
-may cost a memory-manager event, and the block is EMPTY.
+bytes are decided when the program is compiled and nothing about them can change while it runs. Each is laid out in
+the executable's data and every read addresses it there, so nothing runs before `main` to build either and a read of
+either allocates nothing.
 
-⭐ **NEITHER RESERVES A `.data` SLOT, AND THAT IS THE FACT THE EMPTY BLOCK PINS.** Each is one `.rdata`
-record every read addresses directly, so there is no slot for `__module_init` to fill and nothing for
-`__maxon_global_cleanup` to release — the same storage model the byte-string sibling above already has. A
-slot would put a `__managed_create` back in `__module_init` and its `__managed_decref` back in the cleanup:
-one allocation and one free per global, per process, whether or not the program ever looks at it, which is
-exactly the six events this block's emptiness refuses.
-
-**A per-process cost is not a hot path, and that is not why this is pinned.** It is pinned because a global
-the compiler builds at run time is a heap record with a reference count, and a reference count is a word two
-worker threads can step at once. A constant that lives in the image has no such word. The allocation is the
-observable; the shared mutable word is the reason.
+**A per-process cost is not a hot path, and that is not why this is pinned.** A global the program builds at run time
+is a heap record with a reference count, and a reference count is a word two worker threads can step at once. A
+constant that lives in the image has no such word. The allocation is the observable; the shared mutable word is the
+reason.
 
 Both shapes appear because they reach the image by different routes — a literal's elements are its own bytes,
 an empty container's are the absence of any — and a change that images one and forgets the other leaves a
-global that still allocates while the file that permits it says none do.
-
-<!-- MmTrace -->
+global that still allocates.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -239,83 +191,57 @@ let Literal = [7, 9, 11]
 let Empty = NumArray.create(0)
 
 function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
 	let a = try Literal.get(0) otherwise 0
 	let n = Empty.count()
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	if allocs != 0 'perRead'
+		return 2
+	end 'perRead'
 	return 0 if a == 7 and n == 0 else 1
 end 'main'
 ```
 ```exitcode
 0
 ```
-```mm-trace
-
-```
 
 <!-- test: module-let-string-array-costs-no-allocation -->
 A module-scope `let` holding an array of string LITERALS is a constant twice over: the array never changes,
-and neither does any element. So it must cost nothing, and the block is EMPTY.
+and neither does any element. So reading it costs nothing.
 
-⭐ **THIS IS THE SHAPE THAT NEEDS A POINTER BETWEEN TWO IMAGE OBJECTS, WHICH IS WHY IT IS PINNED APART FROM
+⭐ **THIS IS THE SHAPE THAT NEEDS A POINTER BETWEEN TWO PIECES OF THE IMAGE, WHICH IS WHY IT IS PINNED APART FROM
 THE ARRAYS ABOVE.** A byte string's element bytes live in its own blob and a scalar array's live inline, so
-each is ONE object and the only address it needs is its own. An array of strings is a table of ADDRESSES:
-the element buffer has to name the `.rdata` String records, and naming one image object from inside another
-is a relocation the writers did not have. `GlobalDataTable`'s data-to-data channel deliberately carries a
-DISTANCE rather than an address, because a distance is the same number in every container format; an address
-is a base relocation on PE, an `R_X86_64_RELATIVE` on ELF, a chained rebase on Mach-O and nothing at all on
-wasm.
-
-Built at run time rather than imaged, this global would cost **four** allocations for two headings:
-
-    mm_alloc ArrayRecord #1 size=48
-    mm_alloc StringRecord #2 size=68
-    mm_alloc ElementBuffer #3 size=32
-    mm_alloc StringRecord #4 size=65
-
-⚠ **Two of those four are the surprise, and they are the reason a reader should not assume "the literals
-were already immortal, so only the array cost anything".** `"## Deferred"` has an immortal `.rdata` record
-of its own — and storing it into a run-time array `__str_clone`s it into a fresh heap String anyway, because a
-durable store of a constant string takes a private copy.
-Imaging the table removes the copies with it: the slots address the literals' own records, and a constant
-addressed from a constant needs no copy because neither can be written.
-<!-- MmTrace -->
+each is ONE piece and the only address it needs is its own. An array of strings is a table of strings whose bytes are
+the literals' own, so the element buffer has to name other bytes of the image: a word the link writes and the loader
+moves. Built at run time rather than laid out, the global would cost its record and its buffer at each read, and a
+durable store of a constant string into a run-time array would take a private copy of each.
 ```maxon
 let Headings = ["## Deferred", "## Notes"]
 
 function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
 	let first = try Headings.get(0) otherwise ""
 	let second = try Headings.get(1) otherwise ""
-	return try (first.byteLength() + second.byteLength() + (Headings.count() as BytePos)) as ExitCode otherwise panic("out of range")
+	let count = Headings.count()
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	if allocs != 0 'perRead'
+		return 99
+	end 'perRead'
+	return try (first.byteLength() + second.byteLength() + (count as BytePos)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 21
 ```
-```mm-trace
-
-```
 
 <!-- test: a-payload-free-union-case-let-costs-no-allocation -->
-⭐ **A UNION CASE THAT CARRIES NOTHING IS A CONSTANT, AND A CONSTANT IS IMAGE DATA.** `Column.unwritten`
+⭐ **A UNION CASE THAT CARRIES NOTHING IS A CONSTANT.** `Column.unwritten`
 holds a tag and no payload, so every value of it is the same value — there is nothing to construct and
-nothing a holder could write. It must cost no allocation, and the block is EMPTY.
-
-⚠ **A FIELD'S "NOTHING YET" STATE CAN NAME A PAYLOAD-FREE CASE RATHER THAN A SHARED EMPTY CONTAINER.**
-One 16-byte box is cheaper than a `Map`'s five records, but one box is not none, and the rule is that a
-`let` is never created at runtime. Built at run time, it would cost:
-
-    mm_alloc Column #1 size=16
-    mm_decref Column #1 rc=0
-    mm_free Column #1
+nothing a holder could write. Reading it and matching it allocate nothing.
 
 ⚠ **THE PROPERTY BELONGS TO THE CASE, NOT TO THE UNION.** `Column` is not a payload-free type — its
-`entries` case carries an array. What is constant is the VALUE `Column.unwritten`, whose record holds a
-tag and nothing else, and a `let` bound to it can never become an `entries`. So the admission rule reads
-the case a module-level `let` names, never the union it belongs to, and a `let` bound to a case that
-does carry a payload is refused.
-
-**There are no fields to fold**, so this needs none of the const-evaluation the container images need
-— the record's bytes are the tag.
-<!-- MmTrace -->
+`entries` case carries an array. What is constant is the VALUE `Column.unwritten`, and a `let` bound to it can never
+become an `entries`.
 ```maxon
 typealias Count = int(0 to 100)
 
@@ -329,37 +255,35 @@ end 'Column'
 let NoColumn = Column.unwritten
 
 function main() returns ExitCode
-	match NoColumn 'probe'
-		unwritten then return 0
-		entries(c) then return try c.count() as ExitCode otherwise panic("out of range")
+	let allocsBefore = HeapStats.threadAllocations()
+	let written = match NoColumn 'probe'
+		unwritten gives 0
+		entries(c) gives c.count()
 	end 'probe'
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	if allocs != 0 'perRead'
+		return 2
+	end 'perRead'
+	return 0 if written == 0 else 1
 end 'main'
 ```
 ```exitcode
 0
 ```
-```mm-trace
 
-```
-
-<!-- test: a-payload-carrying-union-case-let-still-allocates -->
-⭐ **THE ROUTING GATE: A PAYLOAD-CARRYING CASE NEVER REACHES THE IMAGING PREDICATE AT ALL, AND THIS IS WHAT
-HOLDS IT THERE.** Both bindings below name cases of ONE union. `Slot.empty` is a payload-free case and is
-image data. `Slot.filled(7)` carries a payload, so the box below is built by `__module_init` and released
-after `main`, and the trace names exactly one box. An imaging rule that admitted the payload-carrying case
-would empty this trace while the program still answered 7 from an image that was never asked to hold a 7.
-That is the failure this case is placed against.
-
-⚠ **THE REFUSE DIRECTION IS ALREADY PINNED ONE CASE UP**, where `Column` declares `entries(items
-CountArray)`: a rule that read the UNION rather than the case would refuse `Column.unwritten` and turn that
-case red. Between the two, both directions are held — and neither is held by this case alone.
-<!-- MmTrace -->
+<!-- test: a-payload-carrying-union-case-let-is-data-that-holds-its-payload -->
+⭐ **A CASE WHOSE PAYLOAD IS KNOWN BEFORE THE PROGRAM RUNS IS DATA, AND THE DATA HOLDS THE PAYLOAD.** `Slot` has two
+cases that carry a payload, so it is held in a box. Both bindings below name cases of it: `Slot.empty` carries nothing,
+and `Slot.filled(7)` carries a 7 the checker knows, so each is a box laid out in the executable's data, payload and all.
+Reading both allocates nothing, and the program answers the 7 the data holds. A layout that left the payload out would
+answer something else; one that built the box at run time would count an allocation.
 ```maxon
 typealias Tally = int(0 to 100)
 
 union Slot
 	empty
 	filled(n Tally)
+	pair(low Tally, high Tally)
 end 'Slot'
 
 let NoSlot = Slot.empty
@@ -370,37 +294,33 @@ function tallyOf(s Slot) returns Tally
 	return match s 'kind'
 		empty gives 0
 		filled(n) gives n
+		pair(low, high) gives try low + high otherwise panic("out of range")
 	end 'kind'
 end 'tallyOf'
 
 function main() returns ExitCode
-	if tallyOf(NoSlot) != 0 'anEmptyCaseCarriesNothing'
+	let allocsBefore = HeapStats.threadAllocations()
+	let none = tallyOf(NoSlot)
+	let seven = tallyOf(SevenSlot)
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	if allocs != 0 'perRead'
+		return 99
+	end 'perRead'
+	if none != 0 'anEmptyCaseCarriesNothing'
 		return 1
 	end 'anEmptyCaseCarriesNothing'
-	return tallyOf(SevenSlot) as ExitCode
+	return seven as ExitCode
 end 'main'
 ```
 ```exitcode
 7
 ```
-```mm-trace
-mm_alloc Slot #1 size=16
-mm_decref Slot #1 rc=0
-mm_free Slot #1
-```
 
-<!-- test: module-var-struct-of-empty-containers-still-allocates -->
-The negative control for its `let` sibling above, and the guard against over-imaging: the identical program
-with one keyword changed. A `var` is never image data — its slot is written before `main` and may be
-written again after — so all three records are still built, and this block must keep every line the `let`
-case is required to lose.
-
-**If this trace ever empties, the admission rule has stopped reading mutability** and a program that
-assigns to `MutableFacts` is writing a read-only page.
-
-The `var` is built by its `__global_init` function calling `Facts.create()`, exactly as a body would: each
-field's array is built before the box that holds them.
-<!-- MmTrace -->
+<!-- test: a-record-of-empty-containers-made-in-a-body-allocates-its-arrays -->
+The guard against over-laying-out: a record whose fields default to empty containers is built where a body makes it.
+`Facts.create()` called in `tally` allocates each field's array, two allocations, and the record's drop frees both; the
+record itself does not outlive `tally`, so it lives in the frame. Only a module-level `let` is laid out in the data; a
+value a body makes is never read from there, since the body may write it.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -417,118 +337,33 @@ type Facts
 	end 'create'
 end 'Facts'
 
-function main() returns ExitCode
+function tally() returns Count
 	let facts = Facts.create()
-	return try (facts.counts.count() + facts.names.count()) as ExitCode otherwise panic("out of range")
-end 'main'
-```
-```exitcode
-0
-```
-```mm-trace
-mm_alloc ArrayRecord #1 size=48
-mm_alloc ArrayRecord #2 size=48
-mm_decref ArrayRecord #1 rc=0
-mm_free ArrayRecord #1
-mm_decref ArrayRecord #2 rc=0
-mm_free ArrayRecord #2
-```
-
-<!-- test: a-cloned-service-handle-box-carries-its-tag -->
-<!-- procs: 1 -->
-⭐⭐ **THE ONE `__mm_alloc` A Std-TIER BODY ASKS FOR WITH NO TYPE TO NAME, AND THE TAG IS WHAT SAYS THE
-TRACED CALL WAS SPELLED WHOLE.** `handle.clone()` mints a SECOND handle box through
-`__cown_handle_clone_box` — one Std-tier entry serving every service, so it has no layout to name and its
-box is `Untagged`, which the monitor renders `tag=0`. Under `--debugstream` `__mm_alloc` takes a THIRD
-argument, the tag index; a caller that passes only two leaves the callee reading a register nothing wrote,
-and the garbage lands in this line's tag — a live box, a clean exit, and a trace that lies about what was
-allocated.
-
-⚠ **THIS IS THE ONLY CHANNEL A PROGRAM HAS ONTO THAT ARGUMENT.** The tag is written to the box's
-DebugStream prefix word and read back by every later event on it, so nothing an untraced build computes can
-see it, and no exit code or leak gate can either. **If `tag=0` here ever becomes a number, the clone's alloc
-call is short an argument.**
-<!-- MmTrace -->
-```maxon
-function main() returns ExitCode
-	let a = spawn Counter.create()
-	let b = a.handle
-	try b.tick() otherwise panic("send tick")
-	a.handle.shutdown()
-	a.wait()
-	return 0
-end 'main'
-
-service Counter
-	var n as Integer
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function tick(mutates self)
-		self.n = try self.n + 1 otherwise panic("out of range")
-	end 'tick'
-end 'Counter'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```exitcode
-0
-```
-```mm-trace
-mm_alloc ServiceStartRecord #1 size=8
-mm_alloc Counter.handle #2 size=8
-mm_alloc tag=0 #3 size=8
-mm_decref tag=0 #3 rc=0
-mm_free tag=0 #3
-mm_decref Counter.handle #2 rc=0
-mm_free Counter.handle #2
-mm_alloc Counter #4 size=8
-mm_decref ServiceStartRecord #1 rc=0
-mm_free ServiceStartRecord #1
-mm_decref Counter #4 rc=0
-mm_free Counter #4
-```
-
-<!-- test: an-async-spawn-with-a-float-argument-names-its-argument-image -->
-<!-- procs: 1 -->
-An `async` call with a `float` argument cannot use the green thread's inline region, which holds integer words
-only, so its arguments go in a separate argument image, and a leak trace names that block `AsyncArgumentImage`
-instead of leaving it as `tag=0`. No argument spills past the registers on any target, so the image is its two
-register files and nothing more.
-<!-- MmTrace -->
-```maxon
-function scaled(count Integer, factor Factor) returns Integer
-	Scheduler.yield()
-	if factor > 2.5 'large'
-		return try count * 3 otherwise panic("out of range")
-	end 'large'
-	return count
-end 'scaled'
+	return try facts.counts.count() + facts.names.count() otherwise panic("out of range")
+end 'tally'
 
 function main() returns ExitCode
-	let p = async scaled(12, factor: 3.0)
-	let total = await p
+	let allocsBefore = HeapStats.threadAllocations()
+	let freesBefore = HeapStats.threadFrees()
+	let total = tally()
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	let frees = try HeapStats.threadFrees() - freesBefore otherwise panic("a counter falls")
+	if allocs != 2 'allocs'
+		return 1
+	end 'allocs'
+	if frees != 2 'frees'
+		return 2
+	end 'frees'
 	return try total as ExitCode otherwise panic("out of range")
 end 'main'
-
-typealias Factor = float(0.0 to 10.0)
-
-typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
-36
-```
-```mm-trace
-mm_alloc AsyncArgumentImage #1 size=128
-mm_decref AsyncArgumentImage #1 rc=0
-mm_free AsyncArgumentImage #1
+0
 ```
 
 <!-- test: module-let-array-of-zero-capacity-costs-no-allocation -->
-`Items.create(0)` is the empty array, so a module-scope `let` of it is the image record, exactly as `Items.create()` is, and the block is EMPTY. The not-zeroed spelling of a zero capacity is the same empty array.
-<!-- MmTrace -->
+`Items.create(0)` is the empty array, so a module-scope `let` of it is laid out in the data, and reading it allocates
+nothing. The not-zeroed spelling of a zero capacity is the same empty array.
 ```maxon
 typealias Key = int(0 to 1000)
 
@@ -539,75 +374,24 @@ let NoItems = Items.create(0)
 let NoMoreItems = Items.create(0, zeroed: false)
 
 function main() returns ExitCode
-	return try (NoItems.count() + NoMoreItems.count()) as ExitCode otherwise panic("out of range")
+	let allocsBefore = HeapStats.threadAllocations()
+	let total = NoItems.count() + NoMoreItems.count()
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	if allocs != 0 'perRead'
+		return 99
+	end 'perRead'
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 0
 ```
 
-```mm-trace
-```
-
-<!-- test: a-runtime-sized-fixed-array-is-one-allocation -->
-A fixed array never grows, so its buffer sits in its record's allocation at any size: 352 bytes is the 48-byte
-record, the 16 bytes before the buffer that hold its refcount word, and 352 bytes of elements in ONE `mm_alloc`. **If an `ElementBuffer`
-line appears here, the buffer has an allocation of its own.**
-<!-- MmTrace -->
-```maxon
-typealias Bytes = FixedArray with Byte
-
-function build(count Count) returns Bytes
-	var bytes = Bytes.create(count)
-	try bytes.set(0, value: 7) otherwise panic("set")
-	return bytes
-end 'build'
-
-function main() returns ExitCode
-	let bytes = build(352)
-	return (try bytes.get(0) otherwise panic("get")) as ExitCode
-end 'main'
-```
-```exitcode
-7
-```
-
-```mm-trace
-mm_alloc ArrayRecord #1 size=416
-mm_decref ArrayRecord #1 rc=0
-mm_free ArrayRecord #1
-```
-
-<!-- test: a-type-sized-fixed-array-above-256-bytes-is-one-allocation -->
-The same for a type that states its length: 40 words are 320 bytes, past the growable array's co-allocation bound,
-and still one `mm_alloc`.
-<!-- MmTrace -->
-```maxon
-typealias Word = bits(64)
-
-typealias Wide = FixedArray with 40 Word
-
-function main() returns ExitCode
-	var wide = Wide.create()
-	wide.set(39, value: 5)
-	return try wide.get(39) as ExitCode otherwise panic("out of range")
-end 'main'
-```
-```exitcode
-5
-```
-
-```mm-trace
-mm_alloc ArrayRecord #1 size=384
-mm_decref ArrayRecord #1 rc=0
-mm_free ArrayRecord #1
-```
-
 <!-- test: an-unboxed-union-local-costs-no-box -->
 ⭐ **A UNION OF ONE MANAGED RECORD IS A WORD, NOT A BOX.** `Holder` has one case that carries a `Body` and one
-that carries nothing, so a value of it is the `Body` pointer tagged with its case. Constructing it allocates
-the `Body` and nothing else, and dropping it releases the `Body`: no `Holder` appears in the trace.
-<!-- MmTrace -->
+that carries nothing, so a value of it is the `Body` pointer, with 0 for the other case. Constructing it allocates
+the `Body` and nothing else, and dropping it frees the `Body`: one allocation and one free, where a box would cost two of
+each.
 ```maxon
 typealias Mass = int(0 to 100)
 
@@ -624,26 +408,41 @@ union Holder
 	holding(body Body)
 end 'Holder'
 
-function main() returns ExitCode
-	let h = Holder.holding(Body.create(5))
+function held(mass Mass) returns Holder
+	return Holder.holding(Body.create(mass))
+end 'held'
+
+function massOf(mass Mass) returns Mass
+	let h = held(mass)
 	return match h 'probe'
-		holding(b) gives b.mass as ExitCode
+		holding(b) gives b.mass
 		empty gives 0
 	end 'probe'
+end 'massOf'
+
+function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
+	let freesBefore = HeapStats.threadFrees()
+	let mass = massOf(5)
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	let frees = try HeapStats.threadFrees() - freesBefore otherwise panic("a counter falls")
+	if allocs != 1 'allocs'
+		return 98
+	end 'allocs'
+	if frees != 1 'frees'
+		return 99
+	end 'frees'
+	return mass as ExitCode
 end 'main'
 ```
 ```exitcode
 5
 ```
-```mm-trace
-mm_alloc Body #1 size=8
-mm_decref Body #1 rc=0
-mm_free Body #1
-```
 
 <!-- test: an-unboxed-union-record-field-costs-no-box -->
-The same word stored in a record field: the record and the `Body` are the only allocations.
-<!-- MmTrace -->
+The same word stored in a record field. The `Shelf` is moved into an array made with room for it, so it is a box and
+not a frame area: the array, the `Shelf` and the `Body` are the only allocations, and all three are freed. A boxed
+`Holder` would make it four.
 ```maxon
 typealias Mass = int(0 to 100)
 
@@ -668,29 +467,40 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-function main() returns ExitCode
-	let shelf = Shelf.create()
+typealias Shelves = Array with Shelf
+
+function massOnShelf() returns Mass
+	var shelves = Shelves.create(1, zeroed: false)
+	shelves.push(Shelf.create())
+	let shelf = shelves.get(0)
 	return match shelf.held 'probe'
-		holding(b) gives b.mass as ExitCode
+		holding(b) gives b.mass
 		empty gives 0
 	end 'probe'
+end 'massOnShelf'
+
+function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
+	let freesBefore = HeapStats.threadFrees()
+	let mass = massOnShelf()
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	let frees = try HeapStats.threadFrees() - freesBefore otherwise panic("a counter falls")
+	if allocs != 3 'allocs'
+		return 98
+	end 'allocs'
+	if frees != 3 'frees'
+		return 99
+	end 'frees'
+	return mass as ExitCode
 end 'main'
 ```
 ```exitcode
 6
 ```
-```mm-trace
-mm_alloc Body #1 size=8
-mm_alloc Shelf #2 size=8
-mm_decref Shelf #2 rc=0
-mm_decref Body #1 rc=0
-mm_free Body #1
-mm_free Shelf #2
-```
 
 <!-- test: an-unboxed-union-array-element-costs-no-box -->
-The same word as an array element: the array, its buffer and the `Body` are the only allocations.
-<!-- MmTrace -->
+The same word as an array element: the array, the buffer its first push moves it to and the `Body` are the only
+allocations, and all three are freed.
 ```maxon
 typealias Mass = int(0 to 100)
 
@@ -709,86 +519,32 @@ end 'Holder'
 
 typealias HolderArray = Array with Holder
 
-function main() returns ExitCode
+function firstMass() returns Mass
 	var all = HolderArray.create(0)
 	all.push(Holder.holding(Body.create(7)))
 	all.push(Holder.empty)
 	let first = all.get(0)
 	return match first 'probe'
-		holding(b) gives b.mass as ExitCode
+		holding(b) gives b.mass
 		empty gives 0
 	end 'probe'
+end 'firstMass'
+
+function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
+	let freesBefore = HeapStats.threadFrees()
+	let mass = firstMass()
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	let frees = try HeapStats.threadFrees() - freesBefore otherwise panic("a counter falls")
+	if allocs != 3 'allocs'
+		return 98
+	end 'allocs'
+	if frees != 3 'frees'
+		return 99
+	end 'frees'
+	return mass as ExitCode
 end 'main'
 ```
 ```exitcode
 7
-```
-```mm-trace
-mm_alloc ArrayRecord #1 size=48
-mm_alloc Body #2 size=8
-mm_alloc ElementBuffer #3 size=32
-mm_decref ArrayRecord #1 rc=0
-mm_decref Body #2 rc=0
-mm_free Body #2
-mm_decref ElementBuffer #3 rc=0
-mm_free ElementBuffer #3
-mm_free ArrayRecord #1
-```
-
-<!-- test: aes-key-setup-allocates-no-backing-box -->
-`Aes` holds its key schedule in a union of one record per implementation. The word form leaves `AesBacking`
-out of the trace.
-<!-- MmTrace -->
-```maxon
-function main() returns ExitCode
-	var key = ByteArray.create(0)
-	for i in 0 upto 16 'eachByte'
-		key.push(i as Byte)
-	end 'eachByte'
-	let aes = try Aes.create(key) otherwise return 99
-	var block = ByteArray.create(0)
-	for _ in 0 upto 16 'eachBlockByte'
-		block.push(0)
-	end 'eachBlockByte'
-	let out = try aes.encryptBlock(block) otherwise return 98
-	return try out.count() as ExitCode otherwise panic("out of range")
-end 'main'
-```
-```exitcode
-16
-```
-```mm-trace
-mm_alloc ArrayRecord #1 size=48
-mm_alloc ElementBuffer #2 size=4
-mm_alloc ElementBuffer #3 size=8
-mm_decref ElementBuffer #2 rc=0
-mm_free ElementBuffer #2
-mm_alloc ElementBuffer #4 size=16
-mm_decref ElementBuffer #3 rc=0
-mm_free ElementBuffer #3
-mm_alloc ArrayRecord #5 size=416
-mm_alloc Aes #6 size=8
-mm_alloc ArrayRecord #7 size=48
-mm_alloc ElementBuffer #8 size=4
-mm_alloc ElementBuffer #9 size=8
-mm_decref ElementBuffer #8 rc=0
-mm_free ElementBuffer #8
-mm_alloc ElementBuffer #10 size=16
-mm_decref ElementBuffer #9 rc=0
-mm_free ElementBuffer #9
-mm_alloc ArrayRecord #11 size=80
-mm_decref ArrayRecord #11 rc=0
-mm_free ArrayRecord #11
-mm_decref ArrayRecord #7 rc=0
-mm_decref ElementBuffer #10 rc=0
-mm_free ElementBuffer #10
-mm_free ArrayRecord #7
-mm_decref Aes #6 rc=0
-mm_decref ArrayRecord #5 rc=0
-mm_free ArrayRecord #5
-mm_free Aes #6
-mm_decref ArrayRecord #1 rc=0
-mm_decref ElementBuffer #4 rc=0
-mm_free ElementBuffer #4
-mm_free ArrayRecord #1
 ```

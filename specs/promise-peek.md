@@ -9,62 +9,45 @@ category: concurrency
 
 ## Documentation
 
-`await` blocks: it parks the caller until one named promise completes. A dispatcher holding N
-concurrent promises cannot afford that — awaiting slot 0 while slot 3 has already answered is
-head-of-line blocking, and the whole point of running N children is that whichever finishes first is
-served first. The peek is the way out:
+`await` blocks: it parks the caller until one named promise completes. A dispatcher holding N concurrent promises
+cannot afford that: awaiting slot 0 while slot 3 has already answered is head-of-line blocking, and the whole point
+of running N children is that whichever finishes first is served first. The peek is the way out:
 
 | Member | Meaning |
 |---|---|
-| `p.isComplete() returns bool` | `true` once the green thread behind promise `p` has reached `completed`, `false` before |
+| `p.isComplete() returns bool` | `true` once the coroutine behind promise `p` has finished, `false` before |
 
-It is a compiler-known member of every `Promise with T`. `maxon-bin/Testing/SpecWorkerPool.maxon`'s
-`drainHasAnswered` is such a poller. A dispatcher that only needs the FIRST of N promises to finish uses
-`promises.awaitAny()` instead, which parks until one has (`await-any.md`).
+It is a compiler-known member of every `Promise with T`. A dispatcher that only needs the FIRST of N promises to
+finish uses `promises.awaitAny()` instead, which parks until one has (`await-any.md`).
 
 ### The peek is a QUESTION, never a step
 
-`isComplete` loads the green thread's status word and compares it. It does not park, does not advance the
-thread and does not retire the promise — so peeking any number of times leaves the promise exactly as
-awaitable as it was, and `await`'s linearity (E3100) counts none of them.
+`isComplete` reads the promise's state. It does not park, does not advance the coroutine and does not consume the
+promise: peeking any number of times leaves the promise exactly as awaitable as it was, and `await`'s linearity
+(`E3100`) counts none of them. A promise leaves an array only by a door that removes it, so the peek of an element
+is `arr.get(i)` followed by `isComplete()` on the borrowed element, and the awaited promise is the one `pop` or
+`remove(at)` gave back.
 
-That is not a nicety. `SpecWorkerPool` asks the same predicate for two opposite reasons — `findReadyDrain`
-SERVES on it and `abortOnWedgedPool` ACCUSES on it — and a peek with a side effect would make the two
-disagree about a slot.
+### ⛔ The peek must not dereference a promise's value
 
-### ⛔ A promise's value IS its green-thread handle, so the peek must not dereference it
-
-**The compiler does not box a promise** — a promise handle owns no `__mm_alloc` record, so a
-`Promise with T` value IS the green-thread pointer. A lowering that loaded a word at some offset from the
-promise value would read the green thread's own STACK (its saved stack pointer sits at offset 0). It would
-never fault and never crash — it would answer a plausible value, which is the worst shape a defect can
-have. The peek reads the status word of the thread the handle names, and the cases below pin the
-`false -> true` TRANSITION, which no read of a stack word reproduces.
+A `Promise with T` value is the handle of its coroutine and owns no record of its own. A lowering that loaded a word
+at some offset from the promise value would read the coroutine's own stack. It would never fault and never crash:
+it would answer a plausible value, which is the worst shape a defect can have. The peek reads the state of the
+coroutine the handle names, and the cases below pin the `false -> true` TRANSITION, which no read of a stack word
+reproduces.
 
 The handle itself (`Promise.inner`) is library-tier surface: a read of `.inner` outside a source file under
-`stdlib/` or `runtime/` is `E3185`. The cases that pin the handle and the `__Builtins.gtIsComplete`
-intrinsic under `isComplete` compile as library-tier sources (`<!-- tier: stdlib -->`).
-
-### Targets — the peek itself is target-NEUTRAL; what gates these cases is the yield point
-
-`__gt_is_complete` is a load, a compare and a return. It names no Win32 import, allocates nothing and
-lowers on every backend, so it names no `HostFacility` in `TargetFacilities.calleeHostFacility` — giving it
-one would refuse it on a lane that can serve it perfectly well.
-
-What restricts the cases below is what restricts every async case in this suite: a legal `async` spawn
-needs a callee that YIELDS, and a target without the yield primitives cannot have one. So the
-E3104 a peeking program earns on such a target names `__gt_resched` — the thunk's yield — and never
-the peek. `rejected-on-wasm` pins that attribution.
+`stdlib/` or `runtime/` is `E3185`. The cases that pin the handle and the `__Builtins.gtIsComplete` intrinsic under
+`isComplete` compile as library-tier sources (`<!-- tier: stdlib -->`).
 
 ## Tests
 
 <!-- test: promise-peek.completes-under-the-drive -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 ⭐ **THE DISCRIMINATING CASE.** A freshly spawned thread has not run, so `isComplete()` answers `false`;
 the program's yield loop lets it run to completion, so the same peek answers `true`; and the promise is
 still awaitable afterwards. It is the `false -> true` TRANSITION that pins the mechanism rather than
 either reading alone — a peek that read a word off the green thread's zero-filled stack would also answer
-`false` first. Nothing but the real status word turns `true` at exactly the moment the thread finishes.
+`false` first. Nothing but the real status word turns `true` at exactly the moment the thread finishes. The peeks read the element in place, which lends it, so the await takes the promise out of the array with `pop`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -79,9 +62,9 @@ end 'makeValue'
 
 function main() returns ExitCode
 	let maxSpins = 100
-	let arr = IntPromiseArray.create(0)
+	var arr = IntPromiseArray.create(0)
 	arr.push(async makeValue())
-	let p = try arr.get(0) otherwise panic("the promise was just pushed")
+	let p = arr.get(0)
 	let before = p.isComplete()
 	var spins = 0 as Count
 	var after = false
@@ -97,7 +80,8 @@ function main() returns ExitCode
 	if after 'completeAfterTheDrive'
 		score = score + 2
 	end 'completeAfterTheDrive'
-	if await p == 42 'stillAwaitable'
+	let owned = arr.pop()
+	if await owned == 42 'stillAwaitable'
 		score = score + 4
 	end 'stillAwaitable'
 	return score as ExitCode
@@ -108,9 +92,8 @@ end 'main'
 ```
 
 <!-- test: promise-peek.does-not-consume-the-promise -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 Three peeks and the promise is untouched: `await` still hands over the value, `await`'s linearity
-(E3100) counts none of them, and the run is leak-clean.
+(E3100) counts none of them, and the run is leak-clean. The peeks read the element in place, which lends it, so the await takes the promise out of the array with `pop`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -124,9 +107,9 @@ function makeValue() returns Integer
 end 'makeValue'
 
 function main() returns ExitCode
-	let arr = IntPromiseArray.create(0)
+	var arr = IntPromiseArray.create(0)
 	arr.push(async makeValue())
-	let p = try arr.get(0) otherwise panic("the promise was just pushed")
+	let p = arr.get(0)
 	let a = p.isComplete()
 	let b = p.isComplete()
 	let c = p.isComplete()
@@ -134,7 +117,8 @@ function main() returns ExitCode
 	if a == b and b == c 'threePeeksAgree'
 		score = score + 3
 	end 'threePeeksAgree'
-	if await p == 42 'theResultSurvived'
+	let owned = arr.pop()
+	if await owned == 42 'theResultSurvived'
 		score = score + 4
 	end 'theResultSurvived'
 	return score as ExitCode
@@ -244,14 +228,13 @@ end 'main'
 ```
 
 <!-- test: promise-peek.the-handle-survives-a-field-chain -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 ⭐ **A SECOND DOOR, PINNED ON ITS OWN.** `h.p.isComplete()` is a member call at the end of a TWO-HOP chain,
 and the parser resolves a chain through its own walk rather than through the single-hop member dispatch —
 so "the peek works on `p`" is no evidence at all about `h.p`. The peek taken THROUGH THE CHAIN must go
 `false -> true` across the drive, which only a real status word does.
 
 ⚠ Passing a promise MOVES it — a green thread has one owner — so after `Holder.of(p)` the thread belongs
-to the struct and the await is `await h.p`.
+to the struct and the await is `await h.p`. The promise leaves the array with `pop`, since a read of an element lends it, and `Holder.of` takes it `consumes`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -262,7 +245,7 @@ typealias IntPromiseArray = Array with IntPromise
 type Holder
 	public var p as IntPromise
 
-	static function of(p IntPromise) returns Holder
+	static function of(consumes p IntPromise) returns Holder
 		return Holder{p: p}
 	end 'of'
 end 'Holder'
@@ -274,9 +257,9 @@ end 'makeValue'
 
 function main() returns ExitCode
 	let maxSpins = 100
-	let arr = IntPromiseArray.create(0)
+	var arr = IntPromiseArray.create(0)
 	arr.push(async makeValue())
-	let p = try arr.get(0) otherwise panic("the promise was just pushed")
+	let p = arr.pop()
 	let h = Holder.of(p)
 	let before = h.p.isComplete()
 	var spins = 0 as Count

@@ -10,7 +10,7 @@ category: language
 
 ## Top-Level Let Declarations
 
-Top-level `let` declarations bind values at module scope. An initializer is read by the function body's expression parser, and it calls nothing: a call in it is refused (E3220). A scalar binding is a compile-time constant inlined at every use; a record or array built from literals is laid down in the executable's read-only data.
+Top-level `let` declarations bind values at module scope. An initializer is read by the function body's expression parser, and it calls only a literal factory (a static function whose body is one `return Self{...}` of its parameters and constants), `create` of an `Array` or a `FixedArray`, and a case of a union: any other call in it is refused (E3220, or E2045 for a call that returns a scalar). A scalar binding is a compile-time constant inlined at every use; a record or array built from literals is laid down in the executable's read-only data.
 
 ### Syntax
 
@@ -22,7 +22,7 @@ export let EXPORTED_NAME = expression
 
 ### Features
 
-- **Literal expressions**: An initializer is a literal expression, typed and diagnosed as a body types and diagnoses it; a call is E3220
+- **Literal expressions**: An initializer is a literal expression, typed and diagnosed as a body types and diagnoses it; a call of anything but a literal factory is E3220 or E2045
 - **Type inference**: Type is inferred from the initializer, and a derived constant keeps its operands' typealias
 - **Forward references**: Constants can reference other constants declared later in the file, or in another file that exports them
 - **Export support**: Use `export let` to make constants available to other modules
@@ -32,11 +32,11 @@ export let EXPORTED_NAME = expression
 A scalar binding's initializer must have a value the body parser knows at compile time:
 - Literals: integers, floats, booleans
 - Arithmetic, comparison, logical (`and`, `or`, `not`) and bitwise operators over known values
-- Casts, `countof(T)`, a sized type's `.min` / `.max`, and a builtin over constants (`sqrt(4.0)`)
+- Casts, `countof(T)` and a sized type's `.min` / `.max`
 - References to other top-level constants
 - Enum member access: `Color.Red`
 
-A call is not a constant: it is **E3220**, and a call of a non-generic function that returns a scalar is **E2045**. A literal construction (`X from [..]`, `[..]`, `{..}`) is not a call. Strings, byte strings, characters, arrays,
+A call is not a constant but a call of a literal factory: any other is **E3220**, and a call of a function that returns a scalar (`sqrt(4.0)` too) is **E2045**. A literal construction (`X from [..]`, `[..]`, `{..}`) is not a call. Strings, byte strings, characters, arrays,
 maps, tuples and other records are not scalars: a constant one is laid down as read-only data.
 
 ### Examples
@@ -408,9 +408,10 @@ end 'main'
 92
 ```
 
-<!-- test: error.file-private-same-name-three-directories-every-kind -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Tag.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: file-private-same-name-three-directories-every-kind -->
+Constants of one name in three directories (an integer, one derived from it, a string, bytes, an array and a
+record built by a literal factory) are file-private: each directory reads its own, and the project root reads
+its own `base` and `name`.
 ```maxon
 // --- file: a/a.maxon
 let base = 5
@@ -476,13 +477,17 @@ let base = 11
 let name = "third"
 
 function main() returns ExitCode
-	print("{describeA()}\n{describeB()}\n{name} {base}\n")
+	print("{a.describeA()}\n{b.describeB()}\n{name} {base}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3220: a/<fragment>:8:14: the initializer of 'anchor' calls 'Tag.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3220: b/<fragment>:32:14: the initializer of 'anchor' calls 'Pin.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```exitcode
+0
+```
+```stdout
+first alpha 10 3 5
+second beta 21 4 7
+third 11
 ```
 
 <!-- test: from-literal-initializer -->
@@ -719,9 +724,9 @@ end 'main'
 1 one 2 3
 ```
 
-<!-- test: error.a-tuple-argument-of-a-top-level-factory -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Pair.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: a-tuple-argument-of-a-top-level-factory-is-a-constant -->
+A module-level `let` calls a literal factory with a tuple argument, which the factory takes `consumes` and stores in
+a field.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -730,7 +735,7 @@ typealias Step = (Num, String)
 type Pair
 	export var step as Step
 
-	static function create(step Step) returns Pair
+	static function create(consumes step Step) returns Pair
 		return Pair{step: step}
 	end 'create'
 end 'Pair'
@@ -742,13 +747,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:13:9: the initializer of 'p' calls 'Pair.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```exitcode
+0
+```
+```stdout
+1 one
 ```
 
-<!-- test: error.a-tuple-argument-written-in-the-factory-signature -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Pair.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: a-tuple-argument-written-in-the-factory-signature-is-a-constant -->
+A module-level `let` calls a literal factory whose parameter is a tuple type written in the signature.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -768,8 +775,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:13:9: the initializer of 'p' calls 'Pair.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```exitcode
+0
+```
+```stdout
+5 6
 ```
 
 <!-- test: a-tuple-payload-of-a-top-level-union-case -->
@@ -868,9 +878,9 @@ end 'main'
 2 0 1 2 3
 ```
 
-<!-- test: error.parenthesised-records-and-tuples-at-file-scope -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Pair.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: parenthesised-records-and-tuples-at-file-scope -->
+A module-level initializer may be written at any depth of parentheses: a literal factory call, a tuple, and a
+tuple holding both.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -894,9 +904,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:13:15: the initializer of 'grouped' calls 'Pair.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3220: <fragment>:15:13: the initializer of 'mixed' calls 'Pair.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```exitcode
+0
+```
+```stdout
+1 2 3 three 4 5 6 six
 ```
 
 <!-- test: an-unstated-tuple-constant-declared-in-another-file -->
@@ -1087,7 +1099,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: app/specs/top-level-let/error.file-private-constant-cross-file.maxon:10:12: Undefined variable 'SECRET': a declaration of another module is named with its module, as 'api.SECRET'
+error E2004: app/specs/top-level-let/error.file-private-constant-cross-file.maxon:10:12: Undefined variable 'SECRET': 'SECRET' is not exported from module api: mark it 'export' to use it from module app
 ```
 
 <!-- test: error.file-private-constant-read-in-a-body-cross-file -->
@@ -1106,7 +1118,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: app/specs/top-level-let/error.file-private-constant-read-in-a-body-cross-file.maxon:11:13: Undefined variable 'SECRET': a declaration of another module is named with its module, as 'api.SECRET'
+error E2004: app/specs/top-level-let/error.file-private-constant-read-in-a-body-cross-file.maxon:11:13: Undefined variable 'SECRET': 'SECRET' is not exported from module api: mark it 'export' to use it from module app
 ```
 
 <!-- test: cross-file-exported-reads-own-private-declared-last -->
@@ -1227,7 +1239,6 @@ compile, run, and ignore `zzz`. The refusal is the one a body's binding gets. Th
 the captured parameter default follow the same rule.
 
 <!-- test: error.runtime-init-trailing-tokens -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1246,11 +1257,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/top-level-let/error.runtime-init-trailing-tokens.maxon:12:22: unexpected token: 'zzz'
+error E2010: <fragment>:12:22: Expected the end of the line but got 'zzz'
 ```
 
 <!-- test: error.a-body-binding-trailing-tokens -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1268,12 +1278,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: <fragment>:13:23: unexpected token: 'zzz'
+error E2010: <fragment>:13:23: Expected the end of the line but got 'zzz'
 ```
 
-<!-- test: error.a-top-level-let-is-initialized-by-a-directory-types-static -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Calc.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: a-top-level-let-is-initialized-by-a-directory-types-static -->
+A module-level `let` is initialized by the static factory of a type declared in another directory, and by that of a
+type two directories down, which is `public` since an `export` reaches only the tree of its module's parent.
 ```maxon
 // --- file: sub/calc.maxon
 export type Calc
@@ -1285,10 +1295,10 @@ export type Calc
 end 'Calc'
 
 // --- file: outer/inner/calc.maxon
-export type Deep
-	export let v as ExitCode
+public type Deep
+	public let v as ExitCode
 
-	export static function create() returns Deep
+	public static function create() returns Deep
 		return Deep{v: 12}
 	end 'create'
 end 'Deep'
@@ -1299,17 +1309,16 @@ let t = sub.Calc.create()
 let deep = outer.inner.Deep.create()
 
 function main() returns ExitCode
-	return t.v + deep.v
+	return try t.v + deep.v otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:21:9: the initializer of 't' calls 'Calc.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3220: <fragment>:22:12: the initializer of 'deep' calls 'Deep.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```exitcode
+42
 ```
 
-<!-- test: error.a-parenthesised-qualified-factory-at-file-scope -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Calc.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: a-parenthesised-qualified-factory-at-file-scope -->
+A module-level initializer may parenthesise a call of another directory's literal factory, qualified by its
+directory.
 ```maxon
 // --- file: sub/calc.maxon
 export type Calc
@@ -1327,14 +1336,13 @@ function main() returns ExitCode
 	return r.v
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:12:9: the initializer of 'r' calls 'Calc.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```exitcode
+7
 ```
 
 <!-- test: error.a-module-let-cloning-an-array-literal-is-a-call -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-`clone` is a call, and a call on a literal is still a call: the initializer of a module-level `let` calls
-nothing, so the program is refused (E3220).
+`clone` is a call, and a call on a literal is still a call: the initializer of a module-level `let` calls nothing
+but a literal factory, so the program is refused (E3220).
 ```maxon
 let numbers = [1, 2].clone()
 
@@ -1343,7 +1351,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:2:15: the initializer of 'numbers' calls 'Array.clone': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:2:15: the initializer of 'numbers' calls 'Array.clone': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.a-module-let-cloning-a-map-literal-is-a-call -->
@@ -1446,7 +1454,6 @@ error E3005: specs/top-level-let/error.a-module-let-cloning-a-receiver-that-does
 ```
 
 <!-- test: error.a-module-let-slicing-an-array-literal-is-a-call -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 ```maxon
 let head = [1, 2, 3].slice(0, endIndex: 1)
 
@@ -1455,11 +1462,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:2:12: the initializer of 'head' calls 'Array.slice': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:2:12: the initializer of 'head' calls 'Array.slice': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.a-module-let-copying-a-module-let-record-is-a-call -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 The `clone` of a record that owns a `String` is the compiler's generated deep copy, and it is a call: the program is
 refused (E3220).
 ```maxon
@@ -1478,11 +1484,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:11:12: the initializer of 'copy' calls 'Pair.clone': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:10:12: the initializer of 'copy' calls 'seed.clone': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
-<!-- test: error.a-module-let-rendering-a-number-is-a-call -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
+<!-- test: error.a-module-let-interpolating-a-constant-is-no-constant -->
+A string that interpolates a constant is no constant: the initializer of `label` is refused (E2045).
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -1495,7 +1501,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:5:13: the initializer of 'label' calls 'Tally.toString': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E2045: <fragment>:6:5: a constant string cannot interpolate
 ```
 
 <!-- test: error.a-call-through-a-module-function-value-in-a-constant-is-not-a-constant -->
@@ -1571,13 +1577,13 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-call-in-a-constant-is-not-a-constant -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-A generic function's call in a top-level `let`'s initializer is a call, and it is refused as one under the generic function's own name.
+A call of a generic function in a top-level `let`'s initializer is a call of a function that returns a scalar, and
+it is refused (E2045).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function larger(a T, b T) uses T returns T where T implements Comparable
-	return a if a > b else b
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
+	return a.clone() if a > b else b.clone()
 end 'larger'
 
 let big = larger(1 as Integer, b: 2 as Integer)
@@ -1587,7 +1593,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:8:11: the initializer of 'big' calls 'larger': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E2045: <fragment>:8:11: Function calls are not allowed in global variable initializers; 'larger()' is not a constant expression
 ```
 
 
@@ -1628,71 +1634,69 @@ error E2045: <fragment>:15:20: Function calls are not allowed in global variable
 ```
 
 
-<!-- test: a-builtin-call-past-a-hidden-same-name-declaration-folds-to-a-constant -->
-<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (docs/DIFFERENCES.md: Modules do not depend on each other in a cycle) -->
+<!-- test: error.a-builtin-call-past-a-hidden-same-name-declaration-is-no-constant -->
 Another directory declares an unmarked `sqrt`; from `main.maxon` the bare call means the math builtin, as a
-body call does, and a builtin over a constant is the constant the body knows it to be, so `R` is 2.0.
+body call does. A call is no constant: the initializer of `R` is refused, as for any other call.
 ```maxon
 // --- file: main.maxon
-public typealias Real = float(0.0 to 10.0)
-
 let R = sqrt(4.0)
 
 function main() returns ExitCode
-	if R > useSqrt() 'big'
+	if R > a.useSqrt() 'big'
 		return 1
 	end 'big'
 	return 0
 end 'main'
 
 // --- file: a/a.maxon
-function sqrt(x Real) returns Real
+function sqrt(x types.Real) returns types.Real
 	return x
 end 'sqrt'
 
-export function useSqrt() returns Real
+export function useSqrt() returns types.Real
 	return sqrt(1.0)
 end 'useSqrt'
+
+// --- file: types/types.maxon
+export typealias Real = float(0.0 to 10.0)
 ```
-```exitcode
-1
+```maxoncstderr
+error E2045: <fragment>:3:9: Function calls are not allowed in global variable initializers; 'sqrt()' is not a constant expression
 ```
 
 <!-- test: a-builtin-call-in-a-function-body-past-a-hidden-same-name-declaration-calls-the-builtin -->
-<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (docs/DIFFERENCES.md: Modules do not depend on each other in a cycle) -->
-The same bare call in a function body means the math builtin.
+The same bare call in a function body means the math builtin, not the unmarked `sqrt` of the other directory.
 ```maxon
 // --- file: main.maxon
-public typealias Real = float(0.0 to 10.0)
-
 function main() returns ExitCode
 	let r = sqrt(4.0)
-	if r > useSqrt() 'big'
+	if r > a.useSqrt() 'big'
 		return 1
 	end 'big'
 	return 0
 end 'main'
 
 // --- file: a/a.maxon
-function sqrt(x Real) returns Real
+function sqrt(x types.Real) returns types.Real
 	return x
 end 'sqrt'
 
-export function useSqrt() returns Real
+export function useSqrt() returns types.Real
 	return sqrt(1.0)
 end 'useSqrt'
+
+// --- file: types/types.maxon
+export typealias Real = float(0.0 to 10.0)
 ```
 ```exitcode
 1
 ```
 
-<!-- test: error.a-refused-initializer-call-beside-an-unused-typealias-reports-both -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-An unused typealias in another directory is reported beside an initializer's refused call.
+<!-- test: an-unused-typealias-in-another-directory-is-accepted -->
+A typealias that nothing names, declared in another directory, is no error: an unused name is accepted, and the
+program runs.
 ```maxon
 // --- file: main.maxon
-let G = nothere(7)
-
 function main() returns ExitCode
 	return 0
 end 'main'
@@ -1700,27 +1704,8 @@ end 'main'
 // --- file: lib/other.maxon
 typealias Unused = int(0 to 5)
 ```
-```maxoncstderr
-error E3062: lib/<fragment>:10:11: unused typealias: 'Unused'
-error E3220: <fragment>:3:9: the initializer of 'G' calls 'nothere': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-```
-
-<!-- test: error.a-refused-function-body-call-beside-an-unused-typealias-reports-both -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-The same call in a function body: the unused typealias and the undefined call are independent, so both are reported.
-```maxon
-// --- file: main.maxon
-function main() returns ExitCode
-	let g = nothere(7)
-	return g as ExitCode
-end 'main'
-
-// --- file: other.maxon
-typealias Unused = int(0 to 5)
-```
-```maxoncstderr
-error E3004: <fragment>:4:10: call to undefined function 'nothere'
-error E3062: <fragment>:9:11: unused typealias: 'Unused'
+```exitcode
+0
 ```
 
 <!-- test: error.a-non-constant-initializer-beside-an-undefined-call-in-another-function-reports-both -->
@@ -1766,30 +1751,6 @@ end 'main'
 ```
 ```maxoncstderr
 error E3004: <fragment>:9:10: call to undefined function 'nothere'
-```
-
-<!-- test: error.an-unused-typealias-in-one-file-beside-a-type-mismatch-in-another-reports-both -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-An unused typealias and an argument of the wrong type in different files are independent, so both are reported.
-```maxon
-// --- file: main.maxon
-typealias Small = int(0 to 255)
-
-function takesSmall(n Small) returns Small
-	return n
-end 'takesSmall'
-
-function main() returns ExitCode
-	let code = 3 as ExitCode
-	return takesSmall(code) as ExitCode
-end 'main'
-
-// --- file: other.maxon
-typealias Unused = int(0 to 5)
-```
-```maxoncstderr
-error E3005: <fragment>:11:9: argument type mismatch for 'n': expected 'Small', got 'ExitCode' — cast the argument with 'as Small'
-error E3062: <fragment>:15:11: unused typealias: 'Unused'
 ```
 
 <!-- test: error.a-parse-error-in-one-file-beside-an-undefined-call-in-another-reports-both -->
@@ -1865,7 +1826,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E2010: a/specs/top-level-let/error.a-failed-file-beside-a-same-named-private-function-reports-the-healthy-declarations-refusal.maxon:4:7: Expected '=' but got ':'
-error E3004: b/specs/top-level-let/error.a-failed-file-beside-a-same-named-private-function-reports-the-healthy-declarations-refusal.maxon:15:9: call to undefined function 'helper': a declaration of another module is named with its module, as 'a.helper' or 'c.helper'
+error E3004: b/specs/top-level-let/error.a-failed-file-beside-a-same-named-private-function-reports-the-healthy-declarations-refusal.maxon:15:9: call to undefined function 'helper': 'helper' is not exported from module a: mark it 'export' to use it from module b; 'helper' is not exported from module c: mark it 'export' to use it from module b
 ```
 
 <!-- test: error.a-failed-file-beside-a-same-named-type-reports-the-healthy-files-mistake -->
@@ -1900,10 +1861,9 @@ error E3004: b/<fragment>:20:15: call to undefined function 'Shape.nothere'
 ```
 
 <!-- test: error.a-failed-file-leaves-a-healthy-callers-ownership-unjudged -->
-<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 The file that fails to parse declares `pick`, which hands back a record. A healthy file binds a `let` to
 `pick`'s result while it also writes the record it handed `pick`. Nothing is known of what a refused
-declaration returns, so no ownership mistake is the healthy caller's: only the parse errors are reported.
+declaration returns, so no ownership mistake is the healthy caller's: only the parse error is reported.
 ```maxon
 // --- file: a/broken.maxon
 export type Box
@@ -1915,30 +1875,26 @@ export type Box
 end 'Box'
 
 export function pick(box Box) returns Box
-	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	let end = 1
 	return box
 end 'pick'
 
 // --- file: b/main.maxon
 function main() returns ExitCode
-	var box = Box.create()
-	let picked = pick(box)
+	var box = a.Box.create()
+	let picked = a.pick(box)
 	box.n = 7
 	return picked.n
 end 'main'
 ```
 ```maxoncstderr
-error E2010: a/<fragment>:12:6: Expected identifier but got 'end'
-error E2001: a/<fragment>:12:10: Expected function declaration, got '='
-error E2001: a/<fragment>:14:1: Expected function declaration, got 'end'
+error E2010: a/<fragment>:12:6: Expected a name but got 'end'
 ```
 
 <!-- test: error.a-failed-file-leaves-a-healthy-callers-function-argument-unjudged -->
-<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 A healthy file passes the result of a refused declaration, called with a record it still writes, to a
 function-typed parameter. What a refused declaration returns is unknown, so the pass is not judged: only the parse
-errors are reported.
+error is reported.
 ```maxon
 // --- file: a/broken.maxon
 export type Box
@@ -1949,30 +1905,27 @@ export type Box
 	end 'create'
 end 'Box'
 
-export function pick(box Box) returns Box
-	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
+export function pick(box a.Box) returns Box
 	let end = 1
 	return box
 end 'pick'
 
 // --- file: b/main.maxon
-typealias TakesBox = function(Box) returns ExitCode
+typealias TakesBox = function(a.Box) returns ExitCode
 
 function main() returns ExitCode
-	var box = Box.create()
+	var box = a.Box.create()
 	return passOn(function(b) gives b.n, box: box)
 end 'main'
 
-function passOn(take TakesBox, box Box) returns ExitCode
-	var other = Box.create()
+function passOn(take TakesBox, box a.Box) returns ExitCode
+	var other = a.Box.create()
 	other.n = box.n
-	return take(pick(other))
+	return take(a.pick(other))
 end 'passOn'
 ```
 ```maxoncstderr
-error E2010: a/<fragment>:12:6: Expected identifier but got 'end'
-error E2001: a/<fragment>:12:10: Expected function declaration, got '='
-error E2001: a/<fragment>:14:1: Expected function declaration, got 'end'
+error E2010: a/<fragment>:12:6: Expected a name but got 'end'
 ```
 
 <!-- test: error.a-parse-error-in-one-function-beside-an-undefined-call-in-another-function-of-the-same-file-reports-both -->
@@ -2173,7 +2126,6 @@ error E3004: specs/top-level-let/error.a-parse-error-in-a-type-body-beside-an-un
 ```
 
 <!-- test: error.a-malformed-declaration-line-between-two-functions-reports-only-itself -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 A line that begins no declaration is abandoned to the next declaration; `main` calls the functions on both
 sides of it, and neither call is a mistake.
 ```maxon
@@ -2197,7 +2149,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: <fragment>:6:1: Expected function declaration, got 'zzz'
+error E2010: <fragment>:6:1: Expected a declaration but got 'zzz'
 ```
 
 <!-- test: error.a-call-to-a-function-whose-head-failed-to-parse-reports-only-the-parse-error -->
@@ -2433,7 +2385,6 @@ error E3005: specs/top-level-let/error.a-file-with-many-independent-refusals-rep
 ```
 
 <!-- test: error.a-constant-reading-a-refused-call-constant-reports-the-call-once -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 `H` reads `G`, whose initializer is a refused call: the call is reported once, and `H` is not given a value.
 ```maxon
 let H = G + 1
@@ -2445,11 +2396,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:3:9: the initializer of 'G' calls 'nothere': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3004: <fragment>:4:9: call to undefined function 'nothere'
 ```
 
 <!-- test: error.a-constant-read-after-a-refused-call-constant-reports-the-call-once -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 The same, with `G` declared first.
 ```maxon
 let G = nothere(7)
@@ -2461,7 +2411,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:2:9: the initializer of 'G' calls 'nothere': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3004: <fragment>:2:9: call to undefined function 'nothere'
 ```
 
 <!-- test: error.a-static-initializer-calling-a-sibling-instance-method-bare-has-no-receiver -->
@@ -2519,7 +2469,6 @@ error E3193: <fragment>:12:16: 'fresh' is an instance method of 'Holder' and nee
 
 
 <!-- test: error.a-field-read-of-a-refused-call-constant-reports-the-call-once -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 `G`'s initializer is a refused call, so a read of one of its fields is not reported again.
 ```maxon
 let G = nothere(7)
@@ -2529,11 +2478,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:2:9: the initializer of 'G' calls 'nothere': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3004: <fragment>:2:9: call to undefined function 'nothere'
 ```
 
 <!-- test: error.a-method-call-on-a-refused-call-constant-reports-the-call-once -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 A method called on `G` is not reported again either.
 ```maxon
 let G = nothere(7)
@@ -2543,12 +2491,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:2:9: the initializer of 'G' calls 'nothere': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3004: <fragment>:2:9: call to undefined function 'nothere'
 ```
 
 
 <!-- test: error.a-call-through-a-refused-call-constant-reports-the-call-once -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 `f`'s initializer is a refused call, so calling `f` is not reported again.
 ```maxon
 let f = nothere(7)
@@ -2558,13 +2505,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:2:9: the initializer of 'f' calls 'nothere': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3004: <fragment>:2:9: call to undefined function 'nothere'
 ```
 
 <!-- test: error.a-type-read-after-a-refused-call-constant-is-used -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-`H` stops at its read of `G`, whose initializer is a refused call; `Small`, named after that read, still
-counts as used.
+`H` reads `G`, whose initializer is a refused call, and names `Small` after that read: only the call is reported.
 ```maxon
 typealias Small = int(0 to 9)
 
@@ -2577,12 +2522,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:4:9: the initializer of 'G' calls 'nothere': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3004: <fragment>:4:9: call to undefined function 'nothere'
 ```
 
 
 <!-- test: error.a-field-assignment-through-a-refused-call-var-reports-the-call-once -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 `G`'s initializer is a refused call, so writing one of its fields is not reported again.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -2595,12 +2539,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:4:9: the initializer of 'G' calls 'nothere': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3004: <fragment>:4:9: call to undefined function 'nothere'
 ```
 
-<!-- test: error.a-factory-initializer-past-a-same-named-constant-in-another-file-folds -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: error.a-function-initializer-past-a-same-named-constant-in-another-file-is-refused -->
+The initializer calls `make`, a function of this directory that returns a record and is no literal factory: the
+`make` constant of another directory does not take its place, and the call is refused (E3220).
 ```maxon
 // --- file: main.maxon
 typealias Digit = int(0 to 9)
@@ -2620,7 +2564,7 @@ end 'make'
 let G = make()
 
 function main() returns ExitCode
-	if other() == 0 'zero'
+	if other.other() == 0 'zero'
 		return G.n as ExitCode
 	end 'zero'
 	return 1
@@ -2636,11 +2580,10 @@ export function other() returns Zero
 end 'other'
 ```
 ```maxoncstderr
-error E3220: <fragment>:17:9: the initializer of 'G' calls 'make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:17:9: the initializer of 'G' calls 'make': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.a-field-assignment-through-a-refused-call-static-var-reports-the-call-once -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 `Holder.shared`'s initializer is a refused call, so writing one of its fields is not reported again.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -2660,13 +2603,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:7:22: the initializer of 'Holder.shared' calls 'nothere': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3004: <fragment>:6:22: call to undefined function 'nothere'
 ```
 
 
-<!-- test: error.a-static-initializer-folds-its-sibling-factory-past-a-same-named-constant -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: a-static-initializer-folds-its-sibling-factory-past-a-same-named-constant -->
+In a `static let` initializer a bare call means the sibling static factory, not the module-level constant of the
+same name.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -2692,13 +2635,12 @@ function main() returns ExitCode
 	return 1
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:9:22: the initializer of 'Box.origin' calls 'Box.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```exitcode
+7
 ```
 
 <!-- test: error.a-static-initializer-calling-a-generic-sibling-is-not-a-constant -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-`pick` is a generic sibling static, so the initializer's bare call means it and is refused as a call under the sibling's own name.
+`pick` is a generic sibling static, so the initializer's bare call means it, and the call is refused (E2045).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2715,11 +2657,11 @@ type Registry
 end 'Registry'
 
 function main() returns ExitCode
-	return Registry.value() as ExitCode
+	return try Registry.value() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:5:20: the initializer of 'Registry.seed' calls 'Registry.pick': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E2045: <fragment>:5:20: Function calls are not allowed in global variable initializers; 'pick()' is not a constant expression
 ```
 
 <!-- test: error.a-top-level-initializer-call-to-a-hidden-generic-is-not-exported -->
@@ -2748,9 +2690,8 @@ error E3008: specs/top-level-let/error.a-top-level-initializer-call-to-a-hidden-
 ```
 
 <!-- test: error.a-refused-call-inside-a-record-literal-reports-the-call-alone -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The refused call sits inside a record literal; the unneeded `as Small` written before it is a secondary
-finding, held while the call's error stands, as in a function body.
+The refused call sits in the arguments of a literal factory call, beside an `as Small` that is accepted: only the
+call is reported.
 ```maxon
 typealias Small = int(0 to 9)
 
@@ -2770,7 +2711,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:13:9: the initializer of 'G' calls 'nothere': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3004: <fragment>:13:36: call to undefined function 'nothere'
 ```
 
 <!-- test: error.a-refused-call-inside-a-record-literal-in-a-function-body-reports-the-call-alone -->
@@ -2797,7 +2738,6 @@ error E3004: <fragment>:14:37: call to undefined function 'nothere'
 ```
 
 <!-- test: error.uses-of-a-refused-call-constant-report-the-call-once -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 Every use of `G` below meets a constant whose initializer is a refused call: only the call is reported.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -2821,13 +2761,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:4:9: the initializer of 'G' calls 'nothere': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3004: <fragment>:4:9: call to undefined function 'nothere'
 ```
 
 
-<!-- test: error.a-static-initializer-calling-a-function-valued-binding-past-a-sibling-calls-the-binding -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `makerOf`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: error.a-static-initializer-calls-its-sibling-beside-a-refused-constant-of-the-same-name -->
+The module-level `make` is refused (E3220), since `makerOf()` is no literal factory. The bare `make()` in a static
+initializer means the sibling static `Box.make`, a literal factory, and is accepted: only the constant is reported.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -2865,13 +2805,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:13:12: the initializer of 'make' calls 'makerOf': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3220: <fragment>:18:22: the initializer of 'Box.origin' calls 'Box.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:14:12: the initializer of 'make' calls 'makerOf': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
-<!-- test: error.a-static-method-body-calling-a-function-valued-binding-past-a-sibling-calls-the-binding -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `makerOf`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: error.a-static-method-body-calls-its-sibling-beside-a-refused-constant-of-the-same-name -->
+The bare `make()` in a static method's body means the sibling static `Box.make`: only the refused module-level
+`make` is reported.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -2909,7 +2848,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:13:12: the initializer of 'make' calls 'makerOf': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:14:12: the initializer of 'make' calls 'makerOf': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: a-closure-bound-by-a-top-level-let-is-called-and-passed-as-a-function-value -->
@@ -2965,7 +2904,6 @@ end 'main'
 ```
 
 <!-- test: error.a-call-around-a-closure-in-a-top-level-let-is-still-refused -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 The closure's body is not the initializer, but the call that receives the closure is: `wrap` runs while the
 initializer builds its value, so the initializer calls a function, and the refusal names `wrap`, not the `doubled` the
 closure's body calls.
@@ -2975,10 +2913,10 @@ typealias Tally = int(0 to 1000000)
 typealias Step = function(Tally) returns Tally
 
 function doubled(n Tally) returns Tally
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'doubled'
 
-function wrap(step Step) returns Step
+function wrap(consumes step Step) returns Step
 	return step
 end 'wrap'
 
@@ -2990,7 +2928,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:13:15: the initializer of 'wrapped' calls 'wrap': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:14:15: the initializer of 'wrapped' calls 'wrap': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: top-level-closures-of-different-shapes-keep-their-own-shapes -->
@@ -3065,9 +3003,9 @@ end 'apply'
 42 15
 ```
 
-<!-- test: error.a-static-initializer-calling-a-function-valued-binding-past-a-sibling-with-a-parameter-calls-the-binding -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `makerOf`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: error.a-static-initializer-calls-its-sibling-with-an-argument-beside-a-refused-constant-of-the-same-name -->
+The bare `make(42)` in a static initializer means the sibling `Box.make(n Digit)`, so its argument is checked
+against `Digit` (E3005), beside the refused module-level `make` (E3220).
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3101,13 +3039,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:13:12: the initializer of 'make' calls 'makerOf': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3220: <fragment>:18:22: the initializer of 'Box.origin' calls 'Box.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:14:12: the initializer of 'make' calls 'makerOf': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
+error E3005: <fragment>:18:22: Value 42 is outside the range of 'Digit' (int(0 to 9))
 ```
 
-<!-- test: error.a-static-method-body-calling-a-function-valued-binding-past-a-sibling-with-a-parameter -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `makerOf`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: error.a-static-method-body-calls-its-sibling-with-an-argument-beside-a-refused-constant-of-the-same-name -->
+The bare `make(42)` in a static method's body means the sibling `Box.make(n Digit)`, so its argument is checked
+against `Digit` (E3005), beside the refused module-level `make` (E3220).
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3141,13 +3079,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:13:12: the initializer of 'make' calls 'makerOf': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:14:12: the initializer of 'make' calls 'makerOf': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
+error E3005: <fragment>:24:16: Value 42 is outside the range of 'Digit' (int(0 to 9))
 ```
 
 
 <!-- test: error.a-static-initializer-calling-a-sibling-past-a-same-named-constant-reports-the-siblings-defect -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The bare `make(42)` in the static initializer means the sibling `Box.make(n Digit)`, past the module constant
+`make`, so the argument is checked against `Digit` and refused (E3005).
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3174,7 +3113,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:9:22: the initializer of 'Box.origin' calls 'Box.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3005: <fragment>:8:22: Value 42 is outside the range of 'Digit' (int(0 to 9))
 ```
 
 <!-- test: error.a-static-method-calling-a-sibling-past-a-same-named-constant-reports-the-siblings-defect -->
@@ -3312,7 +3251,6 @@ error E3005: specs/top-level-let/error.a-derived-exit-code-local-is-refused-wher
 ```
 
 <!-- test: error.a-match-expression-in-a-call-argument-ends-a-top-level-let-at-its-own-line -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 The initializer of a module-level or `static` `let` calls `tag`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 enum Mode
@@ -3324,7 +3262,6 @@ function tag(text String, tail String) returns String
 	return "{text}{tail}"
 end 'tag'
 
-// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 let LABEL = tag(match Mode.loud 'm'
 	quiet gives "quiet"
 	loud gives "loud"
@@ -3338,7 +3275,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:11:13: the initializer of 'LABEL' calls 'tag': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: specs/top-level-let/error.a-match-expression-in-a-call-argument-ends-a-top-level-let-at-its-own-line.maxon:11:13: the initializer of 'LABEL' calls 'tag': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: a-match-expression-in-a-parenthesised-group-ends-a-top-level-let-at-its-own-line -->
@@ -3370,14 +3307,12 @@ loud next
 ```
 
 <!-- test: a-match-expression-in-an-array-element-ends-a-top-level-let-at-its-own-line -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 ```maxon
 enum Mode
 	quiet
 	loud
 end 'Mode'
 
-// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 let LABELS = [match Mode.loud 'm'
 	quiet gives "quiet"
 	loud gives "loud"
@@ -3403,7 +3338,6 @@ next
 ```
 
 <!-- test: error.a-handler-block-otherwise-in-a-call-argument-ends-a-top-level-let-at-its-own-line -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 The initializer of a module-level or `static` `let` calls `parse`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 enum ParseError implements Error
@@ -3421,7 +3355,6 @@ function tag(n Count, tail String) returns String
 	return "{n}{tail}"
 end 'tag'
 
-// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 let LABEL = tag(try parse(3) otherwise 'bad'
 	print("recovering\n")
 	panic("unreachable")
@@ -3435,7 +3368,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:17:13: the initializer of 'LABEL' calls 'parse': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: specs/top-level-let/error.a-handler-block-otherwise-in-a-call-argument-ends-a-top-level-let-at-its-own-line.maxon:17:13: the initializer of 'LABEL' calls 'tag': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.a-return-in-a-handler-block-of-a-top-level-let-names-the-initializer -->
@@ -3561,30 +3494,15 @@ error E3148: <fragment>:2:22: 'bits(5)' is not a legal width: bits(n) takes 1, 2
 error E3011: <fragment>:5:12: Unknown type 'Missing'
 ```
 
-<!-- test: error.a-body-refused-in-one-file-leaves-a-clone-handed-to-a-let-field-in-another-file-unreported -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: a-clone-handed-to-a-let-field-is-moved-in -->
+Two clones of one `ByteArray` are handed to a `consumes` factory that fills two `let` fields: each clone is a value of
+its own, moved in, and the program runs.
 ```maxon
-// --- file: refused.maxon
-typealias Integer = int(i64.min to i64.max)
-
-union Container
-	empty
-	value(n Integer)
-end 'Container'
-
-function classify(c Container) returns ExitCode
-	match c 'check'
-		empty then return 1
-		value(_) then return 0
-	end 'check'
-end 'classify'
-
-// --- file: main.maxon
 type Pair
 	let left as ByteArray
 	let right as ByteArray
 
-	static function of(left ByteArray, right ByteArray) returns Self
+	static function of(consumes left ByteArray, consumes right ByteArray) returns Self
 		return Self{left: left, right: right}
 	end 'of'
 end 'Pair'
@@ -3595,11 +3513,11 @@ end 'settle'
 
 function main() returns ExitCode
 	let settled = settle(ByteArray.create(0))
-	return 0
+	return try settled.left.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3081: <fragment>:13:3: use 'value' instead of 'value(_)' to ignore associated values
+```exitcode
+0
 ```
 
 <!-- test: error.a-program-that-folds-twice-with-an-explained-consequence-does-not-panic -->
@@ -3699,7 +3617,8 @@ error E3217: specs/top-level-let/error.a-generic-services-function-valued-reply-
 ```
 
 <!-- test: error.a-spawn-refusal-beside-another-methods-abandoned-body-is-still-reported -->
-<!-- skip: language difference: a bracket that never closes ends its line, so the parser refuses the line's end, where maxon reads on across the break and refuses the token after it, and a generic type is no service, so its spawn is E3134, where maxon refuses what the message returns (E3217) (docs/DIFFERENCES.md: A syntax error is the grammar's; A service is declared with `service`) -->
+A method whose body is abandoned at an unclosed bracket is refused where the grammar stops, and the `spawn` of
+the generic type `Maker` is refused beside it (E3134): a generic type is no service.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3731,8 +3650,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:21:2: Expected expression but got 'end'
-error E3217: <fragment>:25:10: the message `Maker.make` returns a `Maker.Items` with no capability word, and this `spawn` makes `Maker` a service — whose reply is handed to the green thread that awaits it, so what crosses must be owned by one side or read-only on both. `isolated` gives the value away: the sender builds it for this one send and no other name reaches it afterwards. `immutable` shares it: the sender freezes it (`freeze x.clone()`), and both threads only read it. Write it `returns isolated …` or `returns immutable …`
+error E2004: <fragment>:20:14: Expected expression but got '\n'
+error E3134: <fragment>:25:10: `spawn` starts a `service`, and 'Maker with MachinePin' is declared with `type`: declare it `service Maker`
 ```
 
 <!-- test: error.an-unclosed-bracket-in-a-method-body-keeps-the-types-other-members -->
@@ -3775,7 +3694,8 @@ error E3217: <fragment>:17:18: the message 'make' replies with a 'Op', which can
 ```
 
 <!-- test: error.a-spawn-refusal-beside-an-unrelated-error-builds-no-loop-for-the-refused-instance -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body, where maxon refuses the spawn of an instance whose argument cannot cross (E3217), and a MachinePin has a destructor, so it is no Copyable or Droppable argument of a generic factory (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation; MachinePin) -->
+The `spawn` of the generic type `Maker` is refused (E3134), and an undefined call in an unrelated function is
+reported beside it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3783,14 +3703,14 @@ type Maker uses T
 	export typealias Items = Array with T
 	var seen as Integer
 
-	static function create(seed T) returns Self
+	static function create(consumes seed T) returns Self
 		var first = Items.create(0)
 		first.push(seed)
 		return Self{seen: first.count() as Integer}
 	end 'create'
 
-	export function make() returns Items
-		self.seen = self.seen + 1
+	export function make(mutates self) returns Items
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return Items.create(0)
 	end 'make'
 end 'Maker'
@@ -3808,11 +3728,12 @@ end 'main'
 ```
 ```maxoncstderr
 error E3004: <fragment>:21:9: call to undefined function 'nothere'
-error E3217: <fragment>:25:10: the message `Maker.make` returns a `Maker.Items` with no capability word, and this `spawn` makes `Maker` a service — whose reply is handed to the green thread that awaits it, so what crosses must be owned by one side or read-only on both. `isolated` gives the value away: the sender builds it for this one send and no other name reaches it afterwards. `immutable` shares it: the sender freezes it (`freeze x.clone()`), and both threads only read it. Write it `returns isolated …` or `returns immutable …`
+error E3134: <fragment>:25:10: `spawn` starts a `service`, and 'Maker with MachinePin' is declared with `type`: declare it `service Maker`
 ```
 
 <!-- test: error.an-unclosed-bracket-ends-at-a-column-one-module-function -->
-<!-- skip: language difference: a bracket that never closes ends its line, so the parser refuses the line's end, where maxon reads on across the break and refuses the token after it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
+A bracket that never closes ends its line: the grammar refuses the line's end, and the function declared at column
+one after it is read on its own.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3829,52 +3750,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2053: <fragment>:6:1: the second and later arguments must be named ('name: value')
+error E2004: <fragment>:5:15: Expected expression but got '\n'
 error E3004: <fragment>:9:9: call to undefined function 'nothere'
 ```
 
-<!-- test: error.an-unclosed-bracket-ends-at-a-column-one-default-declaration -->
-<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-```maxon
-typealias Digit = int(0 to 9)
-
-function broken() returns Digit
-	return foo(1,
-end 'broken'
-
-// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)
-default Feed = nothere(7)
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E2053: <fragment>:6:1: the second and later arguments must be named ('name: value')
-error E3011: <fragment>:8:9: Unknown type 'Feed'
-```
-
-<!-- test: error.an-abandoned-declaration-ends-at-a-default-declaration -->
-<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-```maxon
-typealias Digit = int(0 to 9)
-
-typealias Bad =
-
-// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)
-default Feed = nothere(7)
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E2015: <fragment>:4:16: Unsupported: a typealias over 'newline' (a typealias names `int(low to high)`, `float(low to high)`, `bits(n)`, `function(...)`, a tuple `(A, B)` or a generic instance `Base with …`)
-error E3011: <fragment>:6:9: Unknown type 'Feed'
-```
-
 <!-- test: error.an-abandoned-declaration-ends-at-a-let-declaration -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
+A declaration abandoned at its end of line is refused there, and the `let` declared at column one after it is read on
+its own.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -3887,7 +3769,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:4:16: Unsupported: a typealias over 'newline' (a typealias names `int(low to high)`, `float(low to high)`, `bits(n)`, `function(...)`, a tuple `(A, B)` or a generic instance `Base with …`)
+error E2010: <fragment>:4:16: Expected 'Self', 'export', 'function', 'int', '(' or a name but got '\n'
 ```
 
 <!-- test: error.a-fold-redone-after-a-refused-binding-with-an-explained-consequence-does-not-panic -->
@@ -4050,18 +3932,17 @@ end 'main'
 ```
 ```maxoncstderr
 error E2004: <fragment>:16:15: Cannot operate on int and String
-error E3036: <fragment>:19:25: 'Point.scale' expects 2 argument(s) but 3 were provided
+error E3036: <fragment>:19:25: 'Point.scale' expects 1 argument(s) but 2 were provided
 ```
 
 <!-- test: error.a-keyword-less-main-head-is-the-only-diagnostic -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 main() returns ExitCode
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2001: <fragment>:2:1: Expected function declaration, got 'main'
+error E2010: specs/top-level-let/error.a-keyword-less-main-head-is-the-only-diagnostic.maxon:2:1: Expected a declaration but got 'main'
 ```
 
 <!-- test: error.a-fold-redone-with-a-stdlib-body-demand-reports-only-the-width -->
@@ -4532,7 +4413,6 @@ error E2004: specs/top-level-let/error.a-result-passed-through-a-wrapper-of-an-a
 ```
 
 <!-- test: error.a-call-to-a-function-whose-head-lost-its-keyword-reports-only-the-lost-head -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 `helper() returns ExitCode` has no `function` keyword, so the declaration is refused and every call to `helper` is a
 consequence of that refusal, not an undefined function. `other` stays reported.
 ```maxon
@@ -4554,12 +4434,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: <fragment>:2:1: Expected function declaration, got 'helper'
-error E2004: <fragment>:7:11: Cannot operate on ExitCode and String
+error E2010: specs/top-level-let/error.a-call-to-a-function-whose-head-lost-its-keyword-reports-only-the-lost-head.maxon:2:1: Expected a declaration but got 'helper'
+error E2004: specs/top-level-let/error.a-call-to-a-function-whose-head-lost-its-keyword-reports-only-the-lost-head.maxon:7:11: Cannot operate on ExitCode and String
 ```
 
 <!-- test: error.a-lost-head-in-one-file-does-not-hide-a-wrong-call-to-a-same-named-function-of-another -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 `a.maxon` loses its `function` keyword, so `helper` there is refused. `b.maxon` declares its own `helper`, which takes one
 argument, and `main` calls it with none: that call resolves to `b.maxon`'s declaration, not to the refused head, so the
 arity error is reported beside the lost head.
@@ -4579,8 +4458,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: <fragment>:3:1: Expected function declaration, got 'helper'
-error E3036: <fragment>:13:9: 'helper' expects 1 argument(s) but 0 were provided
+error E2010: specs/top-level-let/error.a-lost-head-in-one-file-does-not-hide-a-wrong-call-to-a-same-named-function-of-another.maxon:3:1: Expected a declaration but got 'helper'
+error E3036: specs/top-level-let/error.a-lost-head-in-one-file-does-not-hide-a-wrong-call-to-a-same-named-function-of-another.maxon:13:9: 'helper' expects 1 argument(s) but 0 were provided
 ```
 
 <!-- test: error.a-typealias-of-an-unknown-type-written-at-several-declarations-reports-the-refusal-once -->
@@ -4711,7 +4590,7 @@ end 'main'
 ```maxoncstderr
 error E2081: specs/top-level-let/error.a-diagnostic-recorded-inside-one-method-hides-no-independent-error-on-its-type.maxon:13:16: Block label 'outer' is already the label of an enclosing block or declaration (line 12, column 15); an `end 'outer'` could close either, so rename the inner block's label
 error E3004: specs/top-level-let/error.a-diagnostic-recorded-inside-one-method-hides-no-independent-error-on-its-type.maxon:26:18: call to undefined function 'Counter.nothere'
-error E3036: specs/top-level-let/error.a-diagnostic-recorded-inside-one-method-hides-no-independent-error-on-its-type.maxon:28:12: 'Counter.bump' expects 2 argument(s) but 3 were provided
+error E3036: specs/top-level-let/error.a-diagnostic-recorded-inside-one-method-hides-no-independent-error-on-its-type.maxon:28:12: 'Counter.bump' expects 1 argument(s) but 2 were provided
 ```
 
 <!-- test: error.a-refused-member-typealias-after-a-method-refuses-the-whole-type -->
@@ -4842,10 +4721,9 @@ error E2004: specs/top-level-let/error.a-generic-alias-written-only-in-a-file-th
 error E3004: specs/top-level-let/error.a-generic-alias-written-only-in-a-file-that-fails-outright-reports-only-that-failure.maxon:20:10: call to undefined function 'nothere'
 ```
 
-<!-- test: error.a-closure-handed-to-a-refused-function-type-alias-reports-only-the-refusal -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), a value held at an interface type as a container's element, a tuple element, a payload, a function type's parameter or an inferred type argument, which this compiler's one-word interface value does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-`NamedFn` is refused because a function type may not take an interface-typed parameter, so the closure given to
-`apply` has no known parameter type: its `item.label()` is not a member access on an `int`. `other` stays reported.
+<!-- test: a-closure-handed-to-a-function-type-over-an-interface-runs -->
+A function type may take an interface-typed parameter: the closure given to `apply` receives the `Named` value
+and calls its method.
 ```maxon
 interface Named
 	function label() returns String
@@ -4867,19 +4745,17 @@ function apply(f NamedFn, item Named) returns Count
 	return f(item)
 end 'apply'
 
-function other(n ExitCode) returns ExitCode
-	return n + "x"
-end 'other'
-
 function main() returns ExitCode
 	let measured = apply(function(item) gives item.label().byteLength(), item: Thing.create())
 	print("{measured}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:16:30: Unsupported: a function type's parameter declared at the interface type 'Named' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a function value is called indirectly, through a call that reserves no adjacent slot for the witness half. Declare the parameter at a concrete type, or pass the interface to a named function DIRECTLY, whose signature reserves the adjacent slot
-error E2004: <fragment>:23:11: Cannot operate on ExitCode and String
+```exitcode
+0
+```
+```stdout
+5
 ```
 
 <!-- test: error.an-unneeded-cast-beside-an-independent-error-in-another-function-reports-only-the-error -->
@@ -6950,4 +6826,38 @@ end 'main'
 ```
 ```stdout
 6
+```
+
+<!-- test: error.a-main-whose-head-lost-its-keyword-reports-only-the-lost-head -->
+The refused head is `main` itself: no 'No main function found' follows the syntax error.
+```maxon
+main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2010: specs/top-level-let/error.a-main-whose-head-lost-its-keyword-reports-only-the-lost-head.maxon:2:1: Expected a declaration but got 'main'
+```
+
+<!-- test: error.a-method-whose-head-lost-its-keyword-reports-only-the-lost-head -->
+A member of a type that lost its `function` keeps its name, so the call of it is a consequence of the syntax error.
+```maxon
+type Box
+	export var n as ExitCode
+
+	static function create() returns Box
+		return Box{n: 1}
+	end 'create'
+
+	static first() returns ExitCode
+		return 0
+	end 'first'
+end 'Box'
+
+function main() returns ExitCode
+	return Box.first()
+end 'main'
+```
+```maxoncstderr
+error E2010: specs/top-level-let/error.a-method-whose-head-lost-its-keyword-reports-only-the-lost-head.maxon:9:9: Expected 'function' but got 'first'
 ```

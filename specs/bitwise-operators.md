@@ -119,10 +119,11 @@ The inheritance holds only where the range is CLOSED under `and`, which means a 
 `-11`); those hand nothing down, so an `and` result is never mistaken for a proof of a bound the
 operator can break.
 
-**A shift is 64 bits wide.** A ranged left operand decides a shift's *fill*; it never decides its
-*width*. `x shl 29` on an `int(-2147483648 to 2147483647)` needs 61 bits to hold its answer, and it
-gets them — the operand is not truncated to its declared type's storage size, and the count is not
-masked to that size's shift width.
+**A shift is done in the type of its left operand.** A ranged left operand decides a shift's *fill*, and its
+type is the type the shift's result must fit: `x shl 29` on an `int(-2147483648 to 2147483647)` needs 61 bits
+to hold its answer, so it is refused (**E3057**) where the result may leave that type. A program that means the
+wider shift widens the operand first (`(x as Num) shl 29`, or `(x as Word) shl 29` for a pattern), and the shift
+is then 64 bits wide: the count is not masked to the narrow type's shift width.
 
 
 ### Shift Count
@@ -146,14 +147,17 @@ let e = 8 shr 100 // 0
 ```
 
 This matters because the hardware **masks** the count into `0..63` instead of rejecting it, which
-produces a plausible-looking wrong answer: unguarded, `a shl 64` would compute `a shl 0` (leaving
-`a` *unchanged*) and `a shl 100` would compute `a shl 36`. The compiler saturates the count so
-that never happens — folding it when it can see it, and guarding it at run time when it cannot.
+produces a plausible-looking wrong answer: masked, `a shl 64` would compute `a shl 0` (leaving
+`a` *unchanged*) and `a shl 100` would compute `a shl 36`. The compiler never masks the count. Where the
+result must fit a range, a left shift that moves a bit out of it fails with `overflow` (a `Num`'s
+`7 shl 65`, covered by a `try`); a bit pattern (`bits(64)`) loses those bits, and a right shift past the
+width leaves the sign.
 
 **A negative count is an error.** It is not a shift the other way: masked, `a shl -1` would
 silently compute `a shl 63` — the *maximum left shift*, a wrong answer with the opposite sign. A
 count the compiler can fold — a literal, a named `let`, or constant arithmetic — is a compile
-error (**E2054**); a count that only appears at run time **panics**.
+error (**E2054**); a count that may be negative at run time fails with `negativeShift`, and the shift must be
+covered by a `try` (**E3057** otherwise) unless the count's type or a condition proves it is not negative.
 
 ```maxon
 let a = 1
@@ -165,12 +169,9 @@ let SHIFT = -1
 let c = a shl SHIFT // E2054 — a named constant is a constant
 ```
 
-A negative count that only appears at run time panics — `panic at <file>:<line>: negative shift count`,
-then the stack trace, exit 2 (`panic.md`), with the line of the shift.
+A count of 64 or more is no negative count: it is legal, and shifts every bit out.
 
-The check is `count < 0` and nothing wider: a count of 64 or more is legal and saturates, as below.
-
-A shift by a **runtime value** is legal and is guarded, not masked:
+A shift by a **runtime value** is legal and is not masked:
 
 ```maxon
 let count = 64
@@ -498,43 +499,35 @@ end 'main'
 ```
 
 <!-- test: shift-by-parameter-count -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
-The same, with a count the PARSER cannot see: a parameter. This is the case the GUARD exists for —
-unguarded, 65 masks to 1 and `7 shl 65` is 14; 100 masks to 36. Every answer here matches the
-constant-folded one above, which is the whole point: one rule, two readings.
-
-⚠ **A PASS CAN SEE THE COUNT, AND THAT IS WHY THESE ANSWERS MUST AGREE.** `shiftLeft` is a tiny leaf,
-so `inlineLeaves` substitutes the caller's literal for `count`, and `foldConstants` then evaluates the
-shift itself — but ONLY for a count inside the window the instruction takes as written (`0..63`).
-`count: 3` is folded; `count: 65` and `count: 100` are not, because the fold declines outside that
-window and the saturation cascade the parser emitted computes them at run time. So the two readings
-this case pins are both present, in ONE program.
-`specs/fold-constants.md` carries the same split with the negative counts added.
+The same, with a count the compiler cannot fold: a parameter. A count in range gives the plain answer
+(`7 shl 3` is 56), a right shift past the width saturates to the sign (`-1 shr 100` is -1, `8 shr 100` is 0),
+and a left shift of a `Num` past the width overflows, so its `try` takes the `otherwise` (`7 shl 65`). A
+count that may be negative fails too, so each shift is covered by a `try`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-function shiftLeft(value Num, count Num) returns Num
-	return value shl count
+function shiftLeft(value Num, count Num) returns Num throws ArithmeticError
+	return try value shl count
 end 'shiftLeft'
 
-function shiftRight(value Num, count Num) returns Num
-	return value shr count
+function shiftRight(value Num, count Num) returns Num throws ArithmeticError
+	return try value shr count
 end 'shiftRight'
 
 function main() returns ExitCode
-	if shiftLeft(7, count: 65) != 0 'shlPastWidth'
+	if (try shiftLeft(7, count: 65) otherwise -1) != -1 'shlPastWidth'
 		return 1
 	end 'shlPastWidth'
-	if shiftLeft(7, count: 3) != 56 'shlInRange'
+	if (try shiftLeft(7, count: 3) otherwise -1) != 56 'shlInRange'
 		return 2
 	end 'shlInRange'
-	if shiftRight(-1, count: 100) != -1 'shrNegPastWidth'
+	if (try shiftRight(-1, count: 100) otherwise 0) != -1 'shrNegPastWidth'
 		return 3
 	end 'shrNegPastWidth'
-	if shiftRight(8, count: 100) != 0 'shrPosPastWidth'
+	if (try shiftRight(8, count: 100) otherwise -1) != 0 'shrPosPastWidth'
 		return 4
 	end 'shrPosPastWidth'
-	if shiftRight(-8, count: 1) != -4 'shrInRange'
+	if (try shiftRight(-8, count: 1) otherwise 0) != -4 'shrInRange'
 		return 5
 	end 'shrInRange'
 	return 42
@@ -545,25 +538,20 @@ end 'main'
 ```
 
 <!-- test: shift-by-negative-runtime-count-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-Go: *"if the shift count is negative at run time, a run-time panic occurs"*. A COMPILE-TIME negative count is
-E2054 (`shl-count-negative`, above); a run-time one reaches
-`Parser.emitNegativeShiftCountGuard` — a compare, a two-way branch and a panic block, emitted AHEAD of the
-out-of-range saturation.
-
-⚠ **THE GUARD IS `count < 0`, WHICH IS NARROWER THAN THE SATURATION'S "out of range".** A count of 64 or
-more is LEGAL and shifts every bit out — `4 shl 70` exits 0 — so the mask goes
-on serving that case and only this one aborts.
+A count that is negative at run time fails the shift, and `shiftLeft` turns the failure into a panic: the
+trace names `shiftLeft`, the callee, not `main`, and the print never runs. The count reaches the shift as a
+parameter, so the compiler cannot see that it is negative, and the shift must be covered by a `try`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
 function shiftLeft(value Num, count Num) returns Num
-	return value shl count
+	return try value shl count otherwise panic("negative shift count")
 end 'shiftLeft'
 
 function main() returns ExitCode
 	let bad = -1
-	return shiftLeft(4, count: bad)
+	print("{shiftLeft(4, count: bad)}\n")
+	return 0
 end 'main'
 ```
 ```stderr
@@ -995,17 +983,13 @@ end 'main'
 42
 ```
 
-<!-- test: shift-ranged-operand-is-64-bit -->
-<!-- skip: language difference: a shift is done in its left operand's type, so a narrow operand shifted past that type's range fails with overflow, where maxon's computes it in the 64-bit word and checks the destination; a program widens the operand first (b as Count shl n) (docs/DIFFERENCES.md: A shift past the width overflows) -->
-⭐ **A RANGED LEFT OPERAND DECIDES A SHIFT'S FILL, NEVER ITS WIDTH.** A shift whose operands fit a
-narrow ranged type is still a 64-bit op, because a **32-bit** lowering truncates the shift's *value*:
-`(0-8) shl 29` on an `int(-2147483648 to 2147483647)` needs 61 bits to hold its answer, and at 32 it
-would answer **0** — while the identical shift by a count the compiler cannot fold answers
-**-4294967296**. That would be the folded path and the emitted path holding two opinions.
-
-A bare `int` never narrows, so only a ranged operand can tell the two apart. Each case below compares the
-two paths *against each other* — a folded count against a count passed as a parameter — so it fails if
-they ever diverge, whatever they diverge to.
+<!-- test: a-shift-of-a-narrow-ranged-operand-past-its-type-is-refused -->
+⭐ **A SHIFT IS COMPUTED IN THE TYPE OF ITS LEFT OPERAND.** `(0-8) shl 29` on an
+`int(-2147483648 to 2147483647)` needs 61 bits to hold its answer, and the operand's type does not hold it, so
+the shift is refused wherever its result may leave that type: a signed `I32` shifted left, an unsigned `U32`
+shifted left, and a ranged operand compared with the plain one. A right shift cannot leave its operand's
+type, so `narrow shr 33` and `wide shr 4` are accepted. A program that means the wider shift widens the
+operand with `as Num` first.
 ```maxon
 typealias I32 = int(-2147483648 to 2147483647)
 
@@ -1014,16 +998,14 @@ typealias U32 = int(0 to 4294967295)
 typealias Num = int(i64.min to i64.max)
 
 function shlBy(v Num, d Num) returns Num
-	return v shl d
+	return try v shl d otherwise panic("out of range")
 end 'shlBy'
 
 function shrBy(v Num, d Num) returns Num
-	return v shr d
+	return try v shr d otherwise panic("out of range")
 end 'shrBy'
 
 function main() returns ExitCode
-	// NARROW SIGNED. The shift moves bits out of the declared type's width; that is legal, and the
-	// answer needs all 64.
 	let narrow = -8 as I32
 	if (narrow shl 29) as Num != shlBy(-8, d: 29) 'signedFoldVsEmitted'
 		return 1
@@ -1031,15 +1013,12 @@ function main() returns ExitCode
 	if (narrow shl 29) as Num != -4294967296 'signedValue'
 		return 2
 	end 'signedValue'
-	// A count above the narrow type's width. A 32-bit shift instruction takes its count mod 32, so
-	// `shr 33` would have quietly become `shr 1`.
 	if (narrow shr 33) as Num != shrBy(-8, d: 33) 'signedCountFoldVsEmitted'
 		return 3
 	end 'signedCountFoldVsEmitted'
 	if narrow shr 33 != -1 'signedCountValue'
 		return 4
 	end 'signedCountValue'
-	// NARROW UNSIGNED. Zero-filling, and still 64 bits wide.
 	let wide = 4294967295 as U32
 	if (wide shl 33) as Num != shlBy(4294967295, d: 33) 'unsignedFoldVsEmitted'
 		return 5
@@ -1050,8 +1029,6 @@ function main() returns ExitCode
 	if wide shr 4 != 268435455 'unsignedShrValue'
 		return 7
 	end 'unsignedShrValue'
-	// A bare `int`, which never narrowed and so was always right. Here to show the ranged cases now
-	// agree with it rather than merely with each other.
 	let plain = -8 as Num
 	if plain shl 29 != (narrow shl 29) as Num 'rangedAgreesWithPlain'
 		return 8
@@ -1059,8 +1036,11 @@ function main() returns ExitCode
 	return 42
 end 'main'
 ```
-```exitcode
-42
+```maxoncstderr
+error E3057: <fragment>:18:13: the result of 'shl' may be below the minimum of I32, -2147483648; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:21:13: the result of 'shl' may be below the minimum of I32, -2147483648; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:31:11: the result of 'shl' may be above the maximum of U32, 4294967295; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:41:29: the result of 'shl' may be below the minimum of I32, -2147483648; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: shift-signedness-follows-the-cast -->
@@ -1151,10 +1131,7 @@ end 'main'
 that has not lost one instruction, it has lost the value's TYPE.** `let m = a and b` over two
 `bits(64)` parameters produces a value the program never named a type for, so every later
 question about it falls back to the bare `int` default, which is SIGNED: `m shr 60` sign-fills,
-`m / 3` divides signed, and `"{m}"` prints `-1`. All three are the same wrong answer, read three
-ways, and they are not hypothetical — the AArch64 logical-immediate encoder *is* this expression
-(`imm = value and mask`, then `imm shr rotationStart`), and a sign-filled shift made its `imms` come
-out `63`, the RESERVED encoding, instead of `47`.
+`m / 3` divides signed, and `"{m}"` prints `-1`. All three are the same wrong answer, read three ways.
 
 **`or` and `xor` hand the alias down where it is closed under them, and prove nothing by it.** They SET
 bits, so `0x0F or 0xF0` is `0xFF` — a result above both operands' high bound — but over a full-width alias
@@ -1209,10 +1186,9 @@ end 'main'
 <!-- test: an-and-result-is-no-proof-of-a-low-bound-above-zero -->
 ⚠ **THE INHERITANCE IS A PROOF ONLY WHERE THE RANGE IS CLOSED UNDER `and`, AND `int(1 to 100)` IS
 NOT.** `1 and 2` is `0` — below the low bound — so an `and` over two `Small`s may produce a value
-`Small` forbids. A compiler that stamped the alias on anyway would let the divide-by-zero proof read
-a `neverZero` that is false, compile a BARE divide, and turn a catchable `DivisionByZero` into an
-uncatchable hardware fault. The `try` below is what must still be needed, and `7` is what must still
-come back.
+`Small` forbids. A compiler that stamped the alias on anyway would let the divide-by-zero proof take the divisor as non-zero,
+compile a BARE divide, and turn a catchable division by zero into an uncatchable hardware fault. The `try` below is what
+must still be needed, and `7` is what must still come back.
 ```maxon
 typealias Small = int(1 to 100)
 
@@ -1234,12 +1210,11 @@ end 'main'
 ```
 
 <!-- test: an-and-does-not-launder-an-unproven-merge-into-a-proof -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ⛔⛔ **AN `and` THAT CHANGES NOTHING MUST NOT CHANGE WHAT IS PROVEN.** The inheritance above hands an
 operand's ranged alias to the `and`'s result, so the operand must really be inside that alias. A loop's
-merge of a ranged `var` is: every rebind is a range door, so `n = n + 10` is checked against `Bits` at the
-store. The seventh step would make `n` **71**, and the program panics there — `m = n and 127` never sees a
-count its alias does not admit, and `1 shl m` can never differ from `1 shl n`.
+merge of a ranged `var` is: the `try` on `n = n + 10` fails when the sum leaves `Bits`, so the store never
+holds a value outside it. The seventh step would make `n` **71**, and the program panics there — `m = n and 127`
+never sees a count its alias does not admit, and `1 shl m` can never differ from `1 shl n`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -1249,7 +1224,7 @@ function main() returns ExitCode
 	var n = 1 as Bits
 	var i = 0 as Num
 	while i < 7 'step'
-		n = n + 10
+		n = try n + 10 otherwise panic("out of range")
 		i = i + 1
 	end 'step'
 	if n != 71 'reached'
@@ -1269,20 +1244,18 @@ end 'main'
 2
 ```
 ```stderr
-panic at an-and-does-not-launder-an-unproven-merge-into-a-proof.test:9: Range check failed: value outside typealias 'Bits'
+panic at an-and-does-not-launder-an-unproven-merge-into-a-proof.test:10: out of range
 Stack trace:
   in main
   in mrt_start
 ```
 
 <!-- test: proven-count-at-the-boundary -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
-⭐ **A COUNT WHOSE DECLARED TYPE CANNOT PUT IT OUT OF RANGE NEEDS NO RUNTIME GUARD — AND MUST STILL
-ANSWER THE SAME.** The saturation a shift by an unfoldable count carries exists to fold a count
-outside `0..63` back to the answer the folded form gives. A count declared `int(0 to 63)` can never
-BE outside `0..63`, so the whole of it computes a mask that is always zero, and the compiler hands the
-operand straight to the instruction (`Parser.shiftCountIsProvenUnguarded`). The answers below are
-what makes that sound rather than merely cheaper: **both ends of the range, all three fills.**
+⭐ **A COUNT WHOSE DECLARED TYPE CANNOT PUT IT OUT OF RANGE NEEDS NO `try` OF ITS OWN.** A count declared
+`int(0 to 63)` can never be negative, so the right shifts below are covered by no `try` (one would be
+refused as covering nothing), and `shlBy`'s `try` covers only its result: `1 shl 63` leaves `Num`, so it
+fails with an overflow, where `1 shl 0` is `1`. The answers below are at **both ends of the range, in all
+three fills**: a left shift, a sign-filling right shift of a `Num` and a zero-filling right shift of a `Word`.
 
 The count reaches the shift as a PARAMETER, which is where the proof lives — the declared type, not
 the argument. `boundary` is what stops the caller's side folding, so no shift here is a folded one.
@@ -1297,8 +1270,8 @@ typealias Word = bits(64)
 
 typealias Bits = int(0 to 63)
 
-function shlBy(value Num, n Bits) returns Num
-	return value shl n
+function shlBy(value Num, n Bits) returns Num throws ArithmeticError
+	return try value shl n
 end 'shlBy'
 
 function shrBy(value Num, n Bits) returns Num
@@ -1310,16 +1283,16 @@ function shrWordBy(value Word, n Bits) returns Word
 end 'shrWordBy'
 
 function boundary(step Num) returns Bits
-	return (step * 63) as Bits
+	return try (step * 63) as Bits otherwise panic("out of range")
 end 'boundary'
 
 function main() returns ExitCode
 	let low = boundary(0)
 	let high = boundary(1)
-	if shlBy(1, n: low) != 1 'shlZero'
+	if (try shlBy(1, n: low) otherwise -1) != 1 'shlZero'
 		return 1
 	end 'shlZero'
-	if shlBy(1, n: high) != -9223372036854775807 - 1 'shlTop'
+	if (try shlBy(1, n: high) otherwise -1) != -1 'shlTop'
 		return 2
 	end 'shlTop'
 	if shrBy(-8, n: low) != -8 'shrZero'
@@ -1341,16 +1314,11 @@ end 'main'
 42
 ```
 
-<!-- test: a-count-whose-alias-reaches-64-keeps-the-guard -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
+<!-- test: a-count-whose-alias-reaches-64-shifts-every-bit-out -->
 ⚠ **THE BOUND IS `0..63`, NOT "SOMETHING SMALL", AND ONE PAST IT IS THE WHOLE DIFFERENCE.** `int(0
-to 64)` differs from `int(0 to 63)` by exactly one value, and that value is the one the hardware
-masks: unguarded, `7 shl 64` is `7 shl 0` — **7**, the operand UNCHANGED — and `u64.max shr 64` is
-`u64.max`. Every answer here is the saturated one, which is the same answer the folded `shl 64`
-gives above.
-
-This is the case that fails if the elision reads its upper bound off anything but the count the
-instruction takes as written.
+to 64)` differs from `int(0 to 63)` by exactly one value, and that value moves every bit out: `7 shl 64`
+leaves `Num`, so its `try` fails with an overflow, `-1 shr 64` is still `-1` (the sign is all that is left)
+and `u64.max shr 64` of a `Word` is `0`. The count is never negative, so the right shifts need no `try`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -1358,8 +1326,8 @@ typealias Word = bits(64)
 
 typealias UpTo64 = int(0 to 64)
 
-function shlBy(value Num, n UpTo64) returns Num
-	return value shl n
+function shlBy(value Num, n UpTo64) returns Num throws ArithmeticError
+	return try value shl n
 end 'shlBy'
 
 function shrBy(value Num, n UpTo64) returns Num
@@ -1371,12 +1339,12 @@ function shrWordBy(value Word, n UpTo64) returns Word
 end 'shrWordBy'
 
 function widen(step Num) returns UpTo64
-	return (step * 64) as UpTo64
+	return try (step * 64) as UpTo64 otherwise panic("out of range")
 end 'widen'
 
 function main() returns ExitCode
 	let past = widen(1)
-	if shlBy(7, n: past) != 0 'shl'
+	if (try shlBy(7, n: past) otherwise -1) != -1 'shl'
 		return 1
 	end 'shl'
 	if shrBy(-1, n: past) != -1 'shrSign'
@@ -1392,21 +1360,19 @@ end 'main'
 42
 ```
 
-<!-- test: a-bare-int-count-keeps-the-guard -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
-**A VALUE THAT DECLARES NO BOUNDS PROVES NOTHING**, and a loop counter is the commonest one: `n`
-here is a bare `int`, so nothing states where it can reach and the guard stays exactly where it was.
-Masked, `7 shl 68` would be `7 shl 4` = **112** and `1024 shr 68` would be `1024 shr 4` = **64**;
-both are 0.
+<!-- test: a-loop-count-past-the-width-fails-a-left-shift-and-empties-a-right-one -->
+**A COUNT THAT IS A LOOP'S COUNTER IS KNOWN ONLY AS AN INTERVAL**, and here that interval, 68 to 71, is
+past the width of the word. `7 shl n` leaves the word whatever `n` is in it, so its `try` fails with an
+overflow each time (masked, `7 shl 68` would be `7 shl 4` = **112**), and `1024 shr n` shifts every bit
+out and is 0 (masked, `1024 shr 68` would be 64).
 
-⚠ Its twin is `shift-by-parameter-count` above, which keeps the guard for the OTHER reason — a count
-declared `int(i64.min to i64.max)` states bounds, and they reach far outside what the instruction
-takes. Two different arms of one question, and neither implies the other.
+⚠ Its twin is `shift-by-parameter-count` above, which covers a count of any size by a `try` because
+nothing states where the count can reach.
 ```maxon
 function main() returns ExitCode
 	var seen = 0 as Count
 	for n in 68 upto 72 'each'
-		if 7 shl n != 0 'shl'
+		if (try 7 shl n otherwise -1) != -1 'shl'
 			return 1
 		end 'shl'
 		if 1024 shr n != 0 'shr'
@@ -1424,44 +1390,45 @@ end 'main'
 42
 ```
 
-<!-- test: a-byte-operand-with-a-proven-count-is-still-64-bit -->
-<!-- skip: language difference: a shift is done in its left operand's type, so a narrow operand shifted past that type's range fails with overflow, where maxon's computes it in the 64-bit word and checks the destination; a program widens the operand first (b as Count shl n) (docs/DIFFERENCES.md: A shift past the width overflows) -->
+<!-- test: a-byte-operand-widened-under-a-proven-count-shifts-in-64-bits -->
 ⭐ **A PROVEN COUNT CHANGES THE COUNT'S OPS, NEVER THE SHIFT'S WIDTH.**
-`shift-ranged-operand-is-64-bit` pins that a narrow ranged LEFT operand decides a shift's fill and
-never its width; this is that rule under a count whose declared type let the compiler drop the
-saturation. Losing the width here would be the same wrong answer arriving by a new route: `200 shl
-10` needs 18 bits and `255 shl 56` needs all 64, so an 8-bit shift would answer 0 for both.
+`a-shift-of-a-narrow-ranged-operand-past-its-type-is-refused` pins that a narrow ranged operand shifts in its
+own type; this is the operand widened to a `Word` first, under a count whose declared type proves it is
+in range. `200 shl 10` needs 18 bits and `255 shl 56` needs all 64, so an 8-bit shift would answer 0 for
+both.
 ```maxon
+typealias Word = bits(64)
+
 typealias Num = int(i64.min to i64.max)
 
 typealias Byte = int(0 to u8.max)
 
 typealias Bits = int(0 to 63)
 
-function shlLowByte(n Bits) returns Num
+function shlLowByte(n Bits) returns Word
 	let b = 200 as Byte
-	return b shl n
+	return (b as Word) shl n
 end 'shlLowByte'
 
-function shlTopByte(n Bits) returns Num
+function shlTopByte(n Bits) returns Word
 	let b = 255 as Byte
-	return b shl n
+	return (b as Word) shl n
 end 'shlTopByte'
 
-function shrLowByte(n Bits) returns Num
+function shrLowByte(n Bits) returns Word
 	let b = 200 as Byte
-	return b shr n
+	return (b as Word) shr n
 end 'shrLowByte'
 
 function bits(step Num) returns Bits
-	return step as Bits
+	return try step as Bits otherwise panic("out of range")
 end 'bits'
 
 function main() returns ExitCode
 	if shlLowByte(bits(10)) != 204800 'tenBits'
 		return 1
 	end 'tenBits'
-	if shlTopByte(bits(56)) != -72057594037927936 'topByte'
+	if shlTopByte(bits(56)) != 18374686479671623680 'topByte'
 		return 2
 	end 'topByte'
 	if shrLowByte(bits(3)) != 25 'shrByte'
@@ -1475,16 +1442,16 @@ end 'main'
 ```
 
 <!-- test: a-proven-count-through-a-cast-site -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
-**THE CAST SITE IS THE PROOF.** A parameter is guarded at the callee's entry; an `as` is guarded at
-the cast. Both leave a value that denotes its alias and is inside it, so a count minted by `i as
-Bits` inside a loop is as proven as one that arrived declared — and if it were not, the cast's own
-range check would have refused the value before the shift ever saw it.
+**THE CAST SITE IS THE PROOF.** A parameter is proven by its declared type; an `as` is proven by the cast, whose
+`try` fails for a value outside the alias. Both leave a value that denotes its alias and is inside it, so a count minted by `i as
+Bits` inside a loop is as proven as one that arrived declared, and a shift by it needs no `try` for the count.
 
 The counts are the loop's, so no shift here is folded; the sums are the answers, and the second one
-reaches the top of the range.
+reaches the top of the range, where its bit 63 is the sign of a `Word`.
 ```maxon
 typealias Bits = int(0 to 63)
+
+typealias Word = bits(64)
 
 function main() returns ExitCode
 	var acc = 0 as FullRangeInt
@@ -1495,12 +1462,12 @@ function main() returns ExitCode
 	if acc != 255 'sum'
 		return 1
 	end 'sum'
-	var top = 0 as FullRangeInt
+	var top = 0 as Word
 	for i in 0 upto 2 'boundary'
 		let n = (i * 63) as Bits
-		top = top + (1 shl n)
+		top = top + ((1 as Word) shl n)
 	end 'boundary'
-	if top != -9223372036854775807 'topSum'
+	if top != 9223372036854775809 'topSum'
 		return 2
 	end 'topSum'
 	return 42
@@ -1510,20 +1477,13 @@ end 'main'
 42
 ```
 
-<!-- test: a-count-whose-alias-reaches-below-zero-keeps-the-guard -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-⚠ **THE OTHER END OF THE BOUND.** An alias may
-reach below 0 as well as above 63, and `int(-1 to 5)` is small in every direction but one. A count
-of -1 masks to **63** in the hardware, so an elision that checked only the upper bound would turn
-`1 shl -1` into `1 shl 63` — the MAXIMUM left shift — and `u64.max shr -1` into **1**.
+<!-- test: a-count-whose-alias-reaches-below-zero-fails-the-shift-in-the-callee -->
+⚠ **THE OTHER END OF THE BOUND.** An alias may reach below 0 as well as above 63, and `int(-1 to 5)` is small
+in every direction but one: a count of -1 is negative, so each shift by a `Small` is covered by a `try`.
 
 ⭐⭐ **WHAT THIS CASE PINS IS THE SHIFT PANIC.** The first negative shift aborts, in `shlBy` — the callee,
-not `main`, which is what says the guard rides the shift and not the call site.
-
-⚠ **AND IT SEES THE LOWER BOUND, WHICH IS THE WHOLE REASON IT EXISTS.** `int(-1 to 5)` is small in
-every direction but one, and an elision that checked only the upper bound would hand `1 shl -1` straight to
-the hardware — which masks it to `1 shl 63`, the MAXIMUM left shift, and returns 42 with every comparison
-below satisfied. The panic is what an elision would silently remove.
+not `main`, which is what says the check rides the shift and not the call site. `1 shl -1` never becomes
+`1 shl 63`, and the in-range end of the same alias after it is never reached.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -1532,19 +1492,19 @@ typealias Word = bits(64)
 typealias Small = int(-1 to 5)
 
 function shlBy(value Num, n Small) returns Num
-	return value shl n
+	return try value shl n otherwise panic("negative shift count")
 end 'shlBy'
 
 function shrBy(value Num, n Small) returns Num
-	return value shr n
+	return try value shr n otherwise panic("negative shift count")
 end 'shrBy'
 
 function shrWordBy(value Word, n Small) returns Word
-	return value shr n
+	return try value shr n otherwise panic("negative shift count")
 end 'shrWordBy'
 
 function below(step Num) returns Small
-	return (-step) as Small
+	return try (-step) as Small otherwise panic("out of range")
 end 'below'
 
 function main() returns ExitCode
@@ -1566,7 +1526,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stderr
-panic at a-count-whose-alias-reaches-below-zero-keeps-the-guard.test:7: negative shift count
+panic at a-count-whose-alias-reaches-below-zero-fails-the-shift-in-the-callee.test:9: negative shift count
 Stack trace:
   in shlBy
   in main
@@ -1577,13 +1537,11 @@ Stack trace:
 ```
 
 <!-- test: a-rebound-count-is-proven-around-a-loop -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-⛔⛔ **A SHIFT COUNT REACHED THROUGH A LOOP'S MERGE IS PROVEN BY THE REBIND DOOR.** The cases above
-prove a count through a PARAMETER (guarded at the callee's entry) and through an `as` (guarded at the
-cast). A `var` reassigned around a loop is proven the same way: every rebind of a ranged `var` is a range
-door, so `n = n + 10` is checked against `Bits` at the store and the loop's header phi never holds a
-value outside `int(0 to 63)`. The seventh step would make `n` **71**, and the program panics there — an
-elided saturation below it can never meet a count the hardware would mask.
+⛔⛔ **A SHIFT COUNT REACHED THROUGH A LOOP'S MERGE IS PROVEN BY THE REBIND.** The cases above
+prove a count through a PARAMETER (its declared type) and through an `as` (the cast). A `var` reassigned
+around a loop is proven the same way: the `try` on `n = n + 10` fails when the sum leaves `Bits`, so the
+loop's header never holds a value outside `int(0 to 63)`. The seventh step would make `n` **71**, and the
+program panics there — the shifts below it can never meet a count outside the window.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -1595,7 +1553,7 @@ function main() returns ExitCode
 	var n = 1 as Bits
 	var i = 0 as Num
 	while i < 7 'step'
-		n = n + 10
+		n = try n + 10 otherwise panic("out of range")
 		i = i + 1
 	end 'step'
 	if n != 71 'reached'
@@ -1619,22 +1577,21 @@ end 'main'
 2
 ```
 ```stderr
-panic at a-rebound-count-is-proven-around-a-loop.test:10: Range check failed: value outside typealias 'Bits'
+panic at a-rebound-count-is-proven-around-a-loop.test:12: out of range
 Stack trace:
   in main
   in mrt_start
 ```
 
 <!-- test: a-merged-count-is-not-proven-through-a-fallback -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
 ⚠ **A MERGE THAT CAN CARRY A COUNT ITS ALIAS NEVER ADMITTED: `try … otherwise <computed value>`.**
-The ok edge is the callee's own guarded `return`, so a `try f() otherwise 0` merge IS provable and
-keeps its elision — but a computed fallback is not range-checked, so the merge below denotes `Bits`
-while holding **100**. One rule covers both: the edge proves, or the claim is withheld. The fallback is
-the sum of two opaque calls rather than a literal, because `requireOtherwiseInRangedReturn` refuses an
-out-of-range literal fallback outright.
+The ok edge is the callee's own `return`, so a `try firstBit(false) otherwise 0` merge IS inside `Bits` — but
+a computed fallback is not, so the merge below holds **100** and is no `Bits`: its range is the merge of the
+two. One rule covers both: the edge proves, or the claim is withheld. The fallback is the sum of two opaque
+calls rather than a literal, because an out-of-range literal fallback is refused outright.
 
-Masked, `1 shl 100` would be `1 shl 36` = **68719476736**. It is 0 here.
+`1 shl 100` leaves the word, so the shift is covered by a `try` and fails with an overflow (masked, it would
+be `1 shl 36` = **68719476736**); `-4 shr 100` is `-1`.
 ```maxon
 typealias Bits = int(0 to 63)
 
@@ -1659,7 +1616,7 @@ function main() returns ExitCode
 	if n != 100 'reached'
 		return 1
 	end 'reached'
-	if 1 shl n != 0 'shl'
+	if (try 1 shl n otherwise -1) != -1 'shl'
 		return 2
 	end 'shl'
 	let negative = -4
@@ -1674,34 +1631,34 @@ end 'main'
 ```
 
 <!-- test: a-runtime-narrow-operand-under-a-proven-count -->
-<!-- skip: language difference: a shift is done in its left operand's type, so a narrow operand shifted past that type's range fails with overflow, where maxon's computes it in the 64-bit word and checks the destination; a program widens the operand first (b as Count shl n) (docs/DIFFERENCES.md: A shift past the width overflows) -->
 ⚠ **THE OPERAND THE COMPILER CANNOT FOLD, WHICH IS THE HALF EVERY OTHER WIDTH CASE HERE MISSES.**
-`shift-ranged-operand-is-64-bit` and `a-byte-operand-with-a-proven-count-is-still-64-bit` both hold a
-narrow ranged operand the parser can FOLD (`let b = 200 as Byte`), so both are answered by the
-folding path. Here the operand ARRIVES as a `Byte` parameter and the count as a `Bits` parameter, so
-neither is folded and the emitted instruction is the whole answer: `200 shl 10` is **204800** and
-`200 shr 5` is **6**, at 64 bits, whatever the two declared ranges are.
+`a-byte-operand-widened-under-a-proven-count-shifts-in-64-bits` holds a narrow ranged operand the compiler can
+FOLD (`let b = 200 as Byte`). Here the operand ARRIVES as a `Byte` parameter and the count as a `Bits`
+parameter, so neither is folded and the emitted instruction is the whole answer: widened to a `Word`,
+`200 shl 10` is **204800** and `200 shr 5` is **6**, at 64 bits, whatever the two declared ranges are.
 ```maxon
 typealias Num = int(i64.min to i64.max)
+
+typealias Word = bits(64)
 
 typealias Byte = int(0 to u8.max)
 
 typealias Bits = int(0 to 63)
 
-function shlByteByBits(b Byte, n Bits) returns Num
-	return b shl n
+function shlByteByBits(b Byte, n Bits) returns Word
+	return (b as Word) shl n
 end 'shlByteByBits'
 
-function shrByteByBits(b Byte, n Bits) returns Num
-	return b shr n
+function shrByteByBits(b Byte, n Bits) returns Word
+	return (b as Word) shr n
 end 'shrByteByBits'
 
 function byteOf(step Num) returns Byte
-	return (step * 100) as Byte
+	return try (step * 100) as Byte otherwise panic("out of range")
 end 'byteOf'
 
 function bitsOf(step Num) returns Bits
-	return (step * 5) as Bits
+	return try (step * 5) as Bits otherwise panic("out of range")
 end 'bitsOf'
 
 function main() returns ExitCode
@@ -1723,31 +1680,29 @@ end 'main'
 
 
 <!-- test: bitwise-operators.a-counted-loop-count-is-proven -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
 A counted loop's counter denotes no alias, but the loop proves it an interval, and `i` here is `0 … 63`,
-exactly the counts the instruction takes as written. The shift is emitted bare, and the answer is the
-same one the saturating form gives: all 64 bits set.
+exactly the counts a shift takes without a `try` for its count. The sum of every bit is the pattern with all 64
+bits set, which prints as its unsigned digits.
 ```maxon
-typealias Integer = int(i64.min to i64.max)
+typealias Word = bits(64)
 
 function main() returns ExitCode
-	var t = 0 as Integer
+	var t = 0 as Word
 	for i in 0 upto 64 'l'
-		t = t + (1 shl i)
+		t = t + ((1 as Word) shl i)
 	end 'l'
 	print("t={t}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-t=-1
+t=18446744073709551615
 ```
 
 <!-- test: bitwise-operators.a-count-computed-from-ranged-operands-is-proven-by-their-ranges -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
-A count that is a product, sum or difference of ranged operands lies in the interval their ranges give, and the shift is bare exactly when that interval is inside `0 … 63`. `row * 16` is `16 … 48`, `16 - nibbles * 4` is `4 … 12` and `a + b` is `0 … 40`: all three run bare and give the plain answers. `a * 4` over `0 … 20` reaches 80, so its guard stays and a count of 80 or 64 shifts every bit out (masked, `1 shl 80` would be `1 shl 16` and `1 shl 64` would be 1).
+A count that is a product, sum or difference of ranged operands lies in the interval their ranges give, and the shift needs no `try` for its count exactly when that interval is inside `0 … 63`. `row * 16` is `16 … 48`, `16 - nibbles * 4` is `4 … 12` and `a + b` is `0 … 40`: all three give the plain answers. `a * 4` over `0 … 20` reaches 80, past the width of a `Word`, so a count of 80 or 64 shifts every bit out (masked, `1 shl 80` would be `1 shl 16` and `1 shl 64` would be 1).
 ```maxon
-typealias Num = int(i64.min to i64.max)
+typealias Word = bits(64)
 
 typealias Row = int(1 to 3)
 
@@ -1755,19 +1710,19 @@ typealias Nibbles = int(1 to 3)
 
 typealias Steps = int(0 to 20)
 
-function rowShift(value Num, row Row) returns Num
+function rowShift(value Word, row Row) returns Word
 	return value shl (row * 16)
 end 'rowShift'
 
-function nibbleShift(value Num, nibbles Nibbles) returns Num
+function nibbleShift(value Word, nibbles Nibbles) returns Word
 	return value shr (16 - nibbles * 4)
 end 'nibbleShift'
 
-function sumShift(value Num, a Steps, b Steps) returns Num
+function sumShift(value Word, a Steps, b Steps) returns Word
 	return value shl (a + b)
 end 'sumShift'
 
-function pastShift(value Num, a Steps) returns Num
+function pastShift(value Word, a Steps) returns Word
 	return value shl (a * 4)
 end 'pastShift'
 
@@ -2092,9 +2047,9 @@ end 'main'
 42
 ```
 
-<!-- test: bitwise-operators.a-closure-capturing-a-difference-still-meets-the-parameter-door -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-A captured value that wears `Small` without proving it is checked where it enters a `Small` parameter inside the closure.
+<!-- test: bitwise-operators.a-closure-capturing-a-difference-is-refused-at-the-parameter -->
+A captured difference of a `Small` (`-10 … 90`) is no `Small`, so passing it to a `Small` parameter inside the closure
+is refused at the call, and the refusal names the cast that would admit it.
 ```maxon
 typealias Small = int(0 to 100)
 
@@ -2114,14 +2069,6 @@ function main() returns ExitCode
 	return g() as ExitCode
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at bitwise-operators.a-closure-capturing-a-difference-still-meets-the-parameter-door.test:4: Range check failed: value outside typealias 'Small'
-Stack trace:
-  in take
-  in make$closure_0
-  in main
-  in mrt_start
+```maxoncstderr
+error E3005: <fragment>:12:26: Value -10 is outside the range of 'Small' (int(0 to 100)) — 'Small' does not hold every value of 'int(-10 to 90)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```

@@ -1,21 +1,17 @@
 ---
 feature: async-stack-growth
 status: stable
-keywords: [async, green-threads, morestack, stack-growth, relocation, recursion, concurrency]
+keywords: [async, green-threads, stack, recursion, coroutine]
 category: concurrency
 ---
 
-# Async stack growth — the relocating morestack
+# Async / Await — deep recursion on a green thread's stack
 
 ## Documentation
 
-A green thread starts on a tiny seed stack — **2 KiB**, or 8 KiB on x64-windows, whose fault frames land on
-the faulting stack — and grows it ON DEMAND: every function's prologue projects its
-frame against a per-thread stack guard, and when the frame would overflow, it calls the runtime grower
-`__gt_morestack`, which allocates a stack twice the size, COPIES the old stack onto it, and **walks the
-saved-frame-pointer chain** fixing every interior pointer by the relocation offset — so the thread continues on
-the larger stack with every live reference intact. Deep recursion inside an `async` body therefore just works:
-the stack grows (and relocates) as many times as the depth needs.
+A green thread runs on a stack of its own that is fixed and never moves, so deep recursion inside an `async` body
+just works: the awaited result is exact however deep the calls nest and however many times the coroutine yields
+on the way down.
 
 ```text
 function deepRecurse(n int) returns int
@@ -26,28 +22,21 @@ function deepRecurse(n int) returns int
 end 'deepRecurse'
 
 function main() returns ExitCode
-	let p = async deepRecurse(200)   // ~200 frames — far past a 2 KB stack, so the runtime grows + relocates it
+	let p = async deepRecurse(200)
 	let r = await p
 	return r as ExitCode             // 200
 end 'main'
 ```
 
-Growth is transparent: a value live across the growth (a parameter, a partial sum) reads the same after
-relocation as before, because the copy preserves the bytes and the chain walk fixes the pointers. Growth also
-composes with the mid-body yield — a thread that `sleep`s, resumes, and THEN recurses deep grows on its resumed
-stack — and with completion — a thread whose grown stack is released on completion leaves the next spawn a fresh
-seed.
-
-**Targets — the green-thread substrate gate; see `async-scheduler.md`'s *Targets* section for the one
-statement of it.** `__gt_morestack` is hand-written x64 assembly and relocates a stack obtained from
-`VirtualAlloc`, so these cases have no substrate to run on off x64-windows.
+A value live across a yield (a parameter, a partial sum) reads the same after it. The recursion composes with the
+mid-body yield (a thread that `sleep`s, resumes, and THEN recurses deep) and with completion (a thread that
+finished leaves the next one a clean stack). `main` is a green thread too, so it recurses as deep as any other.
 
 ## Tests
 
 <!-- test: async-stack-growth.deep-recursion -->
-`async deepRecurse(200)` recurses ~200 frames deep — far past the seed stack, forcing several
-grow-and-relocate rounds — and the awaited sum is exact, proving the relocated stack carried every frame's
-partial result correctly.
+`async deepRecurse(200)` recurses ~200 frames deep, yielding at every frame, and the awaited sum is exact: every
+frame's partial result survived the context switches.
 ```maxon
 
 function deepRecurse(n Integer) returns Integer
@@ -71,9 +60,8 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-stack-growth.multi-growth -->
-A deeper recursion (~400 frames) forces MORE grow-and-relocate rounds and a longer saved-rbp chain to walk at
-the deepest growth — the stress case for the chain walk across multiple relocations. The awaited sum (400) is
-exact; `main` returns it less 250 to fit the exit code.
+A deeper recursion (~400 frames), yielding at every frame. The awaited sum (400) is exact; `main` returns it less
+250 to fit the exit code.
 ```maxon
 
 function deepRecurse(n Integer) returns Integer
@@ -97,9 +85,9 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-stack-growth.grow-across-yield -->
-A thread `sleep`s (parks on the timer, context-switches back to its machine's scheduler context), RESUMES, and only THEN recurses
-deep — so the growth happens on a stack the scheduler switched out and back in. The awaited sum is exact,
-proving `gt.sp`/`gt.fp` and the saved-rbp chain are consistent across a yield followed by a relocation.
+A thread `sleep`s (parks on the timer, context-switches back to its machine's scheduler context), RESUMES, and only
+THEN recurses deep, so the recursion runs on a stack the scheduler switched out and back in. The awaited sum is
+exact.
 ```maxon
 
 function deepRecurse(n Integer) returns Integer
@@ -127,8 +115,8 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-stack-growth.grow-then-complete-then-respawn -->
-A thread grows, completes (its grown stack is released), then a SECOND thread spawns on a fresh seed and
-grows in turn — proving free-on-complete leaves no corruption for the next spawn. Both awaited sums are exact.
+A thread recurses deep and completes, then a SECOND thread starts and recurses in turn: a finished thread leaves
+nothing the next one trips over. Both awaited sums are exact.
 ```maxon
 
 function deepRecurse(n Integer) returns Integer
@@ -154,12 +142,9 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-stack-growth.a-frame-larger-than-two-doublings-grows-until-it-fits -->
-**ONE FRAME CAN NEED MORE THAN ONE DOUBLING, AND THE GROWER KEEPS DOUBLING UNTIL IT FITS.** `wide` holds a
-thousand call results live across one more call, so its frame is about 8 KB — four times the 2 KB seed, and the whole 8 KiB seed on x64-windows. Go's
-`newstack` doubles until the requested frame fits (`vendor/go/src/runtime/stack.go`); a grower that doubles
-once and returns leaves the frame hanging below the new stack's base, and the first spill below it lands in
-memory the thread does not own. The answer is a checksum over every value, so a spill written anywhere but
-its slot changes it.
+**A FRAME OF SEVERAL KiB RUNS ON A COROUTINE'S STACK.** `wide` holds a thousand call results live across one more
+call, so its frame is about 8 KB. The answer is a checksum over every value, so a spill written anywhere but its
+slot changes it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1247,12 +1232,9 @@ r=716508
 ```
 
 <!-- test: async-stack-growth.main-recurses-deeper-than-the-os-stack -->
-**`main` IS A GREEN THREAD, SO ITS STACK GROWS LIKE EVERY OTHER ONE.** Two million nested calls need tens of
-megabytes on every native lane — far past the 1 MB a Windows main thread reserves and the 8 MB a Linux or macOS one gets. In Go the
-main goroutine's stack grows like any goroutine's, to a limit of a gigabyte. The `sleep` makes this a program
-that runs the scheduler, which is what puts `main` on a green thread at all. `wasm32-wasi` is excluded: its `sleep`
-is a blocking host wait with no scheduler behind it, `main` stays on the engine's own call stack, and
-running out of that is wasmtime's own trap.
+**`main` IS A GREEN THREAD, SO IT RECURSES AS DEEP AS EVERY OTHER ONE.** Two million nested calls need tens of
+megabytes on every native lane, far past the 1 MB a Windows main thread reserves and the 8 MB a Linux or macOS one
+gets. The `sleep` makes this a program that runs the scheduler, which is what puts `main` on a green thread at all.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1277,234 +1259,30 @@ depth=2000000
 0
 ```
 
-<!-- test: async-stack-growth.a-stack-grown-by-deep-recursion-shrinks-once-idle -->
-<!-- skip: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes) -->
-<!-- procs: 1 -->
-**A STACK THAT GREW FOR ONE DEEP CALL IS GIVEN BACK ONCE THE THREAD HAS BEEN IDLE.** Go halves a goroutine's
-stack when less than a quarter of it is in use (`vendor/go/src/runtime/stack.go`, `shrinkstack`). A coroutine
-recurses twenty thousand deep, returns, and parks twice: the first park follows the growth too closely to
-shrink, the second comes after the shrink window and halves the stack. `Scheduler.currentStackBytes()` is the
-calling green thread's current stack size. The same recursion then runs again on the shrunk stack, which must
-grow back correctly.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-function down(n Integer) returns Integer
-	if n == 0 'bottom'
-		return 0
-	end 'bottom'
-	return 1 + down(n - 1)
-end 'down'
-
-function deepThenIdle() returns Integer
-	let depth = down(20000)
-	// TODO: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes)
-	let grown = Scheduler.currentStackBytes()
-	sleep(1100)
-	sleep(1)
-	// TODO: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes)
-	let after = Scheduler.currentStackBytes()
-	let again = down(20000)
-	print("depth={depth} shrunk={after < grown} again={again}\n")
-	return 0
-end 'deepThenIdle'
-
-function main() returns ExitCode
-	let p = async deepThenIdle()
-	let r = await p
-	return r as ExitCode
-end 'main'
-```
-```stdout
-depth=20000 shrunk=true again=20000
-```
-```exitcode
-0
-```
-
-<!-- test: async-stack-growth.a-stack-grown-in-the-current-window-is-not-shrunk -->
-<!-- skip: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes) -->
-<!-- procs: 1 -->
-**A STACK THAT GREW A MOMENT AGO IS KEPT.** The same recursion, then a park straight away: a thread that
-just needed the stack is likely to need it again, so a shrink waits for the window to pass rather than copying
-the stack down and back up.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-function down(n Integer) returns Integer
-	if n == 0 'bottom'
-		return 0
-	end 'bottom'
-	return 1 + down(n - 1)
-end 'down'
-
-function deepThenPark() returns Integer
-	let depth = down(20000)
-	// TODO: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes)
-	let grown = Scheduler.currentStackBytes()
-	sleep(1)
-	// TODO: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes)
-	let after = Scheduler.currentStackBytes()
-	print("depth={depth} shrunk={after < grown}\n")
-	return 0
-end 'deepThenPark'
-
-function main() returns ExitCode
-	let p = async deepThenPark()
-	let r = await p
-	return r as ExitCode
-end 'main'
-```
-```stdout
-depth=20000 shrunk=false
-```
-```exitcode
-0
-```
-
-<!-- test: async-stack-growth.the-starting-stack-follows-the-stacks-threads-needed -->
-<!-- skip: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes) -->
-<!-- procs: 1 -->
-**A NEW GREEN THREAD STARTS WITH THE STACK ITS PREDECESSORS NEEDED.** Go sizes a new goroutine's first stack
-from the average of the stacks it has seen (`stack.go`, `startingStackSize`), so a program whose threads all
-recurse does not pay the same growth on every one. Sixty-four coroutines each recurse four thousand deep and
-finish, which closes a recompute window; a fresh coroutine then starts larger than the first one did. The
-program arms no timer: the seed follows finished threads whether or not a timer ever fires.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias IntPromise = Promise with Integer
-
-typealias IntPromiseArray = Array with IntPromise
-
-function down(n Integer) returns Integer
-	if n == 0 'bottom'
-		return 0
-	end 'bottom'
-	return 1 + down(n - 1)
-end 'down'
-
-function seedBytes() returns Integer
-	Scheduler.yield()
-	// TODO: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes)
-	return Scheduler.currentStackBytes() as Integer
-end 'seedBytes'
-
-function deep(n Integer) returns Integer
-	Scheduler.yield()
-	return down(n)
-end 'deep'
-
-function main() returns ExitCode
-	let first = async seedBytes()
-	let before = await first
-	let ps = IntPromiseArray.create(0)
-	var i = 0 as Integer
-	while i < 64 'deepEach'
-		ps.push(async deep(4000))
-		i = i + 1
-	end 'deepEach'
-	var total = 0 as Integer
-	var k = 0 as ElementIndex
-	while k < 64 'awaitEach'
-		let p = try ps.get(k) otherwise panic("ps.get OOB at {k} — bounded by the pushes above")
-		total = total + await p
-		k = k + 1
-	end 'awaitEach'
-	let later = async seedBytes()
-	let after = await later
-	print("total={total} larger={after > before}\n")
-	return 0
-end 'main'
-```
-```stdout
-total=256000 larger=true
-```
-```exitcode
-0
-```
-
-<!-- test: async-stack-growth.a-panic-after-a-shrink-prints-the-whole-backtrace -->
-<!-- skip: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes) -->
-<!-- procs: 1 -->
-**A SHRUNK STACK STILL READS AS ONE CHAIN OF FRAMES.** Moving a stack to a smaller one rewrites every saved frame
-pointer that pointed into the old one; the panic backtrace is what reads that chain. A coroutine recurses deep,
-parks twice so its stack is halved, then calls three named frames that panic: the trace names every frame from
-the panicking one down to the coroutine's entry.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-function down(n Integer) returns Integer
-	if n == 0 'bottom'
-		return 0
-	end 'bottom'
-	return 1 + down(n - 1)
-end 'down'
-
-function third(n Integer) returns Integer
-	if n > 0 'positive'
-		panic("after the shrink")
-	end 'positive'
-	return n
-end 'third'
-
-function second(n Integer) returns Integer
-	return third(n) + 1
-end 'second'
-
-function first(n Integer) returns Integer
-	return second(n) + 1
-end 'first'
-
-function deepThenIdle() returns Integer
-	let depth = down(20000)
-	// TODO: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes)
-	let grown = Scheduler.currentStackBytes()
-	sleep(1100)
-	sleep(1)
-	// TODO: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes)
-	let after = Scheduler.currentStackBytes()
-	print("depth={depth} shrunk={after < grown}\n")
-	return first(depth)
-end 'deepThenIdle'
-
-function main() returns ExitCode
-	let p = async deepThenIdle()
-	let r = await p
-	return r as ExitCode
-end 'main'
-```
-```stdout
-depth=20000 shrunk=true
-```
-```stderr
-panic at async-stack-growth.a-panic-after-a-shrink-prints-the-whole-backtrace.test:13: after the shrink
-Stack trace:
-  in third
-  in second
-  in first
-  in deepThenIdle
-  in __gt_trampoline
-```
-```exitcode
-2
-```
-
 <!-- test: async-stack-growth.a-trace-deeper-than-the-cap-ends-with-an-elision-line -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- procs: 1 -->
-**A BACKTRACE STOPS AT 100 FRAMES AND SAYS SO.** A coroutine parks once, then recurses 150 deep — growing its
-stack several times on the way — and panics at the bottom. The walk follows the relocated chain frame by frame
-inside the thread's own stack, prints the innermost 100, and ends with a line saying more frames were left out; a
-trace without that line is the whole chain.
+**A LISTING OF A GREEN THREAD'S STACK STOPS AT 100 FRAMES AND SAYS SO.** A coroutine parks once, then recurses 150 deep
+and panics at the bottom. The fatal line is followed by a listing of the green threads, and the listing of the
+panicking thread holds its innermost 100 frames and then a line saying more were left out; a listing without that
+line is the whole stack. The runner leaves every listing line out of the stream it compares, so a `stderr` block
+cannot hold the cap: the program runs the descent in a child of itself and reads the child's standard error, counting
+the frame lines of the first listed thread up to the elision line.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let listingHeader = "green thread "
+
+let frameIndent = "  "
+
+let elisionLine = "  ...more frames"
 
 function descend(n Integer) returns Integer
 	if n == 0 'bottom'
 		panic("at the bottom")
 	end 'bottom'
-	return 1 + descend(n - 1)
+	return try 1 + descend(try n - 1 otherwise panic("out of range")) otherwise panic("out of range")
 end 'descend'
 
 function parkThenDescend() returns Integer
@@ -1512,421 +1290,47 @@ function parkThenDescend() returns Integer
 	return descend(150)
 end 'parkThenDescend'
 
-function main() returns ExitCode
+function child() returns ExitCode
 	let p = async parkThenDescend()
 	let r = await p
-	return r as ExitCode
-end 'main'
-```
-```stderr
-panic at async-stack-growth.a-trace-deeper-than-the-cap-ends-with-an-elision-line.test:6: at the bottom
-Stack trace:
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  ...additional frames elided...
-```
-```exitcode
-2
-```
-
-<!-- test: async-stack-growth.the-starting-stack-comes-back-down-when-threads-need-less -->
-<!-- skip: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes) -->
-<!-- procs: 1 -->
-**THE STARTING STACK FALLS AGAIN WHEN THE THREADS STOP NEEDING IT.** The average is of what each finished thread
-that parked or grew NEEDED — its final size if it had to grow, else the deepest park it was seen at — not of the stack it was handed, so a
-seed raised by one burst of deep threads cannot hold every later thread at that size. Sixty-four deep coroutines
-raise the seed, as in the case above; then a hundred and twenty-eight shallow ones, each started on that raised
-seed and never needing it, close two more windows, and a fresh coroutine starts where the first one did.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias IntPromise = Promise with Integer
-
-typealias IntPromiseArray = Array with IntPromise
-
-function down(n Integer) returns Integer
-	if n == 0 'bottom'
-		return 0
-	end 'bottom'
-	return 1 + down(n - 1)
-end 'down'
-
-function seedBytes() returns Integer
-	Scheduler.yield()
-	// TODO: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes)
-	return Scheduler.currentStackBytes() as Integer
-end 'seedBytes'
-
-function deep(n Integer) returns Integer
-	Scheduler.yield()
-	return down(n)
-end 'deep'
-
-function shallow(n Integer) returns Integer
-	Scheduler.yield()
-	return n
-end 'shallow'
+	return try r as ExitCode otherwise panic("out of range")
+end 'child'
 
 function main() returns ExitCode
-	let first = async seedBytes()
-	let before = await first
-	let deeps = IntPromiseArray.create(0)
-	var i = 0 as Integer
-	while i < 64 'deepEach'
-		deeps.push(async deep(4000))
-		i = i + 1
-	end 'deepEach'
-	var deepTotal = 0 as Integer
-	var k = 0 as ElementIndex
-	while k < 64 'awaitDeep'
-		let p = try deeps.get(k) otherwise panic("deeps.get OOB at {k} — bounded by the pushes above")
-		deepTotal = deepTotal + await p
-		k = k + 1
-	end 'awaitDeep'
-	let mid = async seedBytes()
-	let raised = await mid
-	let shallows = IntPromiseArray.create(0)
-	var j = 0 as Integer
-	while j < 128 'shallowEach'
-		shallows.push(async shallow(1))
-		j = j + 1
-	end 'shallowEach'
-	var shallowTotal = 0 as Integer
-	var m = 0 as ElementIndex
-	while m < 128 'awaitShallow'
-		let p = try shallows.get(m) otherwise panic("shallows.get OOB at {m} — bounded by the pushes above")
-		shallowTotal = shallowTotal + await p
-		m = m + 1
-	end 'awaitShallow'
-	let later = async seedBytes()
-	let after = await later
-	print("deep={deepTotal} shallow={shallowTotal} raised={raised > before} restored={after == before}\n")
+	if CommandLine.args().count() > 1 'iAmTheChild'
+		return child()
+	end 'iAmTheChild'
+	let me = try Process.executablePath() otherwise return 2
+	var argv = StringArray.create(0)
+	argv.push("child")
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
+	config.arguments = argv
+	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
+	var inListing = false
+	var finished = false
+	var listed = 0 as Integer
+	var elided = false
+	for line in run.stderr.lines() 'scan'
+		if finished 'past'
+			continue
+		end 'past'
+		if not inListing 'seekHeader'
+			inListing = line.startsWith(listingHeader)
+		end 'seekHeader' else if line == elisionLine 'elision'
+			elided = true
+			finished = true
+		end 'elision' else if line.startsWith(frameIndent) 'frame'
+			listed = try listed + 1 otherwise panic("out of range")
+		end 'frame' else 'nextThread'
+			finished = true
+		end 'nextThread'
+	end 'scan'
+	print("child exit={run.exitCode()} listed={listed} elided={elided}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-deep=256000 shallow=128 raised=true restored=true
-```
-```exitcode
-0
-```
-
-<!-- test: async-stack-growth.the-starting-stack-ignores-threads-that-neither-parked-nor-grew -->
-<!-- skip: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes) -->
-<!-- procs: 1 -->
-**A THREAD THAT NEITHER PARKED NOR GREW TEACHES THE STARTING STACK NOTHING.** Go recomputes `startingStackSize`
-only at a collection, from the stacks that collection scanned, so a goroutine born and finished between two
-collections contributes no sample. Sixty-four deep coroutines raise the seed, as in the cases above; then a
-hundred and twenty-eight shallow ones that never wait, each started on that raised seed and finished without
-being observed at any depth, run — enough to close two windows were they counted, and too few to reach a scan
-lap — and a fresh coroutine starts where the one before the burst did.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias IntPromise = Promise with Integer
-
-typealias IntPromiseArray = Array with IntPromise
-
-function down(n Integer) returns Integer
-	if n == 0 'bottom'
-		return 0
-	end 'bottom'
-	return 1 + down(n - 1)
-end 'down'
-
-function seedBytes() returns Integer
-	Scheduler.yield()
-	// TODO: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes)
-	return Scheduler.currentStackBytes() as Integer
-end 'seedBytes'
-
-function deep(n Integer) returns Integer
-	Scheduler.yield()
-	return down(n)
-end 'deep'
-
-function neverWaits(n Integer) returns Integer
-	if n < 0 'waitsOnlyWhenNegative'
-		Scheduler.yield()
-	end 'waitsOnlyWhenNegative'
-	return n
-end 'neverWaits'
-
-function main() returns ExitCode
-	let first = async seedBytes()
-	let before = await first
-	let deeps = IntPromiseArray.create(0)
-	var i = 0 as Integer
-	while i < 64 'deepEach'
-		deeps.push(async deep(4000))
-		i = i + 1
-	end 'deepEach'
-	var deepTotal = 0 as Integer
-	var k = 0 as ElementIndex
-	while k < 64 'awaitDeep'
-		let p = try deeps.get(k) otherwise panic("deeps.get OOB at {k} — bounded by the pushes above")
-		deepTotal = deepTotal + await p
-		k = k + 1
-	end 'awaitDeep'
-	let mid = async seedBytes()
-	let raised = await mid
-	let quick = IntPromiseArray.create(0)
-	var j = 0 as Integer
-	while j < 128 'quickEach'
-		quick.push(async neverWaits(1))
-		j = j + 1
-	end 'quickEach'
-	var quickTotal = 0 as Integer
-	var m = 0 as ElementIndex
-	while m < 128 'awaitQuick'
-		let p = try quick.get(m) otherwise panic("quick.get OOB at {m} — bounded by the pushes above")
-		quickTotal = quickTotal + await p
-		m = m + 1
-	end 'awaitQuick'
-	let later = async seedBytes()
-	let after = await later
-	print("deep={deepTotal} quick={quickTotal} raised={raised > before} kept={after == raised}\n")
-	return 0
-end 'main'
-```
-```stdout
-deep=256000 quick=128 raised=true kept=true
-```
-```exitcode
-0
-```
-
-<!-- test: async-stack-growth.the-starting-stack-follows-the-live-threads-when-the-finishers-teach-nothing -->
-<!-- skip: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes) -->
-<!-- procs: 1 -->
-**A RUN OF THREADS THAT NEVER PARK STILL LETS THE STARTING STACK FALL, BECAUSE THE THREADS THAT ARE ALIVE ARE SCANNED.**
-Go recomputes `startingStackSize` at each collection from every goroutine that collection scanned, parked or
-not, so a seed raised by a deep burst falls again once the goroutines left alive are shallow. A lap of finishes
-that no window can count stands in for the collection here: sixty-four deep coroutines raise the seed, as in the
-cases above; then two thousand coroutines that never wait run one after another, each started on that raised seed
-and finished without being seen at any depth. The threads alive at the scans those finishes trigger are shallow,
-so a fresh coroutine starts where the one before the burst did.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias IntPromise = Promise with Integer
-
-typealias IntPromiseArray = Array with IntPromise
-
-function down(n Integer) returns Integer
-	if n == 0 'bottom'
-		return 0
-	end 'bottom'
-	return 1 + down(n - 1)
-end 'down'
-
-function seedBytes() returns Integer
-	Scheduler.yield()
-	// TODO: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes)
-	return Scheduler.currentStackBytes() as Integer
-end 'seedBytes'
-
-function deep(n Integer) returns Integer
-	Scheduler.yield()
-	return down(n)
-end 'deep'
-
-function neverWaits(n Integer) returns Integer
-	if n < 0 'waitsOnlyWhenNegative'
-		Scheduler.yield()
-	end 'waitsOnlyWhenNegative'
-	return n
-end 'neverWaits'
-
-function main() returns ExitCode
-	let first = async seedBytes()
-	let before = await first
-	let deeps = IntPromiseArray.create(0)
-	var i = 0 as Integer
-	while i < 64 'deepEach'
-		deeps.push(async deep(4000))
-		i = i + 1
-	end 'deepEach'
-	var deepTotal = 0 as Integer
-	var k = 0 as ElementIndex
-	while k < 64 'awaitDeep'
-		let p = try deeps.get(k) otherwise panic("deeps.get OOB at {k} — bounded by the pushes above")
-		deepTotal = deepTotal + await p
-		k = k + 1
-	end 'awaitDeep'
-	let mid = async seedBytes()
-	let raised = await mid
-	var quickTotal = 0 as Integer
-	var j = 0 as Integer
-	while j < 2000 'quickEach'
-		let q = async neverWaits(1)
-		quickTotal = quickTotal + await q
-		j = j + 1
-	end 'quickEach'
-	let later = async seedBytes()
-	let after = await later
-	print("deep={deepTotal} quick={quickTotal} raised={raised > before} restored={after == before}\n")
-	return 0
-end 'main'
-```
-```stdout
-deep=256000 quick=2000 raised=true restored=true
-```
-```exitcode
-0
-```
-
-<!-- test: async-stack-growth.a-preemption-request-never-grows-a-stack-that-fits -->
-<!-- skip: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes) -->
-**A STACK GROWS ONLY WHEN THE FRAME THAT ASKED DOES NOT FIT.** The monitor poisons the guard word of a thread that
-has held its processor too long, and a guard that fails on the poison reaches the grower with a frame that
-fits. The loop calls nothing of the program's own, so it passes only the guards of the runtime bodies that
-allocate and free, which withdraw a request rather than honour it, and a request stored after that withdrawal
-and before the compare reaches the grower, which finds that the frame fits and leaves the stack as it is. A
-thread whose stack already holds its working set therefore ends on it, and repeated requests cannot double the
-stack up to the ceiling and end in `panic: stack overflow`. A warm-up round first brings the stack to the size the
-loop needs (the first stack differs by target, so the loop may legitimately grow once on the way); the rounds
-measured after it must leave that size alone.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias SpinWords = Array with (Integer)
-
-let warmupRounds = 100000
-
-let spinRounds = 25000000
-
-function spin(rounds Integer) returns Integer
-	var total = 0 as Integer
-	var round = 0 as Integer
-	while round < rounds 'rounds'
-		let words = SpinWords.create(0)
-		words.push(round)
-		words.push(round + 1)
-		total = total + (words.count() as Integer)
-		round = round + 1
-	end 'rounds'
-	return total
-end 'spin'
-
-function spinAllocating() returns Integer
-	let warmed = spin(warmupRounds)
-	// TODO: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes)
-	let before = Scheduler.currentStackBytes()
-	let total = spin(spinRounds)
-	// TODO: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes)
-	let after = Scheduler.currentStackBytes()
-	print("total={total} grew={after > before} warmed={warmed == warmupRounds * 2}\n")
-	return 0
-end 'spinAllocating'
-
-function main() returns ExitCode
-	sleep(1)
-	let p = async spinAllocating()
-	let r = await p
-	return r as ExitCode
-end 'main'
-```
-```stdout
-total=50000000 grew=false warmed=true
+child exit=2 listed=100 elided=true
 ```
 ```exitcode
 0

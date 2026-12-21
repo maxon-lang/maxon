@@ -9,47 +9,36 @@ category: type-system
 ## Documentation
 
 The managed concrete type `String` conforms to the `Hashable` and `Equatable` protocol interfaces WITHOUT a
-user `implements` clause — the compiler synthesizes its `String.hash` / `String.equals` implementations
-natively, exactly as it does for the primitive `int` (the type-side twin of the synthesized
-`Hashable`/`Equatable` interfaces). So `Box with String where T is Hashable and Equatable` is legal and its
-witness slots resolve to real `.text` symbols. This is the prerequisite for String-keyed hash collections.
+user `implements` clause — the library declares its `hash()` and `equals(other)`, exactly as for the primitive `int`. So
+`Box with String where T is Hashable and Equatable` is legal, and its calls on a `T` are calls of those two methods. This
+is the prerequisite for String-keyed hash collections.
 
 - `String.hash()` is `Hasher`'s hash over the String's bytes: the `finalize()` of a `Hasher.create()` that
   folds `s.toByteArray()` with `combineBytes`, a `HashValue` (`int(0 to u32.max)`). It starts from the process seed, so equal strings hash equal within a process
   and a hash value differs from one process to the next; the cases below pin relations, never a value.
 - `String.equals(other)` is content equality: equal lengths and equal bytes — the same byte-compare
-  `__str_eq` computes for the `==` operator, emitted here under the witness-visible `String.equals` symbol.
+  that the `==` operator computes.
 
 Inside a generic body the concrete type is unknown, so a call on a constrained parameter —
-`self.item.hash()`, `self.item.equals(other)`, or the `==`/`!=` OPERATOR on a `T`-typed value — dispatches
-through the runtime WITNESS TABLE (dictionary-passing), whose slots for a `String` argument point at the
-synthesized `String.hash`/`String.equals`. The witness receiver (`self.item`) and the `other` argument are
+`self.item.hash()`, `self.item.equals(other)`, or the `==`/`!=` OPERATOR on a `T`-typed value — is checked against the
+constraint. The generic is lowered once for each type argument it is given (monomorphization), so for a `String` argument
+the call is a direct call of `String.hash` or `String.equals`. The receiver (`self.item`) and the `other` argument are
 BORROWED: the container owns the `String` and drops it exactly once at scope exit, so hashing or comparing a
 boxed `String` neither double-frees nor leaks it.
 
-The witness dispatch rides the rdata function-pointer relocation, which EVERY target fills — the
-fixed-base writers bake a `.text` VA, wasm a funcref-table index, and arm64-macOS a dyld chained-fixup
-rebase — so these cases run everywhere and carry no target marker (as the `primitive-conformance` and
-`where-clauses` witness cases do).
+A direct `s.hash()` / `s.equals(t)` on a concrete `String` value is the same call, and so is a call through a constraint: there
+is one body per method. `Set with String` keys probe through the same two methods, covered by
+`set-string`; direct dispatch on a `Character` VALUE is not covered here.
 
-Direct `s.hash()` / `s.equals(t)` on a concrete `String` value ship too, and reach the SAME two symbols: the
-call names `String.hash`, the witness slot holds a relocation to `String.hash`. There is one body per method
-and no thunk between the two spellings, which is what the `direct-hash-agrees-with-the-witness` case below
-asserts. `Set with String` keys probe through those same two witness slots, covered by
-`set-string`; direct dispatch on a `Character` VALUE is not covered here
-(a `Character` receiver is routed to its own method table, which has no conformance fall-through).
-
-⚠ **THE `String.hash` / `String.equals` SYMBOLS ARE THE COMPILER'S, AND THAT IS ENFORCED RATHER THAN
-ASSUMED.** A user declaration binding the name `String` — or `Character`, whose two impls are built from the
-same builders — is refused (`TypeResolution.isCompilerOwnedTypeName`), because such a declaration's own
-`hash()` mints the identical symbol and the installer declines to build an impl for a name the module
-already defines. The two error cases at the end of this file pin both refusals and name the wrong answers
-each one prevents.
+⚠ **A PROGRAM'S OWN `String` OR `Character` IS NEVER THE LIBRARY'S.** The name `String` — or `Character` — written in a
+program is the library's wherever it stands, so a user declaration binding either name is never the type of anything
+written, and nothing live names it: it is refused as unused (`E3219`), so it can never stand in for the library's
+`String.hash`. The two error cases at the end of this file pin both refusals.
 
 ## Tests
 
 <!-- test: string-conformance.hash-values -->
-A `String` argument's `Hashable` witness dispatches `element.hash()` to the synthesized `String.hash`. Three
+A `String` argument's `Hashable` constraint is met by the library's `String.hash`, which `element.hash()` calls. Three
 boxed Strings are constructed, hashed, and dropped at scope exit — the empty string, `"abc"` and `"hi"` —
 and each answers what `hash()` answers on the same text called directly.
 ```maxon
@@ -88,7 +77,7 @@ end 'main'
 ```
 
 <!-- test: string-conformance.equals-via-constraint -->
-A `String` argument's `Equatable` witness dispatches `element.equals(other)` to the synthesized
+A `String` argument's `Equatable` constraint is met by the library's
 `String.equals` — content equality. The boxed `String` and the two `other` arguments are borrowed, so `b`
 stays live and droppable across both comparisons.
 ```maxon
@@ -122,8 +111,8 @@ end 'main'
 ```
 
 <!-- test: string-conformance.hashable-and-equatable -->
-The hash-collection key shape — a parameter constrained with `where T is Hashable and Equatable` dispatches
-BOTH witnesses on a `String` argument, each to its synthesized impl.
+The hash-collection key shape — a parameter constrained with `where T is Hashable and Equatable` calls
+BOTH methods on a `String` argument, `String.hash` and `String.equals`.
 ```maxon
 type Key uses T where T implements Hashable and Equatable
 	export var value as T
@@ -162,8 +151,8 @@ end 'main'
 ```
 
 <!-- test: string-conformance.eq-with-equatable -->
-The `==` OPERATOR on an Equatable-constrained type parameter lowers to the Equatable witness dispatch — for a
-`String` argument that is the synthesized `String.equals`, so `b.eq("abc")` is true and the `if` returns 1.
+The `==` OPERATOR on an Equatable-constrained type parameter calls the Equatable method — for a
+`String` argument that is `String.equals`, so `b.eq("abc")` is true and the `if` returns 1.
 ```maxon
 type Box uses T where T implements Equatable
 	var item as T
@@ -192,8 +181,8 @@ end 'main'
 ```
 
 <!-- test: string-conformance.hash-in-loop-no-leak -->
-A boxed `String` constructed, hashed through the `Hashable` witness, and dropped every iteration of a
-100-iteration loop — the standing leak/double-free probe. If the witness receiver were consumed rather than
+A boxed `String` constructed, hashed through the `Hashable` constraint, and dropped every iteration of a
+100-iteration loop — the standing leak/double-free probe. If the receiver were consumed rather than
 borrowed the per-iteration drop would double-free the freed payload; if the box failed to drop it the run
 would leak. Neither happens: `acc` reaches 100 and the leak gate stays green.
 ```maxon
@@ -235,9 +224,9 @@ end 'main'
 ```
 
 <!-- test: string-conformance.direct-hash-on-a-concrete-string -->
-### A concrete `String` value hashes DIRECTLY, with no witness table in the program
-`s.hash()` on a String-typed value is an ordinary `call String.hash` — the very symbol a
-`__witness_String.Hashable` slot would have been stamped with — reached without a witness table. The hash
+### A concrete `String` value hashes directly
+`s.hash()` on a String-typed value is an ordinary call of `String.hash` — the very method a constrained call on a
+`T` that is a `String` reaches. The hash
 reads the bytes and nothing else, so a literal and a heap String built at run time with the same bytes hash
 equal: `""`, `"abc"` and `"hi"` against their interpolated twins.
 ```maxon
@@ -263,10 +252,10 @@ end 'main'
 ```
 
 <!-- test: string-conformance.direct-hash-agrees-with-the-witness -->
-### The direct call and the witness dispatch reach ONE body
+### The direct call and the constrained call reach ONE body
 Both spellings in one program, over the same bytes. They must agree not because two implementations were
-written to match, but because there is only one: the direct call names `String.hash` and the witness slot
-holds a relocation to `String.hash`.
+written to match, but because there is only one: the direct call and the call through the constraint both
+call `String.hash`.
 ```maxon
 type Box uses T where T implements Hashable
 	export var item as T
@@ -352,25 +341,25 @@ end 'main'
 ```
 
 <!-- test: string-conformance.hash-is-the-hasher-fold-of-its-bytes -->
-<!-- skip: language difference: a String of 1 to 15 bytes hashes as its two words under the software hash tier, which the test runners pin, not as the fold of its bytes that Hasher.combineBytes gives (docs/DIFFERENCES.md: A short String hashes as its two words) -->
+<!-- env: MAXON_HASH_TIER=aes -->
 ### `String.hash` is `Hasher`'s hash of the bytes
 `s.hash()` is the `finalize()` of a `Hasher.create()` that folds `s.toByteArray()` with `combineBytes`: one hash
 in the library, reached from `Hasher` and from `Hashable`. Every length on either side of the hash's block
-boundaries, the empty string included, and a String of multi-byte characters.
+boundaries, the empty string included, and a String of multi-byte characters. The case pins the AES tier, under which a String of any length hashes as that fold; under the software tier a String of 1 to 15 bytes hashes as its two words instead, and a longer one as the fold.
 ```maxon
 typealias LengthList = Array with Count
 
 function textOf(length Count) returns String
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	for index in 0 upto length 'eachByte'
-		let mixed = ((index + length * 977 + 1) * 2654435761 + 12345) mod 4294967296
+		let mixed = try ((index + length * 977 + 1) * 2654435761 + 12345) mod 4294967296 otherwise panic("out of range")
 		bytes.push((0x40 + ((mixed shr 11) and 0x3F)) as Byte)
 	end 'eachByte'
 	return String.from(bytes)
 end 'textOf'
 
 function folded(bytes ByteArray) returns HashValue
-	let hasher = Hasher.create()
+	var hasher = Hasher.create()
 	hasher.combineBytes(bytes)
 	return hasher.finalize()
 end 'folded'
@@ -550,18 +539,13 @@ error E3005: specs/string-conformance/error.direct-equals-rejects-a-non-string-a
 
 <!-- test: string-conformance.the-conformance-method-may-be-named-statically -->
 ### `String.hash(s)` is the corpus's own method named statically, and it agrees with `s.hash()`
-`String.hash` is TWO things wearing one spelling: the symbol `BuiltinConformanceRuntime` mints so a
-witness-table reloc has a real `.text` target (which is why it carries no `__` prefix at all), and the
-ordinary static spelling of the `hash()` `stdlib/String.maxon` declares at `:351`. Naming an instance
-method statically is legal — `Adder.bump(a)` IS `a.bump()`, which `Parser.parseQualifiedCall`'s header
-settles — so this program is one of those.
+`String.hash` is the library's own method, named statically here: naming an instance
+method statically is legal — `Adder.bump(a)` IS `a.bump()` — so this program is one of those.
 
-⛔ **A REFUSAL HERE WOULD BE A WRONG ANSWER.** `MmRuntime.isCompilerInternalCallee` declares every
-`<conformer>.<method>` to be the compiler's own, so `requireCalleeIsNotReservedName` conjoins that clause
-with `declaresCallee`, exactly as the four exemptions beside it are. Acting on it unconditionally would
-answer *"E3004 call to undefined function 'String.hash': the `__` prefix names a compiler intrinsic, and no
-intrinsic of that name exists"* — the wrong sentence AND the wrong verdict, about a method the corpus
-declares, in a program that prints `true`.
+⛔ **A REFUSAL HERE WOULD BE A WRONG ANSWER.** The library declares `String.hash`, so the static spelling names a method
+that exists. An error that read *"E3004 call to undefined function 'String.hash': the `__` prefix names a compiler
+intrinsic, and no intrinsic of that name exists"* would be the wrong sentence AND the wrong verdict, about a method the
+library declares, in a program that prints `true`.
 ```maxon
 function main() returns ExitCode
 	let s = "a"
@@ -576,17 +560,11 @@ end 'main'
 true
 ```
 
-<!-- test: error.a-declaration-may-not-bind-the-name-String -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-### A declaration may not bind `String` to a nominal identity
-⚠ **This refusal is what makes the `String.hash` / `String.equals` SYMBOLS the compiler's.** A user
-`type String` is otherwise inert — `parseTypeReference` settles the name syntactically, so it can never be
-named at a parameter, `String{…}` is E3076 and `String.create(…)` is refused as an unknown builtin static —
-but its `hash()` method registers the symbol `String.hash`, and the conformance installer builds an impl only
-for a name the module does not already define. Unrefused, with no diagnostic anywhere,
-`Box with String`'s `itemHash()` of `""` returns **7** (the user's body) instead of `String.hash`'s answer, and
-`Set with String` counts **3** for `insert("alice"); insert("bob"); insert("alice")` against a control's
-**2** — a duplicate key stored twice, because the user's `equals` answers `false`.
+<!-- test: error.a-declaration-of-the-name-String-is-never-named -->
+### A declaration of `String` is never named
+The name `String` written in a program is the library's wherever it stands, so a program's own `type String` is
+never the type of anything written: its statics cannot be reached and its `hash()` serves no value. Nothing live names
+the declaration, and it is refused as unused (`E3219`), so it can never stand in for the library's `String.hash`.
 ```maxon
 type String
 	export var value as ExitCode
@@ -601,16 +579,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:2:6: Unsupported: a declaration of the type name 'String', which the compiler owns — its one meaning comes from the compiler itself or from the stdlib module that declares it, and the compiler has no namespace to tell a user declaration of the name apart from that one
+error E3219: <fragment>:2:6: unused type: 'String' is not exported and nothing live in its directory names it; delete it
 ```
 
-<!-- test: error.a-declaration-may-not-bind-the-name-Character -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-### `Character` is reserved on the same footing, and for the same symbols
-`Character.hash` and `Character.equals` are synthesized from the very builders `String`'s are
-(`BuiltinConformanceRuntime` — a Character IS the fused byte record), under Character's own symbols. So a
-user declaration of the name captures those two exactly as a `type String` captures String's, and the name
-is reserved beside it rather than after the next measurement.
+<!-- test: error.a-declaration-of-the-name-Character-is-never-named -->
+### A declaration of `Character` is never named
+`Character` is the library's on the same footing: a program's `enum Character` is never named by what the program
+writes, and it is refused as unused (`E3219`).
 ```maxon
 enum Character
 	first
@@ -622,59 +597,109 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:2:6: Unsupported: a declaration of the type name 'Character', which the compiler owns — its one meaning comes from the compiler itself or from the stdlib module that declares it, and the compiler has no namespace to tell a user declaration of the name apart from that one
+error E3219: <fragment>:2:6: unused enum: 'Character' is not exported and nothing live in its directory names it; delete it
 ```
 
-<!-- test: error.a-declaration-may-not-bind-the-name-BuiltinStringLiteral -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-### The literal marker interfaces are reserved too
-`String`'s record is the fused byte record because `String` implements `BuiltinStringLiteral`, and the
-compiler recognises that marker by its name. A user interface of the same name would be read as an author
-shadow of the library's, and the library's own `implements BuiltinStringLiteral` renamed away from it, so
-`String` would lose its fused record. It is refused like a declaration of `String` itself.
+<!-- test: a-programs-own-builtinstringliteral-leaves-the-librarys-untouched -->
+### A program's `interface BuiltinStringLiteral` is its own
+The literal marker interfaces of the library are the library's: a program's interface of the same name is a different
+one, and a string literal is still the library's `String`.
 ```maxon
 interface BuiltinStringLiteral
+	function tag() returns ExitCode
 end 'BuiltinStringLiteral'
 
+type Marker implements BuiltinStringLiteral
+	export var n as ExitCode
+
+	static function create(n ExitCode) returns Self
+		return Self{n: n}
+	end 'create'
+
+	function tag() returns ExitCode
+		return n
+	end 'tag'
+end 'Marker'
+
 function main() returns ExitCode
-	print("hi\n")
+	let marker = Marker.create(4)
+	print("hi {marker.tag()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:2:11: Unsupported: a declaration of the type name 'BuiltinStringLiteral', which the compiler owns — its one meaning comes from the compiler itself or from the stdlib module that declares it, and the compiler has no namespace to tell a user declaration of the name apart from that one
+```exitcode
+0
+```
+```stdout
+hi 4
 ```
 
-<!-- test: error.a-declaration-may-not-bind-the-name-BuiltinCharLiteral -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-### `BuiltinCharLiteral` is reserved for `Character`'s record
+<!-- test: a-programs-own-builtincharliteral-leaves-the-librarys-untouched -->
+### A program's `interface BuiltinCharLiteral` is its own
+A program's interface named for the library's character marker is a different interface, and a character literal is
+still the library's `Character`.
 ```maxon
 interface BuiltinCharLiteral
+	function tag() returns ExitCode
 end 'BuiltinCharLiteral'
 
+type Marker implements BuiltinCharLiteral
+	export var n as ExitCode
+
+	static function create(n ExitCode) returns Self
+		return Self{n: n}
+	end 'create'
+
+	function tag() returns ExitCode
+		return n
+	end 'tag'
+end 'Marker'
+
 function main() returns ExitCode
+	let marker = Marker.create(4)
 	let c = 'x'
-	print("{c}\n")
+	print("{c} {marker.tag()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:2:11: Unsupported: a declaration of the type name 'BuiltinCharLiteral', which the compiler owns — its one meaning comes from the compiler itself or from the stdlib module that declares it, and the compiler has no namespace to tell a user declaration of the name apart from that one
+```exitcode
+0
+```
+```stdout
+x 4
 ```
 
-<!-- test: error.a-declaration-may-not-bind-the-name-BuiltinArrayLiteral -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-### `BuiltinArrayLiteral` is reserved for the array literal's record
+<!-- test: a-programs-own-builtinarrayliteral-leaves-the-librarys-untouched -->
+### A program's `interface BuiltinArrayLiteral` is its own
+A program's interface named for the library's array marker is a different interface, and an array literal is still the
+library's `Array`.
 ```maxon
 interface BuiltinArrayLiteral
+	function tag() returns ExitCode
 end 'BuiltinArrayLiteral'
 
+type Marker implements BuiltinArrayLiteral
+	export var n as ExitCode
+
+	static function create(n ExitCode) returns Self
+		return Self{n: n}
+	end 'create'
+
+	function tag() returns ExitCode
+		return n
+	end 'tag'
+end 'Marker'
+
 function main() returns ExitCode
+	let marker = Marker.create(4)
 	let values = [1, 2, 3]
-	print("{values.count()}\n")
+	print("{values.count()} {marker.tag()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:2:11: Unsupported: a declaration of the type name 'BuiltinArrayLiteral', which the compiler owns — its one meaning comes from the compiler itself or from the stdlib module that declares it, and the compiler has no namespace to tell a user declaration of the name apart from that one
+```exitcode
+0
+```
+```stdout
+3 4
 ```

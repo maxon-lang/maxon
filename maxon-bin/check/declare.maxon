@@ -461,7 +461,7 @@ function refusesUnknownInterface(c Checker, p ast.Project, ms ast.ModuleState, i
 			diag.pushUnqualifiedErrorAt(errs, code: diag.errUnknownInterface, message: message, module: c.modID, offset: at, name: tName, at: ms.tree().startOf(tr))
 			return true
 		end 'bare'
-		checkFailCaused(c.modID, off: at, code: diag.errUnknownInterface, msg: message, cause: diag.rawSurfaceCause(tName), errs: errs)
+		checkFail(c.modID, off: at, code: diag.errUnknownInterface, msg: message, errs: errs)
 		return true
 	end 'each'
 	return false
@@ -609,7 +609,7 @@ function paramSpec(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	let t = resolveTypeRef(c, p: p, ms: ms, tr: prm.typeRef, selfTy: selfTy, errs: errs)
 	if failedSince(errs, mark: mark) then return refusedSpec(prm, conv: conv)
 	if prm.defaultRef != 0 and ast.isByAddress(conv) 'byAddress'
-		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: prm.defaultRef), code: diag.errUnsupportedFeature, msg: "Unsupported: a default value on the {conv.keyword()} parameter '{prm.name}': it passes a place of the caller's, which a default is not", errs: errs)
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: prm.defaultRef), code: diag.errUnsupportedFeature, msg: "Unsupported: a default value on the {conv.keyword()} parameter '{prm.name}': it passes a place of the caller's, which a default is not; remove the default and pass the place at each call", errs: errs)
 		return refusedSpec(prm, conv: conv)
 	end 'byAddress'
 	var spec = ast.ParamSpec.withDefault(prm.name.clone(), ty: t, conv: conv, defaultExpr: prm.defaultRef, callerLocation: ast.callerLocationOfDefault(ms.tree(), e: prm.defaultRef))
@@ -620,9 +620,10 @@ function paramSpec(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	return spec
 end 'paramSpec'
 
-// refusedSpec is the spec of the parameter prm, written with the convention conv, whose fault refused it (ParamSpec.refused).
+// refusedSpec is the spec of the parameter prm, written with the convention conv, whose fault refused it (ParamSpec.refused). It
+// keeps the default that prm writes, so a call that leaves the argument out still fits the arity and only the fault is reported.
 function refusedSpec(prm ast.Param, conv ast.Convention) returns ast.ParamSpec
-	var spec = ast.ParamSpec.make(prm.name.clone(), ty: ast.noType, conv: conv)
+	var spec = ast.ParamSpec.withDefault(prm.name.clone(), ty: ast.noType, conv: conv, defaultExpr: prm.defaultRef, callerLocation: ast.CallerLocation.none)
 	spec.set(ast.ParamFlag.refused, on: true)
 	spec.set(ast.ParamFlag.lazy, on: prm.lazy != "")
 	return spec
@@ -790,7 +791,7 @@ end 'nominalOrNone'
 function requireInstance(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, nt ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams.count() > 0 'generic'
 		let tName = ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone()
-		checkFailCaused(c.modID, off: off, code: diag.errTypeArgumentCount, msg: "'{tName}' is generic: name an instance with a typealias, as 'typealias Name = {parameterSpelling(p, ms: ms, name: tName, params: ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams)}'", cause: diag.rawSurfaceCause(tName), errs: errs)
+		checkFail(c.modID, off: off, code: diag.errTypeArgumentCount, msg: "'{tName}' is generic: name an instance with a typealias, as 'typealias Name = {parameterSpelling(p, ms: ms, name: tName, params: ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams)}'", errs: errs)
 	end 'generic'
 	return nt
 end 'requireInstance'

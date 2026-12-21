@@ -9,276 +9,170 @@ category: system
 
 ## Documentation
 
-⚖ **AN `async f(…)` CALL DOES NOT CREATE A GREEN THREAD.** *"async is not supposed to create a new
-green thread. It allows a function to yield the current green thread while waiting for a blocking
-operation"* (user ruling). What it creates is a **COROUTINE** of the green thread that called it,
-and the whole of the scheduler a Maxon program can reach follows from that one sentence:
+⚖ **AN `async f(…)` CALL DOES NOT CREATE A GREEN THREAD.** *"async is not supposed to create a new green thread. It
+allows a function to yield the current green thread while waiting for a blocking operation."* What it creates is a
+**COROUTINE** of the green thread that called it, and the whole of the scheduler a Maxon program can reach follows
+from that one sentence:
 
 | | |
 |---|---|
-| **a coroutine** | what `async f(…)` creates. It is OWNED by one green thread (`GtOffOwner`), joins that green thread's STRAND, and runs only on the machine holding the strand. A coroutine spawned by a coroutine belongs to the SAME green thread, so the relation is transitive and every frame `async` ever creates, at any nesting depth, lands in exactly one strand. |
-| **a green thread** | a unit the P/M scheduler may hand to any OS thread. `main` is one — `__gt_run_main` runs it as an ordinary green thread — and **`spawn` is the producer of every other** (a spawned SERVICE is a green thread). A green thread's owner is ITSELF, which is what closes the chain above. |
+| **a coroutine** | what `async f(…)` creates. It is OWNED by one green thread, joins that green thread's STRAND, and runs only on the machine holding the strand. A coroutine started by a coroutine belongs to the SAME green thread, so the relation is transitive and every coroutine `async` ever creates, at any nesting, has exactly one owner. |
+| **a green thread** | a unit the P/M scheduler may hand to any OS thread. `main` is one, and **`spawn` is the producer of every other** (a spawned SERVICE is a green thread). A green thread's owner is ITSELF, which is what closes the chain above. |
 
-⇒ **only one green thread can hold references to a box at a time, and that is a language guarantee
-rather than a thread count.** A strand runs on at most one machine at a time: a machine runs it only after
-winning its holder word by compare-and-swap, and it moves between machines only as its owner's token, whose
-publish to a run queue is a release and whose pop is an acquire. So every refcount read-modify-write on a
-box happens on the machine running that box's strand, one machine at a time, and sees every write the
-previous machine made.
+⇒ **only one green thread can hold references to a box at a time, and that is a language guarantee rather than a
+thread count.** A strand runs on at most one machine at a time, and it moves between machines only as its owner's
+token. So every reference-count change of a box happens on the machine running that box's strand, one machine at a
+time, and sees every write the previous machine made.
 
-**The strand queue** is an intrusive FIFO through `GtOffNext`, with its two ends on the owning green
-thread's own struct, holding whichever members of the strand are runnable. A run queue never holds a
-member: it holds the strand's OWNER as a token, and the machine that pops the token becomes the strand's
-one executor (`GtOffStrandHolder`) and runs members off this queue (`__gt_run_strand`) until it is empty.
-A readied coroutine joins the back and a readied owner the FRONT, so a strand runs its owner first when
-the owner is ready. `__gt_coro_enqueue` appends and `__gt_strand_next` is the one place the strand runner
-asks what runs next. The strand's own lock, a word in the owner's struct, covers every access to the
-queue, because whoever completes a wait readies the waiter onto it — another machine firing a timer,
-answering a reply, or draining the poller for a finished pipe read. No other strand's traffic, and none of
-the scheduler's, meets that lock.
+**The strand queue** is a FIFO on the owning green thread, holding whichever members of the strand are runnable. A
+run queue never holds a member: it holds the strand's OWNER as a token, and the machine that pops the token becomes
+the strand's one executor and runs members off the strand queue until it is empty. A readied coroutine joins the
+back and a readied owner the FRONT, so a strand runs its owner first when the owner is ready. Whoever completes a
+wait readies the waiter onto the queue: another machine firing a timer, answering a reply, or draining the poller
+for a finished pipe read. No other strand's traffic, and none of the scheduler's, meets the strand's own lock.
 
-⚠ **THE TWO DOORS DIFFER IN WHO TAKES THAT LOCK, AND A READER WHO GETS IT BACKWARDS WRITES A RACE.**
-`__gt_strand_next` takes it around its own dequeue, and only when an acquire load of the queue head has
-found a member. Finding the queue empty, it gives the strand up with no lock: it frees the holder word with
-an atomic add, then re-reads the head with an acquire load and claims the strand back by compare-and-swap
-if a member arrived in between. A readier pushes and then claims, so the two sides form a Dekker pair and a
-member is never left on a free strand. `__gt_coro_enqueue` does **not** take the lock — it REQUIRES the
-caller to hold it, because its callers already do: `__gt_ready_locked`, the one door every waker readies a
-coroutine through, and the strand runner placing a yielder. A runtime lock is RECURSIVE on its owner
-thread, so calling it without the lock produces no diagnostic anywhere — only a queue two OS
-threads can be inside at once.
-
-**A yield goes to the TAIL**, which is the whole content of *"let someone else have a turn"*. The
-other choice lets a thousand yields from one green thread leave a sibling that has never run still
-unrun, and the tail is what refuses it.
+**A yield goes to the TAIL**, which is the whole content of *"let someone else have a turn"*. The other choice lets
+a thousand yields from one green thread leave a sibling that has never run still unrun, and the tail is what
+refuses it.
 
 ### The green-thread run-queue hierarchy — and every green-thread program reaches it
 
-The run queue is Go's three tiers. What they schedule is strand TOKENS — a green thread standing for itself and
-every coroutine it owns — so every green-thread program reaches them with `main`'s own token:
-`__gt_run_main` readies `main` onto its machine's ring before the scheduler loop's first search. `async`
-never adds a token; a `spawn` does, so a program that spawns services puts many through all three:
+The run queue is Go's three tiers. What they schedule is strand TOKENS: a green thread standing for itself and
+every coroutine it owns. Every green-thread program reaches them with `main`'s own token. `async` never adds a
+token; a `spawn` does, so a program that spawns services puts many through all three:
 
-| Tier | What it is | Who writes it |
-|---|---|---|
-| **the per-P ring** | 256 fixed slots on the P struct, addressed by two MONOTONIC counters (`runqhead`, `runqtail`); the slot is `counter mod 256` and the length is `tail - head` | the owning P's M pushes at the tail with no lock; the owner AND any thief take from the head by CAS |
-| **the global queue** | an intrusive FIFO through `GtOffRunqNext` — its own link, because an owner can sit on its strand queue while its token waits here | every mutation under `__sched_lock` |
-| **stealing** | four rounds, each visiting every other ACTIVE P once from a random start, grabbing HALF a victim's ring into the thief's own | the thief, by CAS on the victim's head |
+| Tier | What it is |
+|---|---|
+| **the per-P ring** | a fixed ring of slots on the processor, which the owning machine pushes to and takes from, and which any thief takes from the head by compare-and-swap |
+| **the global queue** | a FIFO under the scheduler's lock |
+| **stealing** | rounds that visit every other active processor once from a random start, grabbing HALF a victim's ring into the thief's own |
 
-⛔ **A SECOND MACHINE IS STARTED BY A PUBLISHED TOKEN AND AN IDLE PROCESSOR TO RUN IT ON.** The only thing
-that starts a worker is `__sched_wake_or_spawn`, reached when a token is published — a `spawn`, or a strand
-readied while no machine held it. An `async`-only program has one token, `main`'s: its coroutines are
-readied onto `main`'s strand, and the machine that fires a timer or reaps a child for a strand runs that
-strand's token itself and then pays the wake the ready owed, as Go's `wakep` does, which starts a machine
-only on an idle processor. So a program whose only green thread is `main` keeps one M at one processor, and
-above one it may reach a second that has only `main`'s token to run (`SchedRuntime.maxon`'s header).
+⛔ **A SECOND MACHINE IS STARTED BY A PUBLISHED TOKEN AND AN IDLE PROCESSOR TO RUN IT ON.** A worker is started when
+a token is published: a `spawn`, or a strand readied while no machine held it. An `async`-only program has one
+token, `main`'s: its coroutines are readied onto `main`'s strand, and the machine that fires a timer or reaps a
+child for a strand runs that strand's token itself and then pays the wake the ready owed, as Go's `wakep` does,
+which starts a machine only on an idle processor. So a program whose only green thread is `main` keeps one M at one
+processor, and above one it may reach a second that has only `main`'s token to run.
 
-⭐ **A `spawn` IS WHAT ADDS TOKENS** (`specs/services.md`, *"A send MOVES, and that is load-bearing"*). `__cown_spawn` calls
-`__gt_spawn_green` and publishes the new green thread's token to a P RING, which is exactly what a ring, a
-steal and a worker loop are for — so the five cases at the END of this file, which run services, are where
-the tiers carry more than `main`'s one token.
+⭐ **A `spawn` IS WHAT ADDS TOKENS** (`specs/services.md`). It publishes the new green thread's token to a
+processor's ring, which is exactly what a ring, a steal and a worker loop are for, so the cases at the END of this
+file, which run services, are where the tiers carry more than `main`'s one token.
 
-### The dropped-thread protocol, which is unchanged
+### A dropped coroutine in the queue is skipped, not run
 
-**A ring cannot be spliced** — and neither can a queue somebody may already be walking — so a dropped
-coroutine cannot be taken out of one. A green thread and a coroutine are each owned by TWO parties that
-finish at moments neither can observe, so every GT carries a **teardown rendezvous word**, and each
-party adds its own half-ticket to it exactly once:
+A cancelled coroutine cannot be taken out of a queue somebody may already be walking, so it is marked, and the
+strand runner reclaims it where it finds it instead of running it. A cancel also sweeps the marked coroutines off
+the FRONT of its owner's queue, which is what keeps a start-and-cancel loop that never schedules anything bounded:
+each coroutine is reclaimed before the next starts, and the next start takes its record back off the free list
+(`Scheduler.counters().recycledThreads` counts the reuses).
 
-| Party | Who that is | What it does first | Ticket |
-|---|---|---|---|
-| the **consumer** | the promise's owner: `await`, `try await`, or `__gt_promise_drop` (and the `cancel` that routes through it) | takes the result, or renounces it; gives back the thread's slot in the green-thread live count | 1 |
-| the **runner** | whoever finishes with the thread's EXECUTION: the strand runner whose context switch came back from a `completed` thread, the scheduler party that takes a tombstone off a queue, or a dropper that has deregistered a PARKED thread from every store | samples the stack the thread needed, and returns it to the stack pool unless it is the current seed size | 2 |
+⛔⛔ **A CASE THAT ASSERTS A PROPERTY OF ONE P NAMES ITS PROCESSOR COUNT.** A case CAN name its own processor count
+(`<!-- procs: N -->`, whose parser and whose gate are `specs/sched-default-procs.md`'s), and the SERVICE cases
+below carry `procs: 1` explicitly rather than inheriting the default, which is the machine's processor count. Each
+of them asserts something that IS a property of one P: a ring's order, the every-61st-schedule fairness tick, the
+ring-versus-global preference a yielder is routed against, a steal count of zero. A module-level `var` does not
+exist (`specs/green-thread-globals.md`), so every service case tallies in `self` and reports through an awaited
+reply. The COROUTINE half holds at any count: a strand runs one member at a time, on one machine at a time, in its
+own queue's order, so the `async` answers below are the answers everywhere, except a reuse count
+(`recycledThreads`), which is a property of one processor's free list and is pinned to one. **Work stealing, the
+head compare-and-swap under contention and the fence on the ring publish are out of reach from a case pinned to one
+P**; the multi-processor gate is `tools/scripts/multicore-stress/pin-matrix.sh`, which drives the
+`multicore-stress` programs across `MAXON_MAX_PROCS ∈ {1, 2, 7, 12}`.
 
-**The party whose add hands back the OTHER ticket is SECOND, and the second party performs the
-teardown** — the releaser call and the struct free. Neither side has to know what the other is doing,
-and every read of the struct that precedes a party's own add is safe by construction, which is what
-makes the runner's stack-length load and the awaiter's `result` load race-free without a lock.
+⛔⛔ **`procs: 1` PINS THE PROCESSOR COUNT AND NOTHING ELSE; AN ORDER THAT ALSO ASSUMES `main` KEEPS THAT PROCESSOR
+ACROSS ITS SPAWNS CARRIES `<!-- preempt: off -->` AS WELL.** One processor does not mean `main` holds it: the
+system monitor asks any strand that has held its processor for 10 ms of WALL time to yield, and a preempted `main`
+goes to the GLOBAL queue's tail while its machine takes `runnext`, so a ring order written against "`main` spawns
+three services and then parks" is broken by the host holding the process off a core for 10 ms between two of the
+spawns. `preempt: off` (`MAXON_PREEMPT=off`, read once at start) withdraws the request and the syscall retake, so
+the premise holds by construction; the cases below whose pinned output is an ORDER carry it, and the ones pinning a
+count, a sum or a `steals=0` do not, because those hold whoever runs when.
 
-A coroutine renounced while it was still QUEUED reads exactly `1` in that word, and that is the whole
-dropped-thread test: `__gt_strand_next` refuses to hand such a coroutine back, and
-`__gt_coro_sweep_dropped` takes the ones sitting at the queue's front — which is what keeps a
-spawn-and-drop loop that never schedules anything bounded. **The word is a field of its own and not a
-status**, because the hand-assembled trampoline overwrites `status` with `completed` unconditionally and
-a park overwrites it with `waiting`: a mark left there is erased by exactly the events the rendezvous
-exists to meet.
-
-⛔⛔ **A CASE THAT ASSERTS A PROPERTY OF ONE P NAMES ITS PROCESSOR COUNT.** A case CAN name its own
-processor count — `<!-- procs: N -->`, whose parser and whose gate are `specs/sched-default-procs.md`'s
-— and the five SERVICE cases below carry `procs: 1` explicitly rather than inheriting the default, which
-is the machine's processor count. Each of them asserts something that IS a property of
-one P — a ring's own monotonic counters, the every-61st-schedule fairness tick, the ring-versus-global
-preference a yielder is routed against, a steal count of zero — so the marker is what preserves the
-assertion rather than what narrows it. A global counter is not a channel either: a message may not write
-a module-level `var` at all (`specs/green-thread-globals.md`, E3143), so every service case below tallies
-in `self` and reports through an awaited reply. The COROUTINE half holds at any count — a strand runs one
-member at a time, on one machine at a time, in its own queue's order at any processor count, so the
-`async` answers below are the answers everywhere — except a reuse count (`recycledThreads`), which is a property of one
-processor's free list and is pinned to one. **Work stealing, the head
-CAS under contention and the Dekker
-fence on the ring publish are out of reach from a case pinned to one P**; the multi-processor gate is
-`tools/scripts/multicore-stress/pin-matrix.sh`, which drives the `multicore-stress` programs across
-`MAXON_MAX_PROCS ∈ {1, 2, 7, 12}` and asserts `workers=1 steals=0` at one processor of every COROUTINE-only
-program whose `monitor=` reading is 0 — at one processor a second M comes to such a program only from the
-system monitor, and above one its readings are reported and not judged — and
-`workers >= 2, steals > 0` at N ≥ 2 of every SPAWN-driven one.
-
-⛔⛔ **`procs: 1` PINS THE PROCESSOR COUNT AND NOTHING ELSE; AN ORDER THAT ALSO ASSUMES `main` KEEPS THAT
-PROCESSOR ACROSS ITS SPAWNS CARRIES `<!-- preempt: off -->` AS WELL.** One processor does not mean `main`
-holds it: the system monitor asks any strand that has held its processor for 10 ms of WALL time to yield,
-and a preempted `main` goes to the GLOBAL queue's tail while its machine takes `runnext` — so a ring order
-written against "`main` spawns three services and then parks" is broken by the host holding the process
-off a core for 10 ms between two of the spawns (`specs/sched-preempt.md`'s
-`a-main-preempted-between-two-spawns-runs-the-earlier-one-first` pins what that produces). `preempt: off`
-(`MAXON_PREEMPT=off`, read once at start) withdraws the request and the syscall retake, so the premise holds
-by construction; the cases below whose pinned output is an ORDER carry it, and the ones pinning a count, a
-sum or a `steals=0` do not, because those hold whoever runs when.
-
-⛔ **AND THE DROPPED-WHILE-EXECUTING SHAPE IS UNREACHABLE FOR A COROUTINE ALTOGETHER, WHATEVER ELSE THE
-PROGRAM SPAWNS.** It needs a second M popping the thread out of the dropper's queue while the dropper is
-still spawning. A coroutine's queue is its strand's, and only the machine holding the strand pops it — the
-machine running the dropper — so no processor count exposes it.
-`tools/scripts/multicore-stress/drop-running-torture.maxon` measures the shape a `spawn` DOES expose.
-
-⚠ **NO CASE HERE CARRIES AN `unsupported-targets:` MARKER, AND NONE MAY.** They are all green-thread
-programs, and the green-thread substrate exists on exactly the lanes that have written it — all four native
-lanes. A lane without it refuses the program at its own span,
-which the harness counts as a SKIP naming the case; a marker would make the same fact invisible
-(`docs/SPECS.md`, *Which lanes a case excludes*). `async-scheduler.md`'s *Targets*
-section is the one statement of that gate.
+⛔ **AND THE DROPPED-WHILE-EXECUTING SHAPE IS UNREACHABLE FOR A COROUTINE ALTOGETHER, WHATEVER ELSE THE PROGRAM
+SPAWNS.** It needs a second M popping the thread out of the dropper's queue while the dropper is still spawning. A
+coroutine's queue is its strand's, and only the machine holding the strand pops it, so no processor count exposes
+it. `tools/scripts/multicore-stress/drop-running-torture.maxon` measures the shape a `spawn` DOES expose.
 
 ## Tests
 
 <!-- test: sched-runqueue.a-coroutine-spawned-by-a-coroutine-joins-its-owners-queue -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary) -->
 **THE TRANSITIVITY THE WHOLE PIN RESTS ON.** A coroutine's owner is its SPAWNER'S owner, not its spawner
-— so `inner`, spawned by the coroutine `outer`, belongs to the same green thread `main` does, and lands
-in the SAME queue as `sibling`, which `main` spawned. It is the case that states the transitivity
-DIRECTLY, in positions rather than in an exit code: `outer` runs first, spawns `inner` behind `sibling`,
-and then awaits `inner` — which parks `outer`, and the strand runner takes the ONE queue in order, so
-`sibling` runs before `inner` even though `inner` is what is being awaited and `sibling` is nobody's
+— so `inner`, started by the coroutine `outer`, belongs to the same green thread `main` does, and lands
+in the SAME queue as `sibling`, which `main` started. It is the case that states the transitivity
+DIRECTLY, in the order of the lines it prints rather than in an exit code: `outer` runs first, starts `inner`
+behind `sibling`, and then awaits `inner` — which parks `outer`, and the strand runner takes the ONE queue in
+order, so `sibling` runs before `inner` even though `inner` is what is being awaited and `sibling` is nobody's
 business.
-⚠ **IT IS NOT THE ONLY CASE THAT CAN SEE THE STAMP BE *WRONG* RATHER THAN MISSING.** With `__gt_spawn`
-stamping `gt.owner = currentGt` — the SPAWNER — instead of `currentGt.owner`, this case reads
-`ra=0 rb=1 posA=1 posB=2 posC=0` (`inner` lands in `outer`'s own queue rather than `main`'s, so `await c`
-bails and answers the unset result slot), **every other case in THIS FILE still passes** because none of
-them nests an `async` inside an `async` — and **EIGHT cases elsewhere go red for the same sabotage**:
-`async-await.nested`, `.nested-two-levels`, `.nested-in-expression`, `.nested-spawn-then-await-late`,
-`.nested-void`, `.nested-try-await`, `.nested-sleep`, and `async-scheduler.nested`. So the transitivity is
-gated whether or not this case exists; what this case adds is a reading that says WHICH queue rather than
-a wrong answer. Removing the stamp altogether is the coarser sabotage and does not need this case: an
-`owner` of 0 makes `__gt_coro_enqueue` write its queue ends through a null pointer, so **every**
-green-thread program takes an access violation (exit `0xC0000005`).
-A zero here is not a benign default and a plausible-looking non-zero is not enough either.
+⚠ **IT IS NOT THE ONLY CASE THAT GATES THE TRANSITIVITY.** The nested cases of `async-await`
+(`.nested`, `.nested-two-levels`, `.nested-in-expression`, `.nested-spawn-then-await-late`, `.nested-void`,
+`.nested-try-await`, `.nested-sleep`) and `async-scheduler.nested` do too; what this case adds is a reading that
+says WHICH queue `inner` joined: behind `sibling`, in the one queue of `main`'s strand.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Cell = SharedValue with Integer
-
-function tick(order Cell) returns Integer
-	let next = order.current() + 1
-	order.publish(next)
-	return next
-end 'tick'
-
-function inner(order Cell, posC Cell) returns Integer
-	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary)
-	Scheduler.parallelBoundary()
-	posC.publish(tick(order))
+typealias Integer = int(i64.min to i64.max)
+function inner() returns Integer
+	print("inner\n")
 	return 1
 end 'inner'
-
-function sibling(order Cell, posB Cell) returns Integer
-	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary)
-	Scheduler.parallelBoundary()
-	posB.publish(tick(order))
+function sibling() returns Integer
+	print("sibling\n")
 	return 1
 end 'sibling'
-
-function outer(order Cell, posA Cell, posC Cell) returns Integer
-	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary)
-	Scheduler.parallelBoundary()
-	posA.publish(tick(order))
-	let c = async inner(order.clone(), posC: posC.clone())
+function outer() returns Integer
+	print("outer\n")
+	let c = async inner()
 	return await c
 end 'outer'
-
 function main() returns ExitCode
-	let order = Cell.create(0 as Integer)
-	let posA = Cell.create(0 as Integer)
-	let posB = Cell.create(0 as Integer)
-	let posC = Cell.create(0 as Integer)
-	let a = async outer(order.clone(), posA: posA.clone(), posC: posC.clone())
-	let b = async sibling(order.clone(), posB: posB.clone())
+	let a = async outer()
+	let b = async sibling()
 	let ra = await a
 	let rb = await b
-	print("ra={ra} rb={rb} posA={posA.current()} posB={posB.current()} posC={posC.current()}")
+	print("ra={ra} rb={rb}\n")
 	return 0
 end 'main'
-
-typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
-ra=1 rb=1 posA=1 posB=2 posC=3
+outer
+sibling
+inner
+ra=1 rb=1
 ```
 ```exitcode
 0
 ```
 
 <!-- test: sched-runqueue.spawn-order-is-fifo-within-one-green-thread -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary) -->
 **FIFO WITHIN ONE GREEN THREAD.** A strand queue is a queue and not a stack: three coroutines spawned
 in order run in that order, whatever order their promises are awaited in. The awaits here run BACKWARDS
-on purpose — `p3` first — so a queue that handed back the newest entry would be visible as `a3=1`.
+on purpose — `p3` first — so a queue that handed back the newest entry would print `third` first.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Cell = SharedValue with Integer
-
-function tick(order Cell) returns Integer
-	let next = order.current() + 1
-	order.publish(next)
-	return next
-end 'tick'
-
-function first(order Cell, a1 Cell) returns Integer
-	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary)
-	Scheduler.parallelBoundary()
-	a1.publish(tick(order))
+typealias Integer = int(i64.min to i64.max)
+function first() returns Integer
+	print("first\n")
 	return 1
 end 'first'
-
-function second(order Cell, a2 Cell) returns Integer
-	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary)
-	Scheduler.parallelBoundary()
-	a2.publish(tick(order))
+function second() returns Integer
+	print("second\n")
 	return 1
 end 'second'
-
-function third(order Cell, a3 Cell) returns Integer
-	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary)
-	Scheduler.parallelBoundary()
-	a3.publish(tick(order))
+function third() returns Integer
+	print("third\n")
 	return 1
 end 'third'
-
 function main() returns ExitCode
-	let order = Cell.create(0 as Integer)
-	let a1 = Cell.create(0 as Integer)
-	let a2 = Cell.create(0 as Integer)
-	let a3 = Cell.create(0 as Integer)
-	let p1 = async first(order.clone(), a1: a1.clone())
-	let p2 = async second(order.clone(), a2: a2.clone())
-	let p3 = async third(order.clone(), a3: a3.clone())
-	let s = (await p3) + (await p2) + (await p1)
-	print("s={s} a1={a1.current()} a2={a2.current()} a3={a3.current()}")
+	let p1 = async first()
+	let p2 = async second()
+	let p3 = async third()
+	let s = try (await p3) + (await p2) + (await p1) otherwise panic("out of range")
+	print("s={s}\n")
 	return 0
 end 'main'
-
-typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
-s=3 a1=1 a2=2 a3=3
+first
+second
+third
+s=3
 ```
 ```exitcode
 0
@@ -350,7 +244,6 @@ first=2 sum=6
 ```
 
 <!-- test: sched-runqueue.a-runnext-ping-pong-pair-cannot-starve-a-bystander -->
-<!-- skip: language difference: a service has one owner, which the scope that holds it ends, so the conversion ends a task's services before it returns, and services that send to one another through handles until nothing is left to do have no order in which they can be ended: maxon's main returns while they run on (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 ⭐ **TWO THREADS THAT READY EACH OTHER CANNOT KEEP ONE PROCESSOR FOR EVER.** Each bounce readies its peer into
 the slot, so scheduling alone never reaches the ring, where the bystander waits. The spawn order is what
@@ -366,69 +259,83 @@ pair runs.
 WINDOW.** A request takes effect only if it lands before the thread's last honour check of its turn, runtime
 code included, so how many laps it takes is chance. The pair therefore bounces until the bystander has run:
 `poke` sends `Ping` a `stop`, and the first hit `Ping` takes after it ends the exchange. `totalBounces` is only the failure bound — seconds of bouncing — and a pair
-that is never preempted reaches it, prints `pingpong-done` first and fails the order below.
+that is never preempted reaches it, prints `pingpong-done` first and fails the order below. `main` awaits `whenDone`, whose reply `Ping` keeps until the exchange has ended, and then ends the three services, since an owner is ended before `main` returns.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-
+typealias DoneReply = Reply with bool
+typealias DoneReplyArray = Array with DoneReply
 let totalBounces = 30000000
-
 service Ping
 	var seen as Integer
 	var stopped as bool
-
+	var done as bool
+	var waiters as DoneReplyArray
 	static function create() returns Self
-		return Self{seen: 0, stopped: false}
+		return Self{seen: 0, stopped: false, done: false, waiters: DoneReplyArray.create(0)}
 	end 'create'
-
-	export function hit(pong Pong.handle, me Ping.handle, n Integer)
-		self.seen = self.seen + 1
+	export function hit(mutates self, pong Pong.handle, me Ping.handle, n Integer)
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		if n > 0 and not self.stopped 'bounce'
 			try pong.hit(me.clone(), pong: pong.clone(), n: n - 1) otherwise panic("a bounce finds room in the peer's mailbox")
 		end 'bounce' else 'last'
 			print("pingpong-done\n")
+			self.done = true
+			while not self.waiters.isEmpty() 'answer'
+				let waiter = self.waiters.pop()
+				waiter.answer(true)
+			end 'answer'
 		end 'last'
 	end 'hit'
-
-	export function stop()
+	export function stop(mutates self)
 		self.stopped = true
 	end 'stop'
+	export function whenDone(mutates self) returns bool throws ReplyStopped
+		let pending = reply.later()
+		if self.done 'ended'
+			pending.answer(true)
+			return
+		end 'ended'
+		self.waiters.push(pending)
+		return
+	end 'whenDone'
 end 'Ping'
-
 service Pong
 	var seen as Integer
-
 	static function create() returns Self
 		return Self{seen: 0}
 	end 'create'
-
-	export function hit(ping Ping.handle, pong Pong.handle, n Integer)
-		self.seen = self.seen + 1
+	export function hit(mutates self, ping Ping.handle, pong Pong.handle, n Integer)
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		if n > 0 'bounce'
 			try ping.hit(pong.clone(), me: ping.clone(), n: n - 1) otherwise panic("a bounce finds room in the peer's mailbox")
 		end 'bounce'
 	end 'hit'
 end 'Pong'
-
 service Bystander
 	var poked as Integer
-
 	static function create() returns Self
 		return Self{poked: 0}
 	end 'create'
-
-	export function poke(ping Ping.handle)
-		self.poked = self.poked + 1
+	export function poke(mutates self, ping Ping.handle)
+		self.poked = try self.poked + 1 otherwise panic("out of range")
 		print("bystander-ran\n")
 		try ping.stop() otherwise panic("an open mailbox with room takes the stop")
 	end 'poke'
 end 'Bystander'
-
 function main() returns ExitCode
 	let ping = spawn Ping.create()
 	let idle = spawn Bystander.create()
 	let pong = spawn Pong.create()
 	try ping.hit(pong.handle, me: ping.handle, n: totalBounces) otherwise panic("an open mailbox with room takes the send")
 	try idle.poke(ping.handle) otherwise panic("an open mailbox with room takes the send")
+	let asked = try ping.whenDone() otherwise panic("an open mailbox with room takes the send")
+	_ = try await asked otherwise panic("Ping answers once the exchange has ended")
+	idle.handle.shutdown()
+	idle.wait()
+	ping.handle.shutdown()
+	ping.wait()
+	pong.handle.shutdown()
+	pong.wait()
 	return 42
 end 'main'
 ```
@@ -441,8 +348,6 @@ pingpong-done
 ```
 
 <!-- test: sched-runqueue.a-yield-hands-the-processor-to-a-never-run-sibling -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary) -->
 **THE TAIL, AND THE ARM THAT DOES NOT DECIDE IT.** A yield parks the yielder and the strand runner places
 it: behind whatever its strand already has runnable, or — with nothing else runnable — at the back of its
 strand queue with the strand's token on the GLOBAL queue (`a-yield-goes-behind-the-global-queue`).
@@ -455,40 +360,34 @@ decides whether `sibling` ever gets a turn:
 • **not the arm** — both arms append the yielder behind `sibling`; the arm decides only whether the strand
   also goes behind the global queue, which nothing in this program can see.
 
-It reads the sibling's flag as its own result, so the assertion is what the YIELDER saw.
+It reads the order of two lines: `sibling` prints before the yielder finishes.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Cell = SharedValue with Integer
-
-function yielder(siblingRan Cell) returns Integer
+typealias Integer = int(i64.min to i64.max)
+function yielder() returns Integer
 	var i = 0 as Integer
 	while i < 1000 'spin'
 		Scheduler.yield()
 		i = i + 1
 	end 'spin'
-	return siblingRan.current()
+	print("yielder done\n")
+	return 1
 end 'yielder'
-
-function sibling(siblingRan Cell) returns Integer
-	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary)
-	Scheduler.parallelBoundary()
-	siblingRan.publish(1 as Integer)
+function sibling() returns Integer
+	print("sibling ran\n")
 	return 1
 end 'sibling'
-
 function main() returns ExitCode
-	let siblingRan = Cell.create(0 as Integer)
-	let y = async yielder(siblingRan.clone())
-	let s = async sibling(siblingRan.clone())
+	let y = async yielder()
+	let s = async sibling()
 	let seen = await y
 	let done = await s
-	print("seen={seen} done={done}")
+	print("seen={seen} done={done}\n")
 	return 0
 end 'main'
-
-typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
+sibling ran
+yielder done
 seen=1 done=1
 ```
 ```exitcode
@@ -496,56 +395,39 @@ seen=1 done=1
 ```
 
 <!-- test: sched-runqueue.a-dropped-coroutine-in-the-queue-is-skipped-not-run -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary) -->
-**THE POPPER'S HALF OF THE DROPPED-THREAD PROTOCOL.** `marker`'s promise is dropped while two live
+**THE POPPER'S HALF OF THE DROPPED-THREAD PROTOCOL.** `marker`'s promise is cancelled while two live
 coroutines sit around it in the queue — one ahead of it, one behind — so the drop's own front-of-queue
-sweep cannot reach it and `__gt_strand_next` is what has to refuse it. While `main` is parked on its
+sweep cannot reach it and the strand runner is what has to refuse it. While `main` is parked on its
 awaits the strand runner reaches `marker`, and it must reclaim that coroutine instead of running it, so
-`ran` stays 0 and the two live results still arrive. A scheduler that ran it would both set `ran` and leave
-a thread nobody awaits, which is the green-thread live-count abort (75) rather than 7.
+`marker` never prints and the two live results still arrive. A scheduler that ran it would print `marker ran`.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Cell = SharedValue with Integer
-
-function marker(ran Cell) returns Integer
-	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary)
-	Scheduler.parallelBoundary()
-	let next = ran.current() + 1
-	ran.publish(next)
+typealias Integer = int(i64.min to i64.max)
+function marker() returns Integer
+	print("marker ran\n")
 	return 1
 end 'marker'
-
 function ok(v Integer) returns Integer
-	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary)
-	Scheduler.parallelBoundary()
 	return v
 end 'ok'
-
 function main() returns ExitCode
-	let ran = Cell.create(0 as Integer)
 	let p1 = async ok(3)
-	let m = async marker(ran.clone())
+	let m = async marker()
 	m.cancel()
 	let p2 = async ok(4)
 	let a = await p1
 	let b = await p2
-	print("ran={ran.current()}")
-	return (a + b) as ExitCode
+	print("a={a} b={b}\n")
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
-
-typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
-ran=0
+a=3 b=4
 ```
 ```exitcode
 7
 ```
 
 <!-- test: sched-runqueue.a-spawn-drop-loop-stays-bounded -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary) -->
 <!-- procs: 1 -->
 **THE SWEEP'S HALF.** Five thousand coroutines are spawned and dropped while `main` never parks, so the
 strand runner never reaches them, nothing would pop them and the mark alone would leave five thousand
@@ -557,33 +439,25 @@ before it, which `Scheduler.counters().recycledThreads` counts.
 ✅ **THIS CASE OWNS THE FRONT SWEEP.** With the drop's front sweep removed, this case reads `recycled=0`
 while the other two drop cases below stay GREEN, so the count is this case's road and nobody else's.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Cell = SharedValue with Integer
-
-function neverRuns(ran Cell) returns Integer
-	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary)
-	Scheduler.parallelBoundary()
-	let next = ran.current() + 1
-	ran.publish(next)
+// native-only: scheduler
+typealias Integer = int(i64.min to i64.max)
+function neverRuns() returns Integer
+	print("ran\n")
 	return 1
 end 'neverRuns'
-
 function main() returns ExitCode
-	let ran = Cell.create(0 as Integer)
 	var i = 0 as Integer
 	while i < 5000 'loop'
-		let p = async neverRuns(ran.clone())
+		let p = async neverRuns()
 		p.cancel()
 		i = i + 1
 	end 'loop'
-	print("ran={ran.current()} recycled={Scheduler.counters().recycledThreads}")
+	print("recycled={Scheduler.counters().recycledThreads}\n")
 	return 0
 end 'main'
-
-typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
-ran=0 recycled=4999
+recycled=4999
 ```
 ```exitcode
 0
@@ -592,7 +466,7 @@ ran=0 recycled=4999
 <!-- test: sched-runqueue.a-drop-that-arrives-after-completion-reclaims -->
 <!-- procs: 1 -->
 **THE RUNNER-FIRST ARRIVAL ORDER.** `p` is never awaited, but while `main` is parked on `await q` its strand
-runs `p` too, so `p` runs to completion and the strand runner's `__gt_runner_done` adds the RUNNER ticket
+runs `p` too, so `p` runs to completion and its end (`finished`, then its strand's `strandRelease`) performs the RUNNER's half
 while the promise is still live —
 the struct survives, because it still holds a result an un-awaited promise owns. The loop body's scope exit
 then drops `p`, and that dropper is the SECOND arrival: it finds the runner's ticket and reclaims. After a
@@ -650,7 +524,7 @@ total=4 finished=4 recycled=6
 <!-- procs: 1 -->
 **A DROP RENOUNCES A PARKED THREAD; IT DOES NOT FREE IT.** `s` parks on a timer without end (`ForeverMs`), so
 the loop body's scope exit drops a thread that is registered in the timer store and that nothing but the drop can
-end. The drop takes it out of the store under `__sched_lock` and READIES it: the thread resumes from its `sleep`
+end. The drop cancels its timer under the scheduler's lock and READIES it: the thread resumes from its `sleep`
 early, runs its own body out, unwinds its own frame, and its own completion performs the runner's half. Three
 iterations with no hang, because a drop that left the deadline in the store would wait for ever and the runner
 would report the case TIMED OUT.
@@ -796,9 +670,8 @@ total=1000 stillParked=1000 bounded=true
 ```
 
 <!-- test: sched-runqueue.no-coroutine-is-ever-stolen -->
-<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary) -->
-**THE STEAL COUNTER, AND WHAT IT READS BY CONSTRUCTION.** `Scheduler.counters().steals` walks
-`__sched_procs` and sums every processor's steal counter, so it is the only way a Maxon program can
+**THE STEAL COUNTER, AND WHAT IT READS BY CONSTRUCTION.** `Scheduler.counters().steals` sums
+every processor's steal counter, so it is the only way a Maxon program can
 observe that work stealing happened at all. A coroutine is never a token on a run queue — it waits on its
 green thread's strand queue, which only the machine holding the strand reads — so **no coroutine is ever
 stolen at any processor count**. The one token this program publishes to a ring is `main`'s, at bring-up,
@@ -806,13 +679,11 @@ before the system monitor could have started a second machine; after that `main`
 preemption puts it on the global queue, which a machine takes from without stealing. So this reads 0
 everywhere, not just at the one processor a spec case gets.
 
-⚠ **WHAT THE CASE PINS IS THE QUERY.** The builtin, the `__sched_steal_count` walk it roots and the per-P
-counter it reads are all emitted and all answer. `multicore-stress/pin-matrix.sh`, which can raise
+⚠ **WHAT THE CASE PINS IS THE QUERY.** The builtin and the per-P
+counters it reads all answer. `multicore-stress/pin-matrix.sh`, which can raise
 `MAXON_MAX_PROCS`, is where the zero becomes a measurement of the pin.
 ```maxon
 function work(v Integer) returns Integer
-	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary)
-	Scheduler.parallelBoundary()
 	return v
 end 'work'
 
@@ -823,6 +694,7 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
+// native-only: scheduler
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
@@ -849,8 +721,8 @@ two machines at once, gives a wrong total. The answer is fixed: every round adds
 that has coroutines guards its queue with a lock of its own. A readier pushes and then claims the holder
 word by compare-and-swap under that lock. The releaser takes no lock: it finds the queue empty, frees the
 holder with an atomic add, and re-reads the queue head with an acquire load, claiming the strand back if a
-member arrived. A yielder is placed under the strand lock, and takes `__sched_lock` only to put the
-strand's token on the global queue. `a-timer-readies-a-coroutine-while-its-sibling-runs-at-one-processor` is its twin at one
+member arrived. A yielder is placed under the strand lock, and takes the scheduler's lock only to put the
+strand's token on the global queue (`queueGlobal`). `a-timer-readies-a-coroutine-while-its-sibling-runs-at-one-processor` is its twin at one
 processor.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1023,10 +895,10 @@ scheduled and answering, at the point in the program where the overflow has just
 green thread in the program is parked and none can become ready — which is the scheduler's `checkdead`,
 the deadlock, **exit 2**, taken by the last machine to go idle (`services.a-scheduler-deadlock-decides-the-same-at-four-processors`
 measures it at four processors). The case's `<!-- procs: 1 -->` pins the ring arithmetic above, not the
-detector, which decides under `__sched_lock` at every count.
+detector, which decides under the scheduler's lock at every count.
 
-⭐ **ITS RED HALF.** With `__sched_runq_put`'s overflow not publishing the thread that overflowed it —
-one line, the `emitSchedEnqueueLocked` at `moveDone` — exactly one thread is lost, which is the arithmetic:
+⭐ **ITS RED HALF.** With the overflow of `runqPut` (`runqPutSlow`) not publishing the thread that overflowed it —
+one line — exactly one thread is lost, which is the arithmetic:
 pushes 1-256 fill the ring, push 257 moves 128 out and drops the new one, and pushes 258-300 fit in the room
 that made. The program then stops at the reply that never comes.
 ```maxon
@@ -1350,8 +1222,8 @@ A yield that hands off to nobody at all — one that asks only about its owner's
 so it runs ahead of it, which the global queue's tail never does. **Under the last two sabotages every other case in this file stays GREEN, `a-yield-hands-the-processor-to-a-never-run-sibling`
 included**: that one discriminates the FRONT of a queue from its TAIL, which a single FIFO can express,
 and is blind to RING-versus-GLOBAL, which only a green thread has two tiers to have. The publish this case
-guards is the strand runner's `__gt_enqueue` of the strand's token when a yielder's strand has nothing else
-runnable (`GtRuntime.buildGtRunStrand`).
+guards is the strand's publish of its token when a yielder's strand has nothing else
+runnable (`strandYield`, which puts the token on the global queue through `queueGlobal`).
 
 ⚠ **EACH SPAWNEE'S HANDLE IS DROPPED BEFORE IT HAS RUN, AND THAT IS THE POINT AT WHICH IT IS STILL QUEUED.**
 A drop closes the mailbox, and a closed mailbox DRAINS what is already in it — so the message survives

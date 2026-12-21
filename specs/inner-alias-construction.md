@@ -15,8 +15,8 @@ category: type-system
 genericity, and not about the type the alias resolves to.
 
 What it BUILDS is the alias's EMPTY CONTAINER — the same value `<InnerAlias>.create()` builds, from the
-same producer. `stdlib/Set.maxon` writes exactly that (`var elems = ElementArray{}` then `elems.resize(cap)`),
-and so do `stdlib/Map.maxon` and `stdlib/Interfaces.maxon`.
+same producer. `stdlib/core/Interfaces.maxon` writes exactly that (`var result = ElementArray{}`) in the
+`Iterable` extension's `map` and `filter`.
 
 A TOP-LEVEL alias is unaffected and stays E3076: it is declared in no body, so no body may construct it.
 
@@ -63,7 +63,6 @@ with Element` inside `type Holder uses Element`, constructed by `Holder`'s own `
 OPAQUE-element array `ElementArray.create(0)` builds, so it resizes and counts exactly as that one does.
 
 <!-- test: generic-inner-array-alias -->
-<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (docs/DIFFERENCES.md: `resize` of an array whose element may have no zero value) -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -73,9 +72,9 @@ type Holder uses Element
 	typealias ElementArray = Array with Element
 	export var items as ElementArray
 
-	static function create() returns Self
-		let n = ElementArray{}
-		n.resize(5)
+	static function create(consumes first Element) returns Self
+		var n = ElementArray{}
+		n.push(first)
 		return Self{items: n}
 	end 'create'
 
@@ -87,9 +86,9 @@ end 'Holder'
 typealias IntHolder = Holder with ExitCode
 
 function main() returns ExitCode
-	let h = IntHolder.create()
+	let h = IntHolder.create(7)
 	let c = h.count()
-	if c == 5 'ok'
+	if c == 1 'ok'
 		return 5
 	end 'ok'
 	return 1
@@ -566,13 +565,10 @@ end 'main'
 5
 ```
 
-### …and the factory's PER-INSTANCE provenance survives the qualified key
+### A ranged typealias declared in a generic type is refused
 
-The composition risk in reading an inner alias under its base-qualified key: `retypeGenericAliasConstructorResult`
-records that key as the value's instance-alias provenance, and `Pair.Idx` results are re-qualified against it
-(`retypeInstanceMethodResult`). `splitQualifiedName` cuts at the LAST separator, so `Plain.IntPair.Idx`
-splits to the prefix `Plain.IntPair` — a real `genericAliases` key — whose base is `Pair`, and the inner
-alias `Pair.Idx` is found. The program answers **4**.
+Each instance of a generic type would have a type of its own for a ranged typealias declared in its body, and the
+compiler refuses the declaration (E2015): a ranged typealias of a generic type is declared outside the type.
 
 <!-- test: user-generic-inner-alias-create-carries-per-instance-identity -->
 ```maxon
@@ -863,7 +859,6 @@ descriptor, so the array it builds is an ordinary empty array of the instance's 
 its `create()` twin share one producer, and each is pinned.
 
 <!-- test: opaque-inner-alias-in-a-closure-is-constructed -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -877,7 +872,7 @@ type Holder uses Element
 		return Self{items: ElementArray.create(0)}
 	end 'create'
 
-	function sized() returns Count
+	function sized() returns Count where Element implements Droppable
 		let make = function() gives ElementArray{}.count()
 		return make()
 	end 'sized'
@@ -901,7 +896,6 @@ end 'main'
 ### The `create()` spelling in a closure is constructed identically
 
 <!-- test: opaque-inner-alias-create-in-a-closure-is-constructed -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -915,7 +909,7 @@ type Holder uses Element
 		return Self{items: ElementArray.create(0)}
 	end 'create'
 
-	function sized() returns Count
+	function sized() returns Count where Element implements Droppable
 		let make = function() gives ElementArray.create(0).count()
 		return make()
 	end 'sized'

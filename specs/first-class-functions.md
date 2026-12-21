@@ -188,8 +188,8 @@ nothing is called as a statement — which is the shape a table of handlers or
 compiler passes keyed by a struct field takes.
 
 A field holds a function value, which is one word: the address of a closure record.
-A closure that CAPTURES may be stored in one; the record owns what it captured, and the
-field holds a counted reference to it.
+A closure that captures only what it owns (a moved local or a copied scalar) may be stored in one; the record owns
+what it captured. A closure that borrows what it captures does not escape (E3925).
 
 ## Closures
 
@@ -227,8 +227,8 @@ end 'main'
 ```
 
 A closure captures the variables it names from its enclosing scope: a managed local moves into it, a
-scalar is copied, and a parameter, `self`, a field or a borrower is retained. `closure-capture.md` states
-the rules.
+scalar is copied, and a parameter, `self`, a field or a borrower is borrowed, so the closure may not escape.
+`closure-capture.md` states the rules.
 
 ## Tests
 
@@ -793,20 +793,15 @@ end 'main'
 true false
 ```
 
-<!-- test: first-class-function.error.alias-over-a-type-parameter-named-outside-an-instantiation -->
-<!-- skip: language difference: a typealias that an extension of a generic type declares over its type parameter is not a name at file scope, so naming it there is an unknown type (E3011), where maxon reaches the alias and refuses it at the door (E3005) (docs/DIFFERENCES.md: A typealias of an extension is a member of the type) -->
-The over-acceptance guard, and the one thing about this alias that stays unrepresentable. A nested
-`typealias` is published under its BARE name as well as under `<Type>.<member>`, so `Transform` can be
-written at FILE SCOPE — where there is no receiver, no instantiation and therefore nothing to bind `Element`
-to. The declared place keeps the opaque parameter it was written with and the door refuses the concrete
-function that arrives at it: the alias is admitted where an instance can say what `T` is, and nowhere else.
+<!-- test: first-class-function.error.alias-over-a-type-parameter-is-not-a-name-at-file-scope -->
+The one thing about this alias that stays unrepresentable: a typealias that an extension of a generic type declares over its type parameter belongs to the type, so `Transform` at file scope, where no instance can say what `Element` is, names no type.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Holder uses Element
 	export var value as Element
 
-	static function create(v Element) returns Self
+	static function create(consumes v Element) returns Self
 		return Self{value: v}
 	end 'create'
 end 'Holder'
@@ -822,7 +817,7 @@ end 'Holder'
 typealias IntHolder = Holder with Integer
 
 function twice(n Integer) returns Integer
-	return n * 2
+	return try n * 2 otherwise panic("out of range")
 end 'twice'
 
 function callAtFileScope(f Transform) returns Integer
@@ -838,7 +833,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:33:21: argument type mismatch for 'f': expected 'fn(type parameter) returns type parameter', got 'fn(Integer) returns Integer'
+error E3011: <fragment>:26:28: Unknown type 'Transform'
 ```
 
 <!-- test: first-class-function.alias-over-a-type-parameter-returning-a-MANAGED-element -->
@@ -1133,27 +1128,23 @@ end 'main'
 ```
 
 <!-- test: first-class-function.void-value-called-as-statement -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 A VOID function value is called at STATEMENT position, for its effect, with no result to bind — the
 call the statement position exists for, and the shape a table of void callbacks is driven by. The
 statement-position call path sends a function-typed local's name to the same indirect-call lowering the
-expression position uses; treated as a direct callee it would be E3004 ("call to undefined function"). The side effect (two increments of a shared cell
-passed to the callback) proves the call actually RAN, not merely that it compiled — a no-op would return 0.
+expression position uses; treated as a direct callee it would be E3004 ("call to undefined function"). The side effect (two increments of an integer
+the callback `mutates`) proves the call actually RAN, not merely that it compiled — a no-op would return 0.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Cell = SharedValue with FullRangeInt
 
-function bump(sideEffect Cell)
-	let next = sideEffect.current() + 7
-	sideEffect.publish(next)
+function bump(mutates sideEffect FullRangeInt)
+	sideEffect = try sideEffect + 7 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
-	let sideEffect = Cell.create(0 as FullRangeInt)
+	var sideEffect = 0 as FullRangeInt
 	let cb = bump
 	cb(sideEffect)
 	cb(sideEffect)
-	return sideEffect.current() as ExitCode
+	return try sideEffect as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1205,37 +1196,33 @@ the postfix expression and applies the trailing `(args)` through the SAME indire
 `(` becomes a call statement — a bare field read (`h.op`) is not a statement and stays an error.
 
 <!-- test: first-class-function.field-void-called-as-statement -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 A VOID function-typed FIELD called at STATEMENT position, for its effect — the shape a table of
 callbacks or compiler passes keyed by a struct field is driven by, each entry a function value called for
 effect. The statement dispatcher parses `h.op` as a field load and applies the trailing call through the
 indirect-call lowering. The side effect (two
-increments of a shared cell passed to the callback) proves the call RAN — a no-op would return 0.
+increments of an integer the callback `mutates`) proves the call RAN — a no-op would return 0.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Cell = SharedValue with FullRangeInt
 
-typealias Task = function(Cell)
+typealias Task = function(mutates FullRangeInt)
 
 type Holder
 	export var op as Task
 
-	static function create(t Task) returns Self
+	static function create(consumes t Task) returns Self
 		return Self{op: t}
 	end 'create'
 end 'Holder'
 
-function bump(sideEffect Cell)
-	let next = sideEffect.current() + 7
-	sideEffect.publish(next)
+function bump(mutates sideEffect FullRangeInt)
+	sideEffect = try sideEffect + 7 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
-	let sideEffect = Cell.create(0 as FullRangeInt)
+	var sideEffect = 0 as FullRangeInt
 	let h = Holder.create(bump)
 	h.op(sideEffect)
 	h.op(sideEffect)
-	return sideEffect.current() as ExitCode
+	return try sideEffect as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1275,42 +1262,37 @@ end 'main'
 ```
 
 <!-- test: first-class-function.field-two-fields-called-as-statements -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 A struct with TWO function-typed fields, each called at statement position. Each call must dispatch through
 its OWN field — `p.first` runs `bumpA` (+10) and `p.second` runs `bumpB` (+4) — so the total is 14 only when
 the two field loads are not confused.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Cell = SharedValue with FullRangeInt
 
-typealias Task = function(Cell)
+typealias Task = function(mutates FullRangeInt)
 
 type Pair
 	export var first as Task
 	export var second as Task
 
-	static function create(first Task, second Task) returns Self
+	static function create(consumes first Task, consumes second Task) returns Self
 		return Self{first: first, second: second}
 	end 'create'
 end 'Pair'
 
-function bumpA(effA Cell)
-	let next = effA.current() + 10
-	effA.publish(next)
+function bumpA(mutates effA FullRangeInt)
+	effA = try effA + 10 otherwise panic("out of range")
 end 'bumpA'
 
-function bumpB(effB Cell)
-	let next = effB.current() + 4
-	effB.publish(next)
+function bumpB(mutates effB FullRangeInt)
+	effB = try effB + 4 otherwise panic("out of range")
 end 'bumpB'
 
 function main() returns ExitCode
-	let effA = Cell.create(0 as FullRangeInt)
-	let effB = Cell.create(0 as FullRangeInt)
+	var effA = 0 as FullRangeInt
+	var effB = 0 as FullRangeInt
 	let p = Pair.create(bumpA, second: bumpB)
 	p.first(effA)
 	p.second(effB)
-	return (effA.current() + effB.current()) as ExitCode
+	return try (effA + effB) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1318,20 +1300,17 @@ end 'main'
 ```
 
 <!-- test: first-class-function.field-nested-void-called-as-statement -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 The receiver of a field call may itself be reached through a field CHAIN. `o.inner.op()` resolves the chain
 to the function-typed field and applies the trailing call for effect — the statement-position twin of the
 value-position `o.inner.op(21)`. The side effect (two increments) proves it ran.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Cell = SharedValue with FullRangeInt
 
-typealias Task = function(Cell)
+typealias Task = function(mutates FullRangeInt)
 
 type Holder
 	export var op as Task
 
-	static function create(t Task) returns Self
+	static function create(consumes t Task) returns Self
 		return Self{op: t}
 	end 'create'
 end 'Holder'
@@ -1339,22 +1318,21 @@ end 'Holder'
 type Outer
 	export var inner as Holder
 
-	static function create(inner Holder) returns Self
+	static function create(consumes inner Holder) returns Self
 		return Self{inner: inner}
 	end 'create'
 end 'Outer'
 
-function bump(sideEffect Cell)
-	let next = sideEffect.current() + 5
-	sideEffect.publish(next)
+function bump(mutates sideEffect FullRangeInt)
+	sideEffect = try sideEffect + 5 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
-	let sideEffect = Cell.create(0 as FullRangeInt)
+	var sideEffect = 0 as FullRangeInt
 	let o = Outer.create(Holder.create(bump))
 	o.inner.op(sideEffect)
 	o.inner.op(sideEffect)
-	return sideEffect.current() as ExitCode
+	return try sideEffect as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1362,20 +1340,16 @@ end 'main'
 ```
 
 <!-- test: first-class-function.call-result-called-as-statement -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 A call whose RESULT is a function value is itself called at statement position, for its effect. `pickBump()`
 yields the `bump` function and the trailing `()` calls it — the statement-position twin of the value-position
 `pick()(21)`, and the chaining `parsePostfix` already does in expression position. The side effect (two
 increments) proves both hops ran.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Cell = SharedValue with FullRangeInt
 
-typealias Task = function(Cell)
+typealias Task = function(mutates FullRangeInt)
 
-function bump(sideEffect Cell)
-	let next = sideEffect.current() + 6
-	sideEffect.publish(next)
+function bump(mutates sideEffect FullRangeInt)
+	sideEffect = try sideEffect + 6 otherwise panic("out of range")
 end 'bump'
 
 function pickBump() returns Task
@@ -1383,10 +1357,10 @@ function pickBump() returns Task
 end 'pickBump'
 
 function main() returns ExitCode
-	let sideEffect = Cell.create(0 as FullRangeInt)
+	var sideEffect = 0 as FullRangeInt
 	pickBump()(sideEffect)
 	pickBump()(sideEffect)
-	return sideEffect.current() as ExitCode
+	return try sideEffect as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2564,16 +2538,15 @@ end 'main'
 error E2078: specs/first-class-functions/error.static-method-of-a-generic-instance-alias-is-not-a-function-value.maxon:15:20: 'IntHolder.pick' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives IntHolder.pick(...)'
 ```
 
-<!-- test: error.static-method-of-a-bare-generic-type-is-not-a-function-value -->
-<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base and reads the member it names (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
-The base is the generic type itself.
+<!-- test: error.static-method-of-a-bare-generic-type-is-refused-where-the-type-is-written -->
+The base is the generic type itself, written without its type arguments, so the type is refused where it is written.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Holder uses T
 	var item as T
 
-	static function pick(a T, b T) returns T
+	static function pick(consumes a T, b T) returns T
 		return a
 	end 'pick'
 end 'Holder'
@@ -2584,7 +2557,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2078: specs/first-class-functions/error.static-method-of-a-bare-generic-type-is-not-a-function-value.maxon:13:17: 'Holder.pick' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives Holder.pick(...)'
+error E2056: <fragment>:13:10: 'Holder' is generic: name an instance with a typealias, as 'typealias Name = Holder with T'
 ```
 
 <!-- test: error.static-method-of-a-ranged-instance-alias-is-not-a-function-value -->
@@ -2746,21 +2719,19 @@ end 'main'
 ```
 
 <!-- test: error.a-method-name-on-a-ranged-alias-is-a-missing-member -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name of another module's alias is an undefined name here (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-The bare name means the author's ranged alias, which declares no members, even though the library's type of
-that name declares `stdin`.
+`lib.Console` is the program's ranged alias, which declares no members, so a member read on it names nothing.
 ```maxon
 // --- file: lib/console.maxon
 export typealias Console = int(0 to 9)
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let c = Console.stdin
+	let c = lib.Console.stdin
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2073: app/<fragment>:7:18: 'Console' is a ranged alias and has no member 'stdin'
+error E2073: app/<fragment>:7:22: type 'Console' has no static member named 'stdin'
 ```
 
 <!-- test: error.an-instance-method-read-through-its-type-is-not-a-function-value -->
@@ -2827,18 +2798,6 @@ end 'main'
 ```
 ```maxoncstderr
 error E2078: <fragment>:3:16: 'float.fromString' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives float.fromString(...)'
-```
-
-<!-- test: error.a-primitive-static-byte-is-not-a-function-value -->
-<!-- skip: language difference: there is no byte type, so byte names nothing here and a member read after it is an undefined name (docs/DIFFERENCES.md: sizeof) -->
-```maxon
-function main() returns ExitCode
-	let f = byte.fromString
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E2078: <fragment>:3:15: 'byte.fromString' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives byte.fromString(...)'
 ```
 
 <!-- test: error.a-static-declared-in-a-primitive-extension-is-not-a-function-value -->
@@ -3074,18 +3033,6 @@ end 'main'
 error E2073: <fragment>:3:15: 'bool' has no static method named 'x' — a primitive type's statics come from `extension` declarations on it, and none of that name exists
 ```
 
-<!-- test: error.an-unknown-static-of-byte-is-refused-for-what-it-lacks -->
-<!-- skip: language difference: there is no byte type, so byte names nothing here and a member read after it is an undefined name (docs/DIFFERENCES.md: sizeof) -->
-```maxon
-function main() returns ExitCode
-	let f = byte.max
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E2073: <fragment>:3:15: 'byte' has no static method named 'max' — a primitive type's statics come from `extension` declarations on it, and none of that name exists
-```
-
 <!-- test: error.a-member-of-a-directory-it-does-not-declare-is-refused -->
 ```maxon
 // --- file: lib/helper.maxon
@@ -3103,96 +3050,84 @@ end 'main'
 error E2073: specs/first-class-functions/error.a-member-of-a-directory-it-does-not-declare-is-refused.maxon:9:14: module lib declares no 'nope'
 ```
 
-<!-- test: error.a-shared-value-alias-static-it-lacks-is-refused-as-a-value -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
+<!-- test: error.an-array-alias-static-it-lacks-is-refused-as-a-value -->
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Flag = SharedValue with bool
+typealias Flags = Array with bool
 
 function main() returns ExitCode
-	let f = Flag.nope
+	let f = Flags.nope
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:5:15: type 'Flag' has no static member named 'nope'
+error E2073: specs/first-class-functions/error.an-array-alias-static-it-lacks-is-refused-as-a-value.maxon:5:16: `Array` static method 'nope' — the compiler provides `create(count)`, `create(count, zeroed)`, `filled(count, value)` and `init(managed)`
 ```
 
-<!-- test: error.a-shared-value-alias-static-it-lacks-is-refused-as-a-call -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
+<!-- test: error.an-array-alias-static-it-lacks-is-refused-as-a-call -->
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Flag = SharedValue with bool
+typealias Flags = Array with bool
 
 function main() returns ExitCode
-	let f = Flag.nope()
+	let f = Flags.nope()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:5:15: type 'Flag' has no static member named 'nope'
+error E2073: specs/first-class-functions/error.an-array-alias-static-it-lacks-is-refused-as-a-call.maxon:5:16: `Array` static method 'nope' — the compiler provides `create(count)`, `create(count, zeroed)`, `filled(count, value)` and `init(managed)`
 ```
 
-<!-- test: error.a-shared-value-alias-static-it-lacks-is-refused-as-a-store -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
+<!-- test: error.an-array-alias-static-it-lacks-is-refused-as-a-store -->
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Flag = SharedValue with bool
+typealias Flags = Array with bool
 
 function main() returns ExitCode
-	Flag.nope = true
+	Flags.nope = true
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:5:7: type 'Flag' has no static member named 'nope'
+error E2073: specs/first-class-functions/error.an-array-alias-static-it-lacks-is-refused-as-a-store.maxon:5:8: `Array` static method 'nope' — the compiler provides `create(count)`, `create(count, zeroed)`, `filled(count, value)` and `init(managed)`
 ```
 
-<!-- test: error.a-shared-value-alias-static-is-not-a-function-value -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
+<!-- test: error.an-array-alias-static-is-not-a-function-value -->
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Flag = SharedValue with bool
+typealias Flags = Array with bool
 
 function main() returns ExitCode
-	let f = Flag.create
+	let f = Flags.create
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2078: <fragment>:5:15: 'Flag.create' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives Flag.create(...)'
+error E2078: <fragment>:5:16: 'Flags.create' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives Flags.create(...)'
 ```
 
-<!-- test: error.a-shared-value-alias-instance-method-is-not-a-function-value -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
+<!-- test: error.an-array-alias-instance-method-is-not-a-function-value -->
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Flag = SharedValue with bool
+typealias Flags = Array with bool
 
 function main() returns ExitCode
-	let f = Flag.current
+	let f = Flags.count
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2078: <fragment>:5:15: 'Flag.current' is an instance method, and a method is not a function value: call it on a value, or wrap that call in a closure, such as 'function(value) gives value.current(...)'
+error E2078: <fragment>:5:16: 'Flags.count' is an instance method, and a method is not a function value: call it on a value, or wrap that call in a closure, such as 'function(value) gives value.count(...)'
 ```
 
-<!-- test: error.a-directory-qualified-shared-value-alias-static-it-lacks-is-refused -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
+<!-- test: error.a-directory-qualified-array-alias-static-it-lacks-is-refused -->
 ```maxon
 // --- file: lib/flag.maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-export typealias Flag = SharedValue with bool
+export typealias Flags = Array with bool
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let f = lib.Flag.nope
+	let f = lib.Flags.nope
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:7:19: type 'lib.Flag' has no static member named 'nope'
+error E2073: specs/first-class-functions/error.a-directory-qualified-array-alias-static-it-lacks-is-refused.maxon:7:20: `Array` static method 'nope' — the compiler provides `create(count)`, `create(count, zeroed)`, `filled(count, value)` and `init(managed)`
 ```
 
 <!-- test: error.an-interface-instance-alias-static-names-no-value -->
@@ -3245,21 +3180,19 @@ end 'main'
 42
 ```
 
-<!-- test: error.a-directory-qualified-shared-value-alias-static-it-lacks-is-refused-as-a-call -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
+<!-- test: error.a-directory-qualified-array-alias-static-it-lacks-is-refused-as-a-call -->
 ```maxon
 // --- file: lib/flag.maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-export typealias Flag = SharedValue with bool
+export typealias Flags = Array with bool
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let f = lib.Flag.nope()
+	let f = lib.Flags.nope()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:7:19: type 'lib.Flag' has no static member named 'nope'
+error E2073: specs/first-class-functions/error.a-directory-qualified-array-alias-static-it-lacks-is-refused-as-a-call.maxon:7:20: `Array` static method 'nope' — the compiler provides `create(count)`, `create(count, zeroed)`, `filled(count, value)` and `init(managed)`
 ```
 
 <!-- test: error.an-unknown-static-of-a-primitive-at-module-scope-is-refused-for-what-it-lacks -->
@@ -3272,19 +3205,6 @@ end 'main'
 ```
 ```maxoncstderr
 error E2073: <fragment>:2:13: 'int' has no static method named 'nope' — a primitive type's statics come from `extension` declarations on it, and none of that name exists
-```
-
-<!-- test: error.an-unknown-static-of-byte-at-module-scope-is-refused-for-what-it-lacks -->
-<!-- skip: language difference: there is no byte type, so byte names nothing here and a member read after it is an undefined name (docs/DIFFERENCES.md: sizeof) -->
-```maxon
-let n = byte.nope()
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E2073: <fragment>:2:14: 'byte' has no static method named 'nope' — a primitive type's statics come from `extension` declarations on it, and none of that name exists
 ```
 
 <!-- test: error.a-requirement-through-a-type-parameter-outranks-a-top-level-type-of-that-name -->
@@ -3633,7 +3553,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: specs/first-class-functions/error.an-unknown-static-of-a-builtin-container-at-module-scope-is-refused-as-a-value.maxon:6:18: `Array` static method 'nope' — the compiler provides two: `create()` and `init(managed)`
+error E2073: specs/first-class-functions/error.an-unknown-static-of-a-builtin-container-at-module-scope-is-refused-as-a-value.maxon:6:18: `Array` static method 'nope' — the compiler provides `create(count)`, `create(count, zeroed)`, `filled(count, value)` and `init(managed)`
 ```
 
 <!-- test: a-call-through-a-directory-named-like-a-primitive-reaches-the-directory -->
@@ -3685,10 +3605,23 @@ end 'main'
 error E3185: <fragment>:3:2: '__ManagedFile' named outside the library tiers: the raw OS file handle type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'File'
 ```
 
-<!-- test: error.a-raw-handle-static-at-module-scope-in-user-code-is-not-reachable -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
+<!-- test: error.a-raw-handle-static-at-module-scope-in-user-code-is-refused-as-an-initializer -->
+A module-level `let` initialized by a call of a raw handle's static is refused as an initializer that calls more than a literal factory.
 ```maxon
 let h = __ManagedFile.openRead("p")
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3220: <fragment>:2:9: the initializer of 'h' calls '__ManagedFile.openRead': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
+```
+
+<!-- test: error.a-raw-handle-static-named-at-module-scope-in-user-code-is-not-reachable -->
+A module-level `let` that names a static of the raw file handle without calling it is refused at the raw type's name, before any initializer is judged: the type is nameable only inside the library tiers.
+```maxon
+let h = __ManagedFile.openRead
 
 function main() returns ExitCode
 	return 0
@@ -4145,13 +4078,11 @@ error E3116: specs/first-class-functions/error.a-type-parameter-outranks-a-conta
 ```
 
 
-<!-- test: error.a-type-parameter-outranks-a-shared-value-alias-of-its-name -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
+<!-- test: error.a-type-parameter-outranks-an-array-alias-of-its-name -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias T = SharedValue with bool
+typealias T = Array with bool
 
 interface Maker
 	static function create() returns Integer
@@ -4174,11 +4105,11 @@ function build(x T) uses T returns Integer where T implements Maker
 end 'build'
 
 function main() returns ExitCode
-	return build(Widget.make(1)) as ExitCode
+	return try build(Widget.make(1)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3116: <fragment>:22:11: 'T.create' is a `static` requirement, and a `static` member has no receiver to dispatch on — so the type parameter 'T' cannot reach it. Call a `static` member on a concrete type
+error E3116: <fragment>:23:11: 'T.create' is a `static` requirement, and a `static` member has no receiver to dispatch on — so the type parameter 'T' cannot reach it. Call a `static` member on a concrete type
 ```
 
 
@@ -4417,7 +4348,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: specs/first-class-functions/error.an-async-spawn-of-a-static-a-container-alias-lacks-is-refused-for-what-it-lacks.maxon:7:24: `Array` static method 'nope' — the compiler provides two: `create()` and `init(managed)`
+error E2073: specs/first-class-functions/error.an-async-spawn-of-a-static-a-container-alias-lacks-is-refused-for-what-it-lacks.maxon:7:24: `Array` static method 'nope' — the compiler provides `create(count)`, `create(count, zeroed)`, `filled(count, value)` and `init(managed)`
 ```
 
 <!-- test: error.an-undeclared-base-is-an-undefined-variable -->
@@ -4637,7 +4568,6 @@ end 'main'
 ```
 
 <!-- test: first-class-function.capturing-closure-handed-to-async -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 A capturing closure handed to an `async` call is held by the coroutine until it ends.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -4651,8 +4581,8 @@ end 'later'
 
 function main() returns ExitCode
 	let bump = 20
-	let p = async later(function(n Integer) gives n + bump)
-	return (await p) as ExitCode
+	let p = async later(function(n Integer) gives try n + bump otherwise panic("out of range"))
+	return try (await p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4681,7 +4611,6 @@ end 'main'
 ```
 
 <!-- test: first-class-function.capturing-closure-through-witness-dispatch -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape (docs/DIFFERENCES.md: Function values) -->
 A capturing closure handed to an interface method dispatched through a witness, which stores it and calls it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -4689,17 +4618,17 @@ typealias Integer = int(i64.min to i64.max)
 typealias UnaryOp = function(Integer) returns Integer
 
 interface Stasher
-	function stash(mutates self, mutates fn UnaryOp) returns Integer
+	function stash(mutates self, consumes fn UnaryOp) returns Integer
 end 'Stasher'
 
 type Slot implements Stasher
 	export var op as UnaryOp
 
-	static function create(op UnaryOp) returns Self
+	static function create(consumes op UnaryOp) returns Self
 		return Self{op: op}
 	end 'create'
 
-	function stash(mutates fn UnaryOp) returns Integer
+	function stash(mutates self, consumes fn UnaryOp) returns Integer
 		self.op = fn
 		return self.op(2)
 	end 'stash'
@@ -4708,12 +4637,12 @@ end 'Slot'
 type W uses T where T implements Stasher
 	export var inner as T
 
-	static function create(inner T) returns Self
+	static function create(consumes inner T) returns Self
 		return Self{inner: inner}
 	end 'create'
 
-	function put(k Integer) returns Integer
-		var op = function(n Integer) gives n + k
+	function put(mutates self, k Integer) returns Integer
+		var op = function(n Integer) gives try n + k otherwise panic("out of range")
 		return self.inner.stash(op)
 	end 'put'
 end 'W'
@@ -4726,8 +4655,8 @@ end 'plain'
 
 function main() returns ExitCode
 	let s = Slot.create(plain)
-	let w = SlotW.create(s)
-	return w.put(5)
+	var w = SlotW.create(s)
+	return try w.put(5) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -5911,7 +5840,6 @@ alias=4000000000
 ```
 
 <!-- test: first-class-function.exitcode-through-alias-computes-at-machine-width -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⚠ **A WINDOWS-LANE READING, WHICH IS A REAL LOSS ON WASM.**
 `return 4000000000` is E3005 on every other target — `ExitCode` is `int(0 to 255)` there — so those lanes
@@ -5926,7 +5854,7 @@ happens when that value is then USED. `ExitCode` is a **u32** (`valueTagToStdTyp
 carry their left operand's type as `operandType`, and a backend whose locals are typed could read that as
 the arithmetic's width — while the native backends compute every integer op in a 64-bit register
 whatever the Std type says. Performed at 32 bits on `wasm32-wasi`, `v * 2` would answer **3705032704**
-for 8000000000, `not v` **294967295** for -4000000001, `v shl 1` **3705032704** for 8000000000, and
+for 8000000000, `not v` **294967295** for -4000000001, and
 `v > 100` **le** for **gt**.
 
 ⚠ **THE ALIAS IS LOAD-BEARING, WHICH IS WHY THIS CASE LIVES HERE AND NOT IN `division.md`.** A DIRECT
@@ -5953,9 +5881,9 @@ function viaAlias(t Thunk, s Thunk) returns ExitCode
 	let v = t()
 	let d = s()
 	print("literalMul={v * 2}\n")
-	print("valueMul={v * d}\n")
+	let vd = try v * d otherwise panic("out of range")
+	print("valueMul={vd}\n")
 	print("bitNot={not v}\n")
-	print("shl={v shl 1}\n")
 	print("literalCmp={1 if v > 100 else 0}\n")
 	print("valueCmp={1 if v > d else 0}\n")
 	return 0
@@ -5972,7 +5900,6 @@ end 'main'
 literalMul=8000000000
 valueMul=8000000000
 bitNot=-4000000001
-shl=8000000000
 literalCmp=1
 valueCmp=1
 ```
@@ -6861,11 +6788,8 @@ end 'main'
 4
 ```
 
-<!-- test: a-closure-literal-result-is-range-checked-against-its-function-types-ranged-return -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-A closure passed where `function(Small) returns Small` is declared returns `Small`, under the rules a
-`return` from a function declared `returns Small` is held to. `v * 3` cannot be proved in range, so it is
-checked when the closure returns: 5 passes, and 12 stops the program.
+<!-- test: error.a-closure-literal-result-is-refused-when-it-may-leave-its-function-types-ranged-return -->
+A closure passed where `function(Small) returns Small` is declared returns `Small`, under the rules a `return` from a function declared `returns Small` is held to. `v * 3` cannot be proved in range, so it is refused where the closure returns it.
 ```maxon
 typealias Small = int(0 to 9)
 
@@ -6880,19 +6804,8 @@ function main() returns ExitCode
 	return apply(function(v) gives v * 3, v: 4) as ExitCode
 end 'main'
 ```
-```stdout
-5
-```
-```exitcode
-2
-```
-```stderr
-panic at a-closure-literal-result-is-range-checked-against-its-function-types-ranged-return.test:11: Range check failed: value outside typealias 'Small'
-Stack trace:
-  in main$closure_1
-  in apply
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:12:35: the result of '*' may be above the maximum of Small, 9; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: error.a-closure-literal-result-outside-its-function-types-ranged-return-is-refused -->
@@ -7062,7 +6975,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/first-class-functions/error.a-function-of-the-wrong-shape-written-into-a-tuple-element-is-refused.maxon:16:4: function type mismatch assigning to field '0': expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
+error E3005: specs/first-class-functions/error.a-function-of-the-wrong-shape-written-into-a-tuple-element-is-refused.maxon:16:4: function type mismatch assigning to element 0 of tuple (Thunk, Integer): expected 'fn() returns Integer', got 'fn(Integer) returns Integer'
 ```
 
 <!-- test: error.a-function-of-the-wrong-shape-reassigned-to-a-variable-is-refused -->

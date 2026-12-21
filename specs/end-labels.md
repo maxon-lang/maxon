@@ -353,8 +353,8 @@ end 'main'
 error E2008: specs/end-labels/error.an-otherwise-handler-end-label-names-another-block.maxon:18:2: Mismatched end label: expected 'failed', got 'recovered'
 ```
 
-<!-- test: error.a-stray-closer-in-a-method-is-refused-where-it-stands -->
-<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2008 for an end label that does not match its block is the parser's E2010 here (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
+<!-- test: error.an-indented-line-after-a-closer-in-a-method-is-refused -->
+A closer ends its block at its own line, so a line indented beneath it belongs to no block and is refused where it stands.
 ```maxon
 typealias Integer = int(0 to 100)
 
@@ -380,11 +380,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2008: <fragment>:13:2: Mismatched end label: expected 'show', got 'noEnclosingType'
+error E2010: <fragment>:14:3: Expected the end of the indented lines but got 'an indented line'
 ```
 
-<!-- test: error.a-missing-closer-in-a-method-is-refused-where-the-next-one-stands -->
-<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2008 for an end label that does not match its block is the parser's E2010 here (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
+<!-- test: error.a-missing-closer-in-a-method-is-refused-where-the-block-dedents -->
+The `if` has no closer of its own, so the method's closer meets it and the layout refuses the line where the block dedents.
 ```maxon
 typealias Integer = int(0 to 100)
 
@@ -413,7 +413,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2008: <fragment>:14:2: Mismatched end label: expected 'big', got 'show'
+error E2010: <fragment>:14:2: Expected 'end' but got 'the end of the indented lines'
 ```
 
 <!-- test: error.a-stray-closer-in-a-value-function-is-named-before-its-missing-return -->
@@ -434,11 +434,8 @@ end 'main'
 error E2008: <fragment>:6:1: Mismatched end label: expected 'helper', got 'noEnclosingType'
 ```
 
-<!-- test: error.another-files-syntax-error-is-reported-beside-a-misclosure -->
-<!-- skip: language difference: the layout ends a block at its dedent, so a block whose end is missing is a syntax error (E2010) at the line that dedents, where maxon reads the lines after it into the block and refuses what it finds there (E3071) (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-A misclosed block can swallow the declarations that follow it in its own file, so another file's error that
-names one of them may be a consequence and is held back. An error that names none of them is that file's own,
-and is reported beside the misclosure.
+<!-- test: error.another-files-syntax-error-is-reported-beside-a-missing-end -->
+A block whose `end` is missing is refused where the layout dedents, and another file's syntax error is reported beside it.
 ```maxon
 // --- file: x.maxon
 export function first() returns ExitCode
@@ -458,12 +455,12 @@ end 'main'
 
 // --- file: z.maxon
 function helper() returns ExitCode
-	return 1 +)
+	return 1 + )
 end 'helper'
 ```
 ```maxoncstderr
-error E3071: <fragment>:7:2: unreachable code after 'return'
-error E2004: <fragment>:21:13: Expected expression but got ')'
+error E2010: <fragment>:6:2: Expected 'end' but got 'return'
+error E2004: <fragment>:20:13: Expected expression but got ')'
 ```
 
 <!-- test: sibling-blocks-and-other-declarations-may-share-a-label -->
@@ -770,11 +767,9 @@ error E2081: <fragment>:11:11: Block label 'Box' is already the label of an encl
 ```
 
 <!-- test: error.a-reused-label-in-a-function-leaves-its-callers-unreported -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The reuse is the only error: `remake` keeps its declared `mutable` result, so storing the result of `remake(source)` into the array is not refused beside it.
+The reuse is the only error: storing the result of `remake(source)` into the array is not refused beside it.
 ```maxon
 typealias Tally = int(0 to 1024)
-
 typealias BoxArray = Array with Box
 
 type Box
@@ -785,10 +780,11 @@ type Box
 	end 'create'
 end 'Box'
 
-function remake(source Box) returns mutable Box
+function remake(source Box) returns Box
 	if source.n > 0 'remake'
 		return Box.create(source.n)
 	end 'remake'
+
 	return Box.create(0)
 end 'remake'
 
@@ -797,7 +793,8 @@ function main() returns ExitCode
 	var copy = remake(source)
 	var all = BoxArray.create(0)
 	all.push(copy)
-	return all.count() as ExitCode
+
+	return try all.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr

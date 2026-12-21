@@ -823,9 +823,8 @@ end 'main'
 4
 ```
 
-<!-- test: error.a-redundant-cast-on-an-inferable-field-default-is-unneeded -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-A member-head default already gives the field its type, so a cast to that same type is unneeded.
+<!-- test: field-defaults.a-redundant-cast-on-an-inferable-field-default-is-accepted -->
+A cast on a member-head default to the type the default already has (`Gauge.make() as Gauge`) is accepted, as maxon's unneeded-cast style rule (E3010) is not checked here: the program builds the panel and returns the gauge's level, `0`.
 ```maxon
 type Gauge
 	export var level = 0 as Count
@@ -845,11 +844,11 @@ end 'Panel'
 
 function main() returns ExitCode
 	let p = Panel.create()
-	return p.gauge.level as ExitCode
+	return try p.gauge.level as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3010: specs/field-defaults/error.a-redundant-cast-on-an-inferable-field-default-is-unneeded.maxon:11:34: unneeded cast: 'Gauge' already fits in 'Gauge'
+```exitcode
+0
 ```
 
 <!-- test: a-field-default-above-i64-max -->
@@ -902,7 +901,6 @@ error E3005: specs/field-defaults/error.a-field-default-above-i64-max-into-a-sig
 ### A field default whose call argument is a `match` expression ends at the line holding the call's closing parenthesis
 
 <!-- test: field-defaults.a-match-expression-in-a-call-argument-of-a-field-default -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ```maxon
 enum Mode
 	quiet
@@ -917,7 +915,7 @@ type Label
 	end 'make'
 
 	function read() returns String
-		return self.text
+		return self.text.clone()
 	end 'read'
 end 'Label'
 

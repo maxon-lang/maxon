@@ -1,27 +1,32 @@
 ---
 feature: witness-by-reference
-keywords: [witness, interface, dispatch, mutable, param, cell, existential, where]
+keywords: [witness, interface, dispatch, mutates, param, cell, interface-value, where]
 category: memory-safety
 ---
-# Witness Dispatch Passes a `mutable` Parameter by Reference
+# A Call Through an Interface Passes a `mutates` Parameter by Reference
 
 ## Documentation
 
-A parameter declared `mutable` is passed as the address of a cell rather than as a value
+A parameter declared `mutates` is passed as the address of a cell rather than as a value
 (`pass-by-reference.md`), and a function type spells the marker position by position
-(`function(mutable Wide)`). A call through an interface follows the same rule. The callee is not known
-at the call — the shared body of a type constrained with `where T is Bumper`, or a value held at the
-interface `Bumper`, reaches its method through a witness table — so the convention belongs to the
-REQUIREMENT: a position of `Bumper.bump` is passed as the argument's own storage when the requirement
-declares it `mutable`, and every conformer's `bump` declares the position `mutable` too. A conformer whose
+(`function(mutates Wide)`). A call through an interface follows the same rule. The callee is not known
+at the call, which is a call through the bound of a type constrained with `where T implements Bumper` or through a value
+held at the interface `Bumper`, so the convention belongs to the
+requirement: a position of `Bumper.bump` is passed as the argument's own storage when the requirement
+declares it `mutates`, and every conformer's `bump` declares the position `mutates` too. A conformer whose
 marker differs from the requirement's does not conform.
 
 A conformer that declares such a position and only reads it leaves the caller's variable unchanged. A direct
 call to a conformer, which names its callee, passes exactly what that callee declares.
 
 The caller's `var` is updated by the call. A `let` handed to such a position is refused with the same
-diagnostic a direct call earns, and a narrow variable handed to a position whose declared alias is wider is
-range-checked when the call returns.
+diagnostic a direct call earns, and a variable of a narrower alias handed to a position whose declared alias is wider
+is refused at the call, since the conformer may write any value of the wider alias.
+
+A requirement whose position names an associated type is called through a bound that names the associated type
+(`where T implements Sink with E`), so a call through the bound takes and gives values of `E`.
+
+## Tests
 
 ## Tests
 
@@ -77,9 +82,7 @@ end 'main'
 ```
 
 <!-- test: witness-by-reference.a-reading-conformer-is-reached-through-an-adapter -->
-One requirement, two conformers: `Doubler.bump` writes its parameter and `Reader.bump` only reads it. The
-requirement declares the position `mutable`, so both conformers declare it `mutable` and receive the
-caller's storage, and the caller's variable is unchanged by the reader.
+One requirement, two conformers: `Doubler.bump` writes its parameter and `Reader.bump` only reads it. The requirement declares the position `mutates`, so both conformers declare it `mutates` and receive the caller's storage, and the caller's variable is unchanged by the reader.
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -217,7 +220,7 @@ read 4
 ```
 
 <!-- test: witness-by-reference.a-position-forwarded-to-a-writer-is-a-cell -->
-A conformer that hands its `mutable` parameter on to a function that reassigns it writes the position too.
+A conformer that hands its `mutates` parameter on to a function that reassigns it writes the position too.
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -464,6 +467,55 @@ end 'main'
 error E3005: specs/witness-by-reference/witness-by-reference.error.a-narrow-var-at-a-wider-requirement-formal-is-refused-at-the-call.maxon:31:13: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
+<!-- test: witness-by-reference.error.a-narrow-var-at-an-associated-type-formal-is-refused-at-the-call -->
+A requirement formal that names an associated type takes the type the bound binds it to, here `Wide`, and a conformer may write any `Wide` through the position, which a variable of the narrow alias cannot be shown to hold: the call is refused.
+```maxon
+typealias Wide = int(0 to 10000)
+
+typealias Narrow = int(0 to 10) implements Wide
+
+interface Sink uses Item
+	function put(mutates n Item)
+end 'Sink'
+
+type WideSink implements Sink with Wide
+	export var last as Wide
+
+	static function create(last Wide) returns Self
+		return Self{last: last}
+	end 'create'
+
+	function put(mutates n Wide)
+		n = 5000
+	end 'put'
+end 'WideSink'
+
+type Holder uses T where T implements Sink with Wide
+	export var item as T
+
+	static function create(consumes item T) returns Self
+		return Self{item: item}
+	end 'create'
+
+	function run()
+		var x = 3 as Narrow
+		self.item.put(x)
+		print("{x}\n")
+	end 'run'
+end 'Holder'
+
+typealias SinkHolder = Holder with WideSink
+
+function main() returns ExitCode
+	let h = SinkHolder.create(WideSink.create(1))
+	h.run()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:31:13: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+```
+
 <!-- test: witness-by-reference.a-narrow-var-written-within-its-range-needs-no-adapter-check -->
 A conformer whose parameter is the variable's own alias writes only values that alias admits.
 ```maxon
@@ -650,8 +702,7 @@ read 3
 ```
 
 <!-- test: witness-by-reference.a-parameter-handed-on-through-a-witness-is-written-in-the-caller -->
-A parameter the shared body hands to the dispatch is declared `mutable` itself, so the write reaches the
-variable the body's own caller passed.
+A parameter the shared body hands to the call through the bound is declared `mutates` itself, so the write reaches the variable the body's own caller passed.
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -760,7 +811,7 @@ end 'main'
 ```
 
 <!-- test: witness-by-reference.error.a-requirement-two-conformers-write-under-different-names-is-refused-once -->
-Two conformers write the position under different parameter names, and the call is refused once: the refusal names the `let` and the `mutable` position, not a parameter.
+Two conformers write the position under different parameter names, and the call is refused once: the refusal names the `let` and the `mutates` position, not a parameter.
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -821,59 +872,8 @@ end 'main'
 error E2013: specs/witness-by-reference/witness-by-reference.error.a-requirement-two-conformers-write-under-different-names-is-refused-once.maxon:41:18: 'x' cannot be changed because 'x' is a let; declare it with 'var'
 ```
 
-<!-- test: witness-by-reference.error.a-narrow-var-at-an-associated-type-formal-is-refused-at-the-call -->
-<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (docs/DIFFERENCES.md: a bound names its associated types) -->
-A requirement formal that names an associated type declares no alias of its own, so each conformer binds it and may write any value of the type it binds, which a variable naming a ranged alias cannot be shown to hold.
-```maxon
-typealias Wide = int(0 to 10000)
-
-typealias Narrow = int(0 to 10) implements Wide
-
-interface Sink uses Item
-	function put(mutates n Item)
-end 'Sink'
-
-type WideSink implements Sink with Wide
-	export var last as Wide
-
-	static function create(last Wide) returns Self
-		return Self{last: last}
-	end 'create'
-
-	function put(mutates n Wide)
-		n = 5000
-	end 'put'
-end 'WideSink'
-
-type Holder uses T where T implements Sink
-	export var item as T
-
-	static function create(item T) returns Self
-		return Self{item: item}
-	end 'create'
-
-	function run()
-		var x = 3 as Narrow
-		self.item.put(x)
-		print("{x}\n")
-	end 'run'
-end 'Holder'
-
-typealias SinkHolder = Holder with WideSink
-
-function main() returns ExitCode
-	let h = SinkHolder.create(WideSink.create(1))
-	h.run()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3005: <fragment>:30:17: argument type mismatch for 'n': expected 'Item', got 'Narrow': the callee may write any 'Item' through a by-reference parameter, which a 'Narrow' variable cannot hold. Each conformer binds 'Item' itself, so hand the call a variable whose type is 'Item', such as one read back through the interface
-```
-
 <!-- test: witness-by-reference.a-var-read-back-through-the-interface-is-written-at-an-associated-type-formal -->
-<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (docs/DIFFERENCES.md: a bound names its associated types) -->
-A variable whose type is the associated type itself, read back through the interface, is the type the conformer binds, so the formal takes it.
+The bound names the associated type (`Sink with E`, with `E` a parameter of the type), so a variable read back through the interface has type `E`, which is what the requirement's formal takes, and the call writes it.
 ```maxon
 typealias Wide = int(0 to 10000)
 
@@ -898,10 +898,10 @@ type WideSink implements Sink with Wide
 	end 'put'
 end 'WideSink'
 
-type Holder uses T where T implements Sink
+type Holder uses T, E where T implements Sink with E, E implements Droppable
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 
@@ -912,7 +912,7 @@ type Holder uses T where T implements Sink
 	end 'run'
 end 'Holder'
 
-typealias SinkHolder = Holder with WideSink
+typealias SinkHolder = Holder with (WideSink, Wide)
 
 function main() returns ExitCode
 	let h = SinkHolder.create(WideSink.create(1))
@@ -928,8 +928,7 @@ done
 ```
 
 <!-- test: witness-by-reference.a-string-var-at-an-associated-type-formal-is-written-in-the-caller -->
-<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (docs/DIFFERENCES.md: a bound names its associated types) -->
-A variable that names no ranged alias has no range for a conformer's write to leave, so an associated-type formal takes it.
+A `String` variable handed to a requirement whose formal is bound to `String` is written by the conformer and the caller reads the written value: a variable that names no ranged alias has no range for a conformer's write to leave.
 ```maxon
 interface Sink uses Item
 	function put(mutates n Item)
@@ -938,7 +937,7 @@ end 'Sink'
 type NameSink implements Sink with String
 	export var last as String
 
-	static function create(last String) returns Self
+	static function create(consumes last String) returns Self
 		return Self{last: last}
 	end 'create'
 
@@ -947,10 +946,10 @@ type NameSink implements Sink with String
 	end 'put'
 end 'NameSink'
 
-type Holder uses T where T implements Sink
+type Holder uses T where T implements Sink with String
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 
@@ -1023,7 +1022,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3016: specs/witness-by-reference/witness-by-reference.error.an-impl-taking-a-wider-alias-than-its-requirement-is-refused.maxon:10:6: Partial interface implementation: type 'Impl' has 1 method(s) with wrong signature:
-  - bump(n mutable Wide) returns void (expected bump(n mutable Narrow) returns void)
+  - bump(mutates n Wide) returns void (expected bump(mutates n Narrow) returns void)
 ```
 
 <!-- test: witness-by-reference.a-conformance-declared-by-an-extension-of-a-generic-base-passes-the-cell -->
@@ -1081,7 +1080,6 @@ end 'main'
 ```
 
 <!-- test: witness-by-reference.error.a-conformance-declared-on-a-generic-instance-alias-is-refused -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so the narrow var that the generic body hands to the requirement's by-reference parameter is refused in the body here, where maxon checks the body only for its one instance, which it refuses (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 An alias of a generic instance cannot declare a conformance, so no conformer is ever filed under an alias name.
 ```maxon
 typealias Wide = int(0 to 10000)
@@ -1095,7 +1093,7 @@ end 'Bumper'
 type Box uses T
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Box'
@@ -1111,12 +1109,12 @@ end 'WideBox'
 type Holder uses T where T implements Bumper
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 
 	function run()
-		var x = 3 as Narrow
+		var x = 3 as Wide
 		self.item.bump(x)
 		print("{x}\n")
 	end 'run'
@@ -1131,8 +1129,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:19:11: Unsupported: `extension WideBox` — 'WideBox' is a typealias, which declares no methods of its own; extend the `type`, `enum`, `union`, `interface` or primitive it names
-error E3017: <fragment>:39:11: Type 'WideBox' does not satisfy constraint 'Bumper' required by type parameter 'T' of 'Holder'
+error E2015: <fragment>:20:11: Unsupported: `extension WideBox` — 'WideBox' is a typealias, which declares no methods of its own; extend the `type`, `enum`, `union`, `interface` or primitive it names
+error E3017: <fragment>:40:11: 'Box with Wide' must be Bumper for 'T': declare 'type Box implements Bumper' and add the method(s) bump
 ```
 
 <!-- test: witness-by-reference.error.a-float-var-handed-to-an-integer-requirement-formal-is-refused-before-any-cell-is-shared -->
@@ -1258,6 +1256,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:8:6: Partial interface implementation: type 'Impl' has 1 method(s) with wrong signature:
-  - static bump(n mutable Wide) returns void (expected bump(n mutable Wide) returns void)
+error E3016: specs/witness-by-reference/witness-by-reference.error.a-static-function-is-not-an-impl-of-an-instance-requirement.maxon:8:6: Partial interface implementation: type 'Impl' has 1 method(s) with wrong signature:
+  - static bump(mutates n Wide) returns void (expected bump(mutates n Wide) returns void)
 ```

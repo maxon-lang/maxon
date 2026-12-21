@@ -10,12 +10,10 @@ category: type-system
 ## Documentation
 
 A `let` field is a name that is never reassigned; the record it holds is written like any other. Two doors fill
-one: a call to a function that stores its parameter into the field, and a store written in the function that owns
-the field's type. Both hand the field the record itself, so a record that is also named elsewhere stays shared
-with those names: one placed inside another container, one read again afterwards, one handed out in the result,
-one read out of a record this function made, or an element read out of an array whose slot was rewritten. A
-write through any of those names is read through the field, and `clone()` gives the field a record of its own.
-The key column of a `Map` or a `Set` holds `immutable` keys only.
+one: a call to a function that takes its parameter by `consumes` and stores it into the field, and a store written in the
+function that owns the field's type. Both move the record into the field, so the name it had before is refused after the
+move (E3102), and `clone()` gives the field a record of its own. The key column of a `Map` or a `Set` holds `immutable` keys
+only.
 
 ## Tests
 
@@ -223,10 +221,10 @@ end 'main'
 200 19900
 ```
 
-<!-- test: a-let-kept-by-a-let-field-is-moved-into-a-var -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`wrap` keeps the record `cell` names in a `let` field, and `cell` is moved into a `var` that writes it: `wrap` reads the write.
-
+<!-- test: error.a-record-a-let-field-keeps-is-not-bound-again-by-its-old-name -->
+`wrap` keeps the record `cell` names in a `let` field and takes it by `consumes`, so `cell` has moved into the field: binding the
+same name to a `var` that writes the record is refused as a use of a moved value, and `wrap` cannot read a write made through
+another name.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -241,7 +239,7 @@ end 'Cell'
 type Wrap
 	export let cell as Cell
 
-	static function create(cell Cell) returns Self
+	static function create(consumes cell Cell) returns Self
 		return Self{cell: cell}
 	end 'create'
 end 'Wrap'
@@ -249,13 +247,13 @@ end 'Wrap'
 function main() returns ExitCode
 	let cell = Cell.create()
 	let wrap = Wrap.create(cell)
-	let mine = cell
+	var mine = cell
 	mine.n = 7
-	return wrap.cell.n as ExitCode
+	return try wrap.cell.n as ExitCode otherwise panic("a small value")
 end 'main'
 ```
-```exitcode
-7
+```maxoncstderr
+error E3102: <fragment>:23:13: use of moved value 'cell': its ownership moved to parameter 'cell'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-let-kept-by-a-let-field-and-also-returned-is-accepted -->

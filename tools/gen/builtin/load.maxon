@@ -272,16 +272,25 @@ typealias Saids = Array with Said
 
 // Built is what the outputs are written from: the rows parsed, the intrinsics in the order of their first rows and then the
 // synthesized ones, the functions of the runtime's source in the order of the entries they define, and the entries the
-// interp rows run, in the order of the rows.
+// interp rows run, in the order of the rows, and the members that maxon provides and this compiler does not.
 type Built
 	export var fns as Fns
 	export var intrinsics as Intrinsics
+	export var unprovided as Unprovideds
 	export var rtFuncs as RtFuncs
 	export var interpRuns as InterpRuns
 
 	static function make(consumes fns Fns, consumes intrinsics Intrinsics) returns Built
-		return Built{fns: fns, intrinsics: intrinsics, rtFuncs: RtFuncs.create(0), interpRuns: InterpRuns.create(0)}
+		return Built{fns: fns, intrinsics: intrinsics, unprovided: Unprovideds.create(0), rtFuncs: RtFuncs.create(0), interpRuns: InterpRuns.create(0)}
 	end 'make'
+
+	// isProvided is whether a row declares a function or a method of the owner by the name, whatever its receivers.
+	function isProvided(owner String, name String) returns bool
+		for each in fns 'fns'
+			if each.row.owner.holds(owner) and each.row.name == name then return true
+		end 'fns'
+		return false
+	end 'isProvided'
 
 	// intrinsicOf is the intrinsic of the name, which a row declares.
 	function intrinsicOf(name String) returns Intrinsic
@@ -297,6 +306,9 @@ export union FnError implements Error
 	typeCell(error TypeError)
 	throwsNoEnum(name String, thrown String)
 	noOwner(name String, owner String)
+	unprovidedOwner(line Count, name String, owner String)
+	unprovidedTwice(owner String, name String)
+	unprovidedWords(owner String, name String)
 	receiver(key String, receiver String)
 	twice(key String)
 	ownGeneric(key String)
@@ -354,6 +366,9 @@ export union FnError implements Error
 			typeCell(error) gives error.text()
 			throwsNoEnum(name, thrown) gives "{name} throws {thrown}, which is no enum row of the table"
 			noOwner(name, owner) gives "{name} is a method of {owner}, which the table does not declare"
+			unprovidedOwner(line, name, owner) gives "unprovided row {line}: {name} is a member of {owner}, which the table does not declare"
+			unprovidedTwice(owner, name) gives "{owner}.{name} is declared unprovided twice"
+			unprovidedWords(owner, name) gives "{owner}.{name} is unprovided without saying why and what to write instead"
 			receiver(key, receiver) gives "{key}: only a method takes its receiver {output.quoted(receiver)}, and only a method of a type is static"
 			twice(key) gives "{key} is declared twice"
 			ownGeneric(key) gives "{key} has a type parameter of its own; only a free function and a method of a built-in generic type do"
@@ -481,10 +496,14 @@ function isOwnerParam(t Types, owner Option with String, name String) returns bo
 end 'isOwnerParam'
 
 // loadAll is the rows parsed and checked, with the intrinsics and the runtime's functions, in a fixed order, which the outputs keep.
-function loadAll(types Types, rows Functions, families Families, runtime RuntimeTable, systems StringArray) returns Built throws BuiltinError
+function loadAll(types Types, rows Functions, unprovided Unprovideds, families Families, runtime RuntimeTable, systems StringArray) returns Built throws BuiltinError
 	var built = try loadFunctions(types, rows: rows, families: families, runtime: runtime, systems: systems) otherwise (error) 'functions'
 		throw BuiltinError.functions(error)
 	end 'functions'
+	try checkUnprovided(types, rows: unprovided) otherwise (error) 'unprovided'
+		throw BuiltinError.functions(error)
+	end 'unprovided'
+	built.unprovided = unprovided.clone()
 	for name in synthesizedIntrinsics 'synthesized'
 		for each in built.intrinsics 'intrinsics'
 			if each.name == name then throw BuiltinError.functions(FnError.synthesized(name.clone()))
@@ -499,6 +518,19 @@ function loadAll(types Types, rows Functions, families Families, runtime Runtime
 	end 'interp'
 	return built
 end 'loadAll'
+
+// checkUnprovided holds the rows of the members that are not provided to owners the tables declare, each member once, and each
+// with the words a refusal of it says.
+function checkUnprovided(types Types, rows Unprovideds) throws FnError
+	var seen = NameSet.create()
+	for r in rows 'rows'
+		if not isOwner(types, name: r.owner) and not primOwners.contains(r.owner) then throw FnError.unprovidedOwner(r.line, name: r.name.clone(), owner: r.owner.clone())
+		let key = "{r.owner}.{r.name}"
+		if seen.contains(key) then throw FnError.unprovidedTwice(r.owner.clone(), name: r.name.clone())
+		seen.insert(key)
+		if r.why == "" or r.instead == "" then throw FnError.unprovidedWords(r.owner.clone(), name: r.name.clone())
+	end 'rows'
+end 'checkUnprovided'
 
 // loadFunctions parses the rows and makes the intrinsics of them, holding the rows to each other where they share an
 // intrinsic or are each other's twins.

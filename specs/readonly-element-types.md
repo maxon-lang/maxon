@@ -1,36 +1,34 @@
 ---
-feature: immutable-element-types
+feature: frozen-element-types
 status: experimental
-keywords: [immutable, Array, Map, List, element, freeze, read-only, type argument]
+keywords: [frozen, Array, Map, Set, List, element, freeze, thaw, type argument]
 category: type-system
 ---
 
-# `immutable` element types
+# Frozen element types
 
 ## Documentation
 
-`Array with immutable T`, `List with immutable T` and `Map with K, immutable V` hold frozen values that nothing
-writes once they are stored. The qualifier is part of the type argument, so `Array with immutable T` and
+`Array with (frozen with T)`, `List with (frozen with T)` and `Map with (K, frozen with V)` hold frozen values that
+nothing writes once they are stored. `frozen with T` is part of the type argument, so `Array with (frozen with T)` and
 `Array with T` are two types and neither converts to the other.
 
-- **Storing.** A value put into an `immutable` position is frozen: a `freeze` expression, a value read from
-  another `immutable` slot, or a value type. A mutable record is E3196. Nothing is copied.
-- **Reading.** An element read out by `get`, `first`, a `for` variable or a cursor is immutable. Writing through
-  it is E3197.
-- **The container** is as mutable as its binding: `push`, `set`, `remove`, `insert` and `clear` need no
-  reassignment of the container.
-- **Where it may appear.** `immutable` qualifies an element type, written `Array with immutable T`, or a
-  `Map`'s value type, written `Map with K, immutable V` (or `Map with (K, immutable V)`). A `Map` key and a `Set`
-  element are read-only already and take no qualifier: the key or element a `for` reads is read-only, and storing
-  it follows the same rule.
-- **Generics.** A generic body over `T` works unchanged on an `immutable` instance: the instance stores frozen
-  values, so a frozen argument satisfies it.
+- **Storing.** A value put into a frozen position is a `frozen with T`: a `freeze(...)` expression or a value read from
+  another frozen slot. A mutable record there is E3005, whose fix is `freeze(...)`, and a frozen value put into a plain
+  position is E3197 at a `consumes` parameter, whose fix is `thaw(...)`, which makes the copy.
+- **Reading.** An element read out by `get`, `first`, a `for` variable or a cursor is lent; writing through it is
+  E3197.
+- **The container** is as mutable as its binding: `push`, `set`, `remove`, `insert` and `clear` need a `var`.
+- **Keys and elements.** A `Map` key and a `Set` element may be frozen too (`Map with (frozen with ByteArray, V)`):
+  they are read-only once stored, and a key or element a `for` reads is borrowed, so storing it into a `var` field
+  needs a `clone()` (E3900).
+- **Generics.** A generic body over `T` works unchanged on an instance whose element is frozen.
 
 ## Tests
 
 <!-- test: values-that-nothing-writes-are-stored-and-read -->
-A `let` value and a fresh value are frozen and stored, an `immutable` element is read through `for`,
-`get` and `first`, and the container itself is pushed to, set, removed from and cleared.
+A frozen value is copied out with `thaw` into a plain array; the elements are read through `for`, `get` and `first`, and
+the array itself is pushed to, set, removed from and cleared.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -73,8 +71,8 @@ end 'main'
 ```
 
 <!-- test: a-map-stores-frozen-values-and-stays-mutable -->
-A `Map`'s value type takes the qualifier: values are stored by `upsert` and `insert`, read back by `get`, and the
-map is still `upsert`ed over and removed from.
+A `Map` stores values thawed from frozen ones: `upsert` and `insert` store them, `get` reads them back, and the map
+is still `upsert`ed over and removed from.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -111,10 +109,9 @@ end 'main'
 ```
 
 <!-- test: the-parenthesized-spelling-of-a-map-and-a-list-take-the-qualifier -->
-`Map with (K, immutable V)` and `Map with K, immutable V` both qualify the value type, and a `List` qualifies its
-element. Each takes a `let` record that other names can still read, which a container of writable records would
-refuse; two aliases are two types, so the spellings are told apart by what they accept and not by passing one
-where the other is declared.
+`Map with (K, V)` and `Map with K, V` both name a map, and a `List` is built the same way. Each takes a copy thawed from
+a frozen record that other names can still read; two aliases are two types, so the spellings are told apart by what
+they accept and not by passing one where the other is declared.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -151,8 +148,8 @@ end 'main'
 ```
 
 <!-- test: a-generic-body-over-t-takes-an-immutable-instance -->
-`count`, `contains`, `sort` and a `for` loop are generic over the element type and work unchanged on an `immutable`
-instance of records that can be written elsewhere.
+`count`, `contains`, `sort` and a `for` loop are generic over the element type and work on an array of records thawed
+from frozen ones.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -196,8 +193,7 @@ end 'main'
 ```
 
 <!-- test: error.a-var-pushed-and-written-afterwards-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A mutable record has another writer, so an `immutable` element refuses it until it is frozen: E3196.
+A mutable record has another writer, so an array of frozen elements refuses it until it is frozen: E3005, whose fix is `freeze(...)`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -210,23 +206,22 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Roster = Array with Counter
+typealias Roster = Array with (frozen with Counter)
 
 function main() returns ExitCode
 	var roster = Roster.create(0)
 	var counter = Counter.create(1)
 	roster.push(counter)
 	counter.n = 2
-	return roster.count() as ExitCode
+	return try roster.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3196: specs/readonly-element-types/error.a-var-pushed-and-written-afterwards-is-refused.maxon:17:14: cannot store a mutable 'Counter' into 'an element of the container push writes', which holds an immutable 'Counter'; freeze it
+error E3005: <fragment>:17:9: argument type mismatch for 'value': expected 'frozen with Counter', got 'Counter'
 ```
 
 <!-- test: error.a-map-value-upserted-and-written-afterwards-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same refusal for a `Map`'s `immutable` value.
+The same refusal for a `Map`'s frozen value.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -239,22 +234,23 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Index = Map with String, Counter
+typealias Index = Map with (String, frozen with Counter)
 
 function main() returns ExitCode
 	var index = Index.create()
 	var counter = Counter.create(1)
 	index.upsert("a", value: counter)
 	counter.n = 2
-	return index.count() as ExitCode
+	return try index.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3196: specs/readonly-element-types/error.a-map-value-upserted-and-written-afterwards-is-refused.maxon:17:27: cannot store a mutable 'Counter' into 'Map.upsert.value', which holds an immutable 'Counter'; freeze it
+error E3005: <fragment>:17:8: argument type mismatch for 'value': expected 'frozen with Counter', got 'Counter'
 ```
 
 <!-- test: error.an-element-read-by-get-is-not-written -->
-An element read out by `get` is immutable, so a write through it is E3197.
+`push` takes its value `consumes`, so a frozen value pushed into an array of plain records is E3197 at the `push`,
+whose fix is `thaw(...)`; the `get` and the write after it are not reached.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -282,7 +278,7 @@ error E3197: specs/readonly-element-types/error.an-element-read-by-get-is-not-wr
 ```
 
 <!-- test: error.a-for-variable-over-immutable-elements-is-not-written -->
-A `for` variable over an `immutable` array is immutable even though the array itself is mutable.
+The same refusal at the `push` that comes before a `for` loop; the loop is not reached.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -311,7 +307,7 @@ error E3197: specs/readonly-element-types/error.a-for-variable-over-immutable-el
 ```
 
 <!-- test: error.an-element-is-not-bound-to-a-var -->
-An element bound to a `var` is still immutable: a write through the `var` is E3197.
+The same refusal at the `push` that comes before a `var` binding of an element; the binding is not reached.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -338,9 +334,8 @@ end 'main'
 error E3197: specs/readonly-element-types/error.an-element-is-not-bound-to-a-var.maxon:16:14: the consumes parameter 'value' of '(Array with Element).push' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
-<!-- test: error.an-element-is-not-pushed-into-a-plain-array -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Storing an element into an array of writable elements would give it a second, writable holder.
+<!-- test: error.a-frozen-element-is-not-pushed-into-a-plain-array -->
+Storing a frozen element into an array of writable elements would give it a second, writable holder.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -353,7 +348,7 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Roster = Array with Counter
+typealias Roster = Array with (frozen with Counter)
 
 typealias Plain = Array with Counter
 
@@ -363,16 +358,15 @@ function main() returns ExitCode
 	var plain = Plain.create(0)
 	let first = try roster.get(0) otherwise return 1
 	plain.push(first)
-	return plain.count() as ExitCode
+	return try plain.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3196: specs/readonly-element-types/error.an-element-is-not-pushed-into-a-plain-array.maxon:20:13: cannot store an immutable 'Counter' into 'an element of the container push writes', which holds a mutable 'Counter'; declare the element `immutable Counter`
+error E3197: <fragment>:21:13: the consumes parameter 'value' of '(Array with Element).push' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
-<!-- test: error.an-immutable-array-is-not-a-plain-array -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `Array with immutable T` is not accepted where an `Array with T` is declared.
+<!-- test: error.an-array-of-frozen-elements-is-not-a-plain-array -->
+An `Array with (frozen with T)` is not accepted where an `Array with T` is declared.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -385,26 +379,23 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Roster = Array with Counter
+typealias Roster = Array with (frozen with Counter)
 
-typealias Plain = Array with Counter
-
-function takesPlain(items Plain) returns Count
+function takesPlain(items Array with Counter) returns Count
 	return items.count()
 end 'takesPlain'
 
 function main() returns ExitCode
 	var roster = Roster.create(0)
-	return takesPlain(roster) as ExitCode
+	return try takesPlain(roster) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/readonly-element-types/error.an-immutable-array-is-not-a-plain-array.maxon:22:9: argument type mismatch for 'items': expected 'Plain', got 'Roster'
+error E3005: <fragment>:20:13: argument type mismatch for 'items': expected 'Array with Counter', got 'Roster'
 ```
 
-<!-- test: error.a-plain-array-is-not-an-immutable-array -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-And an `Array with T` is not accepted where an `Array with immutable T` is declared.
+<!-- test: error.a-plain-array-is-not-an-array-of-frozen-elements -->
+And an `Array with T` is not accepted where an `Array with (frozen with T)` is declared.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -417,59 +408,87 @@ type Counter
 	end 'create'
 end 'Counter'
 
-typealias Roster = Array with Counter
-
 typealias Plain = Array with Counter
 
-function takesRoster(items Roster) returns Count
+function takesRoster(items Array with (frozen with Counter)) returns Count
 	return items.count()
 end 'takesRoster'
 
 function main() returns ExitCode
 	var plain = Plain.create(0)
-	return takesRoster(plain) as ExitCode
+	return try takesRoster(plain) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/readonly-element-types/error.a-plain-array-is-not-an-immutable-array.maxon:22:9: argument type mismatch for 'items': expected 'Roster', got 'Plain'
+error E3005: <fragment>:20:13: argument type mismatch for 'items': expected 'Array with (frozen with Counter)', got 'Plain'
 ```
 
-<!-- test: error.immutable-on-a-map-key-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `Map` key is read-only once stored already, so it takes no qualifier.
+<!-- test: a-map-takes-a-frozen-key -->
+A `Map` key may be frozen: it is read-only once stored, so a frozen key is stored as it is and read back.
 
 ```maxon
-typealias Index = Map with String, String
+typealias Index = Map with (frozen with ByteArray, String)
 
 function main() returns ExitCode
 	var index = Index.create()
-	index.upsert("a", value: "b")
-	return index.count() as ExitCode
+	index.upsert(freeze(b"a".clone()), value: "b")
+	var total = 0 as Count
+	for (key, value) in index 'each'
+		total = try total + (key.count() as Count) + (value.count() as Count) otherwise panic("out of range")
+	end 'each'
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2010: <fragment>:2:28: Expected 'a type' but got 'immutable'
+```exitcode
+2
 ```
 
-<!-- test: error.immutable-on-a-set-element-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `Set` element is read-only once stored already, so it takes no qualifier.
+<!-- test: a-set-takes-a-frozen-element -->
+A `Set` element may be frozen: it is read-only once stored, so a frozen element is stored as it is and read back by `for`.
 
 ```maxon
-typealias Names = Set with String
+typealias Names = Set with (frozen with ByteArray)
 
 function main() returns ExitCode
 	var names = Names.create()
-	names.insert("a")
-	return names.count() as ExitCode
+	names.insert(freeze(b"a".clone()))
+	for name in names 'each'
+		print("{name.count()}\n")
+	end 'each'
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2010: <fragment>:2:28: Expected 'a type' but got 'immutable'
+```exitcode
+0
+```
+```stdout
+1
+```
+
+<!-- test: a-map-key-is-read-through-its-iterator -->
+A frozen `Map` key is lent by the iterator's `key`, as a `Set` walk reads its element.
+
+```maxon
+typealias Index = Map with (frozen with ByteArray, bool)
+
+function main() returns ExitCode
+	var index = Index.create()
+	index.upsert(freeze(b"a".clone()), value: true)
+	let it = try index.createIterator() otherwise return 3
+	let key = it.key()
+	print("{key.count()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1
 ```
 
 <!-- test: error.a-for-variable-over-an-immutable-list-is-not-written -->
-A `List` iterates through a cursor, and the cursor reads the same read-only elements.
+A `List`'s `append` takes its value `consumes` as `push` does, so a frozen value appended to a list of plain records is E3197 at the `append`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -532,7 +551,7 @@ error E3197: specs/readonly-element-types/error.a-frozen-element-walked-by-for-m
 ```
 
 <!-- test: error.a-for-value-over-an-immutable-map-is-not-written -->
-A `Map`'s `immutable` value stays immutable when a `for` loop destructures an entry.
+A `Map`'s `upsert` takes its value `consumes`, so a frozen value upserted into a map of plain records is E3197 at the `upsert`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -561,7 +580,7 @@ error E3197: specs/readonly-element-types/error.a-for-value-over-an-immutable-ma
 ```
 
 <!-- test: error.an-element-an-iterator-pair-yields-is-not-written -->
-The element of a `withIterator()` pair is read out of the same array.
+The same refusal at the `push` that comes before a loop over `enumerated()`; the loop is not reached.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -590,7 +609,7 @@ error E3197: specs/readonly-element-types/error.an-element-an-iterator-pair-yiel
 ```
 
 <!-- test: error.the-element-a-cursor-reads-is-not-bound-to-a-var -->
-An explicit cursor over an `immutable` array hands back the stored element, which nothing may write through.
+The same refusal at the `push` that comes before a cursor is made; the cursor is not reached.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -619,8 +638,8 @@ error E3197: specs/readonly-element-types/error.the-element-a-cursor-reads-is-no
 ```
 
 <!-- test: a-wrapper-storing-into-an-immutable-element-takes-a-frozen-argument -->
-`add` stores its parameter into an `Array with immutable ByteArray`, directly and through `register`. Neither keeps
-the value where something may write it, so the immutable `source.title` is accepted for both.
+`add` stores a clone of its parameter into an `Array with ByteArray`, directly and through `register`. A plain
+parameter only lends the value, so the frozen `source.title` is accepted for both.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -667,10 +686,8 @@ end 'main'
 2
 ```
 
-<!-- test: error.a-wrapper-storing-into-a-plain-element-refuses-an-immutable-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same wrappers over an `Array with ByteArray` keep the value where something may write it, so the read-only
-`source.title` is refused for `register`.
+<!-- test: error.a-wrapper-storing-into-a-plain-element-refuses-a-frozen-argument -->
+The same wrappers over an `Array with ByteArray` keep the value where something may write it, so the frozen `source.title` is refused at the call.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -681,7 +698,7 @@ type Source
 	export let title as frozen with ByteArray
 
 	static function create() returns Self
-		return Self{title: b"title"}
+		return Self{title: freeze(b"title")}
 	end 'create'
 end 'Source'
 
@@ -692,11 +709,11 @@ type Catalog
 		return Self{names: Roster.create(0)}
 	end 'create'
 
-	function add(name ByteArray)
+	function add(mutates self, consumes name ByteArray)
 		self.names.push(name)
 	end 'add'
 
-	function register(name ByteArray)
+	function register(mutates self, consumes name ByteArray)
 		self.add(name)
 	end 'register'
 
@@ -709,16 +726,16 @@ function main() returns ExitCode
 	var catalog = Catalog.create()
 	let source = Source.create()
 	catalog.register(source.title)
-	return catalog.total() as ExitCode
+	return try catalog.total() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:36:19: 'register' writes 'name' (it calls 'add', which writes 'name'); 'source' is immutable
+error E3197: <fragment>:37:26: the consumes parameter 'name' of 'Catalog.register' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
 <!-- test: a-set-element-read-by-for-is-kept-without-a-copy -->
-The elements of a `Set` are read-only once stored, so the element a `for` reads out of a set goes to a
-function that keeps it in a `let` field with no copy.
+The elements of a `Set` are borrowed while a `for` reads them, so the element is cloned and frozen before it goes to a
+function that keeps it in a `let` field.
 
 ```maxon
 typealias NameSet = Set with ByteArray
@@ -752,9 +769,7 @@ end 'main'
 ```
 
 <!-- test: error.a-map-key-read-by-for-is-not-stored-into-a-var-field -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A key read back out of a `Map` is read-only, so it cannot be stored into a `var` field, where it would have a
-second writer.
+A key read back out of a `Map` is borrowed from it, so it cannot be stored into a `var` field, where it would have a second writer.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -769,11 +784,11 @@ type Tally
 		return Self{counts: CountMap.create(), last: ByteArray.create(0)}
 	end 'create'
 
-	function record(name ByteArray)
+	function record(mutates self, consumes name ByteArray)
 		self.counts.upsert(name, value: 1)
 	end 'record'
 
-	function rememberKeys()
+	function rememberKeys(mutates self)
 		for (name, _) in self.counts 'eachName'
 			self.last = name
 		end 'eachName'
@@ -782,19 +797,17 @@ end 'Tally'
 
 function main() returns ExitCode
 	var tally = Tally.create()
-	tally.record(b"a")
+	tally.record(b"a".clone())
 	tally.rememberKeys()
-	return tally.last.count() as ExitCode
+	return try tally.last.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3196: specs/readonly-element-types/error.a-map-key-read-by-for-is-not-stored-into-a-var-field.maxon:19:16: cannot store an immutable 'ByteArray' into 'last', which holds a mutable 'ByteArray'; declare the field `immutable ByteArray`
+error E3900: <fragment>:20:16: 'name' is borrowed, not owned, so it cannot be moved into field 'last'; use 'name.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.a-set-element-read-by-for-is-not-stored-into-a-var-field -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An element read back out of a `Set` is read-only, so it cannot be stored into a `var` field, where it would have a
-second writer.
+An element read back out of a `Set` is borrowed from it, so it cannot be stored into a `var` field, where it would have a second writer.
 
 ```maxon
 typealias NameSet = Set with ByteArray
@@ -807,11 +820,11 @@ type Tally
 		return Self{names: NameSet.create(), last: ByteArray.create(0)}
 	end 'create'
 
-	function record(name ByteArray)
+	function record(mutates self, consumes name ByteArray)
 		self.names.insert(name)
 	end 'record'
 
-	function rememberElements()
+	function rememberElements(mutates self)
 		for name in self.names 'eachName'
 			self.last = name
 		end 'eachName'
@@ -820,18 +833,18 @@ end 'Tally'
 
 function main() returns ExitCode
 	var tally = Tally.create()
-	tally.record(b"a")
+	tally.record(b"a".clone())
 	tally.rememberElements()
-	return tally.last.count() as ExitCode
+	return try tally.last.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3196: specs/readonly-element-types/error.a-set-element-read-by-for-is-not-stored-into-a-var-field.maxon:18:16: cannot store an immutable 'ByteArray' into 'last', which holds a mutable 'ByteArray'; declare the field `immutable ByteArray`
+error E3900: <fragment>:18:16: 'name' is borrowed, not owned, so it cannot be moved into field 'last'; use 'name.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: an-immutable-element-is-carried-to-the-ninth-argument-of-a-nested-instance -->
 An `extension Array` member returns a nine-argument instance whose last argument is the array's element type. On an
-`Array with immutable Counter` that argument is immutable, and the position it occupies is the ninth, past the eight a
+`Array with Counter` that argument is `Counter`, and the position it occupies is the ninth, past the eight a
 one-byte mask could hold.
 
 ```maxon
@@ -880,8 +893,7 @@ end 'main'
 ```
 
 <!-- test: an-immutable-element-is-carried-to-the-sixty-fourth-argument-of-a-nested-instance -->
-The sixty-fourth argument is the last position an instance records, and an `Array with immutable Counter`'s element
-reaches it.
+The sixty-fourth argument is the last position an instance records, and an `Array with Counter`'s element reaches it.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)

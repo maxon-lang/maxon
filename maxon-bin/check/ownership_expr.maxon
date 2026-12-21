@@ -8,14 +8,15 @@ function copiesAtMove(dest OwnDestKind) returns bool
 end 'copiesAtMove'
 
 // usedAfterMove is the message of a use of name after its value moved into dest. A bind or an assignment is named by what
-// the program wrote there; any other move is named by where the value went.
+// the program wrote there, unless a cast took the value on the way; any other move is named by where the value went.
 function usedAfterMove(name String, dest OwnDest) returns String
 	return match dest.kind 'k'
 		destVariable or
-		destBinding gives diag.useOfMovedValue(name)
+		destBinding gives diag.useOfMovedValue(name) if not dest.viaCast else diag.useOfValueMovedInto(name, into: OwnDest.of(OwnDestKind.destCast).text())
 		destParameter or
 		destField or
 		destReturn or
+		destThrow or
 		destResult or
 		destLiteral or
 		destMatch or
@@ -188,7 +189,9 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		return consume(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e), dest: dest, s: s)
 	end 'view'
 	if ast.rebrandsPlace(ms.tree(), typing: o.c.typing, e: e) 'rebrand'
-		return consume(o, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e), dest: dest, s: s)
+		var through = dest
+		through.viaCast = true
+		return consume(o, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e), dest: through, s: s)
 	end 'rebrand'
 	var out = eval(o, p: p, ms: ms, e: e, s: s)
 	if out.dead then return out
@@ -199,7 +202,7 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		requireNoBorrows(o, p: p, ms: ms, e: e, what: "moved into {dest.text()}")
 	end 'escapes'
 	if holdsBorrowOf(o, p: p, ms: ms, t: t) then requireBorrowsStay(o, p: p, ms: ms, e: e, dest: dest)
-	if dest.kind == OwnDestKind.destField or dest.kind == OwnDestKind.destReturn or dest.kind == OwnDestKind.destLiteral 'kept'
+	if dest.kind == OwnDestKind.destField or dest.kind == OwnDestKind.destReturn or dest.kind == OwnDestKind.destThrow or dest.kind == OwnDestKind.destLiteral 'kept'
 		noteHandedOn(o, p: p, ms: ms, e: e)
 	end 'kept'
 	if copiedAt(o, p: p, ms: ms, e: e) then return out
@@ -236,7 +239,8 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		if root.isParam and not root.isSelf and root.conv == ast.Convention.convLet and path.steps.count() == 0 'whole'
 			fix = consumesFix(ms.tree(), param: root.definedAt)
 		end 'whole'
-		failFixed(o, p: p, site: site, code: diag.errPromiseBorrowed, msg: "'{text}' is or holds a promise this function only borrows, so it cannot be moved into {dest.text()}: a promise has one owner, which awaits it; take the parameter 'consumes' to own the promise", fix: fix)
+		let holder = promiseHolderOf(o, p: p, ms: ms, local: path.root)
+		failFixed(o, p: p, site: site, code: diag.errPromiseBorrowed, msg: borrowedPromiseText(ms.tree(), text: text, root: root, dest: dest.text(), holder: holder), fix: fix)
 		return out
 	end 'borrowedPromise'
 	let lentTuple = lentTupleCall(o, ms: ms, root: path.root)
@@ -407,6 +411,74 @@ function borrowedMoveFix(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	if whole then return consumesFix(ms.tree(), param: root.definedAt)
 	return diag.Fix.none()
 end 'borrowedMoveFix'
+
+// PromiseHolder is what holds a promise that a binding only borrows, which decides how the promise is taken out of it.
+enum PromiseHolder
+	array
+	map
+	other
+end 'PromiseHolder'
+
+// borrowedPromiseText refuses the move of a promise out of a place whose root only borrows it, into dest, with the repair that
+// fits what the root is: a parameter is taken `consumes`, which a loop variable or another binding cannot be, so those
+// take the promise out of what holds it, by the way that holder has.
+function borrowedPromiseText(tree ast.Tree, text String, root ast.LocalEntry, dest String, holder PromiseHolder) returns String
+	var cause = "this function only borrows"
+	var repair = "take the parameter 'consumes' to own the promise"
+	if isForVariable(tree, l: root) 'loop'
+		cause = "the loop only lends"
+		repair = takeOutRepair(holder, walking: true)
+	end 'loop' else if not root.isParam 'binding'
+		cause = "it only borrows from what holds it"
+		repair = takeOutRepair(holder, walking: false)
+	end 'binding'
+	return "'{text}' is or holds a promise {cause}, so it cannot be moved into {dest}: a promise has one owner, which awaits it; {repair}"
+end 'borrowedPromiseText'
+
+// takeOutRepair is how a promise leaves the holder that only lends it: an array hands it over by 'pop()', 'remove(at:)' or a
+// 'drain()' walk, and a Map by none (its 'remove(key)' drops the entry with the promise), so the promises to await belong in an array.
+function takeOutRepair(holder PromiseHolder, walking bool) returns String
+	return match holder 'holder'
+		array gives "walk the array with 'drain()', which hands over each promise, or take them out one at a time with 'pop()'" if walking else "take the promise out of what holds it ('pop()' or 'remove(at:)' of an array, or a 'drain()' walk) instead of reading it through a borrow"
+		map gives "a Map keeps its values and hands none out ('remove(key)' drops the entry with its promise), so keep the promises to await in an array and take them out of it with 'pop()', 'remove(at:)' or a 'drain()' walk"
+		other gives "take the promise out of what holds it, by a function of it that hands the promise over, instead of reading it through a borrow"
+	end 'holder'
+end 'takeOutRepair'
+
+// promiseHolderOf is what holds the promise that the local, a loop variable or a binding of a borrowed result, only borrows:
+// the collection its loop walks, or the receiver the call it is bound to lends from, read through a binding that names an
+// element of one (the names of a destructuring `for`).
+function promiseHolderOf(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID) returns PromiseHolder
+	match consumes heldIn(o, p: p, ms: ms, local: local) 'held'
+		some(t) then return promiseHolderOfType(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: t))
+		none then return PromiseHolder.other
+	end 'held'
+end 'promiseHolderOf'
+
+function promiseHolderOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns PromiseHolder
+	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinArray) then return PromiseHolder.array
+	if isLibraryMap(p, ms: ms, t: t) then return PromiseHolder.map
+	return PromiseHolder.other
+end 'promiseHolderOfType'
+
+// heldIn is the type of the value that the local borrows from, where its definition says: the collection of a for, and for a let
+// the receiver of the call it is bound to or what the local it is an element of borrows from.
+function heldIn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID) returns Option with ast.TypeID
+	let entry = o.c.typing.localAt(local as Count).clone()
+	if isForVariable(ms.tree(), l: entry) then return Option.some(ownType(o, node: ast.forStmtFrom(ms.tree(), id: entry.definedAt)))
+	if entry.definedAt == 0 or ms.tree().kindOf(entry.definedAt) != ast.NodeKind.letStmt then return Option.none
+	let init = ast.letStmtInit(ms.tree(), id: entry.definedAt)
+	if init == 0 then return Option.none
+	let call = projectionOf(o, ms: ms, e: init)
+	if call != 0 'call'
+		let from = lenders(o, p: p, ms: ms, call: call)
+		if from.count() == 0 then return Option.none
+		return Option.some(ownType(o, node: from.get(0)))
+	end 'call'
+	let path = pathOf(o, p: p, ms: ms, e: init)
+	if path.isPlace() and path.root != local then return heldIn(o, p: p, ms: ms, local: path.root)
+	return Option.none
+end 'heldIn'
 
 // ChangeKind is what a refused change does to the place it names, which decides the words of the refusal: a rebinding
 // replaces what the place holds, as an assignment to a variable or to a field does, and a change in place leaves the place
@@ -995,12 +1067,12 @@ function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.M
 		return
 	end 'target'
 	if k == OwnProjectionKind.projectLoop and pr.holder == mutatesLoopHolder 'mutatesLoop'
-		failCaused(o, p: p, site: site, code: diag.errExclusivity, msg: "'{text}' is held by the enclosing 'for mutates' over '{held}', which lends its elements to change while the body runs; change it after the loop", cause: diag.ErrorCause.loopHoldsCollection)
+		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{text}' is held by the enclosing 'for mutates' over '{held}', which lends its elements to change while the body runs; change it after the loop")
 		return
 	end 'mutatesLoop'
 	if k == OwnProjectionKind.projectLoop 'loop'
 		let msg = advisedMessage(o, p: p, ms: ms, lead: "'{text}' is borrowed by the enclosing loop over '{held}', which lends its elements while the body runs", t: pr.ty, ifCopyable: "loop over a copy: 'for x in {held}.clone()'", fallback: "change it after the loop", fix: diag.Fix.none())
-		failCaused(o, p: p, site: site, code: diag.errExclusivity, msg: msg, cause: diag.ErrorCause.loopHoldsCollection)
+		fail(o, p: p, site: site, code: diag.errExclusivity, msg: msg)
 		return
 	end 'loop'
 	if k == OwnProjectionKind.projectCapture 'capture'
@@ -1206,13 +1278,13 @@ function nameExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		if o.c.typing.localAt(local as Count).isLazy then return lazyRead(o, p: p, ms: ms, l: local, site: site, s: s)
 		return readRoot(o, p: p, ms: ms, l: local, site: site, s: s)
 	end 'local'
-	if kind == ast.NameKind.nameSelfField 'selfField'
+	if kind == ast.NameKind.nameSelfField or kind == ast.NameKind.namePromiseHandle 'receiver'
 		let holder = fieldHolderOf(o, p: p, ms: ms, name: ownName(o, node: e))
 		if o.lazyArgs > 0 then o.lazyReads.push(holder)
 		requireNotMutablyHeld(o, p: p, local: holder, site: site)
-		if o.partials > 0 and readPart(o, p: p, ms: ms, e: e, s: s) then return s
+		if o.partials > 0 and kind == ast.NameKind.nameSelfField and readPart(o, p: p, ms: ms, e: e, s: s) then return s
 		return readRoot(o, p: p, ms: ms, l: holder, site: site, s: s)
-	end 'selfField'
+	end 'receiver'
 	if kind == ast.NameKind.nameConst or kind == ast.NameKind.nameFunc then return s
 	panic("ownership: unresolved name '{ast.nameExprName(ms.tree(), id: e)}'")
 end 'nameExprOwn'
@@ -1607,6 +1679,10 @@ function mutatesArgument(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		// A new function value is changed only by the call it is passed to, as one called where it is made is.
 		return out
 	end 'temporary'
+	if not path.isPlace() and ms.tree().kindOf(e) == ast.NodeKind.nameExpr and nameInfoOf(o.c.typing, node: e).kind == ast.NameKind.nameConst 'constant'
+		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "'{ast.nameExprName(ms.tree(), id: e)}' is a module-level let, so the 'mutates' parameter '{dest.name}' cannot change it; bind a copy to a `var` and change that")
+		return out
+	end 'constant'
 	if not path.isPlace() 'fresh'
 		let skip = bindingsOffered(o)
 		// A borrowed result is the place the call lends, so a variable bound to its value would take the change and lose it;

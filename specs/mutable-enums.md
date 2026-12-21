@@ -9,11 +9,9 @@ category: type-system
 
 ## Documentation
 
-A match binding of a payload is a `let`, so assigning to it is `E2013` (`'value' is a let and cannot be
-reassigned`); a new payload is a new case assigned to the union. A `let` forbids reassigning the name, not
-writing through it, so a payload that is a record is written in place through its binding, and may be handed
-to a callee that writes it, whatever the scrutinee is: a `var` or `let` local, a union-typed parameter, or a
-union constructed at the `match`.
+A match binding of a payload is a `let`, a read-only place whatever the scrutinee is: a `var` or `let` local, a union-typed parameter, a union constructed at the `match` or the result of a call. Assigning to it is `E2013` (`'value' is a let and cannot be reassigned`), and so is writing a field of a payload record through it, calling a `mutates self` method on it, or passing it to a `mutates` parameter: the binding borrows part of the match subject and cannot be changed. A new payload is a new case assigned to the union.
+
+## Tests
 
 ## Tests
 
@@ -40,10 +38,8 @@ end 'main'
 error E2013: specs/mutable-enums/error.assign-to-let-enum-binding.maxon:12:20: 'value' is a let and cannot be reassigned
 ```
 
-<!-- test: mutable-payload-of-a-parameter -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-A union-typed PARAMETER is a mutable scrutinee for a field write, so its payload binding takes one — and the
-write lands in the caller's record, which is what the exit code reads back.
+<!-- test: error.a-field-of-a-payload-of-a-union-parameter-is-not-written-through-its-binding -->
+A union-typed parameter's payload binding is a read-only place: writing a field of the record it names, `c.n = ...`, is refused (E2013), because the binding borrows part of the match subject.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -62,7 +58,7 @@ end 'Slot'
 
 function bump(s Slot)
 	match s 'step'
-		holding(c) then c.n = c.n + 32
+		holding(c) then c.n = try c.n + 32 otherwise panic("out of range")
 		empty then return
 	end 'step'
 end 'bump'
@@ -71,20 +67,17 @@ function main() returns ExitCode
 	let s = Slot.holding(Counter.create(10))
 	bump(s)
 	match s 'read'
-		holding(c) then return c.n
+		holding(c) then return try c.n as ExitCode otherwise panic("out of range")
 		empty then return 0
 	end 'read'
 end 'main'
 ```
-```exitcode
-42
+```maxoncstderr
+error E2013: <fragment>:19:19: 'c' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = c.clone()', or change the subject itself instead of a binding of it
 ```
 
-<!-- test: parameter-payload-to-a-writing-callee -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The cross-function half of the same rule: the payload is handed to a callee that writes a field of it, which
-is the callee's question rather than the arm's own. A parameter scrutinee's payload may fill that position, for a
-field write only.
+<!-- test: error.a-payload-of-a-union-parameter-is-not-handed-to-a-writing-callee -->
+The payload of a union held by a parameter cannot be handed to a callee that writes it: the binding is read-only, so passing it to a `mutates` parameter is refused (E2013).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -101,8 +94,8 @@ union Slot
 	holding(c Counter)
 end 'Slot'
 
-function raise(c Counter)
-	c.n = c.n + 32
+function raise(mutates c Counter)
+	c.n = try c.n + 32 otherwise panic("out of range")
 end 'raise'
 
 function bump(s Slot)
@@ -116,19 +109,17 @@ function main() returns ExitCode
 	let s = Slot.holding(Counter.create(10))
 	bump(s)
 	match s 'read'
-		holding(c) then return c.n
+		holding(c) then return try c.n as ExitCode otherwise panic("out of range")
 		empty then return 0
 	end 'read'
 end 'main'
 ```
-```exitcode
-42
+```maxoncstderr
+error E2013: <fragment>:23:25: 'c' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = c.clone()', or change the subject itself instead of a binding of it
 ```
 
-<!-- test: a-temporary-scrutinee-payload-is-writable -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-⚖ A union constructed AT the `match` is a temporary this frame owns and nothing else holds, so its payload
-binding is writable: the callee below writes `c`, and the arm reads the write back.
+<!-- test: error.a-payload-of-a-temporary-union-is-not-handed-to-a-writing-callee -->
+A union constructed at the `match` is a temporary, and its payload binding is still read-only: handing it to a callee that writes it is refused (E2013).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -145,26 +136,24 @@ union Slot
 	holding(c Counter)
 end 'Slot'
 
-function raiseAndRead(c Counter) returns Integer
-	c.n = c.n + 32
+function raiseAndRead(mutates c Counter) returns Integer
+	c.n = try c.n + 32 otherwise panic("out of range")
 	return c.n
 end 'raiseAndRead'
 
 function main() returns ExitCode
 	match Slot.holding(Counter.create(10)) 'step'
-		holding(c) then return raiseAndRead(c)
+		holding(c) then return try raiseAndRead(c) as ExitCode otherwise panic("out of range")
 		empty then return 0
 	end 'step'
 end 'main'
 ```
-```exitcode
-42
+```maxoncstderr
+error E2013: <fragment>:24:43: 'c' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = c.clone()', or change the subject itself instead of a binding of it
 ```
 
-<!-- test: a-let-scrutinee-payload-record-is-written-by-a-callee -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-⚖ A `let` local is NOT a mutable scrutinee, so its payload cannot be REASSIGNED, but `let` forbids only
-reassignment: the payload binding names a record, and a callee that writes the record writes it in place.
+<!-- test: error.a-payload-of-a-let-union-is-not-handed-to-a-writing-callee -->
+The payload of a union held by a `let` is not written by a callee either: a match binding is a read-only place whatever the scrutinee is, so passing it to a `mutates` parameter is refused (E2013).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -181,8 +170,8 @@ union Slot
 	holding(c Counter)
 end 'Slot'
 
-function raise(c Counter)
-	c.n = c.n + 32
+function raise(mutates c Counter)
+	c.n = try c.n + 32 otherwise panic("out of range")
 end 'raise'
 
 function makeSlot() returns Slot
@@ -196,19 +185,17 @@ function main() returns ExitCode
 		empty then return 0
 	end 'step'
 	match s 'read'
-		holding(c) then return c.n
+		holding(c) then return try c.n as ExitCode otherwise panic("out of range")
 		empty then return 0
 	end 'read'
 end 'main'
 ```
-```exitcode
-42
+```maxoncstderr
+error E2013: <fragment>:28:25: 'c' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = c.clone()', or change the subject itself instead of a binding of it
 ```
 
 <!-- test: a-freshly-built-scalar-payload-union-passed-to-a-let-field-keeper-is-sole -->
-A union is a mutable box even when its payload is a scalar. A `let` field forbids reassigning the field, not
-writing the box, so it takes a union however the box is held. A union built in the argument itself is the
-only reference to its box.
+A union whose payload is a scalar is stored in a `let` field of a holder: `Holder.create` keeps a clone of the union it is given. A union built in the argument itself is stored, and both holders are kept: the count is 2.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -256,7 +243,7 @@ end 'main'
 ```
 
 <!-- test: a-scalar-payload-union-var-at-its-last-use-passed-to-a-let-field-keeper-is-sole -->
-A `var` holding a freshly built union whose last use is the call is moved into the `let` field's holder.
+A union bound to a local whose last use is the call is stored in the `let` field of the holder: the count is 1.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -304,7 +291,7 @@ end 'main'
 ```
 
 <!-- test: a-scalar-payload-union-var-read-after-the-call-is-kept-too -->
-A `var` union the program reads again after the call has another reader, and the `let` field takes it all the same: the first call shares the box with the later read, the final call is the `var`'s last use and moves it. Both pushes succeed.
+A union the program passes twice is stored in a `let` field of each holder, which keeps a clone: both pushes succeed and the count is 2.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -353,7 +340,7 @@ end 'main'
 ```
 
 <!-- test: a-scalar-payload-union-also-stored-elsewhere-is-kept-too -->
-A union pushed into a collection before the call is held by the collection too, and the `let` field takes it all the same.
+A union cloned into a collection before the call is also stored in the `let` field of the holder, and clearing the collection afterwards leaves the holder's union in place: the count is 1.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -405,10 +392,8 @@ end 'main'
 1
 ```
 
-<!-- test: a-var-scrutinee-from-a-call-writes-through-its-payload-binding -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-A match binding follows its scrutinee BINDING: a `var` gives writable bindings whatever produced its value, so
-a `var` holding a call's result takes the same payload write a `var` holding a constructed union does.
+<!-- test: error.a-var-union-from-a-call-has-no-writable-payload-binding -->
+A `var` holding a call's result gives no writable payload binding either: calling a `mutates self` method on the binding is refused (E2013), the same as for a union constructed in place.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -420,8 +405,52 @@ type Counter
 		return Self{n: n}
 	end 'create'
 
-	function raise()
-		self.n = self.n + 32
+	function raise(mutates self)
+		self.n = try self.n + 32 otherwise panic("out of range")
+	end 'raise'
+end 'Counter'
+
+union Slot
+	empty
+	holding(c Counter)
+end 'Slot'
+
+function makeSlot() returns Slot
+	return Slot.holding(Counter.create(10))
+end 'makeSlot'
+
+function main() returns ExitCode
+	var s = makeSlot()
+	var seen = 0 as Integer
+	match s 'step'
+		holding(c) then c.raise()
+		empty then seen = 1
+	end 'step'
+	match s 'read'
+		holding(c) then return try (c.n + seen) as ExitCode otherwise panic("out of range")
+		empty then return 0
+	end 'read'
+end 'main'
+```
+```maxoncstderr
+error E2013: <fragment>:29:19: 'c' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = c.clone()', or change the subject itself instead of a binding of it
+```
+
+<!-- test: error.a-let-union-from-a-call-has-no-writable-payload-binding -->
+The twin: the same call result bound by a `let` gives a payload binding that is read-only, and calling a `mutates self` method on it is refused (E2013).
+
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Counter
+	export var n as Integer
+
+	static function create(n Integer) returns Self
+		return Self{n: n}
+	end 'create'
+
+	function raise(mutates self)
+		self.n = try self.n + 32 otherwise panic("out of range")
 	end 'raise'
 end 'Counter'
 
@@ -442,56 +471,11 @@ function main() returns ExitCode
 		empty then seen = 1
 	end 'step'
 	match s 'read'
-		holding(c) then return c.n + seen
+		holding(c) then return try (c.n + seen) as ExitCode otherwise panic("out of range")
 		empty then return 0
 	end 'read'
 end 'main'
 ```
-```exitcode
-42
-```
-
-<!-- test: a-let-scrutinee-from-a-call-writes-through-its-payload-record -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The twin: the same call result bound by a `let` gives bindings that cannot be reassigned, but the record a binding names is written in place all the same.
-
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-type Counter
-	export var n as Integer
-
-	static function create(n Integer) returns Self
-		return Self{n: n}
-	end 'create'
-
-	function raise()
-		self.n = self.n + 32
-	end 'raise'
-end 'Counter'
-
-union Slot
-	empty
-	holding(c Counter)
-end 'Slot'
-
-function makeSlot() returns Slot
-	return Slot.holding(Counter.create(10))
-end 'makeSlot'
-
-function main() returns ExitCode
-	let s = makeSlot()
-	var seen = 0 as Integer
-	match s 'step'
-		holding(c) then c.raise()
-		empty then seen = 1
-	end 'step'
-	match s 'read'
-		holding(c) then return c.n + seen
-		empty then return 0
-	end 'read'
-end 'main'
-```
-```exitcode
-42
+```maxoncstderr
+error E2013: <fragment>:29:19: 'c' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = c.clone()', or change the subject itself instead of a binding of it
 ```

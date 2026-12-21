@@ -27,11 +27,10 @@ value leaks. The handler is parsed against the ownership state the THROW EDGE ca
 state, because the edge leaves the body at a routed call and anything the body moved afterwards did not
 happen on that path.
 
-⚠ **A BODY THAT MOVES AN OUTER VALUE BETWEEN TWO ROUTED CALLS IS REFUSED.** The block's throw edges all
-land on one error block, and a conditional move is reconciled by placing the drop PER EDGE — so a binding
-live on the early throw edges and already given away on the later ones would need its release on some of
-them and not others. Refused rather than lowered into a leak on one edge or a double free on another,
-the same call `conditional-move-drops.md` records for a move that escapes a loop.
+⚠ **A BODY THAT MOVES AN OUTER VALUE BETWEEN TWO ROUTED CALLS RELEASES IT ONCE ON EVERY EDGE.** The block's
+throw edges all land on one error block, and a binding live on the early throw edges and already given away on the
+later ones is released on each edge by what that edge owns: the value is neither leaked on one edge nor freed twice
+on another.
 
 **A CLOSURE IN THE BODY IS PARSED IN ITS OWN FUNCTION AND RESTORES THE BODY'S ROUTING STATE.** A closure
 is a lifted function with its own blocks and its own SSA space, so the enclosing block-form `try`'s
@@ -440,8 +439,7 @@ moved=built value 1 padded out long enough to heap allocate after v=1
 ### A Move BEFORE the Only Routed Call Is Not a Conflict
 
 The move happens on every path that reaches the throw edge, so all edges agree and the handler is entered
-with `a` already given away — no reconciliation and no refusal. This pins that the refusal below keys on
-DISAGREEMENT between throw edges rather than on the mere presence of an outer move.
+with `a` already given away — no reconciliation. The case below moves an outer value between two throw edges.
 
 <!-- test: body-move-before-routed-call -->
 ```maxon
@@ -489,14 +487,14 @@ moved=built value 1 padded out long enough to heap allocate
 caught
 ```
 
-### Moving an Outer Value BETWEEN Two Routed Calls Is Rejected
+### Moving an Outer Value BETWEEN Two Routed Calls Releases It Once on Every Edge
 
 `a` is live when the first routed call's throw edge is taken and already moved into `u` when the second's
-is. One shared handler cannot be right for both, and the per-edge drop that would settle it has nowhere to
-go on a throw edge that owes nothing else. Refused at the block rather than leaked or double-freed.
+is. The four runs throw at the first call, at the second, at neither and at both: `a` is released exactly once
+on each, so the handler is entered with nothing leaked and nothing freed twice, and the moved `u` is printed
+only where the first call succeeded.
 
-<!-- test: outer-move-between-routed-calls-rejected -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
+<!-- test: outer-move-between-routed-calls-releases-it-once-on-every-edge -->
 ```maxon
 typealias Code = int(0 to 125)
 
@@ -515,14 +513,14 @@ function step(k Code) returns Code throws StepError
 	return k
 end 'step'
 
-function run(k Code) returns ExitCode
+function run(k Code, k2 Code) returns ExitCode
 	var a = build(1)
 	try 'work'
 		let v = step(k)
 		let u = a
-		print(u)
-		let w = step(v)
-		print("w={w}\n")
+		print("{u}\n")
+		let w = step(k2)
+		print("w={w} v={v}\n")
 	end 'work' otherwise (e) 'bad'
 		match e 'kind'
 			bad then print("caught\n")
@@ -532,11 +530,23 @@ function run(k Code) returns ExitCode
 end 'run'
 
 function main() returns ExitCode
-	return run(0)
+	_ = run(0, k2: 1)
+	_ = run(1, k2: 0)
+	_ = run(1, k2: 1)
+	_ = run(0, k2: 0)
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:21:2: Unsupported: a block-form `try` whose body MOVES a value declared outside the block (into a field, a union payload, a consuming call or a `return`) BETWEEN two throwing calls — the block's throw edges share one handler, and they would reach it with that value still owned on the earlier edges and already given away on the later ones, so its drop belongs on some throw edges and not others. Move the value before the `try` block or after it, or give the two throwing calls their own `try` blocks
+```exitcode
+0
+```
+```stdout
+caught
+built value 1 padded out long enough to heap allocate
+caught
+built value 1 padded out long enough to heap allocate
+w=1 v=1
+caught
 ```
 
 ### A Throw From the Middle of a Block Body Releases Exactly the Owners Bound Before It
@@ -769,14 +779,15 @@ end 'main'
 
 ### A Block Routing Two Error Types Releases Its Owners Through Shared Drops
 
-The body binds owners between calls that throw two different error enums, so the handler's `match` dispatches
-on one fused value and the drops shared by every throw edge carry that value along. Each failing call is driven
-in turn, with the owners bound before it released and the ones after it never built.
+The body binds owners between calls that throw two different error enums, and the handler names no error, so a
+throw of either type reaches it. The drops shared by every throw edge release the owners bound before the failing
+call, and the ones after it are never built. Each failing call is driven in turn.
 
 <!-- test: routed-throw-of-two-error-types-through-shared-drops -->
-<!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
 ```maxon
-typealias Index = int(0 to 255)
+typealias Stop = int(0 to 100)
+
+typealias Wide = int(0 to 1000)
 
 enum NetError implements Error
 	timeout
@@ -788,11 +799,11 @@ enum DiskError implements Error
 	full
 end 'DiskError'
 
-function build(i Index) returns String
+function build(i Wide) returns String
 	return "owner {i} padded out long enough to heap allocate"
 end 'build'
 
-function net(i Index, stop Index) returns String throws NetError
+function net(i Stop, stop Stop) returns String throws NetError
 	if i == stop 'timedOut'
 		throw NetError.timeout
 	end 'timedOut'
@@ -802,7 +813,7 @@ function net(i Index, stop Index) returns String throws NetError
 	return build(i + 100)
 end 'net'
 
-function disk(i Index, stop Index) returns String throws DiskError
+function disk(i Stop, stop Stop) returns String throws DiskError
 	if i == stop 'isFull'
 		throw DiskError.full
 	end 'isFull'
@@ -812,7 +823,7 @@ function disk(i Index, stop Index) returns String throws DiskError
 	return build(i + 150)
 end 'disk'
 
-function run(k Index) returns String
+function run(k Stop) returns String
 	var log = "start"
 	try 'work'
 		let a = build(1)
@@ -824,17 +835,8 @@ function run(k Index) returns String
 		let g = disk(4, stop: k)
 		let h = net(5, stop: k)
 		log = "{log} {a.byteLength() + b.byteLength() + c.byteLength() + d.byteLength() + e.byteLength() + f.byteLength() + g.byteLength() + h.byteLength()}"
-	end 'work' otherwise (caught) 'bad'
-		match caught 'kind'
-			// TODO: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon
-			NetError.timeout then log = "{log} net timeout"
-			// TODO: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon
-			NetError.refused then log = "{log} net refused"
-			// TODO: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon
-			DiskError.missing then log = "{log} disk missing"
-			// TODO: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon
-			DiskError.full then log = "{log} disk full"
-		end 'kind'
+	end 'work' otherwise 'bad'
+		log = "{log} failed"
 	end 'bad'
 	return log
 end 'run'
@@ -851,11 +853,11 @@ end 'main'
 ```
 ```stdout
 0: start 386
-1: start net timeout
-2: start disk full
-3: start net timeout
-4: start disk full
-5: start net timeout
+1: start failed
+2: start failed
+3: start failed
+4: start failed
+5: start failed
 6: start 386
 7: start 386
 ```

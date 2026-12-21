@@ -16,23 +16,27 @@ alternative carries the arm's `then` or `gives` and its body.
 ```text
 match op 'dispatch'
 	add or
-		sub or
-		mul then compute()
+	sub or
+	mul then compute()
 	halt then stop()
 end 'dispatch'
 ```
 
-There is no case RANGE. `add to mul` is **E3146**, and so is `add upto mul`.
+There is no case RANGE. `add to mul` and `add upto mul` are syntax errors (**E2010**): the arm's
+pattern ends after `add`, and the parser stops at `to` or `upto`.
 
-A range covered the cases whose DECLARATION POSITION fell inside its span, so a case added inside
-that span was absorbed silently and exhaustiveness never fired — the arm handled a case nobody had
-decided about. Naming each case is what makes E2026 point at every match site when an enum grows.
+A range would cover the cases whose DECLARATION POSITION fall inside its span, so a case added
+inside that span would be absorbed silently and exhaustiveness would never fire — the arm would
+handle a case nobody had decided about. Naming each case is what makes E2026 point at every match
+site when an enum grows.
 
-The refusal is raised as soon as `to`/`upto` is seen, **before** the upper bound is resolved, so
-`add to nope` reports E3146 rather than E3034: the range is the mistake whichever name follows it.
+The parser stops at `to`/`upto` before it reads the upper bound, so `add to nope` reports the same
+error at the same place as `add to mul`, and never E3034: the range is the mistake whichever name
+follows it.
 
-Packing two alternatives onto one line is **E3147**. One per line keeps an arm readable when it
-covers twenty cases, and makes adding or removing one a one-line diff.
+Packing two alternatives onto one line is a syntax error (**E2010**) at the token standing where the
+newline belongs. One per line keeps an arm readable when it covers twenty cases, and makes adding or
+removing one a one-line diff.
 
 The continuation is **trailing-only** — a newline is admitted only after an `or` already consumed,
 never before one. A leading `or` would be ambiguous: `or` is itself a legal case name, so a line
@@ -152,8 +156,7 @@ error E2026: specs/match-case-range-removed/error.case-added-mid-span-is-named.m
 ```
 
 <!-- test: error.enum-case-range -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-A case range over a union is refused, quoting the range as the source spells it.
+A case range over a union is a syntax error at `to`, where the arm's pattern would continue.
 ```maxon
 typealias Code = int(0 to 125)
 
@@ -174,12 +177,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3146: specs/match-case-range-removed/error.enum-case-range.maxon:12:3: 'add to mul' is not a match pattern: name each case in an 'or'-chain, one per line
+error E2010: <fragment>:12:7: Expected 'gives', 'panic', 'then' or 'throws' but got 'to'
 ```
 
 <!-- test: error.enum-case-range-upto -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-`upto` is refused for the same reason and by the same code.
+`upto` is refused at the same place and by the same code.
 ```maxon
 typealias Code = int(0 to 125)
 
@@ -201,13 +203,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3146: specs/match-case-range-removed/error.enum-case-range-upto.maxon:12:3: 'red upto blue' is not a match pattern: name each case in an 'or'-chain, one per line
+error E2010: <fragment>:12:7: Expected 'gives', 'panic', 'then' or 'throws' but got 'upto'
 ```
 
 <!-- test: error.enum-case-range-unknown-upper -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-The range is refused BEFORE its upper bound is resolved, so an upper naming no case is still
-E3146 and not E3034. Pinning the order fixes which mistake a reader is told about first.
+The range is refused at `to`, BEFORE its upper bound is read, so an upper naming no case is the same
+syntax error and not E3034. Pinning the order fixes which mistake a reader is told about first.
 ```maxon
 typealias Code = int(0 to 125)
 
@@ -228,12 +229,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3146: specs/match-case-range-removed/error.enum-case-range-unknown-upper.maxon:12:3: 'red to nope' is not a match pattern: name each case in an 'or'-chain, one per line
+error E2010: <fragment>:12:7: Expected 'gives', 'panic', 'then' or 'throws' but got 'to'
 ```
 
 <!-- test: error.packed-or-chain -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-Two alternatives on one line is refused, positioned at the token standing where the newline
+Two alternatives on one line is a syntax error, positioned at the token standing where the newline
 belongs.
 ```maxon
 typealias Code = int(0 to 125)
@@ -256,7 +256,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3147: specs/match-case-range-removed/error.packed-or-chain.maxon:12:10: each alternative of a match arm's 'or'-chain needs its own line: break the line after 'or'
+error E2010: <fragment>:12:10: Expected the end of the line but got 'green'
 ```
 
 <!-- test: error.leading-or -->

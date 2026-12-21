@@ -3151,7 +3151,7 @@ end 'main'
 ```maxoncstderr
 error E3900: specs/model-linear/model-hand-ab-s-slot-param-two.maxon:19:2: 'a' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 error E3900: specs/model-linear/model-hand-ab-s-slot-param-two.maxon:20:2: 'b' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
-error E3102: specs/model-linear/model-hand-ab-s-slot-param-two.maxon:25:13: 'r' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/model-linear/model-hand-ab-s-slot-param-two.maxon:25:13: 'r' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once
 error E3919: specs/model-linear/model-hand-ab-s-slot-param-two.maxon:26:2: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
@@ -11729,7 +11729,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-linear/model-hand-ac-ul-iso-lend-in-while-cond.maxon:28:2: use of moved value 'r': its ownership moved to parameter 'r'
+error E3102: specs/model-linear/model-hand-ac-ul-iso-lend-in-while-cond.maxon:25:18: use of moved value 'r': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: model-hand-ac-gh-loopbrk-then-drop -->
@@ -21591,6 +21591,7 @@ error E2013: specs/model-linear/model-hand-ag-v33-vacant-moved-then-refilled-the
 error E3900: specs/model-linear/model-hand-ag-v33-vacant-moved-then-refilled-then-overwritten.maxon:39:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
 error E3919: specs/model-linear/model-hand-ag-v33-vacant-moved-then-refilled-then-overwritten.maxon:47:2: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 error E3919: specs/model-linear/model-hand-ag-v33-vacant-moved-then-refilled-then-overwritten.maxon:50:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v33-vacant-moved-then-refilled-then-overwritten.maxon:50:2: 'w' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v34-vacant-cond -->
@@ -21727,6 +21728,7 @@ error E3919: specs/model-linear/model-hand-ag-v35-vacant-match-arm-join.maxon:47
 error E3919: specs/model-linear/model-hand-ag-v35-vacant-match-arm-join.maxon:48:16: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value
 error E3900: specs/model-linear/model-hand-ag-v35-vacant-match-arm-join.maxon:48:28: 'q' is borrowed, not owned, so it cannot be moved into field 'r'; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
 error E3919: specs/model-linear/model-hand-ag-v35-vacant-match-arm-join.maxon:50:2: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v35-vacant-match-arm-join.maxon:52:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 error E3919: specs/model-linear/model-hand-ag-v35-vacant-match-arm-join.maxon:52:2: 'w' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
@@ -23708,6 +23710,7 @@ end 'main'
 ```maxoncstderr
 error E2013: specs/model-linear/model-hand-ap-m1-arms-finalize-different.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
 error E3900: specs/model-linear/model-hand-ap-m1-arms-finalize-different.maxon:36:2: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ap-m1-arms-finalize-different.maxon:44:2: 'q' still holds its value at this 'return', which drops it, but 'Rl' cannot be dropped ('Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 error E3919: specs/model-linear/model-hand-ap-m1-arms-finalize-different.maxon:44:2: 'r' still holds its value at this 'return', which drops it, but 'Rl' cannot be dropped ('Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
@@ -24861,7 +24864,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-linear/model-hand-fa14-a-lp-param-then-isolated-decl-then-use.maxon:37:6: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/model-linear/model-hand-fa14-a-lp-param-then-isolated-decl-then-use.maxon:37:6: use of moved value 'r': its ownership moved to a cast
 ```
 
 <!-- test: model-hand-fa14-a-lp-param-assigned-then-sent -->
@@ -27765,6 +27768,41 @@ done
 ```
 ```exitcode
 0
+```
+
+<!-- test: error.a-break-out-of-a-drain-before-its-element-is-ended-names-the-element-with-the-rest -->
+A `break` out of a walk of `drain()` before the walk's variable is ended drops the value it holds with those the walk has
+not reached, and the walk's refusal names it.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function main() returns ExitCode
+	var ps = Array.create(0) as Array with Resp
+	ps.push(Resp.create(1))
+	let stop = Clock.nowMs() > 0
+	for p in ps.drain() 'd'
+		if stop then break 'd'
+		p.fin()
+	end 'd'
+	ps.dropEmpty()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.a-break-out-of-a-drain-before-its-element-is-ended-names-the-element-with-the-rest.maxon:21:16: a walk of 'ps.drain()' that ends early, by a 'break', a 'return' or a failure, drops the element 'p' holds and the elements it has not reached, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: a-method-an-extension-adds-to-the-owner-is-called-on-it -->

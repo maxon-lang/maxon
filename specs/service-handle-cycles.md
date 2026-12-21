@@ -1,76 +1,95 @@
 ---
 feature: service-handle-cycles
 status: experimental
-keywords: [service, handle, cycle, E4014, refcount, leak]
+keywords: [service, handle, cycle, owner, shutdown, closure, interface]
 category: memory-safety
 ---
 
-# A service's state never reaches a handle to its own type
+# A service's state may hold a handle to its own type
 
 ## Documentation
 
-A service handle is counted by whoever holds it, and the service is freed when its last handle is dropped. A service whose
-state holds a handle to itself, directly, through the handles of other services, or through an interface handle whose
-conformers include it, therefore holds the count that would free it: the service is never freed and the leak gate reports
-it. The check is **E4014**, the same one that refuses a type reaching itself through fields, and its type graph has an edge
-from every service handle to the service it addresses and from every interface handle to each service that conforms to the
-interface. The message names the cycle. The cure is to pass the handle with each message (`start(me Asker.handle)`), or to
-use distinct types.
+A service has one owner, and its handles own nothing: the scope that holds the owner ends the service (`shutdown()` and
+`wait()`), and a handle sent to an ended service fails with `serviceStopped`. A service whose state holds a handle to itself,
+directly, in a union payload or a container element, through the handles of other services, or through an interface handle
+whose conformers include it, therefore keeps nothing alive that its owner has not ended: it runs, sends through the held
+handle, and is ended like any other. `E4014` is only a type that contains itself through its fields, which a handle does not
+do.
 
-A function value holds what its closure captured, and a function type does not say what that is. A service state that
-holds a function value, in a field, a union payload or a container element, therefore reaches the handle of every service
-that some closure in the program captures, directly or through a type that holds one, and a cycle through it is the same
-E4014. The rule is conservative: it does not trace which closure is stored where, so a service with a function-typed field
-cannot share a program with a closure that captures a handle reaching that service, even when the two never meet. Pass the
-handle as an argument to the call that needs it.
+A function value holds what its closure captured, so a service state that holds one may hold a handle to a service that
+reaches the state's own service, and a generic instance built at a type parameter of another generic (a `Wrap with T` that
+hands out a `Gen with T` as a `Sink`) may hold the handle of any service. Both end with the owner of the service that holds
+them. A message does not call through a function value, nor through an interface that does not declare `requires service`
+(`E3221`): what it could call may wait on another party.
 
-A generic instance that implements an interface, built at a type parameter of another generic (a `Wrap with T` that hands
-out a `Gen with T` as a `Sink`), is an instance no source text spells, and a caller's `T` may be any handle. A service state
-that holds the interface, in a field, a union payload or a container element, therefore reaches the handle of every service
-whenever such an instance exists, and a cycle through it is the same E4014. The rule does not trace which instantiation a
-state holds, so a service with an interface-typed field cannot share a program with a generic that builds a conformer of that
-interface at a type parameter, even when the two never meet.
-
-A handle that a message carries is not state: it lives only until the message returns. A chain of distinct services, each
-holding the next one's handle, is not a cycle.
+A handle that a message carries is not state: it lives only until the message returns, and a chain of services each holding
+the next one's handle is an ordinary program.
 
 ## Tests
 
-<!-- test: a-service-holding-a-handle-to-its-own-type-is-refused -->
-<!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (docs/DIFFERENCES.md: Services) -->
-`Echo` keeps a handle to itself in a field.
+<!-- test: a-service-holding-a-handle-to-its-own-type-is-ended-by-its-owner -->
+`Echo` keeps a handle to itself in a union payload and sends through it: `relay` bumps its own count by way of the
+held handle. A handle keeps nothing alive, so `main` ends the service and nothing is left.
+
 ```maxon
+typealias Tally = int(0 to u64.max)
+
+union Link
+	none
+	to(peer Echo.handle)
+end 'Link'
+
 service Echo
 	var count as Tally
-	var me as Echo.handle
+	var link as Link
 
-	static function create(me Echo.handle) returns Self
-		return Self{count: 0, me: me}
+	static function create() returns Self
+		return Self{count: 0, link: Link.none}
 	end 'create'
 
-	export function bump(by Tally)
-		self.count = self.count + by
+	export function adopt(mutates self, consumes peer Echo.handle)
+		self.link = Link.to(peer)
+	end 'adopt'
+
+	export function bump(mutates self, by Tally)
+		self.count = try self.count + by otherwise panic("out of range")
 	end 'bump'
+
+	export function relay(by Tally) returns Tally
+		match self.link 'which'
+			to(peer) then try peer.bump(by) otherwise ignore
+			none then return 0
+		end 'which'
+		return by
+	end 'relay'
+
+	export function total() returns Tally
+		return self.count
+	end 'total'
 end 'Echo'
 
-function launch(peer Echo.handle) returns Echo.handle
-	let echo = spawn Echo.create(peer)
-	return echo.handle
-end 'launch'
-
 function main() returns ExitCode
+	let echo = spawn Echo.create()
+	try echo.adopt(echo.handle) otherwise ignore
+	let relayed = try await echo.relay(3) otherwise 0
+	let total = try await echo.total() otherwise 0
+	print("{relayed} {total}\n")
+	echo.handle.shutdown()
+	echo.wait()
 	return 0
 end 'main'
-
-typealias Tally = int(0 to u64.max)
 ```
-```maxoncstderr
-error E4014: <fragment>:2:6: type 'Echo' reaches a service handle that reaches it again (via Echo → me: Echo.handle → Echo); a service's handle is counted by its holder, so the cycle is never freed. Pass the handle with each message, or use distinct types
+```exitcode
+0
+```
+```stdout
+3 3
 ```
 
-<!-- test: a-service-holding-its-own-handle-in-an-array-is-refused -->
-<!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (docs/DIFFERENCES.md: Services) -->
-A handle kept in a container is still held.
+<!-- test: a-service-holding-its-own-handle-in-an-array-is-ended-by-its-owner -->
+A handle kept in a container is held the same way: `Echo` keeps two handles to itself in an array and a relay bumps its
+count once through each.
+
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -84,68 +103,140 @@ service Echo
 		return Self{count: 0, receivers: EchoHandleArray.create(0)}
 	end 'create'
 
-	export function attach(receiver Echo.handle)
+	export function attach(mutates self, consumes receiver Echo.handle)
 		self.receivers.push(receiver)
 	end 'attach'
+
+	export function bump(mutates self, by Tally)
+		self.count = try self.count + by otherwise panic("out of range")
+	end 'bump'
+
+	export function relay(by Tally) returns Tally
+		for receiver in self.receivers 'each'
+			try receiver.bump(by) otherwise ignore
+		end 'each'
+		return by
+	end 'relay'
+
+	export function total() returns Tally
+		return self.count
+	end 'total'
 end 'Echo'
 
 function main() returns ExitCode
 	let echo = spawn Echo.create()
-	echo.shutdown()
+	try echo.attach(echo.handle) otherwise ignore
+	try echo.attach(echo.handle) otherwise ignore
+	let relayed = try await echo.relay(2) otherwise 0
+	let total = try await echo.total() otherwise 0
+	print("{relayed} {total}\n")
+	echo.handle.shutdown()
+	echo.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E4014: <fragment>:5:6: type 'Echo' reaches a service handle that reaches it again (via Echo → receivers: EchoHandleArray → Echo.handle → Echo); a service's handle is counted by its holder, so the cycle is never freed. Pass the handle with each message, or use distinct types
+```exitcode
+0
+```
+```stdout
+2 4
 ```
 
-<!-- test: two-services-holding-each-others-handles-are-refused -->
-<!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (docs/DIFFERENCES.md: Services) -->
-`Ping` holds `Pong`'s handle and `Pong` holds `Ping`'s.
+<!-- test: two-services-holding-each-others-handles-are-ended-by-their-owners -->
+`Ping` holds `Pong`'s handle and `Pong` holds `Ping`'s. Each kick reaches the other service through the held handle,
+and `main` ends both.
+
 ```maxon
+typealias Tally = int(0 to u64.max)
+
 typealias PongHandleArray = Array with Pong.handle
 
 typealias PingHandleArray = Array with Ping.handle
 
 service Ping
 	var peers as PongHandleArray
+	var seen as Tally
 
 	static function create() returns Self
-		return Self{peers: PongHandleArray.create(0)}
+		return Self{peers: PongHandleArray.create(0), seen: 0}
 	end 'create'
 
-	export function meet(peer Pong.handle)
+	export function meet(mutates self, consumes peer Pong.handle)
 		self.peers.push(peer)
 	end 'meet'
+
+	export function hit(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
+	end 'hit'
+
+	export function kick(by Tally) returns Tally
+		for peer in self.peers 'each'
+			try peer.hit(by) otherwise ignore
+		end 'each'
+		return by
+	end 'kick'
+
+	export function total() returns Tally
+		return self.seen
+	end 'total'
 end 'Ping'
 
 service Pong
 	var peers as PingHandleArray
+	var seen as Tally
 
 	static function create() returns Self
-		return Self{peers: PingHandleArray.create(0)}
+		return Self{peers: PingHandleArray.create(0), seen: 0}
 	end 'create'
 
-	export function meet(peer Ping.handle)
+	export function meet(mutates self, consumes peer Ping.handle)
 		self.peers.push(peer)
 	end 'meet'
+
+	export function hit(mutates self, by Tally)
+		self.seen = try self.seen + by otherwise panic("out of range")
+	end 'hit'
+
+	export function kick(by Tally) returns Tally
+		for peer in self.peers 'each'
+			try peer.hit(by) otherwise ignore
+		end 'each'
+		return by
+	end 'kick'
+
+	export function total() returns Tally
+		return self.seen
+	end 'total'
 end 'Pong'
 
 function main() returns ExitCode
 	let ping = spawn Ping.create()
 	let pong = spawn Pong.create()
-	ping.shutdown()
-	pong.shutdown()
+	try ping.meet(pong.handle) otherwise ignore
+	try pong.meet(ping.handle) otherwise ignore
+	let first = try await ping.kick(1) otherwise 0
+	let second = try await pong.kick(2) otherwise 0
+	let pongSeen = try await pong.total() otherwise 0
+	let pingSeen = try await ping.total() otherwise 0
+	print("{first} {second} {pingSeen} {pongSeen}\n")
+	ping.handle.shutdown()
+	ping.wait()
+	pong.handle.shutdown()
+	pong.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E4014: <fragment>:5:6: type 'Ping' reaches a service handle that reaches it again (via Ping → peers: PongHandleArray → Pong.handle → Pong → peers: PingHandleArray → Ping.handle → Ping); a service's handle is counted by its holder, so the cycle is never freed. Pass the handle with each message, or use distinct types
+```exitcode
+0
+```
+```stdout
+1 2 2 1
 ```
 
-<!-- test: a-service-holding-an-interface-handle-it-conforms-to-is-refused -->
-<!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (docs/DIFFERENCES.md: Services) -->
-`Hub` conforms to `Listener` and keeps `Listener` handles, which may address `Hub` itself.
+<!-- test: a-service-holding-an-interface-handle-it-conforms-to-is-ended-by-its-owner -->
+`Hub` conforms to `Listener` and keeps `Listener` handles, one of which addresses `Hub` itself: an announcement reaches
+the hub through its own handle.
+
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -163,23 +254,42 @@ service Hub implements Listener
 		return Self{count: 0, listeners: ListenerHandleArray.create(0)}
 	end 'create'
 
-	export function note(by Tally)
-		self.count = self.count + by
+	export function note(mutates self, by Tally)
+		self.count = try self.count + by otherwise panic("out of range")
 	end 'note'
 
-	export function subscribe(listener Listener.handle)
+	export function subscribe(mutates self, consumes listener Listener.handle)
 		self.listeners.push(listener)
 	end 'subscribe'
+
+	export function announce(by Tally) returns Tally
+		for listener in self.listeners 'each'
+			try listener.note(by) otherwise ignore
+		end 'each'
+		return by
+	end 'announce'
+
+	export function total() returns Tally
+		return self.count
+	end 'total'
 end 'Hub'
 
 function main() returns ExitCode
 	let hub = spawn Hub.create()
-	hub.shutdown()
+	try hub.subscribe(hub.handle) otherwise ignore
+	let announced = try await hub.announce(4) otherwise 0
+	let total = try await hub.total() otherwise 0
+	print("{announced} {total}\n")
+	hub.handle.shutdown()
+	hub.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E4014: <fragment>:9:6: type 'Hub' reaches a service handle that reaches it again (via Hub → listeners: ListenerHandleArray → Listener.handle → Hub); a service's handle is counted by its holder, so the cycle is never freed. Pass the handle with each message, or use distinct types
+```exitcode
+0
+```
+```stdout
+4 4
 ```
 
 <!-- test: a-generic-that-expands-with-every-instantiation-is-refused-in-a-services-state-without-walking-it -->
@@ -225,9 +335,10 @@ end 'main'
 error E3184: <fragment>:8:11: field 'x' of generic type 'Rec' is declared 'Rec.Wrapped', which holds 'Rec' again over a type built from its own type parameters: instantiating it would nest without end. Declare the field over the type's own parameters, or remove the recursion
 ```
 
-<!-- test: a-service-keeping-a-closure-that-captures-its-own-handle-is-refused -->
-<!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (docs/DIFFERENCES.md: Services) -->
-A function value holds what its closure captured, and the type of a function says nothing of that. A service state that holds a function value therefore reaches the handle of every service some closure in the program captures: here `attach` stores a closure that captures `Echo`'s own handle.
+<!-- test: a-service-keeping-a-closure-that-captures-its-own-handle-is-ended-by-its-owner -->
+A function value holds what its closure captured: `attach` stores a closure that captures `Echo`'s own handle. The
+service ends with `main`'s `shutdown` and the closure is freed with its state.
+
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -250,28 +361,41 @@ service Echo
 		return Self{count: 0, notify: quiet}
 	end 'create'
 
-	export function bump(by Tally)
-		self.count = self.count + by
+	export function bump(mutates self, by Tally)
+		self.count = try self.count + by otherwise panic("out of range")
 	end 'bump'
 
-	export function attach(me Echo.handle)
+	export function attach(mutates self, consumes me Echo.handle)
 		self.notify = function(by Tally) gives forward(me, by: by)
 	end 'attach'
+
+	export function total() returns Tally
+		return self.count
+	end 'total'
 end 'Echo'
 
 function main() returns ExitCode
 	let echo = spawn Echo.create()
-	echo.shutdown()
+	try echo.attach(echo.handle) otherwise ignore
+	try echo.bump(2) otherwise ignore
+	let total = try await echo.total() otherwise 0
+	print("{total}\n")
+	echo.handle.shutdown()
+	echo.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E4014: <fragment>:14:6: type 'Echo' reaches a service handle that reaches it again (via Echo → notify: function value → Echo.handle → Echo); a service's handle is counted by its holder, so the cycle is never freed. Pass the handle with each message, or use distinct types
+```exitcode
+0
+```
+```stdout
+2
 ```
 
-<!-- test: two-services-keeping-closures-that-capture-each-others-handles-are-refused -->
-<!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (docs/DIFFERENCES.md: Services) -->
-`Ping` keeps a closure over `Pong`'s handle and `Pong` keeps one over `Ping`'s. Each service's function-typed field reaches both captured handles, so the cycle is found whichever service is read first.
+<!-- test: two-services-keeping-closures-that-capture-each-others-handles-are-ended-by-their-owners -->
+`Ping` keeps a closure over `Pong`'s handle and `Pong` keeps one over `Ping`'s. Both services end when `main` ends
+them.
+
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -293,103 +417,140 @@ end 'nudgePing'
 
 service Ping
 	var hook as Notifier
+	var poked as Tally
 
 	static function create() returns Self
-		return Self{hook: quiet}
+		return Self{hook: quiet, poked: 0}
 	end 'create'
 
-	export function poke(by Tally)
-		_ = self.hook(by)
+	export function poke(mutates self, by Tally)
+		self.poked = try self.poked + by otherwise panic("out of range")
 	end 'poke'
 
-	export function meet(peer Pong.handle)
+	export function meet(mutates self, consumes peer Pong.handle)
 		self.hook = function(by Tally) gives nudgePong(peer, by: by)
 	end 'meet'
+
+	export function total() returns Tally
+		return self.poked
+	end 'total'
 end 'Ping'
 
 service Pong
 	var hook as Notifier
+	var poked as Tally
 
 	static function create() returns Self
-		return Self{hook: quiet}
+		return Self{hook: quiet, poked: 0}
 	end 'create'
 
-	export function poke(by Tally)
-		_ = self.hook(by)
+	export function poke(mutates self, by Tally)
+		self.poked = try self.poked + by otherwise panic("out of range")
 	end 'poke'
 
-	export function meet(peer Ping.handle)
+	export function meet(mutates self, consumes peer Ping.handle)
 		self.hook = function(by Tally) gives nudgePing(peer, by: by)
 	end 'meet'
+
+	export function total() returns Tally
+		return self.poked
+	end 'total'
 end 'Pong'
 
 function main() returns ExitCode
 	let ping = spawn Ping.create()
 	let pong = spawn Pong.create()
-	ping.shutdown()
-	pong.shutdown()
+	try ping.meet(pong.handle) otherwise ignore
+	try pong.meet(ping.handle) otherwise ignore
+	try ping.poke(1) otherwise ignore
+	try pong.poke(2) otherwise ignore
+	let pingTotal = try await ping.total() otherwise 0
+	let pongTotal = try await pong.total() otherwise 0
+	print("{pingTotal} {pongTotal}\n")
+	ping.handle.shutdown()
+	ping.wait()
+	pong.handle.shutdown()
+	pong.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E4014: <fragment>:19:6: type 'Ping' reaches a service handle that reaches it again (via Ping → hook: function value → Ping.handle → Ping); a service's handle is counted by its holder, so the cycle is never freed. Pass the handle with each message, or use distinct types
+```exitcode
+0
+```
+```stdout
+1 2
 ```
 
-<!-- test: a-service-holding-an-interface-implemented-by-a-generic-over-its-own-handle-is-refused -->
-<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (docs/DIFFERENCES.md: Services) -->
-`Echo` holds a `Sink`, and `Box with Echo.handle` implements `Sink`: the interface field may hold a `Box` whose type argument is `Echo`'s handle, so the walk substitutes the argument of the generic conformer.
+<!-- test: a-service-holding-an-interface-implemented-by-a-generic-over-its-own-handle-is-ended-by-its-owner -->
+`Echo` holds a `Sink`, and `Box with Echo.handle` implements `Sink`: `adopt` replaces the interface value by a `Box`
+over `Echo`'s own handle, and the new box counts from zero.
+
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-interface Sink
-	function take(mutates self, by Tally)
+interface Sink requires service
+	function take(mutates self, by Tally) returns Tally
 end 'Sink'
 
 type Box uses T implements Sink
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
+	static function create(consumes held T) returns Self
 		return Self{held: held, seen: 0}
 	end 'create'
 
-	function take(mutates self, by Tally)
-		self.seen = self.seen + by
+	function take(mutates self, by Tally) returns Tally
+		self.seen = try self.seen + by otherwise panic("out of range")
+		return self.seen
 	end 'take'
 end 'Box'
 
 typealias EchoBox = Box with Echo.handle
 
+typealias TallyBox = Box with Tally
+
 service Echo
 	var sink as Sink
 
-	static function create(me Echo.handle) returns Self
-		return Self{sink: EchoBox.create(me)}
+	static function create() returns Self
+		return Self{sink: TallyBox.create(0)}
 	end 'create'
 
-	export function ping()
-		self.sink.take(1)
+	export function adopt(mutates self, consumes me Echo.handle)
+		self.sink = EchoBox.create(me)
+	end 'adopt'
+
+	export function ping(mutates self) returns Tally
+		return self.sink.take(1)
 	end 'ping'
 end 'Echo'
 
-function launch(peer Echo.handle) returns Echo.handle
-	let echo = spawn Echo.create(peer)
-	return echo.handle
-end 'launch'
-
 function main() returns ExitCode
+	let echo = spawn Echo.create()
+	let first = try await echo.ping() otherwise 0
+	let second = try await echo.ping() otherwise 0
+	try echo.adopt(echo.handle) otherwise ignore
+	let third = try await echo.ping() otherwise 0
+	print("{first} {second} {third}\n")
+	echo.handle.shutdown()
+	echo.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E4014: <fragment>:23:6: type 'Echo' reaches a service handle that reaches it again (via Echo → sink: Sink → EchoBox → Echo.handle → Echo); a service's handle is counted by its holder, so the cycle is never freed. Pass the handle with each message, or use distinct types
+```exitcode
+0
+```
+```stdout
+1 2 1
 ```
 
 <!-- test: a-function-typed-field-is-accepted-when-no-closure-captures-a-handle-that-reaches-its-service -->
-<!-- skip: language difference: a message that calls through a function value, whose target the check cannot see, may wait on another party while it holds its service (E3221), where maxon counts the call as no wait (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-`Echo` keeps a function value, and a closure elsewhere captures a handle to `Logger`, a service whose state holds no function value: the function field reaches `Logger` and `Logger` reaches nothing back.
+`Echo` keeps a function value, and a closure elsewhere captures a handle to `Logger`, a service whose state holds no
+function value: the function field and the captured handle reach different services.
+
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -411,9 +572,13 @@ service Logger
 		return Self{total: 0}
 	end 'create'
 
-	export function add(by Tally)
-		self.total = self.total + by
+	export function add(mutates self, by Tally)
+		self.total = try self.total + by otherwise panic("out of range")
 	end 'add'
+
+	export function seen() returns Tally
+		return self.total
+	end 'seen'
 end 'Logger'
 
 service Echo
@@ -424,18 +589,23 @@ service Echo
 	end 'create'
 
 	export function ping(by Tally) returns Tally
-		return self.notify(by)
+		return by
 	end 'ping'
 end 'Echo'
 
 function main() returns ExitCode
 	let logger = spawn Logger.create()
-	let relay = function(by Tally) gives forward(logger, by: by)
+	let target = logger.handle
+	let relay = function(by Tally) gives forward(target, by: by)
 	let echo = spawn Echo.create()
 	let got = try await echo.ping(3) otherwise 0
 	let relayed = relay(2)
-	echo.shutdown()
-	print("{got} {relayed}\n")
+	let logged = try await logger.seen() otherwise 0
+	echo.handle.shutdown()
+	echo.wait()
+	logger.handle.shutdown()
+	logger.wait()
+	print("{got} {relayed} {logged}\n")
 	return 0
 end 'main'
 ```
@@ -443,7 +613,7 @@ end 'main'
 0
 ```
 ```stdout
-3 2
+3 2 2
 ```
 
 <!-- test: a-chain-of-distinct-services-holding-each-others-handles-is-accepted -->
@@ -600,37 +770,40 @@ end 'main'
 answer 42
 ```
 
-<!-- test: a-service-keeping-a-conformer-built-at-a-type-parameter-is-refused -->
-<!-- skip: language difference: a service's handle does not own it, a word that keeps nothing alive, so a state that holds a handle to its own service, or to one that holds a handle back, makes no cycle, and only the scope that holds its owner ends a service (docs/DIFFERENCES.md: Services) -->
-`Wrap with T` hands out a `Gen with T` as a `Sink`, so used as `Wrap with Echo.handle` it builds a `Gen with Echo.handle` that no source text spells. `Echo` keeps a `Sink` in its state and `put` stores one of those, so the state reaches its own handle through an instance the program never writes: a conformer built at a type parameter stands for a holder of any service handle.
+<!-- test: a-service-keeping-a-conformer-built-at-a-type-parameter-is-ended-by-its-owner -->
+`Wrap with T` hands out a `Gen with T` as a `Sink`, so used as `Wrap with Echo.handle` it builds a `Gen with Echo.handle`
+that no source text spells. `Echo` keeps a `Sink` in its state and `put` replaces it by one of those, so the state holds
+a conformer over its own handle and the service still ends with its owner.
+
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-interface Sink
-	function take(mutates self, by Tally)
+interface Sink requires service
+	function take(mutates self, by Tally) returns Tally
 end 'Sink'
 
 type Gen uses T implements Sink
 	var held as T
 	var seen as Tally
 
-	static function create(held T) returns Self
-		return Self{held: held, seen: 0}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone(), seen: 0}
 	end 'create'
 
-	function take(mutates self, by Tally)
-		self.seen = self.seen + by
+	function take(mutates self, by Tally) returns Tally
+		self.seen = try self.seen + by otherwise panic("out of range")
+		return self.seen
 	end 'take'
 end 'Gen'
 
 type Wrap uses T
 	var seed as T
 
-	static function create(seed T) returns Self
+	static function create(consumes seed T) returns Self
 		return Self{seed: seed}
 	end 'create'
 
-	function asSink() returns Sink
+	function asSink() returns Sink where T implements Copyable
 		return Gen.create(self.seed)
 	end 'asSink'
 end 'Wrap'
@@ -646,21 +819,33 @@ service Echo
 		return Self{sink: TallyGen.create(0)}
 	end 'create'
 
-	export function put(me Echo.handle)
+	export function put(mutates self, consumes me Echo.handle)
 		let wrapped = EchoWrap.create(me)
 		self.sink = wrapped.asSink()
 	end 'put'
+
+	export function ping(mutates self) returns Tally
+		return self.sink.take(1)
+	end 'ping'
 end 'Echo'
 
 function main() returns ExitCode
 	let echo = spawn Echo.create()
-	try echo.put(echo.handle) otherwise return 1
-	echo.shutdown()
+	let first = try await echo.ping() otherwise 0
+	let second = try await echo.ping() otherwise 0
+	try echo.put(echo.handle) otherwise ignore
+	let third = try await echo.ping() otherwise 0
+	print("{first} {second} {third}\n")
+	echo.handle.shutdown()
+	echo.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E4014: <fragment>:36:6: type 'Echo' reaches a service handle that reaches it again (via Echo → sink: Sink → Gen with T → type argument → Echo.handle → Echo); a service's handle is counted by its holder, so the cycle is never freed. Pass the handle with each message, or use distinct types
+```exitcode
+0
+```
+```stdout
+1 2 1
 ```
 
 <!-- test: a-conformer-built-at-a-type-parameter-is-accepted-when-no-service-holds-its-interface -->

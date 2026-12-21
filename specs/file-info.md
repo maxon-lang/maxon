@@ -16,9 +16,9 @@ Retrieve metadata about a file using `File.info()`. Returns a `FileInfo` struct 
 ```text
 type FileInfo
   export let size as FileSize              // file size in bytes
-  export let modifiedTime as Timestamp     // last modification time (Unix epoch seconds)
-  export let createdTime as Timestamp      // creation time (Unix epoch seconds)
-  export let accessedTime as Timestamp     // last access time (Unix epoch seconds)
+  export let modifiedTime as Timestamp     // last modification time (Unix seconds and nanoseconds)
+  export let createdTime as FileCreatedTime // creation time: time(Timestamp), or notReported where the file system keeps none
+  export let accessedTime as Timestamp     // last access time (Unix seconds and nanoseconds)
   export let isDirectory as bool           // true if path is a directory
   export let isReadOnly as bool            // true if file is read-only
 end 'FileInfo'
@@ -44,15 +44,6 @@ let fi = try File.info(FilePath from "data.txt") otherwise 'e'
 end 'e'
 print("size: {fi.size}, modified: {fi.modifiedTime}")
 ```
-
-## Targets
-
-<!-- unsupported-targets: wasm32-wasi -->
-**`file-io.md`'s "Targets — the one statement of the FILESYSTEM gate"**: `File.info` lowers to the
-runtime entry `__mf_stat` and the cases that create their fixture reach `__mf_open_write` too, and
-neither has a wasm32-wasi implementation — `E3104`, raised by
-`SemanticCheck.requireTargetSupportsCallee`, not by the marker. The reason is written down there and
-not repeated here.
 
 ## Tests
 
@@ -84,7 +75,6 @@ size=5
 ```
 
 <!-- test: file-info.timestamps -->
-<!-- skip: language difference: createdTime is a FileCreatedTime, time or notReported, where maxon gives a Timestamp that is st_ctime on Linux, so a comparison of it with a number does not type-check, and a Timestamp is a record of seconds and nanoseconds, so neither does a comparison of modifiedTime or accessedTime with a number (docs/DIFFERENCES.md) -->
 ```maxon
 function main() returns ExitCode
 	let path = FilePath from "test_fi_times.txt"
@@ -97,15 +87,19 @@ function main() returns ExitCode
 	end 'e'
 	try File.delete(path) otherwise ignore
 	// Timestamps should be reasonable Unix epoch values (after year 2020 = 1577836800)
-	if fi.modifiedTime < 1577836800 'mt'
+	if fi.modifiedTime.seconds < 1577836800 'mt'
 		print("modifiedTime too small: {fi.modifiedTime}")
 		return 3
 	end 'mt'
-	if fi.createdTime < 1577836800 'ct'
-		print("createdTime too small: {fi.createdTime}")
+	let createdTooSmall = match fi.createdTime 'created'
+		time(stamp) gives stamp.seconds < 1577836800
+		notReported gives false
+	end 'created'
+	if createdTooSmall 'ct'
+		print("createdTime too small")
 		return 4
 	end 'ct'
-	if fi.accessedTime < 1577836800 'at'
+	if fi.accessedTime.seconds < 1577836800 'at'
 		print("accessedTime too small: {fi.accessedTime}")
 		return 5
 	end 'at'

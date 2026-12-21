@@ -1,24 +1,24 @@
 ---
 feature: withIterator
 status: stable
-keywords: [withIterator, iterator, for-in, advance, current, index, retreat]
+keywords: [iterator, enumerated, for-in, advance, current, createIterator, promise]
 category: stdlib
 ---
 
-# withIterator and iterator navigation
+# Walking a collection with its position, and iterators as values
 
 ## Documentation
 
 ### Overview
 
-`.withIterator()` wraps any `Iterable` and yields `(Iterator, Element)` tuples in a for-loop. The `iter` binding exposes navigation methods on the underlying iterator — `index()`, `advance()`, `retreat()`, `peek()` — so the loop body can introspect or steer iteration.
+`for (position, element) in xs.enumerated()` walks an array and binds each element with its position. The loop binds the position alone, so a body that needs to steer the walk takes an iterator of its own from `createIterator()` and moves it with `advance()` and `retreat()`.
 
 ### Usage
 
 ```text
 let arr = ["a", "b", "c"]
-for (iter, item) in arr.withIterator() 'loop'
-    print("{iter.index()}: {item}\n")
+for (position, item) in arr.enumerated() 'loop'
+    print("{position}: {item}\n")
 end 'loop'
 // 0: a
 // 1: b
@@ -27,9 +27,13 @@ end 'loop'
 
 ### Protocol
 
-The `Iterator` interface is `current()` (infallible) + `advance()` (throws `IterationError.exhausted` at end). A live iterator always points at a valid element; the constructor throws on empty collections. Manual navigation (`iter.advance()`, `iter.retreat()`) inside the body composes with the loop's own advance — the next iteration's header then advances on top of that, so one extra `advance()` in the body skips one element, and a `retreat()` re-visits the current element.
+The `Iterator` interface is `current()` (infallible) + `advance()` (throws `IterationError.exhausted` at end). A live iterator always points at a valid element; `createIterator()` throws on an empty collection.
 
 Iterators are first-class values. Pass a half-consumed iterator into a function and iterate with `for x in iter`: the loop resumes from wherever the iterator is positioned.
+
+An array of promises gives its promises up one at a time: a loop over `drain()` takes each promise out of the array and owns it, so the body awaits it, cancels it or returns it.
+
+## Tests
 
 ## Tests
 
@@ -96,61 +100,6 @@ end 'main'
 0
 ```
 
-<!-- test: withIterator.body-advance-skips-element -->
-<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
-Calling `iter.advance()` inside the for-loop body skips the next element. Body runs on 10, advances to 20, header advances again to 30; so 20 is skipped.
-```maxon
-function main() returns ExitCode
-	let arr = [10, 20, 30, 40]
-	for (iter, value) in arr.enumerated() 'loop'
-		print("{value}\n")
-		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
-		try iter.advance() otherwise break
-	end 'loop'
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-10
-30
-```
-
-<!-- test: withIterator.body-retreat-revisits-element -->
-<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
-Calling `iter.retreat()` inside the body causes the next iteration to re-visit the current element. Without the guard, this would loop forever — we stop after a fixed count.
-```maxon
-function main() returns ExitCode
-	let arr = [10, 20, 30]
-	var visits = 0 as FullRangeInt
-	var retreated = false
-	for (iter, value) in arr.enumerated() 'loop'
-		visits = visits + 1
-		if visits >= 5 'stop'
-			break
-		end 'stop'
-		print("{iter}:{value}\n")
-		if iter == 1 and not retreated 'once'
-			retreated = true
-			// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
-			try iter.retreat() otherwise break
-		end 'once'
-	end 'loop'
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-0:10
-1:20
-1:20
-2:30
-```
-
 <!-- test: withIterator.iterator-as-parameter -->
 An iterator passed to a helper function is still iterable from its current position. The helper consumes the remaining elements.
 ```maxon
@@ -179,10 +128,33 @@ c
 d
 ```
 
+<!-- test: withIterator.an-extension-method-over-the-iterator-element-reaches-a-created-iterator -->
+An `extension Iterator` method that names `Element` reaches the iterator `createIterator()` gives, and answers the element it points at, here a copy of it.
+```maxon
+extension Iterator where Element implements Copyable
+	function currentAgain() returns Element
+		return self.current().clone()
+	end 'currentAgain'
+end 'Iterator'
+
+function main() returns ExitCode
+	let arr = [10, 20, 30, 40]
+	var iter = try arr.createIterator() otherwise return 90
+	try iter.advance() otherwise return 91
+	let value = iter.currentAgain()
+	print("{value}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+20
+```
+
 <!-- test: withIterator.awaits-every-promise-of-an-array -->
-<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (docs/DIFFERENCES.md: A promise leaves an array only by a door that removes it) -->
-Each element a `withIterator` loop binds out of an array of promises is awaited exactly once in the body, so
-every coroutine is consumed by the time the loop ends and the array drops nothing still owed an await.
+A loop over the array's `drain()` takes each promise out and owns it, so awaiting it in the body consumes the coroutine, and by the end of the loop the array drops nothing still owed an await.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -203,12 +175,14 @@ function slowTally(n Tally) returns Tally throws WaitError
 end 'slowTally'
 
 function main() returns ExitCode
-	let promises = TallyPromiseArray.create(0)
+	var promises = TallyPromiseArray.create(0)
 	promises.push(async slowTally(1))
 	promises.push(async slowTally(2))
-	for (position, promise) in promises.enumerated() 'each'
+	var position = 0 as Tally
+	for promise in promises.drain() 'each'
 		let value = try await promise otherwise 0
 		print("{position}: {value}\n")
+		position = try position + 1 otherwise panic("out of range")
 	end 'each'
 	return 0
 end 'main'
@@ -222,7 +196,6 @@ end 'main'
 ```
 
 <!-- test: withIterator.awaits-every-service-reply-of-an-array -->
-<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (docs/DIFFERENCES.md: A promise leaves an array only by a door that removes it) -->
 The same loop over replies to a service's throwing message, whose promise type names the handler's own error
 type, `MathError`.
 ```maxon
@@ -243,25 +216,28 @@ service Calc
 		return Self{calls: 0}
 	end 'create'
 
-	export function divide(n Tally, by Tally) returns Tally throws MathError
-		self.calls = self.calls + 1
+	export function divide(mutates self, n Tally, by Tally) returns Tally throws MathError
+		self.calls = try self.calls + 1 otherwise panic("out of range")
 		if by == 0 'zero'
 			throw MathError.divideByZero
 		end 'zero'
-		return try (n / by) otherwise throw MathError.divideByZero
+		return n / by
 	end 'divide'
 end 'Calc'
 
 function main() returns ExitCode
 	let calc = spawn Calc.create()
-	let replies = ReplyPromiseArray.create(0)
+	var replies = ReplyPromiseArray.create(0)
 	replies.push(try calc.divide(10, by: 2) otherwise panic("an open mailbox with room takes the send"))
 	replies.push(try calc.divide(10, by: 0) otherwise panic("an open mailbox with room takes the send"))
-	for (position, reply) in replies.enumerated() 'each'
+	var position = 0 as Tally
+	for reply in replies.drain() 'each'
 		let value = try await reply otherwise 0
 		print("{position}: {value}\n")
+		position = try position + 1 otherwise panic("out of range")
 	end 'each'
-	calc.shutdown()
+	calc.handle.shutdown()
+	calc.wait()
 	return 0
 end 'main'
 ```
@@ -304,9 +280,7 @@ end 'main'
 ```
 
 <!-- test: withIterator.awaits-only-some-promises-of-an-array -->
-<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (docs/DIFFERENCES.md: A promise leaves an array only by a door that removes it) -->
-A named promise the body awaits on one iteration and not the others is the array's until it is awaited: the
-awaited one empties its slot, and the array drops the rest once.
+A loop over the array's `drain()` owns each promise it takes. The body awaits the second and cancels the others, so every promise is ended once and the total is the awaited one's.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -320,25 +294,32 @@ function slowTally(n Tally) returns Tally
 end 'slowTally'
 
 function main() returns ExitCode
-	let promises = TallyPromiseArray.create(0)
+	var promises = TallyPromiseArray.create(0)
 	promises.push(async slowTally(1))
 	promises.push(async slowTally(2))
 	promises.push(async slowTally(4))
 	var total = 0 as Tally
-	for (position, promise) in promises.enumerated() 'each'
+	var position = 0 as Tally
+
+	for promise in promises.drain() 'each'
 		if position == 1 'second'
-			total = total + (await promise)
-		end 'second'
+			total = try total + (await promise) otherwise panic("out of range")
+		end 'second' else 'others'
+			promise.cancel()
+		end 'others'
+
+		position = try position + 1 otherwise panic("out of range")
 	end 'each'
-	return total as ExitCode
+
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 2
 ```
 
-<!-- test: withIterator.a-loop-that-breaks-before-awaiting-drops-every-promise-once -->
-<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (docs/DIFFERENCES.md: A promise leaves an array only by a door that removes it) -->
+<!-- test: withIterator.error.a-promise-of-an-enumerated-walk-is-refused-at-its-await -->
+The promises of an `enumerated()` walk stay the array's, so the loop's binding only borrows one, and awaiting it, which would take it, is refused.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -352,17 +333,94 @@ function slowTally(n Tally) returns Tally
 end 'slowTally'
 
 function main() returns ExitCode
-	let promises = TallyPromiseArray.create(0)
+	var promises = TallyPromiseArray.create(0)
+	promises.push(async slowTally(1))
+	promises.push(async slowTally(2))
+	promises.push(async slowTally(4))
+	var total = 0 as Tally
+
+	for (position, promise) in promises.enumerated() 'each'
+		if position == 1 'second'
+			total = try total + (await promise) otherwise panic("out of range")
+		end 'second'
+	end 'each'
+
+	return try total as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E3141: specs/with-iterator/withIterator.error.a-promise-of-an-enumerated-walk-is-refused-at-its-await.maxon:22:31: 'promise' is or holds a promise the loop only lends, so it cannot be moved into an 'await': a promise has one owner, which awaits it; walk the array with 'drain()', which hands over each promise, or take them out one at a time with 'pop()'
+```
+
+<!-- test: withIterator.error.a-drain-that-breaks-before-awaiting-is-refused -->
+A loop over `drain()` takes every promise out of the array, so one that ends early with `break` would drop the promises it has not reached, and is refused.
+```maxon
+typealias Tally = int(0 to u64.max)
+
+typealias TallyPromise = Promise with Tally
+
+typealias TallyPromiseArray = Array with TallyPromise
+
+function slowTally(n Tally) returns Tally
+	sleep(1)
+	return n
+end 'slowTally'
+
+function main() returns ExitCode
+	var promises = TallyPromiseArray.create(0)
 	promises.push(async slowTally(1))
 	promises.push(async slowTally(2))
 	var total = 0 as Tally
-	for (position, promise) in promises.enumerated() 'each'
+	var position = 0 as Tally
+
+	for promise in promises.drain() 'each'
 		if position == 1 'second'
 			break
 		end 'second'
-		total = total + (await promise)
+
+		total = try total + (await promise) otherwise panic("out of range")
+		position = try position + 1 otherwise panic("out of range")
 	end 'each'
-	return total as ExitCode
+
+	return try total as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E3213: specs/with-iterator/withIterator.error.a-drain-that-breaks-before-awaiting-is-refused.maxon:22:4: a walk of 'promises.drain()' that ends early drops 'promise', which was never awaited, cancelled, stored or returned, and the promises it has not reached: `await promise` or call `promise.cancel()` before the walk ends, and walk it to its end, or take them out one at a time with 'promises.pop()', which may stop early and leaves the rest in 'promises'
+```
+
+<!-- test: withIterator.a-loop-that-breaks-before-awaiting-drops-every-promise-once -->
+A loop that takes promises with `pop()` and breaks before awaiting the last leaves it in the array, which drops it once, when it ends.
+```maxon
+typealias Tally = int(0 to u64.max)
+
+typealias TallyPromise = Promise with Tally
+
+typealias TallyPromiseArray = Array with TallyPromise
+
+function slowTally(n Tally) returns Tally
+	sleep(1)
+	return n
+end 'slowTally'
+
+function main() returns ExitCode
+	var promises = TallyPromiseArray.create(0)
+	promises.push(async slowTally(2))
+	promises.push(async slowTally(1))
+	var total = 0 as Tally
+	var position = 0 as Tally
+
+	while promises.count() > 0 'each'
+		if position == 1 'second'
+			break
+		end 'second'
+
+		let promise = promises.pop()
+		total = try total + (await promise) otherwise panic("out of range")
+		position = try position + 1 otherwise panic("out of range")
+	end 'each'
+
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -370,7 +428,7 @@ end 'main'
 ```
 
 <!-- test: withIterator.nested-loops-over-two-promise-arrays -->
-<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (docs/DIFFERENCES.md: A promise leaves an array only by a door that removes it) -->
+Two nested loops over the drains of two promise arrays. The outer loop awaits its promise, and the inner loop, which takes every promise of its array on the first pass, awaits the one at the matching position and cancels the others; the second pass finds the array empty.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -384,51 +442,32 @@ function slowTally(n Tally) returns Tally
 end 'slowTally'
 
 function main() returns ExitCode
-	let outer = TallyPromiseArray.create(0)
+	var outer = TallyPromiseArray.create(0)
 	outer.push(async slowTally(1))
 	outer.push(async slowTally(2))
-	let inner = TallyPromiseArray.create(0)
+	var inner = TallyPromiseArray.create(0)
 	inner.push(async slowTally(10))
 	inner.push(async slowTally(20))
 	var total = 0 as Tally
-	for (_, o) in outer.enumerated() 'eachOuter'
-		total = total + (await o)
-		for (position, i) in inner.enumerated() 'eachInner'
-			if position as Tally == total - 1 'matching'
-				total = total + (await i)
-			end 'matching'
+
+	for o in outer.drain() 'eachOuter'
+		total = try total + (await o) otherwise panic("out of range")
+		var position = 0 as Tally
+
+		for i in inner.drain() 'eachInner'
+			if position == try total - 1 otherwise panic("out of range") 'matching'
+				total = try total + (await i) otherwise panic("out of range")
+			end 'matching' else 'others'
+				i.cancel()
+			end 'others'
+
+			position = try position + 1 otherwise panic("out of range")
 		end 'eachInner'
 	end 'eachOuter'
-	return total as ExitCode
+
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 13
-```
-
-<!-- test: withIterator.the-wrapper-takes-an-extension-method-over-the-iterator-element -->
-<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
-The wrapper conforms to `Iterator` with the tuple `(Source, Element)` as its one associated type, so an `extension Iterator` method that names `Element` reaches it and answers that tuple.
-```maxon
-extension Iterator
-	function currentAgain() returns Element
-		return self.current()
-	end 'currentAgain'
-end 'Iterator'
-
-function main() returns ExitCode
-	let arr = [10, 20, 30, 40]
-	// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
-	let wrapped = try arr.withIterator() otherwise return 90
-	try wrapped.advance() otherwise return 91
-	let (iter, value) = wrapped.currentAgain()
-	print("{iter.index()}:{value}\n")
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-1:20
 ```

@@ -58,33 +58,35 @@ element is the ranged `Byte` (`int(0 to u8.max)`). The two are therefore interch
 position, including when `let`-bound, and elements read out of one may be ordered-compared against
 elements read out of the other.
 
-### Immutable image data
+### A literal is a writable array
 
-A byte string literal is `immutable` image data, written inline or bound to a `let`: the array lives in
-the program image and is never allocated per use. Reading it is free. A write through it is refused: a
-`var` bound to a literal and then written (`push`, `set`, `remove`, `resize`, …) is E3207, and so is
-passing the literal to a parameter its callee writes. Storing it into a plain `ByteArray` field, array
-element or union payload is E3196, and returning it from a result not marked `returns immutable` is
-E3209. To get a writable array, take `.clone()` of the literal, build one with `ByteArray.create` and
-`push`, or call `"text".toByteArray()`.
+A byte string literal is a fresh `ByteArray` each time it is evaluated, copied from its bytes in the executable's data, and
+the program may write it: a `var` bound to a literal can be written (`push`, `set`, `remove`, `resize`, ...), and
+passing the literal to a parameter its callee writes is the callee's own. `.clone()` of a literal, `ByteArray.create`
+with `push`, and `"text".toByteArray()` build the same kind of array.
 
 ```text
-var copy = b"hi".clone()       // a private, writable array
+var copy = b"hi".clone()       // a writable array of its own
 copy.push(88)
 ```
 
 ### At module scope
 
-A byte string literal is a compile-time constant, so it may initialize a module-scope `let`. The array
-is materialized ONCE at startup and every reference loads it — so a byte string constant on a hot path
-costs no allocation per use.
+A byte string literal is a constant, so it may initialize a module-scope `let`. Every reference to the constant reads
+it, and a write goes to a copy: a constant pushed into a container, handed to a factory that keeps it, or appended to a
+list leaves the constant as it was.
 
 ```text
-let Keyword = b"critsplit"     // one ByteArray for the whole program
+let Keyword = b"critsplit"     // one ByteArray constant for the whole program
 ```
 
-`let X = "lit".toByteArray()` builds the same array before `main` instead, by a call; `let X = b"lit"`
-needs none.
+`let X = "lit".toByteArray()` is refused at module scope: an initializer of a module-level `let` calls nothing but a
+literal factory, so write `let X = b"lit"`, or build the array where it is used.
+
+### A raw newline ends the literal
+
+A raw newline written inside `b"..."` ends the literal unterminated (`E1002`), as it does in a string literal. Write the
+escape `\n` for the byte.
 
 ## Tests
 
@@ -303,7 +305,6 @@ end 'main'
 ```
 
 <!-- test: byte-string-literal.error.tobytearray-global-is-refused -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 
 A global's initializer calls nothing, so a method call whose result is a record is refused there; the `ByteArray`
 is built where it is used.
@@ -317,7 +318,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:2:9: the initializer of 'B' calls 'String.toByteArray': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:2:9: the initializer of 'B' calls 'String.toByteArray': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: byte-string-literal.tobytearray-local -->
@@ -371,10 +372,7 @@ end 'main'
 ```
 
 <!-- test: byte-string-literal.push-grows-off-rdata -->
-
-A literal's array lives in `.rdata` and is never written, so the writable array is a `.clone()`: its bytes are
-copied into a heap buffer of its own. Pushing onto it grows that buffer and leaves the `.rdata` blob
-alone — the run reports no leak, and the grown array drops leak-free.
+The writable array is the `.clone()` of a literal, an array of its own. Pushing onto it grows it, the run reports no leak, and the grown array drops leak-free.
 ```maxon
 function main() returns ExitCode
 	var a = b"hi".clone()
@@ -468,10 +466,7 @@ end 'main'
 ```
 
 <!-- test: byte-string-literal.set-detaches-from-rdata -->
-
-An in-place `set` on the `.clone()` of a byte-string literal writes the clone's private buffer, never the
-literal's `.rdata`, which is mapped read-only. The clone copies the `length · element_size` live bytes, so
-the other elements survive the write.
+An in-place `set` on the `.clone()` of a byte-string literal writes that array, and the other elements survive the write.
 ```maxon
 function main() returns ExitCode
 	var a = b"hi".clone()
@@ -490,10 +485,7 @@ end 'main'
 ```
 
 <!-- test: byte-string-literal.clear-detaches-from-rdata -->
-
-`clear` zeroes the whole live region in place, so on a byte-string literal itself it would write `.rdata`;
-on the `.clone()` it writes the private buffer. The cleared array must remain a usable, writable array — the
-push below lands in the clone's buffer, not back in the blob.
+`clear` on the `.clone()` of a literal empties it. The cleared array must remain a usable, writable array: the push below lands in it.
 ```maxon
 function main() returns ExitCode
 	var a = b"hey".clone()
@@ -512,9 +504,7 @@ end 'main'
 ```
 
 <!-- test: byte-string-literal.remove-detaches-from-rdata -->
-
-`remove` shifts the tail down one slot — an in-place write — so it runs on the `.clone()`. The
-removed element is read out of the buffer and the survivors are compacted in the private copy.
+`remove` shifts the tail down one slot, an in-place write, so it runs on the `.clone()`. The removed element is read out and the survivors are compacted.
 ```maxon
 function main() returns ExitCode
 	var a = b"hey".clone()
@@ -532,9 +522,7 @@ end 'main'
 ```
 
 <!-- test: byte-string-literal.pop-detaches-from-rdata -->
-
-`pop` zeroes the slot it vacates (the `[length, capacity)`-is-zero invariant), so it too writes the
-buffer, and so it runs on the `.clone()`.
+`pop` takes the last element out of the `.clone()`, and the rest of the array is as it was.
 ```maxon
 function main() returns ExitCode
 	var a = b"yo".clone()
@@ -552,11 +540,7 @@ end 'main'
 ```
 
 <!-- test: byte-string-literal.detach-happens-once -->
-
-The clone owns one private buffer for every later write. A second write that copied again would allocate a
-fresh buffer and abandon the first one — the leak check would exit 101 — and the grow below would then be
-reallocating a buffer that had just been replaced. Both writes must land in the same private buffer, and the
-grow must carry all three earlier bytes forward.
+Two writes and a grow on one clone land in the same array: the three earlier bytes are carried forward by the grow, and the leak check reports nothing.
 ```maxon
 function main() returns ExitCode
 	var a = b"abc".clone()
@@ -579,17 +563,7 @@ end 'main'
 ```
 
 <!-- test: byte-string-literal.detached-literal-drops-clean -->
-
-A literal's clone has a `capacity@16` that is not the rdata sentinel, so its drop legitimately frees
-the buffer — the one it allocated, never the blob. Five clone-and-drop rounds make either mistake loud:
-a missed free leaks (exit 101) and a freed blob corrupts the allocator.
-
-⚠ **ITS EMITTED CODE CARRIES A NARROWING GUARD IN A PROGRAM THAT NEVER DECLARES `Byte`.** `stdlib/String.maxon`
-supplies `public typealias Byte = int(0 to u8.max)` (`:22`), so a `b"…"` literal's element has a DECLARED
-RANGE and `a.set(0, value: n as Byte)` — an `Integer` cast into a `Byte` slot — gets the narrowing guard. The slot before
-`__managed_set` holds `cmpRegImm32 rbx, 0` / `cmpRegImm32 rbx, 255` / `mrt_panic`, and the
-`movRegReg rcx, r12` / `__managed_set` sequence follows under the `__rc_ok` label; with `Byte` UNDECLARED
-the slot holds only `movRegReg rcx, r12`.
+Five clone-and-drop rounds: each clone is written and read, and a clone that were not freed would leak and fail the leak check. The element of a `b"…"` literal is a `Byte`, so the `Integer` that is set into it is converted with `try … as Byte`.
 ```maxon
 function detachAndRead(n Integer) returns Integer
 	var a = b"hi".clone()
@@ -618,10 +592,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: byte-string-literal.untouched-literal-drops-clean -->
-
-The other half of the same rule: a literal that is only READ never detaches, so its `capacity@16` stays
-the sentinel and its drop must still skip the buffer free. `__mm_free` on a `.rdata` address that was
-never allocated corrupts the allocator; three rounds make it loud.
+A literal that is only read: three rounds bind it, read its first byte and drop it, and nothing leaks.
 ```maxon
 function main() returns ExitCode
 	var total = 0 as Count
@@ -644,12 +615,7 @@ end 'main'
 ```
 
 <!-- test: byte-string-literal.empty-literal-detaches -->
-
-A ZERO-LENGTH clone must still own a private buffer. Skipping it as an optimization leaves the rdata pointer
-in the record with the sentinel capacity still in place, and the next reallocation then reads a header that
-does not exist. The clone of `b""` has no writable in-place mutator (`set`/`remove`/`pop` all throw on
-empty), so the zero-byte buffer is reached through the grow path: `resize` publishes two zero-filled slots
-that the `set`s below then write.
+The clone of `b""` has no writable in-place mutator (`set`, `remove` and `pop` all throw on an empty array), so the writes are reached through the grow: `resize` publishes two zero-filled slots that the `set`s below then write.
 ```maxon
 function main() returns ExitCode
 	var a = b"".clone()
@@ -669,14 +635,8 @@ end 'main'
 2 65 66
 ```
 
-<!-- test: error.byte-string-literal.constant-pushed-into-a-container-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-
-⭐ **THE EIGHT CLONE CASES ABOVE WRITE A HEAP COPY. A LITERAL'S OWN RECORD, INLINE OR BOUND TO A MODULE-LEVEL
-`let`, IS `.rdata` ITSELF**, so a mutation reached through it would write a read-only page.
-
-So the constant may never come to rest in a mutable sink: pushing it into a container whose element is a
-plain `ByteArray` is E3196; declare the element `immutable ByteArray`, or push a `clone()`.
+<!-- test: byte-string-literal.constant-pushed-into-a-container-leaves-the-constant-as-it-was -->
+A module-scope constant pushed into a container is stored as a copy of its own: the element is borrowed when read, so a write goes to a clone of it, and the constant keeps its nine bytes. Prints `10 9 99`.
 ```maxon
 typealias ByteArrayArray = Array with ByteArray
 
@@ -685,23 +645,22 @@ let Keyword = b"critsplit"
 function main() returns ExitCode
 	var a = ByteArrayArray.create(0)
 	a.push(Keyword)
-	var e = try a.get(0) otherwise b""
+	var e = a.get(0).clone()
 	e.push(88)
 	let k = try Keyword.get(0) otherwise 0
 	print("{e.count()} {Keyword.count()} {k}")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3196: <fragment>:8:10: cannot store an immutable 'ByteArray' into 'an element of the container push writes', which holds a mutable 'ByteArray'; declare the element `immutable ByteArray`
+```stdout
+10 9 99
+```
+```exitcode
+0
 ```
 
-<!-- test: error.byte-string-literal.constant-handed-to-a-factory-that-keeps-it-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-
-The other durable sink: a field of a record a factory builds. `Holder.create` keeps its argument in a plain
-`ByteArray` field, so the record it returns holds the constant and is read-only for the caller; writing through
-it is E3197. Pass a `clone()`, or declare the field and the parameter `immutable ByteArray`.
+<!-- test: byte-string-literal.constant-handed-to-a-factory-that-keeps-it-leaves-the-constant-as-it-was -->
+The other durable sink: a field of a record a factory builds. `Holder.create` keeps a clone of its argument in the field, so the writes through `h.b` land in the record's own array and the constant is as it was. Prints `10 9 99`.
 ```maxon
 let Keyword = b"critsplit"
 
@@ -709,7 +668,7 @@ type Holder
 	export var b as ByteArray
 
 	static function create(b ByteArray) returns Self
-		return Self{b: b}
+		return Self{b: b.clone()}
 	end 'create'
 end 'Holder'
 
@@ -721,15 +680,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:14:7: cannot write 'a container' through 'a call result', which is read-only
+```stdout
+10 9 99
+```
+```exitcode
+0
 ```
 
-<!-- test: error.byte-string-literal.constant-appended-to-a-corpus-container-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-
-`List.append` is a CORPUS member, so the constant reaches storage through a parameter the stdlib body keeps
-rather than through a compiler-emitted container primitive. The refusal is the same at either door.
+<!-- test: byte-string-literal.constant-appended-to-a-list-leaves-the-constant-as-it-was -->
+A constant appended to a `List` of `ByteArray`: the element taken back out is owned, so pushing to it changes that array alone, and the constant keeps its nine bytes. Prints `10 9 99`.
 ```maxon
 typealias ByteArrayList = List with ByteArray
 
@@ -745,24 +704,24 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3196: <fragment>:8:12: cannot store an immutable 'ByteArray' into 'List.append.value', which holds a mutable 'ByteArray'; declare the element `immutable ByteArray`
+```stdout
+10 9 99
+```
+```exitcode
+0
 ```
 
-<!-- test: error.byte-string-literal.a-var-bound-to-a-literal-is-not-writable -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-
-A `var` bound to a literal holds the literal's `immutable` image data, so writing it is E3207; take a
-`.clone()` for a writable array, as the cases above do.
+<!-- test: byte-string-literal.a-var-bound-to-a-literal-is-writable -->
+A `var` bound to a literal is writable: the push grows a buffer of its own, as the push onto the `.clone()` of a literal does. Returns `3`, the two bytes of `hi` and the one pushed.
 ```maxon
 function main() returns ExitCode
 	var a = b"hi"
 	a.push(88)
-	return a.count()
+	return try a.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3207: <fragment>:4:5: 'push' needs a writable receiver; 'a' is immutable
+```exitcode
+3
 ```
 
 <!-- test: error.byte-string-literal.negative-resize-is-refused -->
@@ -792,8 +751,7 @@ error E3005: specs/byte-string-literal/error.byte-string-literal.negative-resize
 ```
 
 <!-- test: byte-string-literal.laundered-negative-resize-panics-at-the-door -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-The laundered twin: the door refuses it at run time instead, BEFORE the buffer's own abort can be reached.
+The laundered twin: the conversion to an `ElementIndex` refuses it at run time, and its `otherwise panic` handler runs, before any `resize` is reached.
 ```maxon
 typealias Signed = int(i64.min to i64.max)
 
@@ -802,8 +760,9 @@ function launder(n Signed) returns Signed
 end 'launder'
 
 function main() returns ExitCode
-	let a = b"hey".clone()
-	a.resize(launder(-2) as ElementIndex)
+	var a = b"hey".clone()
+	let n = try launder(-2) as ElementIndex otherwise panic("out of range")
+	a.resize(n)
 	return 0
 end 'main'
 ```
@@ -811,35 +770,14 @@ end 'main'
 2
 ```
 ```stderr
-panic at byte-string-literal.laundered-negative-resize-panics-at-the-door.test:10: Range check failed: value outside typealias 'ElementIndex'
+panic at byte-string-literal.laundered-negative-resize-panics-at-the-door.test:10: out of range
 Stack trace:
   in main
   in mrt_start
 ```
 
-### A RAW newline in the body — legal in Maxon, E1002 here
-
-A byte string is byte-exact, so a literal newline written inside `b"…"` **is** the byte it spells: the
-literal spans source lines and holds `0x0A` at that position. `Runtime/GtRuntime.maxon:568` is the
-consumer — `let GtTraceNewlineText = b"` with the closing quote on the next line is how this compiler's
-own source spells a one-byte newline constant.
-
-⛔ **A `String` literal is the opposite, and the asymmetry is deliberate.** `"…"` carries interpolation
-and escape decoding and is line-oriented; a raw newline in one is `E1002 Unterminated string literal`
-which is what catches a missing closing quote. In
-one program, both forms: the byte string compiles and holds the newline, the String literal does not.
-Do not "unify" the two scanners on this point.
-
-⚠ **AND A SCANNER THAT CONSUMES A NEWLINE OWES THE LINE COUNTER.** A body that swallows newlines without
-counting them leaves `line` short for the whole rest of the file, and every diagnostic after it names
-somebody else's code. That defect costs twice over: wrong diagnostic
-lines, and `maxon fmt` silently DELETING comments, because it keys them by true source line and emits
-them against token lines. Counting happens in the one mover every scan funnels through, so the
-second case below is what stands between this feature and that defect.
-
-<!-- test: byte-string-literal.raw-newline-spans-source-lines -->
-<!-- skip: language difference: a raw newline in a byte string ends it unterminated (E1002), as in a string (docs/DIFFERENCES.md: byte strings) -->
-The literal below is written across three source lines and holds exactly the five bytes `a \n b \n c`.
+<!-- test: byte-string-literal.error.a-raw-newline-in-the-body-ends-the-literal-unterminated -->
+A raw newline written inside `b"..."` ends the literal unterminated, as in a string literal: the three-line literal below is refused at the first line it spans. The escape `\n` spells the byte.
 ```maxon
 let Spanning = b"a
 b
@@ -853,50 +791,7 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-count=5 first=97 nl=10 last=99
-```
-
-<!-- test: byte-string-literal.raw-newline-of-its-own -->
-<!-- skip: language difference: a raw newline in a byte string ends it unterminated (E1002), as in a string (docs/DIFFERENCES.md: byte strings) -->
-A byte string whose whole body is one raw newline — the `GtRuntime.maxon:568` shape, verbatim.
-```maxon
-let GtTraceNewlineText = b"
-"
-
-function main() returns ExitCode
-	let only = try GtTraceNewlineText.get(0) otherwise panic("get(0)")
-	print("count={GtTraceNewlineText.count()} byte={only}")
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-count=1 byte=10
-```
-
-<!-- test: error.raw-newline-keeps-diagnostic-lines-honest -->
-<!-- skip: language difference: a raw newline in a byte string ends it unterminated (E1002), as in a string (docs/DIFFERENCES.md: byte strings) -->
-⭐⭐ **THE DRIFT GUARD, AND IT IS THE ONLY OBSERVABLE THERE IS.** The literal above the error swallows
-TWO newlines, so a lexer that consumes them without counting reports this call two lines too early —
-at line 6 with the counting removed, against the line 8 it is written on. Nothing else in the
-suite can see that: the program compiles, runs and answers correctly either way, and only the POSITION
-in the diagnostic moves.
-```maxon
-let Spanning = b"a
-b
-c"
-
-function main() returns ExitCode
-	print("len={Spanning.count()}")
-	return undefinedAfterTheLiteral()
-end 'main'
-```
 ```maxoncstderr
-error E3004: specs/byte-string-literal/error.raw-newline-keeps-diagnostic-lines-honest.maxon:8:9: call to undefined function 'undefinedAfterTheLiteral'
+error E1002: <fragment>:2:16: Unterminated string literal
 ```
+

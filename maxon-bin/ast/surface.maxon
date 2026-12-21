@@ -3,10 +3,13 @@
 // unexported constant and function that nothing another module reads names. One record says both what the public text leaves
 // out and which functions the digest of the facts skips (exportedFacts), so the two never disagree on what a module shows.
 //
-// A dependent reads an unexported declaration only through text of the module it reads itself, where the name is written, or
-// as a member of a type that it finds by a name the module's text need not hold: one of the compiler's own members (the names
-// that check.languageMembers lists), a requirement of an interface the type conforms to, or the name of a member that an
-// extension adds, which the type's own member of the name comes before (ProjectNames.metsMember).
+// A dependent that cannot see the module's unmarked declarations (seesUnexported) reads an unexported declaration only through
+// text of the module it reads itself, where the name is written, or as a member of a type that it finds by a name the module's
+// text need not hold: one of the compiler's own members (the names that check.languageMembers lists), a requirement of an
+// interface the type conforms to, or the name of a member that an extension adds, which the type's own member of the name comes
+// before (ProjectNames.metsMember). One that sees them, as a module staged in a module of the library sees that module's, may
+// name any of them and copy any body, and its key holds the module's whole source (driver.addNamedSummaries): what the surface
+// hides is no read of it.
 //
 // A hidden member of a type still shows its type, its name and whether it is a constant or a function: the check of a dependent
 // finds a member before it asks whether the dependent may name it, so a bare name in an extension of the type, or a qualified
@@ -163,7 +166,7 @@ export type SurfaceDraft
 			hidden.insert(hideable.name.clone(), value: true)
 			extents.push(hideable.extent.clone())
 		end 'hideables'
-		for use in m.nameUses 'uses'
+		for use in m.tree.nameUses 'uses'
 			if holding(self.omitted, at: use.start as Count).isSome() then continue 'uses'
 			let name = m.tree.text.sliceBytes(use.start as Count, endPos: use.endOffset())
 			if not hidden.has(name) then continue 'uses'
@@ -290,60 +293,80 @@ end 'hidesNode'
 
 // holdToShown stops the compile where the task whose view is in views reads entry, the entry of a function of another module
 // that the surface of that module hides, and holdConstantToShown where it reads the constant ref of one: an edit of the hidden
-// declaration would leave the reader's units, its checked state and its findings in the cache as they were. A name that the
-// reader's text writes is not one of those reads: its check refuses the name as unexported (E3008), and a module with an error
-// keeps no entry. Only a task up to its module's lower reads by this rule (ReadRule.shown): a later one reads the functions that
-// the bodies it copies call, which the summaries answer for.
+// declaration would leave the reader's units, its checked state and its findings in the cache as they were. A read by a reader
+// that sees the declaration (seesUnexported) is not such, since its key holds the owner's whole source
+// (driver.addNamedSummaries) and an edit of the declaration changes the key. A reader that is refused the name (E3008) meets no
+// guard: its refusal reads the declaration through the listing alone (listedFuncEntry, check.requireVisible), before anything
+// else of it, and a module with an error keeps no entry for an edit to leave stale. Only a task up to its module's lower reads
+// by this rule (ReadRule.shown): a later one reads the functions that the bodies it copies call, which the summaries answer for.
 function holdToShown(views TaskViews, entry FuncEntry)
 	if not readsShownOnly(views) then return
 	let view = viewOfTask(views)
-	if hidesEntry(view, entry: entry) and not writesName(view, name: entry.name) then stopAtHidden(view, name: entry.name, module: entry.module)
+	let hider = hidingModule(view, entry: entry)
+	if not hider.isSome() then return
+	let module = hider.unwrap()
+	if not keyedOnSource(view, module: module) then stopAtHidden(view, name: entry.name, module: module)
 end 'holdToShown'
 
 function holdConstantToShown(p Project, ref DeclRef)
 	if not readsShownOnly(p.views) then return
 	let view = viewOfTask(p.views)
-	if hidesNodeFrom(view, module: ref.module, node: declNodeID(p, ref: ref)) and not writesName(view, name: nestedAliasMember(declName(p, ref: ref))) then stopAtHidden(view, name: declName(p, ref: ref), module: ref.module)
+	if hidesNodeFrom(view, module: ref.module, node: declNodeID(p, ref: ref)) and not keyedOnSource(view, module: ref.module) then stopAtHidden(view, name: declName(p, ref: ref), module: ref.module)
 end 'holdConstantToShown'
+
+// keyedOnSource is whether the key of the task of view holds the whole source of module, as that of a reader that sees its
+// unmarked declarations does.
+function keyedOnSource(view TaskView, module diag.ModuleID) returns bool
+	return seesUnexported(view.moduleAt(modIndex(module)), from: view.heldModel().lent)
+end 'keyedOnSource'
 
 // requireShownFunction stops the compile where the surface of another module hides the function f from the task that reads p,
 // whatever the task's text writes: one that the check calls by a name of the language's or as a requirement, and refuses none of.
 export function requireShownFunction(p Project, ms ModuleState, f FuncID)
-	if not readsShownOnly(p.views) or not hidesAcross(p, ms: ms, f: f) then return
+	if not readsShownOnly(p.views) then return
+	let view = viewOfTask(p.views)
 	let entry = listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f)
-	stopAtHidden(viewOfTask(p.views), name: entry.name, module: entry.module)
+	match hidingModule(view, entry: entry) 'hider'
+		some(module) then stopAtHidden(view, name: entry.name, module: module)
+		none then return
+	end 'hider'
 end 'requireShownFunction'
 
 // requireFoundByText stops the compile where a check held to the surfaces finds a static member of a type of another module by a
 // name that neither the text it checks writes nor a surface shows for the members of types (ProjectNames.metsMember): a name of
 // the language's, which the lookup must take as a check.LanguageMember, so that every surface shows the members of the name. It
-// asks it of a member that the surface shows too, so that the first program to use such a name stops.
+// asks it of a member that the surface shows too, so that the first program to use such a name stops. A static let that the
+// resolve takes from the list of its declaring module (ast.nestedStatics) is found by no name, and is asked of none.
 // requireMethodFoundByText does so of the method f where it is static.
 function requireFoundByText(p Project, module diag.ModuleID, name String)
 	if not readsShownOnly(p.views) then return
 	let view = viewOfTask(p.views)
-	if view.held == noneSlot or module == diag.stdlibID or moduleSlot(module) == view.held or p.heldNames().metsMember(name) or writesName(view, name: name) then return
+	if view.held == noneSlot or module == diag.stdlibID or moduleSlot(module) == view.held or p.heldNames().metsMember(name) or view.heldModel().lent.tree.writes(name) then return
 	panic("ast: {view.reader} finds the static member '{name}' of a type of {view.moduleAt(modIndex(module)).display()} by a name that its text does not write: a name that the language calls is a check.LanguageMember, so that the surface of every module shows its members of that name")
 end 'requireFoundByText'
 
 export function requireMethodFoundByText(p Project, ms ModuleState, f FuncID)
 	if not readsShownOnly(p.views) then return
-	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	let entry = listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f)
 	if entry.isStatic and entry.nodeID != 0 then requireFoundByText(p, module: entry.module, name: entry.name)
 end 'requireMethodFoundByText'
 
 // hidesAcross is whether the surface of another module hides the function f from the task that reads p.
 export function hidesAcross(p Project, ms ModuleState, f FuncID) returns bool
-	return hidesEntry(viewOfTask(p.views), entry: listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f))
+	return hidingModule(viewOfTask(p.views), entry: listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f)).isSome()
 end 'hidesAcross'
 
-// hidesEntry is whether entry is of a function, or an instance or a closure of one, that the surface of another module hides from
-// the task of view.
-function hidesEntry(view TaskView, entry FuncEntry) returns bool
-	if entry.genericOrigin == noFunc then return entry.nodeID != 0 and hidesNodeFrom(view, module: entry.module, node: entry.nodeID)
+// hidingModule is the other module whose surface hides from the task of view the function of entry, or the generic that entry is
+// an instance of, where it hides it.
+function hidingModule(view TaskView, entry FuncEntry) returns Option with diag.ModuleID
+	if entry.genericOrigin == noFunc 'declared'
+		if entry.nodeID != 0 and hidesNodeFrom(view, module: entry.module, node: entry.nodeID) then return Option.some(entry.module)
+		return Option.none
+	end 'declared'
 	let h = entry.genericOrigin as Count
-	return handleSlot(h) != view.held and hidesEntry(view, entry: view.funcSlotAt(handleSlot(h)).entryIn(handleList(h), index: handleIndex(h)))
-end 'hidesEntry'
+	if handleSlot(h) == view.held then return Option.none
+	return hidingModule(view, entry: view.funcSlotAt(handleSlot(h)).entryIn(handleList(h), index: handleIndex(h)))
+end 'hidingModule'
 
 function hidesNodeFrom(view TaskView, module diag.ModuleID, node NodeID) returns bool
 	if not compilesBeside(view, module: module) then return false
@@ -357,24 +380,12 @@ function compilesBeside(view TaskView, module diag.ModuleID) returns bool
 	return view.held != noneSlot and module != diag.stdlibID and placeOf(view, slot: moduleSlot(module)).from == ViewSource.product
 end 'compilesBeside'
 
-// writesName is whether the module that the task of view holds has name as a whole word of its text.
-function writesName(view TaskView, name String) returns bool
-	return hasWord(view.heldModel().lent.tree.text, word: name)
-end 'writesName'
-
-function hasWord(text String, word String) returns bool
-	let last = try text.byteLength() - word.byteLength() otherwise return false
-	for at in 0 to last 'places'
-		let finish = at + word.byteLength()
-		let whole = (at == 0 or not isIdentByte(text.byteAt(at - 1))) and (finish >= text.byteLength() or not isIdentByte(text.byteAt(finish)))
-		if whole and text.sliceBytes(at, endPos: finish) == word then return true
-	end 'places'
-	return false
-end 'hasWord'
-
 function stopAtHidden(view TaskView, name String, module diag.ModuleID)
-	panic("ast: {view.reader} reads '{name}' of {view.moduleAt(modIndex(module)).display()}, which the surface of that module hides, so an edit of it would leave what the reader made in the cache as it was. The surface is to show what the name that found it finds: a name that the language calls is a check.LanguageMember, and a requirement's is in ProjectNames.metsMember")
+	panic("ast: {view.reader} reads '{name}' of {view.moduleAt(modIndex(module)).display()}, which the surface of that module hides, so an edit of it would leave what the reader made in the cache as it was. {hiddenReadFix}")
 end 'stopAtHidden'
+
+// hiddenReadFix is what a guard that stops at a read of a hidden declaration says the surface is to show.
+export let hiddenReadFix = "The surface is to show what the name that found it finds: a name that the language calls is a check.LanguageMember, and a requirement's is in ProjectNames.metsMember; and a reader that sees the module's unmarked declarations is one that seesUnexported says so of, which the reader's key holds the module's whole source for (addNamedSummaries)"
 
 // copiesBody is whether another module copies the body of f, which stands in no declaration whose every body it copies: what
 // readsBodyAcross says of the function's entry once it is declared. A function with a vector in its signature is copied into its

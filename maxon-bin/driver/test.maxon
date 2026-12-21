@@ -37,7 +37,7 @@ let expectStdoutPrefix = "//>"
 let expectMemoryPrefix = "// memory-limit:"
 
 // The time a program's executable may run before the runner ends its process tree and fails the test, which a program that must
-// end sooner than the run's deadline (testRunDeadlineMs) says: a test of the deadline itself, whose program never ends.
+// end sooner than the run's deadline (runDeadlineMs) says: a test of the deadline itself, whose program never ends.
 let deadlineMsPrefix = "// deadline-ms:"
 
 // A program that holds every processor while it runs, as a test of preemption does, runs with the machine to itself: once every
@@ -106,7 +106,7 @@ let fixCaseExtension = ".fix"
 
 let fixedExtension = ".fixed"
 
-// A fix case of this extension is a spec file, whose tests are fixed as `fix specs` fixes them.
+// A fix case of this extension is a spec file, whose tests are fixed as `maxon fix` fixes them.
 let specFixCaseExtension = ".md.fix"
 
 // libraryCaseLine, the first line of a project fix case, makes its files the standard library's: each is at the path its
@@ -162,7 +162,9 @@ type Expectation
 	// stdin is what the program reads as its standard input.
 	var stdin as String
 	var memoryLimitMB as Count
-	// deadlineMs is how long the program's executable may run (deadlineMsPrefix).
+	// statedDeadlineMs is how long the program says its executable may run (deadlineMsPrefix), and deadlineMs how long it may: what
+	// it says, or else what its link calls for (runDeadlineMs), which checkTest decides once the program is linked.
+	var statedDeadlineMs as Option with Count
 	var deadlineMs as Count
 	// markers are the lines of the native-only directive: why the interpreter does not run the program to its end, for each system.
 	var markers as NativeOnlyMarkers
@@ -213,7 +215,7 @@ type Expectation
 	var files as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), modelGap: Option.none, modelled: false, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
+		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), modelGap: Option.none, modelled: false, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
 	end 'new'
 end 'Expectation'
 
@@ -237,6 +239,9 @@ type TestResult
 	var runNanos as Count
 	var runs as Count
 	var interpretedNanos as Count
+	// startsHostProcess is whether the executable of a spec test that passed starts a process of the host (runDeadlineMs), whose
+	// time the run's line of host process starts gives (toolRunsPrefix).
+	var startsHostProcess as bool
 	// failedRun is the run of the program whose failure this is, which says the pins it ran under and the command that runs it
 	// again (hashPinNote).
 	var failedRun as FailedRun
@@ -246,11 +251,11 @@ type TestResult
 
 	// of is a result with nothing to say: one that passed, was left out or is run by hand.
 	static function of(outcome TestOutcome) returns TestResult
-		return TestResult{outcome: outcome, detail: "", runNanos: 0, runs: 0, interpretedNanos: 0, failedRun: FailedRun.native, mint: syntax.Edits.create(0)}
+		return TestResult{outcome: outcome, detail: "", runNanos: 0, runs: 0, interpretedNanos: 0, startsHostProcess: false, failedRun: FailedRun.native, mint: syntax.Edits.create(0)}
 	end 'of'
 
 	static function failed(consumes detail String) returns TestResult
-		return TestResult{outcome: TestOutcome.testFailed, detail: detail, runNanos: 0, runs: 0, interpretedNanos: 0, failedRun: FailedRun.native, mint: syntax.Edits.create(0)}
+		return TestResult{outcome: TestOutcome.testFailed, detail: detail, runNanos: 0, runs: 0, interpretedNanos: 0, startsHostProcess: false, failedRun: FailedRun.native, mint: syntax.Edits.create(0)}
 	end 'failed'
 
 	static function failedIn(run FailedRun, consumes detail String) returns TestResult
@@ -260,7 +265,7 @@ type TestResult
 	end 'failedIn'
 
 	static function unsupported(consumes reason String) returns TestResult
-		return TestResult{outcome: TestOutcome.testUnsupported, detail: reason, runNanos: 0, runs: 0, interpretedNanos: 0, failedRun: FailedRun.native, mint: syntax.Edits.create(0)}
+		return TestResult{outcome: TestOutcome.testUnsupported, detail: reason, runNanos: 0, runs: 0, interpretedNanos: 0, startsHostProcess: false, failedRun: FailedRun.native, mint: syntax.Edits.create(0)}
 	end 'unsupported'
 end 'TestResult'
 
@@ -415,7 +420,7 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 	end 'memory' else if line.startsWith(deadlineMsPrefix) 'deadline'
 		let n = directiveNumber(afterPrefix(line, prefix: deadlineMsPrefix), file: file, directive: "deadline-ms")
 		if n < 1 then panic("test: {file}: malformed deadline-ms: write a number of milliseconds")
-		expect.deadlineMs = n
+		expect.statedDeadlineMs = Option.some(n)
 	end 'deadline' else if line.startsWith(schedulesPrefix) 'schedules'
 		let n = directiveNumber(afterPrefix(line, prefix: schedulesPrefix), file: file, directive: "schedules")
 		if n < 1 then panic("test: {file}: malformed schedules: write a number of schedules from 1")
@@ -681,6 +686,9 @@ type CorpusOptions
 	var workingDirectory as String
 	// sanitizedDirectory is where the sanitized builds of the spec tests run (specSanitizedPrefix).
 	var sanitizedDirectory as String
+	// deadlineMs is the deadline of every case's executable that the run was given (commandline.deadlineMsFlag), which runDeadlineMs
+	// takes in place of the one the executable's link calls for.
+	var deadlineMs as Option with Count
 	// honours is what the run can honour of what its cases ask for: the cases that reach a real external
 	// host (commandline.networkFlag), which a run leaves out by default, and the capabilities of the host that the run found.
 	var honours as RunHonours
@@ -692,7 +700,7 @@ type CorpusOptions
 	var compiler as Option with String
 
 	static function new(consumes base Options) returns CorpusOptions
-		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, sanitizes: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, honours: RunHonours.nothing()}
+		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, sanitizes: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing()}
 	end 'new'
 end 'CorpusOptions'
 
@@ -762,7 +770,17 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			end 'malformed'
 		end 'slowest' else if rest.get(i) == commandline.compileOnlyFlag 'compileOnly'
 			corpus.compilesOnly = true
-		end 'compileOnly' else if rest.get(i) == commandline.networkFlag 'network'
+		end 'compileOnly' else if rest.get(i).startsWith(commandline.deadlineMsFlag) 'deadline'
+			let deadlineMs = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.deadlineMsFlag)) 'deadlineMs'
+				some(n) gives n
+				none gives 0
+			end 'deadlineMs'
+			if deadlineMs < 1 'malformed'
+				printError("test: {commandline.deadlineMsFlag} takes a number of milliseconds from 1\n")
+				return refused
+			end 'malformed'
+			corpus.deadlineMs = Option.some(deadlineMs)
+		end 'deadline' else if rest.get(i) == commandline.networkFlag 'network'
 			corpus.honours.includesNetwork = true
 		end 'network' else if rest.get(i).startsWith(commandline.repeatFlag) 'repeat'
 			let runs = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.repeatFlag)) 'runs'
@@ -1306,7 +1324,9 @@ function checkTest(expect Expectation, file String, consumes compiled CompiledPr
 	// natively alone.
 	let interprets = not (expect.runtimeTier or options.behavioursOnly) and interp.hostHoldsPathRules(interp.targetOf(compiled.p).system)
 	let sanitizes = (options.sanitizes or expect.frees.count() > 0) and not (expect.runtimeTier or options.behavioursOnly)
-	return Staged.needsRun(PendingRun.corpus(CorpusPending.make(index, exe: exe.clone(), expect: expect.clone(), compiled: compiled, runs: runs, interprets: interprets, sanitizes: sanitizes, shared: options.copies > 1)))
+	var expected = expect.clone()
+	expected.deadlineMs = runDeadlineMs(expect.statedDeadlineMs, startsHostProcess: compiled.generated.startsHostProcess)
+	return Staged.needsRun(PendingRun.corpus(CorpusPending.make(index, exe: exe.clone(), expect: expected, compiled: compiled, runs: runs, interprets: interprets, sanitizes: sanitizes, shared: options.copies > 1)))
 end 'checkTest'
 
 // runNativeRuns runs the executable runs times, and each run must give what the program expects; a failure says which run
@@ -1412,9 +1432,26 @@ function sameLines(actual ast.StringList, expected ast.StringList) returns bool
 	return true
 end 'sameLines'
 
-// How long the executable of a test may run before it is ended, in milliseconds. A spec
-// test that starts a slow tool has the longer slowToolDeadlineMs on Windows (specRunDeadlineMs).
+// How long the executable of a test may run before it is ended, in milliseconds, where it starts no process of the host
+// (runDeadlineMs).
 let testRunDeadlineMs = 10000 as Count
+
+// How long the executable of a test that starts a process of the host may run, in milliseconds. The start of a process of the
+// host on a machine whose cores the run's other executables share takes a large part of a second, and of seconds for Windows
+// PowerShell (the test of listing an unreadable directory ran 6 s of its 10 in it with four processes to a core), and a program
+// that starts fifty (the spec test async-subprocess.scratch-reuse-loop) runs past ten seconds there.
+let hostProcessDeadlineMs = 30000 as Count
+
+// runDeadlineMs is how long an executable may run under a test runner, in milliseconds: the deadline its caller stated, a corpus
+// program's (deadlineMsPrefix) or a spec run's (commandline.deadlineMsFlag), where there is one; else hostProcessDeadlineMs for
+// one whose link reaches an entry that starts a process of the host (Generated.startsHostProcess, from the starts rows of the
+// runtime's entries), and testRunDeadlineMs for any other. The spec runner and the corpus runner, and the run of each one's
+// sanitized build, all take it from here.
+function runDeadlineMs(stated Option with Count, startsHostProcess bool) returns Count
+	if stated.isSome() then return stated.clone().unwrap()
+	if startsHostProcess then return hostProcessDeadlineMs
+	return testRunDeadlineMs
+end 'runDeadlineMs'
 
 // programReportSubject is what a program of the corpus is called in the report of the processes it left running.
 let programReportSubject = "program"
@@ -1739,7 +1776,7 @@ function runFixTest(file String, expected String, given Options) returns TestRes
 		var prog = FixProgram.make(root.clone(), name: file.clone(), single: false, files: sectionFilesIn(root, sections: sections), candidates: ast.knownTargets(), given: given)
 		let code = caseCode(text, prefix: specCasePrefix)
 		prog.qualifies = code.isSome() and spansDirectories(prog.files)
-		let built = fixProgram(prog, libraries: noFixLibraries(), lanes: CheckLanes.ownLane, expected: code, watches: ast.StringList.create(0), only: Option.none, choices: code.isSome())
+		let built = fixProgram(prog, libraries: noFixLibraries(), lanes: CheckLanes.ownLane, expected: code, only: Option.none, choices: code.isSome())
 		print(built.said)
 		return fixedResult(built, expected: expected, leaves: code, wanted: withoutFinalNewline(wanted), actual: withoutFinalNewline(fixedBlock(text, sections: sections, outcome: built)))
 	end 'project'

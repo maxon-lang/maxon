@@ -1,7 +1,7 @@
 ---
 feature: associated-type-held-at-an-interface
 status: experimental
-keywords: [interface, existential, witness, associated, uses, with, nested]
+keywords: [interface, existential, associated, uses, with, held, widening, extends]
 category: types
 ---
 
@@ -9,45 +9,29 @@ category: types
 
 ## Documentation
 
-`Bag with (Integer, SomeCursor)` — where `SomeCursor` is itself an INTERFACE — asks a requirement to hand
-back a value at an interface type. That value is a two-word fat pointer `(value, witness)`, and a witness
-call carries one machine word per result, so the cursor arrives with a value and no table to dispatch
-through. The table it needs is not one table either: each conformer binds the associated type to its own
-concrete cursor, so the table differs per conformer.
+`Bag with (Integer, Cursor with Integer)` reads a bag whose associated type `Iter` is held at the interface `Cursor`:
+a requirement that returns `Iter` hands back a `Cursor` value, the box of the concrete cursor with its table, and a
+loop over the bag calls the cursor's own methods whatever conformer the bag is. A conformer binds the position to a
+concrete cursor (`UpBag implements Bag with (Integer, UpCursor)`), and each conformer binds its own: two bags that bind
+`Iter` to different cursors are walked through their own cursor's methods.
 
-⭐⭐ **THE SECOND TABLE TRAVELS IN THE FIRST.** A witness table's slots are its interface's transitive
-requirements; past them, an interface with a HELD associated position carries one further slot per associated
-position. Slot `methodCount + p` of `__witness_<Conformer>.<Iface>` holds the SELF-RELATIVE byte offset of
-`__witness_<ConformerBinding>.<HeldAt>` — the nested table for whatever THAT conformer bound position `p` to.
-A dispatch whose result is such an associated type therefore takes its **value** half from the call and its
-**witness** half from a load off the source existential's own table, plus the add that turns the offset back
-into an address. No ABI changes, no per-instantiation tables, and "conformers bind `Iter` differently" works
-by construction, because each conformer's table names its own nested one.
+A value goes into the holding where the conformer is widened to it ("Interface values" in SUBSET.md). The type the
+conformer binds must be the interface the holding names or implement it by a conformance, a generic instance and a
+conformance that reaches the interface only through `extends` included; one that does not is `E3126`, whether or not
+the bag is ever walked. A conformer may bind the position to the holding interface itself. Only a requirement's whole
+result can be held at an interface: a held associated type that a requirement takes as a parameter is `E2015` where
+the conformer is put in the holding.
 
-⚠ **THE OFFSET IS SELF-RELATIVE BECAUSE `.rdata` HAS NO RELOCATION TO ITSELF.** The one channel a `.rdata`
-slot has is `funcAbs64InRdata`, whose target is a `.text` function, and its value is format-specific in three
-different ways (an absolute VA on fixed-base PE/ELF, a funcref-table index on wasm, a dyld chained-fixup
-rebase on Mach-O). Two labels in ONE section are a different question: their distance is a link-time constant
-on every target and under PIE, so the slot needs no relocation kind at all.
-
-⭐ **WHERE THE HOLDING IS DECLARED — the USE SITE, and it is not a second copy of the conformances.** The
-conformances say what each conformer binds; NOTHING in them says the program means to hold those values
-existentially rather than at one concrete type. That is what `Bag with (Integer, IntegerCursor)` adds, and it
-is a whole-program fact keyed by `(interface, position)` exactly as E3119's one-binding-per-associated-type
-rule is: the holding IS that position's ABI binding, and the conformers' concrete bindings are the types
-widened into it.
-
-⛔ **ONLY A RESULT CAN BE RESCUED THIS WAY, AND A PARAMETER GENUINELY CANNOT BE.** A requirement's RESULT is
-produced BY the impl, whose own conformance pins the concrete type statically — so its nested table is a
-compile-time constant and can live in a static slot. An ARGUMENT's witness travels IN from the caller and is
-a different conformer at every call site, so no static slot can be right about it. An associated type held at
-an interface that is written as a requirement's PARAMETER is refused where the holding is written.
+A holding that names a type parameter of its own type (`Bag with (Element, Cursor with Element)` inside `type
+Collector uses Element`) claims nothing at the declaration and says what it says at each instance. A value that
+holds a held cursor is frozen as any value is, and bindings that differ only in a type argument, a held element or a
+constrained parameter keep their own instance.
 
 ## Tests
 
 <!-- test: held.nested-dispatch -->
-⭐ **THE PROGRAM `stdlib/Array.maxon` STANDS AT.** `Bag`'s `Iter` is held at `Cursor`, so `createIterator()`
-hands back an existential and the loop walks it through a table it loaded out of the bag's own table.
+`Bag`'s `Iter` is held at `Cursor`, so `createIterator()` hands back a `Cursor` value and the loop in `total` walks it
+through the cursor's own methods: a bag that yields 1 to 4 sums to `10`, and a bag with nothing to yield to `0`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -122,10 +106,9 @@ end 'main'
 ```
 
 <!-- test: held.two-conformers-bind-differently -->
-⭐⭐ **THE CASE THE WHOLE MECHANISM EXISTS FOR, AND THE ONE A SINGLE STATIC TABLE GETS WRONG.** `UpBag` binds
-`Iter` to `UpCursor` and `DownBag` binds it to `DownCursor` — two different concrete types under one held
-position — and a merge phi decides at RUN TIME which of them the loop walks. The two cursors answer
-differently on purpose, so a nested table picked statically would print one of these lines twice.
+`UpBag` binds `Iter` to `UpCursor` and `DownBag` binds it to `DownCursor`: two concrete cursors under one held position.
+`pick` chooses the bag at run time and the loop walks whichever it holds through that cursor's own methods, so the two
+bags answer `10` and `600`, and a loop over each answers their sum, `610`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -252,10 +235,8 @@ end 'main'
 ```
 
 <!-- test: held.managed-values-through-the-nested-dispatch -->
-⚠ **AN OWNED HEAP RECORD ON BOTH SIDES OF THE NESTED DISPATCH.** The CURSOR the outer dispatch returns is
-itself a heap record the loop owns and must release through the NESTED table's `destroyFunc@8`, and each trip
-mints a `String` the body must release too. Over 200 rounds a missed release is exit 101 and a double release
-is a fault, so the EXIT CODE is the subject here as much as the number.
+The cursor a bag hands back owns heap memory, and each trip of the loop makes a `String` longer than 15 bytes. Over 200
+rounds the program exits 0, which is as much the subject as the widths `224` and `232` that the two documents answer.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -369,9 +350,9 @@ end 'main'
 ```
 
 <!-- test: error.held-position-reaches-a-parameter -->
-⛔ **A HELD ASSOCIATED TYPE IN AN ARGUMENT POSITION IS REFUSED, AND THE RESULT POSITION IS NOT.** The witness
-the argument carries is the CALLER's, a different conformer at every call site, so no slot in the callee's
-table can be right about it — unlike a result, whose conformer is pinned by the impl that produces it.
+A held associated type that a requirement takes as a parameter is refused where a conformer is put in the holding
+(`E2015`): only a requirement's whole result can be held at an interface. A result position is accepted, as the cases
+above show.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -428,9 +409,8 @@ error E2015: specs/associated-type-held-at-an-interface/error.held-position-reac
 ```
 
 <!-- test: error.a-conformer-binds-something-that-does-not-conform -->
-⭐ **THE HOLDING IS A CLAIM ABOUT EVERY CONFORMER, AND ONE THAT DOES NOT CONFORM IS REFUSED.** Widening
-`OddBag`'s `Tally` into a `Cursor` existential would stamp a nested table for a conformance that does not
-exist, so the slot would name `__witness_Tally.Cursor` — a symbol nothing mints.
+The holding is a claim about every conformer. `OddBag` binds `Iter` to `Tally`, which does not implement `Cursor`, and
+is put in a `Bag with Cursor`: `E3126`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -487,13 +467,8 @@ error E3126: specs/associated-type-held-at-an-interface/error.a-conformer-binds-
 ```
 
 <!-- test: error.a-non-conforming-binding-that-is-never-dispatched -->
-⚠⚠ **THE HOLDING'S OBLIGATION IS TRIGGERED BY A WIDENING, NOT BY A DISPATCH, AND GETTING THAT WRONG IS A
-COMPILER PANIC.** E3119/E3120 are gated on the interface being DISPATCHED, because their subject is a shared
-BODY and only a dispatch compiles one. A holding's subject is the nested TABLE, and a table is minted the
-moment a conformer is WIDENED — so this program, which passes an `OddBag` at a held existential and never
-calls anything on it, reaches `ensureWitnessTable`, which without the check panics with
-`witnessSlotImpl: no conformance selected a member for slot 'Tally.Cursor.current'`. It gets the same E3126
-the dispatched case gets, from a check that shares neither of the other two's gates.
+The refusal needs no call. `OddBag` is put in a `Bag with Cursor` and nothing is called on it, and its binding of `Iter`
+to `Tally`, which does not implement `Cursor`, is `E3126` all the same.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -542,80 +517,86 @@ end 'main'
 error E3126: specs/associated-type-held-at-an-interface/error.a-non-conforming-binding-that-is-never-dispatched.maxon:41:10: 'OddBag' binds 'Bag's associated type 'Iter' to 'Tally', and the 'Bag with Cursor' it is put in here holds 'Iter' at the interface type 'Cursor' — a value widened to it has each value of a held associated type put in a value of that interface, so the binding must implement it, and 'Tally' does not implement 'Cursor'. Declare the conformance, or hold 'Iter' at an interface that 'Tally' implements
 ```
 
-<!-- test: error.a-conformer-binds-the-holding-interface-itself -->
-<!-- skip: language difference: an interface value is one word, the box of the value and its table, so a requirement may give one and maxon's E3120 for a conformer that binds an associated type to the interface it is held at is not raised: the conformance binds what the interface value binds, and the program runs (docs/DIFFERENCES.md: Associated types held at an interface) -->
-⚠ **A HOLDING SUPPLIES THE SECOND WORD FOR A CONCRETE BINDING, AND HAS NOTHING LEFT TO SUPPLY WHEN THE
-BINDING IS ALREADY AN INTERFACE.** `WeirdBag` binds `Iter` to `Cursor` itself, so the impl is asked to hand
-back both words out of a witness call that returns one — E3120's fat-pointer clause, which the holding
-narrows rather than lifts. The requirement is deliberately NON-throwing: a throwing one is refused one line
-earlier and at the impl's own `returns`, by the second-return-register contention
-(`DeclaredStoragePosition.throwingReturnType`), so only this shape reaches the clause.
+<!-- test: held.a-conformer-binding-the-holding-interface-itself-hands-back-a-cursor-of-its-own -->
+`WeirdBag` binds `Iter` to the interface `Cursor` itself, so `makeIt()` hands back a `Cursor` value, not a conformer of one,
+and the bag is read at `Bag with Cursor`. Each call gives a cursor of its own: `firstOf` advances one twice and reads
+`12` for a bag seeded with `10` and `502` for one seeded with `500`, and two cursors from one bag, kept in an array, both
+read `40`.
 ```maxon
-typealias Integer = int(i64.min to i64.max)
+typealias Integer = int(0 to 1000000)
+typealias Cursors = Array with Cursor
 
 interface Cursor
 	function current() returns Integer
+	function advance(mutates self)
 end 'Cursor'
 
 interface Bag uses Iter
 	function makeIt() returns Iter
 end 'Bag'
 
-type OneCursor implements Cursor
+type CountCursor implements Cursor
 	var pos as Integer
 
-	static function create() returns Self
-		return Self{pos: 5}
+	static function create(start Integer) returns Self
+		return Self{pos: start}
 	end 'create'
 
 	function current() returns Integer
 		return self.pos
 	end 'current'
-end 'OneCursor'
+
+	function advance(mutates self)
+		self.pos = try self.pos + 1 otherwise panic("range")
+	end 'advance'
+end 'CountCursor'
 
 type WeirdBag implements Bag with Cursor
-	let seed as Integer
+	var next as Integer
 
 	static function create(seed Integer) returns Self
-		return Self{seed: seed}
+		return Self{next: seed}
 	end 'create'
 
 	function makeIt() returns Cursor
-		return OneCursor.create()
+		return CountCursor.create(self.next)
 	end 'makeIt'
 end 'WeirdBag'
 
 typealias CursorBag = Bag with Cursor
 
 function firstOf(source CursorBag) returns Integer
-	return source.makeIt().current()
+	var c = source.makeIt()
+	c.advance()
+	c.advance()
+	return c.current()
 end 'firstOf'
 
 function main() returns ExitCode
-	print("{firstOf(WeirdBag.create(1))}\n")
+	print("{firstOf(WeirdBag.create(10))} {firstOf(WeirdBag.create(500))}\n")
+	var all = Cursors.create(0)
+	let bag = WeirdBag.create(40)
+	all.push(bag.makeIt())
+	all.push(bag.makeIt())
+	for c in all 'each'
+		print("{c.current()}\n")
+	end 'each'
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3120: <fragment>:24:6: 'WeirdBag' binds 'Bag's associated type 'Iter' to the interface type 'Cursor', and this program holds 'Iter' at the interface type 'Cursor' — a value held at an interface type is a two-word fat pointer `(value, witness)`, so the impl would have to hand BOTH words back out of a witness call that returns one. A holding supplies the second word for a CONCRETE binding, from a slot naming that conformer's own nested table; there is nothing left to supply when the binding is already an interface. Bind the associated type to a concrete conformer
+```stdout
+12 502
+40
+40
+```
+```exitcode
+0
 ```
 
 <!-- test: held.the-element-is-the-enclosing-types-own-parameter -->
-⭐⭐ **THE PROGRAM `stdlib/Array.maxon`'s `Array.from` IS.** A generic type walking a
-value held at a parameterized interface over its OWN parameter — `Bag with (Element, Cursor with Element)`
-inside `type Collector uses Element` — and storing each element into its `Array with Element`.
-
-The element is `current()`'s result, and typing it is the whole of this case. An interface's requirement
-returns the interface's own associated-type NAME, so the shared body reads `Element`; the receiver's
-instantiation is what says WHICH type that is, and for a shared generic body the answer is the enclosing
-type's own parameter. Read as a concrete `named("Element")` instead, the store would be refused as
-*"storing a borrowed value of a CONCRETE type into an `Array with <type parameter>`"* — a refusal whose own
-sentence lists *"a `for` element"* among the things it permits.
-
-⚠ **THE CHAIN IS TWO DISPATCHES, AND BOTH ENDS ARE NEEDED.** `createIterator()` hands back a `Cursor`
-existential whose own `Element` nothing in the cursor's type can state — it is bound by the SOURCE's
-instantiation, at the position the holding was read at — so the instantiation travels onto the cursor and
-`current()` resolves through it there.
+A generic type walks a value held at a parameterized interface over its own parameter, `Bag with (Element, Cursor with
+Element)` inside `type Collector uses Element`, and stores each element in its `Array with Element`. The element of the
+loop is the parameter `Element` itself, so the store is accepted.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -664,14 +645,9 @@ end 'main'
 ```
 
 <!-- test: a-use-site-binding-a-type-parameter-is-a-claim-about-each-instantiation -->
-⭐⭐ **THE PROGRAM BELOW IS CORRECT AND COMPILES.** A comparison of `'Element'` against `'Integer'` at the
-declaration is meaningless. `typealias ElementCursor = Cursor with Element` inside `type Counter uses Element` states nothing
-about the program; it states something different at every `Counter with X`, and E3125 has no instantiation in
-hand to substitute. So the claim is DEFERRED to the widening (E3127), and here there is no widening to make:
-nothing instantiates `Counter` and nothing calls `Counter.of`.
-⚠ A TYPE-PARAMETER argument is named in the author's own spelling, never as a `mangleTypeArg` digest:
-`associated-types.md`'s `error.existential-return-claim-cannot-be-resolved-in-the-declaration-view` pins an
-E3127 sentence reading `bound to 'T'`.
+A `typealias ElementCursor = Cursor with Element` inside `type Counter uses Element` says something different at every
+`Counter with X`, so nothing is claimed at the declaration. Nothing instantiates `Counter` and nothing calls
+`Counter.of`, so the program is accepted and runs.
 ```maxon
 public typealias Integer = int(i64.min to i64.max)
 
@@ -730,25 +706,9 @@ ok
 ```
 
 <!-- test: held.a-conformer-binds-a-generic-instance -->
-⭐⭐ **A CONFORMER MAY BIND A HELD POSITION TO A GENERIC INSTANCE, AND THE QUESTION MUST BE ASKED OF THE
-BASE DECLARATION.** A conformance’s `with` argument is recorded by `renderDeclaredTypeName` as the compiler’s
-own CANONICAL name (`UpCursor_Integer`), and no `implements` clause is filed under one — the registry is keyed
-by the DECLARED struct name. Asking whether `UpCursor_Integer` implements `Cursor` therefore asks about a name
-that is not a declaration at all, and the answer can only be no: the refusal would read *"'UpCursor_Integer'
-does not implement 'Cursor'"* on a program whose `type UpCursor uses Slot implements Cursor` says otherwise on its
-own line.
-
-⚠ Under dictionary-passing the conformance is a property of the DECLARATION — `UpCursor.current` is compiled
-once over an opaque layout and one `__witness_UpCursor.Cursor` answers for every instantiation — which is why
-the base is the right thing to ask, and it is the reduction `conformerNameOfDeclaredName` owns for
-every other conformance door. The arguments are not lost by it: the base’s own `where` clause is checked at
-the INSTANTIATION site by E3017, which is where a conditional conformance lives.
-
-⚠ The same reduction is owed by the LOWERING, and asking it in only one of the two places is worse than
-asking it in neither: unreduced, `stampAssociatedWitnessSlots` would name `__witness_UpCursor_Integer.Cursor`
-and `witnessSlotImpl` would panic, and `existentialDestroyCallee` would reach a drop router with no arm for a
-canonical mint, on a name `declaredNameIsManaged` calls managed. This program exercises the accept, the
-table and the drop.
+A conformer may bind a held position to a generic instance. `UpCursor uses Slot implements Cursor` is the conformance of
+the declaration, and it answers for the instance `UpCursor with Integer` that `UpBag` binds `Iter` to: the bag is put in
+a `Bag with Cursor`, walked, and its cursor dropped.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -824,13 +784,11 @@ end 'main'
 ```
 
 <!-- test: held.a-generic-instance-conforming-through-extends -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-⭐⭐ **`stdlib/Array.maxon`'s OWN SHAPE, TO THE LETTER.** `type ArrayIterator uses Element implements
-BidirectionalIterator with Element` with `interface BidirectionalIterator uses Element extends Iterator with Element`, bound into
-`Array`'s `implements … Iterable with (Element, ArrayIter)` and held at `Iterator` by
-`typealias ElementIterator = Iterator with Element`. Both facts are in play at once — the binding is a
-generic INSTANCE, and it reaches the holding only THROUGH `extends` — and the two are decided by different
-code, so this case is what says they compose.
+A generic type's instance conforms to an interface that extends another, and the bag holding it is read at the extended
+interface. `UpCursor with Integer` implements `BiCursor with Element`, which extends `Cursor with Element`; `UpBag`
+binds its `Iter` to that instance, and `total` walks it as a `Cursor with Integer`. The binding is a generic instance
+and it reaches the holding only through `extends`: `held.a-conformer-binds-a-generic-instance` has the first fact
+alone and `held.a-conformer-reaching-the-holding-through-extends` the second.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -847,32 +805,35 @@ interface Bag uses Element, Iter
 	function createIterator() returns Iter throws IterationError
 end 'Bag'
 
-type UpCursor uses Element implements BiCursor with Element
-	var pos as Integer
-	let limit as Integer
+type UpCursor uses Element implements BiCursor with Element where Element implements Copyable
+	var items as Array with Element
+	var pos as Count
 
-	static function create(limit Integer) returns Self throws IterationError
-		if limit < 1 'empty'
+	static function create(consumes items Array with Element) returns Self throws IterationError
+		if items.count() < 1 'empty'
 			throw IterationError.exhausted
 		end 'empty'
-		return Self{pos: 1, limit: limit}
+		return Self{items: items, pos: 0}
 	end 'create'
 
 	function current() returns Element
-		return self.pos
+		return (try self.items.get(self.pos) otherwise panic("the position is inside the items")).clone()
 	end 'current'
 
-	function advance() throws IterationError
-		if self.pos >= self.limit 'atTheLast'
+	function advance(mutates self) throws IterationError
+		let next = try self.pos + 1 otherwise panic("out of range")
+		if next >= self.items.count() 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
-		self.pos = self.pos + 1
+		self.pos = next
 	end 'advance'
 
 	function retreat() throws IterationError
 		throw IterationError.exhausted
 	end 'retreat'
 end 'UpCursor'
+
+typealias Integers = Array with Integer
 
 typealias IntUpCursor = UpCursor with Integer
 
@@ -884,7 +845,13 @@ type UpBag implements Bag with (Integer, IntUpCursor)
 	end 'create'
 
 	function createIterator() returns IntUpCursor throws IterationError
-		return try IntUpCursor.create(self.limit)
+		var items = Integers.create(0)
+		var next = 1 as Integer
+		while next <= self.limit 'fill'
+			items.push(next)
+			next = try next + 1 otherwise panic("out of range")
+		end 'fill'
+		return try IntUpCursor.create(items)
 	end 'createIterator'
 end 'UpBag'
 
@@ -895,7 +862,7 @@ typealias IntegerBag = Bag with (Integer, IntegerCursor)
 function total(source IntegerBag) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'total'
@@ -905,18 +872,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
 ```stdout
 10
 ```
+```exitcode
+0
+```
 
 <!-- test: held.a-conformer-reaching-the-holding-through-extends -->
-The FALSE-REJECT CONTROL that separates the two facts of the case above: a CONCRETE conformer whose
-conformance reaches the holding only through `extends`. It is accepted — `typeDeclaresInterface`
-walks `extendsInterfaces` for every conformance question in the compiler — so a red here attributes a
-regression to the `extends` walk rather than to the instance-name reduction.
+The concrete conformer of the case above: `Tally` implements `BiCursor`, which extends `Cursor`, so its conformance
+reaches the holding only through `extends`. `UpBag` binds `Iter` to it and the bag is walked at `Bag with Cursor`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -995,11 +960,8 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-instance-whose-base-does-not-conform -->
-⭐ **THE OTHER DIRECTION OF THE SAME REDUCTION: A BASE THAT GENUINELY DOES NOT CONFORM IS STILL REFUSED, AND
-THE SENTENCE NAMES THE TYPE THE AUTHOR WROTE.** `Tally` declares no conformance at all, so no reduction can
-rescue `Tally with Integer` and the widening is refused exactly as the non-generic case is. What must NOT
-survive into the message is `Tally_Integer` — the compiler's own canonical mint, which no source line holds;
-the author wrote `IntTally`, and `instanceDisplayName` is the door that says so.
+The other direction: `Tally` declares no conformance at all, so `Tally with Integer` is no `Cursor` and the widening is
+refused exactly as a plain type is (`E3126`). The message names the instance as `Tally with Integer`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1058,7 +1020,8 @@ error E3126: specs/associated-type-held-at-an-interface/error.a-generic-instance
 ```
 
 <!-- test: held.a-generic-conformer-binding-an-instance-over-its-own-parameter-is-frozen -->
-`UpBag with Tally` binds `Cursor` to `UpCursor with Slot`, an instance over its own parameter, so the nested table its `Bag` table carries is the instance's own, and a freeze in a program that spawns a service walks the cursor through it.
+`UpBag with Tally` binds `Iter` to `UpCursor with Slot`, an instance over its own parameter. The cursor of the bag is put
+in a `Holder`, which is frozen in a program that spawns a service, and read through `Cursor`: `7`.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1141,12 +1104,10 @@ end 'main'
 7
 ```
 
-<!-- test: error.held-binding-whose-conformer-holds-a-function-value-is-frozen -->
-<!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), and this compiler lets such an interface value cross (D5), so the program compiles (docs/DIFFERENCES.md: Interface values) -->
-wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
-
-`StepBag` binds `Bag`'s associated type to `StepCursor`, so its `Bag` table carries `StepCursor` to `Cursor` without any widening in a body; a freeze of a value holding a `Cursor` is refused because no share walk can mark `StepCursor`'s function value.
-
+<!-- test: held.a-binding-whose-conformer-holds-a-function-value-is-frozen-and-read -->
+`StepBag` binds `Bag`'s associated type to `StepCursor`, whose only field is a function value, and a `Holder` of the
+`Cursor` that `pick` gives is frozen. The function value changes nothing it captures, so the frozen value is read like
+any other: `held.cursor.current()` calls it and answers `2`, and `other`, a cursor of `PlainCursor`, answers `3`.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -1175,7 +1136,7 @@ end 'PlainCursor'
 type StepCursor implements Cursor
 	let step as Step
 
-	static function create(step Step) returns Self
+	static function create(consumes step Step) returns Self
 		return Self{step: step}
 	end 'create'
 
@@ -1200,7 +1161,7 @@ type StepBag implements Bag with StepCursor
 	end 'create'
 
 	function createIterator() returns StepCursor throws IterationError
-		return StepCursor.create(function(n Tally) gives n + 1)
+		return StepCursor.create(function(n Tally) gives try n + 1 otherwise panic("out of range"))
 	end 'createIterator'
 end 'StepBag'
 
@@ -1209,7 +1170,7 @@ typealias CursorBag = Bag with Cursor
 type Holder
 	export let cursor as Cursor
 
-	static function create(cursor Cursor) returns Self
+	static function create(consumes cursor Cursor) returns Self
 		return Self{cursor: cursor}
 	end 'create'
 end 'Holder'
@@ -1221,8 +1182,8 @@ service Door
 		return Self{seen: 0}
 	end 'create'
 
-	export function look(n Tally)
-		self.seen = self.seen + n
+	export function look(mutates self, n Tally)
+		self.seen = try self.seen + n otherwise panic("out of range")
 	end 'look'
 end 'Door'
 
@@ -1232,22 +1193,26 @@ end 'pick'
 
 function main() returns ExitCode
 	let h = spawn Door.create()
-	h.shutdown()
+	h.handle.shutdown()
+	h.wait()
 	let held = freeze(Holder.create(pick(StepBag.create())))
 	let other = pick(PlainBag.create())
 	print("{held.cursor.current()} {other.current()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3171: <fragment>:87:13: `Holder` cannot be frozen: its `cursor` is a `Cursor`, and `StepCursor` stands at `Cursor` but no share walk can mark it: its `step` is a function value, a closure record that owns what it captures and does not cross to another thread — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Hold that part in a service, or use a separate interface
-note: <fragment>:47:34: `StepCursor` is converted to `Cursor` here
+```stdout
+2 3
+```
+```exitcode
+0
 ```
 
-<!-- test: error.held-bindings-naming-ever-deeper-instances-are-refused -->
-<!-- skip: language difference: no share walk over held conformers: a value put in an interface value is judged for crossing where it is boxed (docs/DIFFERENCES.md: Interface values), so maxon's refusal of a chain of ever-deeper conformers that its walk would have to judge is not raised, and the program compiles -->
-`Nest` holds a value of its parameter and binds the associated type of `A` and of `B`, each held at the other, to an instance that nests `Nest`'s own parameter one level deeper, so the conformers a share walk must judge never end.
-
+<!-- test: held-bindings-naming-ever-deeper-instances-are-accepted -->
+`Nest` holds a value of its parameter and binds the associated type of `A` and of `B`, each held at the other, to an
+instance that nests `Nest`'s own parameter one level deeper, so the conformers a bag can hand back are an unbounded
+chain of ever-deeper instances. The program is accepted: a `Holder` of an `A` is frozen, and `viaA` and `viaB` take the
+value as `A with B` and as `B with A`.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -1259,21 +1224,21 @@ interface B uses Y
 	function makeY() returns Y
 end 'B'
 
-type Nest uses T implements A with Deeper, B with Deeper
+type Nest uses T implements A with Deeper, B with Deeper where T implements Copyable
 	typealias Deeper = Nest with (Nest with T)
 	let n as Tally
 	let held as T
 
-	static function create(n Tally, held T) returns Self
+	static function create(n Tally, consumes held T) returns Self
 		return Self{n: n, held: held}
 	end 'create'
 
 	function makeX() returns Deeper
-		return Deeper.create(self.n + 1, held: Self{n: self.n, held: self.held})
+		return Deeper.create(try self.n + 1 otherwise panic("out of range"), held: Self{n: self.n, held: self.held.clone()})
 	end 'makeX'
 
 	function makeY() returns Deeper
-		return Deeper.create(self.n + 2, held: Self{n: self.n, held: self.held})
+		return Deeper.create(try self.n + 2 otherwise panic("out of range"), held: Self{n: self.n, held: self.held.clone()})
 	end 'makeY'
 end 'Nest'
 
@@ -1286,7 +1251,7 @@ typealias TextNest = Nest with String
 type Holder
 	export let a as A
 
-	static function create(a A) returns Self
+	static function create(consumes a A) returns Self
 		return Self{a: a}
 	end 'create'
 end 'Holder'
@@ -1300,18 +1265,22 @@ function viaB(source HeldB) returns Tally
 end 'viaB'
 
 function main() returns ExitCode
-	let frozen = freeze(Holder.create(TextNest.create(1, held: "held")))
+	_ = freeze(Holder.create(TextNest.create(1, held: "held")))
 	print("{viaA(TextNest.create(1, held: "held"))} {viaB(TextNest.create(2, held: "held"))}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:12:36: Unsupported: sharing is judged at every conformer an interface that holds an associated type reaches, and 'TextNest' binds the held `B` to 'Nest.Deeper', an instance whose type arguments nest its own type parameters deeper — so the conformers a share walk must judge are an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
-error E2015: <fragment>:12:51: Unsupported: sharing is judged at every conformer an interface that holds an associated type reaches, and 'TextNest' binds the held `A` to 'Nest.Deeper', an instance whose type arguments nest its own type parameters deeper — so the conformers a share walk must judge are an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+```stdout
+0 0
+```
+```exitcode
+0
 ```
 
 <!-- test: held-bindings-naming-ever-deeper-instances-over-an-unread-parameter-run -->
-`Nest` binds the associated type of `A` and of `B` to an instance that nests its own parameter one level deeper, and nothing reads that parameter, so every conformer a share walk judges is the same.
+`Nest` binds the associated type of `A` and of `B` to an instance that nests its own parameter one level deeper, and
+nothing reads that parameter. The program is accepted: a `Holder` of an `A` is frozen and read as `A with B` and as
+`B with A`.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1396,7 +1365,9 @@ end 'main'
 ```
 
 <!-- test: held-binding-chains-follow-only-the-conformers-converted-to-an-interface -->
-`Bar` binds `J`'s associated type to `Foo` over its own parameter, and `Foo` binds `I`'s to `Bar` over a `Box` of its own; only `Foo` is converted to `I`, and `I` holds its associated type at an interface with none of its own, so the chain ends at `Bar`.
+`Bar` binds `J`'s associated type to `Foo` over its own parameter, and `Foo` binds `I`'s to `Bar` over a `Box` of its
+own. Only `Foo` is put in an `I`, and `I` holds its associated type at an interface with none of its own, so the chain
+ends at `Bar` and the program is accepted.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1529,7 +1500,8 @@ end 'main'
 ```
 
 <!-- test: held-binding-cycle-over-an-unread-parameter-runs -->
-`P`, `Q` and `R` bind each other's associated types in a cycle that nests `Cell` around the parameter once, and no `T` is stored anywhere, so the cycle builds no deeper conformer.
+`P`, `Q` and `R` bind each other's associated types in a cycle that nests `Cell` around the parameter once, and no `T` is
+stored anywhere, so the cycle builds no deeper conformer and the program is accepted.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1634,7 +1606,9 @@ end 'main'
 ```
 
 <!-- test: held.bindings-differing-in-a-parameter-only-a-nested-instance-reads-keep-their-own-tables -->
-`Outer` binds `Bag`'s associated type to `Inner with (Wrap with (X, Y))`. `Wrap` stores only its `X`, so a share walk cannot tell `Wrap with (Tally, bool)` from `Wrap with (Tally, Tally)`; but `Wrap.width` reads `sizeof(Y)`, and `Inner.current` reaches it through its `where W is Probe` witness. The two bindings' `Cursor` tables must stay apart, each handing `current` its own descriptor: 1 and 8.
+`Outer` binds `Bag`'s associated type to `Inner with (Wrap with (X, Y))`. `Wrap` stores only its `X`, but `Wrap.width`
+reads `sizeof(Y)`, and `Inner.current` reaches it through its `where W implements Probe` bound. `Wrap with (Tally, bool)`
+and `Wrap with (Tally, Tally)` are different instances, so their cursors answer `1` and `8`.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1739,7 +1713,8 @@ end 'main'
 ```
 
 <!-- test: held.bindings-differing-in-a-held-position-no-share-walk-reaches-keep-their-own-tables -->
-`Item` holds its `P` only as the element of an `Array`, a position no share walk of `Item` names. `Item with (Tally, String)` and `Item with (Tally, Tally)` still release different arrays, so each binding's `Cursor` table keeps its own.
+`Item` holds its `P` only as the element of an `Array`. `Item with (Tally, String)` and `Item with (Tally, Tally)` hold
+arrays of different elements, and each cursor, put in a frozen `Holder`, reads its own array: `1 1`.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1830,7 +1805,8 @@ end 'main'
 ```
 
 <!-- test: held.bindings-differing-in-a-constrained-position-keep-their-own-tables -->
-`Item` constrains `P` with `where P is Weigh` and reads `sizeof(P)` in `current`, which the `Cursor` table's adapter reaches through its descriptor and `P`'s witness; the two bindings' tables stay apart: 8 and 16.
+`Item` constrains `P` with `where P implements Weigh` and reads `sizeof(P)` in `current`; the two bindings' cursors answer
+`8` and `16`.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1945,7 +1921,7 @@ end 'main'
 ```
 
 <!-- test: held.bindings-differing-in-a-constrained-position-nothing-reads-run -->
-`Item` constrains `P` and nothing reads it, so the two bindings stay correct whichever tables they get: both answer 1.
+`Item` constrains `P` and nothing reads it, so the two bindings answer alike: `1` and `1`.
 
 ```maxon
 typealias Tally = int(0 to u64.max)

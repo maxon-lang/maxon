@@ -211,7 +211,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/<fragment>:23:9: argument type mismatch for 'step': expected 'Step (declared in main.maxon)', got 'Step (declared in the module pkg)'
+error E3005: app/<fragment>:23:9: argument type mismatch for 'step': expected 'app.Step', got 'pkg.Step'
 error E3167: pkg/<fragment>:8:19: exported field 'pkg.Holder.op' names unexported typealias 'Step' in its type
 ```
 
@@ -315,7 +315,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/specs/duplicate-typealias/error.two-file-private-exit-code-aliases-are-two-types.maxon:21:9: argument type mismatch for 'c': expected 'ExitCode (declared in main.maxon)', got 'ExitCode (declared in the module pkg)'
+error E3005: app/specs/duplicate-typealias/error.two-file-private-exit-code-aliases-are-two-types.maxon:21:9: argument type mismatch for 'c': expected 'app.ExitCode', got 'pkg.ExitCode'
 error E3167: pkg/specs/duplicate-typealias/error.two-file-private-exit-code-aliases-are-two-types.maxon:6:21: exported field 'pkg.Holder.code' names unexported typealias 'ExitCode' in its type
 ```
 

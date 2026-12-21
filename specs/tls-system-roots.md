@@ -14,26 +14,26 @@ A client that trusts the system roots reads them from the operating system the f
 ## Tests
 
 <!-- test: tls-system-roots.the-system-roots-are-read-once-for-every-connection -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- tier: stdlib/net/tls -->
-Two connections made with default options, which trust the system roots, read the roots from the operating system once between them: the second connection verifies against the roots the first one loaded. The case settles the program-wide roots from a source that answers the case's root and counts its reads.
+Two connections made with default options, which trust the system roots, read the roots from the operating system once between them: the second connection verifies against the roots the first one loaded, though the file they came from is gone by then. The program runs itself again with `SSL_CERT_FILE` naming a bundle of the case's root and `SSL_CERT_DIR` an empty directory (the variables are read at the first use only, and on macOS and Windows they override the platform), and the child removes the bundle between the connections.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -83,7 +83,7 @@ function identityOf(chainHex String, keyHex String) returns TlsIdentity
 end 'identityOf'
 
 function trustedServer(identity TlsIdentity) returns TlsServerOptions
-	let options = TlsServerOptions.create(identity)
+	var options = TlsServerOptions.create(identity)
 	options.setVerificationTime(1767225600)
 	return options
 end 'trustedServer'
@@ -94,66 +94,80 @@ let leafP256Hex = "3082015930820100a00302010202010a300a06082a8648ce3d040302300f3
 
 let keyP256Hex = "3041020100301306072a8648ce3d020106082a8648ce3d0301070427302502010104200f9999d9198528f9f986f8315fe0c7aaf7b2aef840198d77b859dc4f4a8c4a2b"
 
-typealias ReadCount = int(0 to 1000000)
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ReadCountCell = SharedValue with ReadCount
-
-type CountingTrust implements TrustSource
-	let reads as ReadCountCell
-
-	static function create(reads ReadCountCell) returns CountingTrust
-		return Self{reads: reads}
-	end 'create'
-
-	function read() returns RootCertificates throws TrustStoreError
-		reads.publish(reads.current() + 1)
-		return RootCertificates from [fromHex(rootHex)]
-	end 'read'
-end 'CountingTrust'
-
 function serveTwice(mutates listener TlsListener) returns String
 	var report = ""
 	for attempt in 1 to 2 'eachAttempt'
-		let stream = try listener.accept() otherwise (error) 'refused'
-			report.append("[accept {attempt}: {describe(error)}]")
+		var stream = try listener.accept() otherwise (error) 'refused'
+			report = "{report}[accept {attempt}: {describe(error)}]"
 			continue
 		end 'refused'
 		let heardBytes = try stream.readSome(1024) otherwise (error) 'unheard'
-			report.append("[recv {attempt}: {readFault(error)}]")
+			report = "{report}[recv {attempt}: {readFault(error)}]"
+			stream.close()
 			continue
 		end 'unheard'
 		let heard = String.from(heardBytes)
-		report.append("[served {attempt}: {heard}]")
-		try stream.close() otherwise ignore
+		report = "{report}[served {attempt}: {heard}]"
+		stream.close()
 	end 'eachAttempt'
 	return report
 end 'serveTwice'
 
 function dial(port NetworkPort) returns String
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setServerName("example.com") otherwise panic("the case's server name was refused")
 	options.setVerificationTime(1767225600)
-	let stream = try TlsClient.connect("127.0.0.1", port: port, options: options) otherwise (error) 'refused'
+	var stream = try TlsClient.connect("127.0.0.1", port: port, options: options) otherwise (error) 'refused'
 		return "connect: {describe(error)}"
 	end 'refused'
 	_ = try stream.send("hello") otherwise (error) 'unsent'
+		stream.close()
 		return "send: {describe(error)}"
 	end 'unsent'
-	try stream.close() otherwise ignore
+	stream.close()
 	return "connected"
 end 'dial'
 
-function main() returns ExitCode
-	let reads = ReadCountCell.create(0 as ReadCount)
-	try SystemRoots.settle(CountingTrust.create(reads.clone())) otherwise return 3
-	let listener = try TlsListener.bind("127.0.0.1", port: 0, options: trustedServer(identityOf(leafP256Hex, keyHex: keyP256Hex))) otherwise return 1
+function runChild(rootsPath String, directory String) returns String
+	let own = try Process.executablePath() otherwise return "no path"
+	var configuration = Configuration.create(Executable.path(own), deadline: childRunDeadlineMs)
+	configuration.arguments.push("child")
+	var variables = EnvMap.create()
+	try variables.insert("SSL_CERT_FILE", value: rootsPath.clone()) otherwise ignore
+	try variables.insert("SSL_CERT_DIR", value: directory.clone()) otherwise ignore
+	configuration.environment = Environment.inheritUpdating(variables.clone())
+	let out = try configuration.run() otherwise return "not run"
+	return out.stdout.clone()
+end 'runChild'
+
+function writeRoots(rootsPath FilePath)
+	let bundle = try Pem.encode("CERTIFICATE", data: fromHex(rootHex)) otherwise panic("the root was not encoded")
+	try File.writeText(rootsPath, content: bundle) otherwise panic("the roots were not written")
+end 'writeRoots'
+
+function childMain(rootsPath FilePath) returns ExitCode
+	var listener = try TlsListener.bind("127.0.0.1", port: 0, options: trustedServer(identityOf(leafP256Hex, keyHex: keyP256Hex))) otherwise return 1
 	let listenerPort = listener.port()
 	let peer = async serveTwice(listener)
 	print("first: {dial(listenerPort)}\n")
+	try File.delete(rootsPath) otherwise panic("the roots file was not removed")
 	print("second: {dial(listenerPort)}\n")
 	print("server: {await peer}\n")
-	print("reads: {reads.current()}\n")
+	listener.close()
+	return 0
+end 'childMain'
+
+function main() returns ExitCode
+	let rootsPath = Directory.currentPath().join("system-roots-once.pem")
+	if CommandLine.args().count() > 1 'child'
+		return childMain(rootsPath)
+	end 'child'
+	let empty = Directory.currentPath().join("system-roots-once-empty")
+	try Directory.createAll(empty) otherwise panic("cannot make the directory")
+	writeRoots(rootsPath)
+	print(runChild(rootsPath.path.clone(), directory: empty.path.clone()))
+	try File.delete(rootsPath) otherwise ignore
+	try Directory.delete(empty) otherwise ignore
 	return 0
 end 'main'
 ```
@@ -161,7 +175,6 @@ end 'main'
 first: connected
 second: connected
 server: [served 1: hello][served 2: hello]
-reads: 1
 ```
 ```exitcode
 0
@@ -169,7 +182,7 @@ reads: 1
 
 
 <!-- test: tls-system-roots.connections-that-start-together-each-settle-the-system-roots-without-waiting -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
+<!-- skip: waits for: a test can hold the system-roots read open (maxon-lang/maxon#810) -->
 <!-- tier: stdlib/net/tls -->
 Four connections that start together settle the system roots at once, while the roots source is still answering its first read. None waits for another: each reads the source itself, one result is kept, and all four settle. A later connection verifies against the kept roots without reading the source again.
 ```maxon
@@ -329,26 +342,26 @@ reads kept: true
 ```
 
 <!-- test: tls-system-roots.a-failed-read-of-the-system-roots-is-kept -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- tier: stdlib/net/tls -->
-A roots source that cannot be read fails the connection that asked with `trustStoreUnavailable`, and the failure is kept: the next connection fails the same way without the source being read again.
+A roots bundle that cannot be read fails the connection that asked with `trustStoreUnavailable`, and the failure is kept: the next connection fails the same way though the bundle is there by then. The program runs itself again with `SSL_CERT_FILE` naming a file that is not there and `SSL_CERT_DIR` an empty directory, and the child writes the bundle between the connections.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -388,59 +401,75 @@ function identityOf(chainHex String, keyHex String) returns TlsIdentity
 end 'identityOf'
 
 function trustedServer(identity TlsIdentity) returns TlsServerOptions
-	let options = TlsServerOptions.create(identity)
+	var options = TlsServerOptions.create(identity)
 	options.setVerificationTime(1767225600)
 	return options
 end 'trustedServer'
+
+let rootHex = "3082012f3081d6a003020102020101300a06082a8648ce3d040302300f310d300b06035504030c04526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a300f310d300b06035504030c04526f6f743059301306072a8648ce3d020106082a8648ce3d0301070342000469fd1970f970c21034e836c954aefc78dffef4a3d72650f1ec5e70559cc0663d0722d3408f27d8be5a08ceb432c37b7049cc8758c88c3d85e4db83aa471b62b7a3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d0403020348003045022053bac2d2f62299dd459d79bce22d671aeeb6ee3ed03a2f344be8a8392fd47b3e022100d8f59bc3b1ba00dc51028c7f1b8e99d86d4bb4126e22717c32988498c07f64d7"
 
 let leafP256Hex = "3082015930820100a00302010202010a300a06082a8648ce3d040302300f310d300b06035504030c04526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a300f310d300b06035504030c046c6561663059301306072a8648ce3d020106082a8648ce3d030107034200040b019cfdb984d032a96907cca9a63888323695b6404a7ddaacc63b5559364f2ca48f2b5d0e1151b6c0b5d17286d9a522cee437c42f410742ebb8493775fc47e9a34d304b300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b0601050507030130160603551d11040f300d820b6578616d706c652e636f6d300a06082a8648ce3d040302034700304402203bc12c6f77062e5eed59186b72a95e9652f4398685b8845ad8112a5085bb7ab602207c9761426fa260535fb0fa49efe2624a1f34e8e04eb43d8f3c72dd072e736197"
 
 let keyP256Hex = "3041020100301306072a8648ce3d020106082a8648ce3d0301070427302502010104200f9999d9198528f9f986f8315fe0c7aaf7b2aef840198d77b859dc4f4a8c4a2b"
 
-typealias ReadCount = int(0 to 1000000)
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ReadCountCell = SharedValue with ReadCount
-
-type MissingTrust implements TrustSource
-	let reads as ReadCountCell
-
-	static function create(reads ReadCountCell) returns MissingTrust
-		return Self{reads: reads}
-	end 'create'
-
-	function read() returns RootCertificates throws TrustStoreError
-		reads.publish(reads.current() + 1)
-		throw TrustStoreError.unavailable
-	end 'read'
-end 'MissingTrust'
-
 function dial(port NetworkPort) returns String
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setServerName("example.com") otherwise panic("the case's server name was refused")
 	options.setVerificationTime(1767225600)
-	var discardedSocket = try TlsClient.connect("127.0.0.1", port: port, options: options) otherwise (error) 'refused'
+	var stream = try TlsClient.connect("127.0.0.1", port: port, options: options) otherwise (error) 'refused'
 		return "connect: {describe(error)}"
 	end 'refused'
-	try discardedSocket.close() otherwise ignore
+	_ = try stream.send("hello") otherwise (error) 'unsent'
+		stream.close()
+		return "send: {describe(error)}"
+	end 'unsent'
+	stream.close()
 	return "connected"
 end 'dial'
 
+function runChild(rootsPath String, directory String) returns String
+	let own = try Process.executablePath() otherwise return "no path"
+	var configuration = Configuration.create(Executable.path(own), deadline: childRunDeadlineMs)
+	configuration.arguments.push("child")
+	var variables = EnvMap.create()
+	try variables.insert("SSL_CERT_FILE", value: rootsPath.clone()) otherwise ignore
+	try variables.insert("SSL_CERT_DIR", value: directory.clone()) otherwise ignore
+	configuration.environment = Environment.inheritUpdating(variables.clone())
+	let out = try configuration.run() otherwise return "not run"
+	return out.stdout.clone()
+end 'runChild'
+
+function writeRoots(rootsPath FilePath)
+	let bundle = try Pem.encode("CERTIFICATE", data: fromHex(rootHex)) otherwise panic("the root was not encoded")
+	try File.writeText(rootsPath, content: bundle) otherwise panic("the roots were not written")
+end 'writeRoots'
+
+function childMain(rootsPath FilePath) returns ExitCode
+	var listener = try TlsListener.bind("127.0.0.1", port: 0, options: trustedServer(identityOf(leafP256Hex, keyHex: keyP256Hex))) otherwise return 1
+	let listenerPort = listener.port()
+	print("first: {dial(listenerPort)}\n")
+	writeRoots(rootsPath)
+	print("second: {dial(listenerPort)}\n")
+	listener.close()
+	return 0
+end 'childMain'
+
 function main() returns ExitCode
-	let reads = ReadCountCell.create(0 as ReadCount)
-	try SystemRoots.settle(MissingTrust.create(reads.clone())) otherwise ignore
-	let listener = try TlsListener.bind("127.0.0.1", port: 0, options: trustedServer(identityOf(leafP256Hex, keyHex: keyP256Hex))) otherwise return 1
-	print("first: {dial(listener.port())}\n")
-	print("second: {dial(listener.port())}\n")
-	print("reads: {reads.current()}\n")
-	try listener.close() otherwise ignore
+	let rootsPath = Directory.currentPath().join("system-roots-kept.pem")
+	if CommandLine.args().count() > 1 'child'
+		return childMain(rootsPath)
+	end 'child'
+	let empty = Directory.currentPath().join("system-roots-kept-empty")
+	try Directory.createAll(empty) otherwise panic("cannot make the directory")
+	print(runChild(rootsPath.path.clone(), directory: empty.path.clone()))
+	try File.delete(rootsPath) otherwise ignore
+	try Directory.delete(empty) otherwise ignore
 	return 0
 end 'main'
 ```
 ```stdout
 first: connect: trustStoreUnavailable
 second: connect: trustStoreUnavailable
-reads: 1
 ```
 ```exitcode
 0

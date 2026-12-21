@@ -11,14 +11,14 @@ category: collections
 
 `Array<T>` exposes four sort entry points:
 
-- `sort()` — stable sort using the element's `Comparable.compare` ordering. Requires `Element is Comparable`.
+- `sort()` — stable sort using the element's `Comparable.compare` ordering. Requires `Element implements Comparable`.
 - `sortBy(cmp)` — stable sort using a caller-supplied comparator `function(Element, Element) returns Ordering`.
-- `sortUnstable()` — unstable sort via the element's `Comparable.compare` ordering. Requires `Element is Comparable`.
+- `sortUnstable()` — unstable sort via the element's `Comparable.compare` ordering. Requires `Element implements Comparable`.
 - `sortUnstableBy(cmp)` — unstable sort using a caller-supplied comparator.
 
-Stage 1: every entry routes to insertion sort. Stage 2 layers in sorting networks for small slices, Stage 3 routes the unstable entries to pdqsort, and Stages 4 onward build up driftsort (an adaptive stable powersort-merge sort, from the same family as Rust's standard-library `slice::sort`) for the stable entries.
+The stable entries run driftsort, an adaptive stable powersort-merge sort from the same family as Rust's standard-library `slice::sort`, and the unstable entries run pdqsort; small slices go through sorting networks and insertion sort.
 
-The sort algorithms carry no instrumentation. No entry point takes a sink, no helper emits a dispatch key, and nothing the sort cone reaches writes to `Log` — so the whole cone touches no module storage, which is what lets a service handler sort one of its own fields. The cases below assert on the sorted result itself.
+The sort algorithms carry no instrumentation. No entry point takes a sink, no helper emits a dispatch key, and nothing the sort cone reaches writes to `Log` — so the whole cone touches no module storage, which is what lets a service handler sort one of its own fields. Two cases count the comparisons the stable sort asks for, by a comparator that tells a service of each call; the others assert on the sorted result itself.
 
 ## Tests
 
@@ -1160,9 +1160,8 @@ sorted
 ```
 
 <!-- test: driftsort-compare-count-grows-as-n-log-n -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 The stable sort does `O(n log n)` comparisons. 65,536 pseudo-random keys are sorted through a comparator
-that counts its calls, and the count must stay within 32 per element — twice `log2(65536)`. A merge
+that tells a counting service of each call, and the count must be at least one per element and stay within 32 per element — twice `log2(65536)`. A merge
 policy that folds every new run into the run beside it, or a node power that reads as zero, costs
 `O(n^1.5)` here: more than 150 per element.
 ```maxon
@@ -1170,41 +1169,62 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias IntArray = Array with Integer
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias CallCell = SharedValue with Integer
+service Tally
+	var calls as Integer
 
-function counted(x Integer, y Integer, tally CallCell) returns Ordering
-	let next = tally.current() + 1
-	tally.publish(next)
+	static function create() returns Self
+		return Self{calls: 0}
+	end 'create'
+
+	export function bump(mutates self)
+		self.calls = try self.calls + 1 otherwise panic("a count of calls fits")
+	end 'bump'
+
+	export function total() returns Integer
+		return self.calls
+	end 'total'
+end 'Tally'
+
+function counted(x Integer, y Integer, tally Tally.handle) returns Ordering
+	try tally.bump() otherwise panic("the tally is running")
 	return x.compare(y)
 end 'counted'
 
-function sortCounting(a IntArray, tally CallCell)
-	a.sortBy(function(x Integer, y Integer) gives counted(x, y: y, tally: tally))
-end 'sortCounting'
-
 function main() returns ExitCode
-	let tally = CallCell.create(0 as Integer)
-	let a = IntArray.create(0)
+	let tally = spawn Tally.create()
+	let counter = tally.handle
+	var a = IntArray.create(0)
 	var r = 2463534242 as Integer
+
 	for i in 0 upto 65536 'fill'
-		r = (r * 1103515245 + 12345) and 0x7FFFFFFF
+		r = (try r * 1103515245 + 12345 otherwise panic("a 31-bit generator")) and 0x7FFFFFFF
 		a.push(r and 0xFFFFF)
 	end 'fill'
-	sortCounting(a, tally: tally)
+
+	a.sortBy(function(x Integer, y Integer) gives counted(x, y: y, tally: counter))
 	var ordered = true
+
 	for i in 1 upto a.count() 'walk'
-		let p = try a.get(i - 1) otherwise return 99
-		let v = try a.get(i) otherwise return 99
+		let p = a.get(i - 1)
+		let v = a.get(i)
+
 		if p > v 'outOfOrder'
 			ordered = false
 		end 'outOfOrder'
 	end 'walk'
-	if ordered and tally.current() <= 32 * (a.count() as Integer) 'withinTheBound'
+
+	let calls = try await tally.total() otherwise panic("the tally is running")
+
+	let bound = try 32 * (a.count() as Integer) otherwise panic("a bound that fits")
+
+	if ordered and calls >= (a.count() as Integer) and calls <= bound 'withinTheBound'
 		print("sorted within n log n\n")
 	end 'withinTheBound' else 'overTheBound'
-		print("ordered={ordered} compares={tally.current()}\n")
+		print("ordered={ordered} compares={calls}\n")
 	end 'overTheBound'
+
+	tally.handle.shutdown()
+	tally.wait()
 	return 0
 end 'main'
 ```
@@ -1216,7 +1236,11 @@ sorted within n log n
 ```
 
 <!-- test: driftsort-survives-a-quicksort-adversary -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
+The stable sort stays within a bound of comparisons against an adversary that decides the keys while the sort asks for them. A
+service holds the keys, which start undecided, and answers every comparison from them; when the sort compares two
+undecided items it fixes one of them to the next solid value, and every eighth item is fixed before it is asked about so that
+no long run forms. The sort never sees the keys, so the order it settles on is checked against the service's afterwards, and
+the comparisons it asked for must number at least one per item and stay within 64 per item.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1228,95 +1252,95 @@ let ComparesPerItemBound = 64
 
 let RunBreakerStride = 8
 
-type Trace
-	export var solid as Integer
-	export var candidate as Integer
-	export var calls as Integer
+service Adversary
+	var values as IntArray
+	var solid as Integer
+	var candidate as Integer
+	var calls as Integer
 
-	static function create(items Integer) returns Trace
+	static function create(items Integer) returns Self
+		var values = IntArray.create(0)
 		var solid = 0 as Integer
-		for i in 0 upto items 'count'
-			if i mod RunBreakerStride == RunBreakerStride - 1 'breaksARun'
-				solid = solid + 1
-			end 'breaksARun'
-		end 'count'
-		return Self{solid: solid, candidate: 0, calls: 0}
-	end 'create'
-end 'Trace'
 
-type Numbering
-	export var values as IntArray
-
-	static function create(items Integer) returns Numbering
-		let values = IntArray.create(0)
-		var solid = 0 as Integer
 		for i in 0 upto items 'fill'
 			if i mod RunBreakerStride == RunBreakerStride - 1 'breaksARun'
 				values.push(solid)
-				solid = solid + 1
+				solid = try solid + 1 otherwise panic("a few solid values")
 			end 'breaksARun' else 'undecided'
 				values.push(items)
 			end 'undecided'
 		end 'fill'
-		return Self{values: values}
+
+		return Self{values: values, solid: solid, candidate: 0, calls: 0}
 	end 'create'
-end 'Numbering'
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ValueCell = SharedValue with Numbering
+	function valueOf(item Integer) returns Integer
+		return try self.values.get(try item as ElementIndex otherwise panic("an item is an index")) otherwise panic("every item the sort holds is one this adversary numbered")
+	end 'valueOf'
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias TraceCell = SharedValue with Trace
+	export function compare(mutates self, x Integer, y Integer) returns Ordering
+		self.calls = try self.calls + 1 otherwise panic("a count of calls fits")
 
-function valueOf(values ValueCell, item Integer) returns Integer
-	return try values.current().values.get(item as ElementIndex) otherwise panic("valueOf: every item the sort holds is one this adversary numbered")
-end 'valueOf'
+		if self.valueOf(x) == Items and self.valueOf(y) == Items 'bothUndecided'
+			let victim = x if x == self.candidate else y
+			try self.values.set(try victim as ElementIndex otherwise panic("an item is an index"), value: self.solid) otherwise panic("every item the sort holds is one this adversary numbered")
+			self.solid = try self.solid + 1 otherwise panic("a few solid values")
+		end 'bothUndecided'
 
-function adversarial(x Integer, y Integer, values ValueCell, trace TraceCell) returns Ordering
-	let state = trace.current().clone()
-	state.calls = state.calls + 1
-	if valueOf(values, item: x) == Items and valueOf(values, item: y) == Items 'bothUndecided'
-		let fresh = values.current().clone()
-		let victim = x if x == state.candidate else y
-		try fresh.values.set(victim as ElementIndex, value: state.solid) otherwise panic("adversarial: every item the sort holds is one this adversary numbered")
-		values.publish(fresh)
-		state.solid = state.solid + 1
-	end 'bothUndecided'
-	if valueOf(values, item: x) == Items 'xUndecided'
-		state.candidate = x
-	end 'xUndecided' else if valueOf(values, item: y) == Items 'yUndecided'
-		state.candidate = y
-	end 'yUndecided'
-	trace.publish(state)
-	return valueOf(values, item: x).compare(valueOf(values, item: y))
-end 'adversarial'
+		if self.valueOf(x) == Items 'xUndecided'
+			self.candidate = x
+		end 'xUndecided' else if self.valueOf(y) == Items 'yUndecided'
+			self.candidate = y
+		end 'yUndecided'
 
-function sortAgainst(items IntArray, values ValueCell, trace TraceCell)
-	items.sortBy(function(x Integer, y Integer) gives adversarial(x, y: y, values: values, trace: trace))
-end 'sortAgainst'
+		return self.valueOf(x).compare(self.valueOf(y))
+	end 'compare'
+
+	export function outOfOrder(consumes order IntArray) returns Integer
+		var count = 0 as Integer
+
+		for i in 1 upto order.count() 'walk'
+			if self.valueOf(order.get(i - 1)) > self.valueOf(order.get(i)) 'misordered'
+				count = try count + 1 otherwise panic("a few pairs")
+			end 'misordered'
+		end 'walk'
+
+		return count
+	end 'outOfOrder'
+
+	export function compares() returns Integer
+		return self.calls
+	end 'compares'
+end 'Adversary'
+
+function ask(x Integer, y Integer, adversary Adversary.handle) returns Ordering
+	let answer = try adversary.compare(x, y: y) otherwise panic("the adversary is running")
+	return await answer
+end 'ask'
 
 function main() returns ExitCode
-	let items = IntArray.create(0)
+	let adversary = spawn Adversary.create(Items)
+	let handle = adversary.handle
+	let asker = adversary.handle
+	var items = IntArray.create(0)
+
 	for i in 0 upto Items 'fill'
 		items.push(i)
 	end 'fill'
-	let values = ValueCell.create(Numbering.create(Items))
-	let trace = TraceCell.create(Trace.create(Items))
-	sortAgainst(items, values: values, trace: trace)
-	var ordered = true
-	for i in 1 upto items.count() 'walk'
-		let before = try items.get(i - 1) otherwise return 99
-		let after = try items.get(i) otherwise return 99
-		if valueOf(values, item: before) > valueOf(values, item: after) 'outOfOrder'
-			ordered = false
-		end 'outOfOrder'
-	end 'walk'
-	let calls = trace.current().calls
-	if ordered and calls <= ComparesPerItemBound * Items 'withinTheBound'
+
+	items.sortBy(function(x Integer, y Integer) gives ask(x, y: y, adversary: asker))
+	let unordered = try await handle.outOfOrder(items) otherwise panic("the adversary answers")
+	let calls = try await handle.compares() otherwise panic("the adversary answers")
+	let bound = try ComparesPerItemBound * Items otherwise panic("a bound that fits")
+
+	if unordered == 0 and calls >= Items and calls <= bound 'withinTheBound'
 		print("sorted within the bound\n")
 	end 'withinTheBound' else 'overTheBound'
-		print("ordered={ordered} compares={calls} perItem={calls / Items}\n")
+		print("unordered={unordered} compares={calls} perItem={calls / Items}\n")
 	end 'overTheBound'
+
+	adversary.handle.shutdown()
+	adversary.wait()
 	return 0
 end 'main'
 ```

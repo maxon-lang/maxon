@@ -175,21 +175,62 @@ end 'refusesArgumentFirst'
 // the same value as an instance of the view's type at the value's type arguments, or `p.inner`, a promise's green-thread
 // handle, which is never 0 and names the promise's green thread wherever the promise moves. Both read the value in place:
 // no await, no consume.
-function checkViewMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, member String, consumes view ast.BuiltinView, mutates errs diag.ErrorList) returns ast.TypeID
-	if not checksLibraryTier(c, p: p) 'outside'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errRawSurfaceOutsideLibrary, msg: diag.rawMemberOutsideLibrary(member, what: view.surface.what, instead: view.surface.instead), errs: errs)
-		return ast.noType
-	end 'outside'
+function checkViewMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, consumes view ast.BuiltinView, mutates errs diag.ErrorList) returns ast.TypeID
+	if refusesViewOutsideLibrary(c, p: p, ms: ms, e: e, view: view, errs: errs) then return ast.noType
 	match view.read 'read'
 		asType then return viewAsType(c, p: p, ms: ms, e: e, t: t, origin: view.origin, errs: errs)
 		promiseHandle then return viewPromiseHandle(c, e: e, t: t, origin: view.origin)
 	end 'read'
 end 'checkViewMember'
 
+// refusesViewOutsideLibrary refuses the read of view at e from a module outside the library tiers, and is whether it did.
+function refusesViewOutsideLibrary(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, view ast.BuiltinView, mutates errs diag.ErrorList) returns bool
+	if checksLibraryTier(c, p: p) then return false
+	failAt(c, p: p, ms: ms, node: e, code: diag.errRawSurfaceOutsideLibrary, msg: diag.rawMemberOutsideLibrary(view.name, what: view.surface.what, instead: view.surface.instead), errs: errs)
+	return true
+end 'refusesViewOutsideLibrary'
+
+// checkReceiverView types the bare name e of a view of the receiver of the method being checked, or of the receiver a closure in
+// it captured: the receiver itself, as `self.managed` is, which a view of another type reads. It gives none where the method has
+// no receiver.
+function checkReceiverView(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, view ast.BuiltinView, mutates errs diag.ErrorList) returns ast.TypeID
+	if refusesViewOutsideLibrary(c, p: p, ms: ms, e: e, view: view, errs: errs) then return ast.noType
+	match view.read 'read'
+		asType then return receiverAsType(c, p: p, ms: ms, e: e, origin: view.origin, errs: errs)
+		promiseHandle then return receiverPromiseHandle(c, p: p, ms: ms, e: e, origin: view.origin, errs: errs)
+	end 'read'
+end 'checkReceiverView'
+
 function viewAsType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, origin ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	c.typing.members.insert(e as Count, value: ast.MemberInfo.make(ast.MemberKind.memberView, ownerTy: t))
 	return instantiateLike(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: origin, like: t, errs: errs)
 end 'viewAsType'
+
+// receiverAsType types the bare name e of the receiver's view of another type: the receiver the method was given, or the one a
+// closure in it captured, which that type's instance reads.
+function receiverAsType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, origin ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let receiver = readReceiver(c, p: p, ms: ms, use: e, errs: errs)
+	if receiver == ast.noLocal then return ast.noType
+	c.typing.names.insert(e as Count, value: ast.NameInfo.localName(receiver))
+	return instantiateLike(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: origin, like: c.owner, errs: errs)
+end 'receiverAsType'
+
+// receiverPromiseHandle types the bare name e of a promise's green-thread handle, read of the receiver the method was given or
+// the one a closure in it captured.
+function receiverPromiseHandle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, origin ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let receiver = readReceiver(c, p: p, ms: ms, use: e, errs: errs)
+	if receiver == ast.noLocal then return ast.noType
+	c.typing.names.insert(e as Count, value: ast.NameInfo.promiseHandleName(receiver if c.inClosure else ast.noLocal))
+	return origin
+end 'receiverPromiseHandle'
+
+// readReceiver is the receiver that the use of a bare view name reads, which no name writes: the method's own, or the one a
+// closure in it captured. It gives none after reporting why a closure cannot capture it.
+function readReceiver(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, use ast.NodeID, mutates errs diag.ErrorList) returns ast.LocalID
+	let receiver = useHiddenLocal(c, p: p, ms: ms, use: use, name: ast.receiverName, errs: errs)
+	if receiver != ast.noLocal and not c.inClosure then requireParallelRead(c, p: p, ms: ms, use: use, local: receiver, errs: errs)
+	return receiver
+end 'readReceiver'
 
 function viewPromiseHandle(mutates c Checker, e ast.NodeID, t ast.TypeID, origin ast.TypeID) returns ast.TypeID
 	c.typing.members.insert(e as Count, value: ast.MemberInfo.make(ast.MemberKind.memberPromiseInner, ownerTy: t))

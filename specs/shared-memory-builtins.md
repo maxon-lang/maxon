@@ -17,16 +17,17 @@ ring.
 
 `SharedSegment.create(name, bytes:)` publishes a section of that many bytes under the name, or adopts
 the one already published there, and maps it into this process; `SharedSegment.publish(name, bytes:)`
-publishes a new section and refuses a name that is already published. The mapping is torn down by
-`close()`, which withdraws the name only when this segment published it. `readWord` / `writeWord` address the mapping in
+publishes a new section and refuses a name that is already published. The mapping is torn down by the
+segment's drop, which withdraws the name only when this segment published it; a segment has no `close()`, and ending
+its owner's scope, or passing it to a function that consumes it, releases it. `readWord` / `writeWord` address the mapping in
 64-bit words at a byte offset, `copyOut` lifts a byte range out of it, and `segmentName()` answers the
 name the section is published under — the one a second process needs in order to map the same bytes.
 
 Every accessor is bounds-checked against the size the section was created with: a `readWord` or
 `writeWord` whose 8 bytes, or a `copyOut` whose `offset + byteCount`, would reach past the end throws
 `SharedMemoryError.outOfBounds`, so the three carry `throws SharedMemoryError` and are called with `try`.
-After `close()` the mapping is gone, and each of the three throws `SharedMemoryError.closed` rather than
-touching the address the mapping used to occupy. A `SharedSegment` is unique: it has one owner, and `clone()` of one is E3214.
+A `SharedSegment` is noncopyable: it has one owner and its drop is the one release, so no accessor is
+called on a segment that was released (a use of a moved value, E3102) and `clone()` of one is E3918.
 
 ⛔ **A NAME IS HELD TO WHAT EVERY LANE CAN PUBLISH, ON EVERY LANE.** `create` throws
 `SharedMemoryError.invalidName` before any host call for a name that is empty, longer than 31 bytes, or
@@ -121,8 +122,8 @@ count=4 b0=2 b1=1 b2=0 b3=0
 
 <!-- test: shared-memory-builtins.a-named-segment-closes-without-leaking -->
 Every section is published under a name a second process can map, so `segmentName()` must answer a
-real one. Four create/close cycles run in a case that exits 0: the suite's leak gate is exit **101**,
-so a `close()` that unmapped nothing, or a segment record the cycle never released, turns this case
+real one. Four create/drop cycles run in a case that exits 0: the suite's leak gate is exit **99**,
+so a drop that unmapped nothing, or a segment record the cycle never released, turns this case
 red without any assertion of its own having to know how the mapping is held.
 ```maxon
 typealias NameTally = int(0 to u64.max)
@@ -250,62 +251,49 @@ end 'main'
 7
 ```
 
-<!-- test: shared-memory-builtins.every-accessor-throws-closed-after-close -->
-<!-- skip: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop) -->
-⛔ **A CLOSED SEGMENT HAS NO MAPPING, SO EVERY ACCESSOR THROWS `closed` INSTEAD OF REACHING THE ADDRESS IT
-USED TO HAVE.** The offset is inside the 4096 bytes the segment was created with, so the bound passes; only
-the `closed` arm can answer each of the three, and a read, write or copy that reached the unmapped view
-prints `read`, `wrote` or `copied` instead.
+<!-- test: shared-memory-builtins.an-accessor-of-a-segment-handed-on-is-refused -->
+⛔ **A SEGMENT HANDED TO A FUNCTION THAT CONSUMES IT HAS NO ACCESSOR LEFT TO CALL.** The segment's drop unmaps its view,
+and the call that takes the segment ends it, so a `readWord`, a `writeWord` or a `copyOut` after that call would reach an
+address that is no longer mapped. Each of the three is refused as a use of a moved value.
 ```maxon
-function verdict(e SharedMemoryError) returns String
-	return match e 'why'
-		createFailed or
-		mapFailed or
-		invalidName or
-		outOfBounds gives "other"
-	end 'why'
-end 'verdict'
+function release(consumes segment SharedSegment)
+	if segment.segmentName().byteLength() == 0 then panic("a segment without a name")
+end 'release'
 
-function readAfterClose(segment SharedSegment) returns String
-	let word = try segment.readWord(0) otherwise (e) 'refused'
-		return verdict(e)
-	end 'refused'
+function readAfterRelease() returns String
+	let segment = try SharedSegment.create("maxon-spec-shm-read-after-release", bytes: 4096) otherwise return "no segment"
+	release(segment)
+	let word = try segment.readWord(0) otherwise return "refused"
 	return "read {word}"
-end 'readAfterClose'
+end 'readAfterRelease'
 
-function writeAfterClose(segment SharedSegment) returns String
-	try segment.writeWord(8, value: 7) otherwise (e) 'refused'
-		return verdict(e)
-	end 'refused'
+function writeAfterRelease() returns String
+	let segment = try SharedSegment.create("maxon-spec-shm-write-after-release", bytes: 4096) otherwise return "no segment"
+	release(segment)
+	try segment.writeWord(8, value: 7) otherwise return "refused"
 	return "wrote"
-end 'writeAfterClose'
+end 'writeAfterRelease'
 
-function copyAfterClose(segment SharedSegment) returns String
-	let octets = try segment.copyOut(0, byteCount: 16) otherwise (e) 'refused'
-		return verdict(e)
-	end 'refused'
+function copyAfterRelease() returns String
+	let segment = try SharedSegment.create("maxon-spec-shm-copy-after-release", bytes: 4096) otherwise return "no segment"
+	release(segment)
+	let octets = try segment.copyOut(0, byteCount: 16) otherwise return "refused"
 	return "copied {octets.count()}"
-end 'copyAfterClose'
+end 'copyAfterRelease'
 
 function main() returns ExitCode
-	let segment = try SharedSegment.create("maxon-spec-shm-after-close", bytes: 4096) otherwise return 3
-	try segment.writeWord(0, value: 42) otherwise return 4
-	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop)
-	segment.close()
-	print("read={readAfterClose(segment)} write={writeAfterClose(segment)} copy={copyAfterClose(segment)}\n")
+	print("read={readAfterRelease()} write={writeAfterRelease()} copy={copyAfterRelease()}\n")
 	return 0
 end 'main'
 ```
-```stdout
-read=closed write=closed copy=closed
-```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:9:17: use of moved value 'segment': its ownership moved to parameter 'segment'
+error E3102: <fragment>:16:6: use of moved value 'segment': its ownership moved to parameter 'segment'
+error E3102: <fragment>:23:19: use of moved value 'segment': its ownership moved to parameter 'segment'
 ```
 
 <!-- test: shared-memory-builtins.a-clone-of-a-segment-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-⛔ **A SEGMENT HAS ONE OWNER, SO IT HAS NO COPY.** A copy of a segment record would be a second name for one mapping, and closing the original would unmap it under the copy. `SharedSegment` is unique, so `clone()` is refused (E3214) and no program holds a handle whose mapping another handle can close.
+⛔ **A SEGMENT HAS ONE OWNER, SO IT HAS NO COPY.** A copy of a segment record would be a second name for one mapping, and the drop of the original would unmap it under the copy. `SharedSegment` is `noncopyable`, so `clone()` is refused (E3918) and no program holds a handle whose mapping another handle can release.
 ```maxon
 function main() returns ExitCode
 	let segment = try SharedSegment.create("maxon-spec-shm-clone-refused", bytes: 4096) otherwise return 3
@@ -317,28 +305,27 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:5:13: 'SharedSegment' is unique and cannot be cloned
+error E3918: <fragment>:5:21: a value of 'SharedSegment' cannot be copied: 'SharedSegment' is declared 'is noncopyable'; remove 'is noncopyable' from 'SharedSegment' if its values can be copied, or move the value instead of copying it
 ```
 
-<!-- test: shared-memory-builtins.an-adopter-closing-keeps-the-publishers-name -->
-<!-- skip: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop) -->
-A second `create` of a published name ADOPTS the section, and its `close()` releases only its own view:
+<!-- test: shared-memory-builtins.an-adopter-released-keeps-the-publishers-name -->
+A second `create` of a published name ADOPTS the section, and the adopter's drop releases only its own view:
 the name stays published for as long as the publisher holds it. A third `create` of the same name after
-the adopter has closed therefore adopts the publisher's section again and reads the word the publisher
-wrote (77); an adopter that withdrew the name would leave the third `create` publishing a fresh, zeroed
+the adopter was dropped therefore adopts the publisher's section again and reads the word the publisher
+wrote (77); an adopter whose drop withdrew the name would leave the third `create` publishing a fresh, zeroed
 section (0).
 ```maxon
+function readThroughAnAdopter(name String) returns SegmentWord
+	let adopter = try SharedSegment.create(name, bytes: 4096) otherwise return -1
+	return try adopter.readWord(0) otherwise return -2
+end 'readThroughAnAdopter'
+
 function main() returns ExitCode
 	let publisher = try SharedSegment.create("maxon-spec-shm-adopter-close", bytes: 4096) otherwise return 3
 	try publisher.writeWord(0, value: 77) otherwise return 4
-	let adopter = try SharedSegment.create("maxon-spec-shm-adopter-close", bytes: 4096) otherwise return 5
-	let seen = try adopter.readWord(0) otherwise return 6
-	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop)
-	adopter.close()
+	let seen = readThroughAnAdopter("maxon-spec-shm-adopter-close")
 	let later = try SharedSegment.create("maxon-spec-shm-adopter-close", bytes: 4096) otherwise return 7
 	let stillSeen = try later.readWord(0) otherwise return 8
-	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop)
-	later.close()
 	print("adopter={seen} later={stillSeen}\n")
 	return 0
 end 'main'
@@ -351,13 +338,12 @@ adopter=77 later=77
 ```
 
 <!-- test: shared-memory-builtins.publish-refuses-a-name-already-published -->
-<!-- skip: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop) -->
 `SharedSegment.publish` never adopts: a name some other segment already publishes is refused with
 `createFailed` (3), so a caller that needs a FRESH section can never be handed a stale one. Once the
-publisher closes, the name is free and a second `publish` succeeds (5).
+publisher is released, by a function that consumes it, its drop withdraws the name and a second `publish` succeeds (5).
 ```maxon
 function publishOutcome(name String) returns ExitCode
-	let segment = try SharedSegment.publish(name, bytes: 4096) otherwise (e) 'refused'
+	_ = try SharedSegment.publish(name, bytes: 4096) otherwise (e) 'refused'
 		return match e 'why'
 			createFailed gives 3
 			invalidName or
@@ -368,18 +354,21 @@ function publishOutcome(name String) returns ExitCode
 	return 5
 end 'publishOutcome'
 
+function release(consumes segment SharedSegment)
+	if segment.segmentName().byteLength() == 0 then panic("a segment without a name")
+end 'release'
+
 function main() returns ExitCode
 	let first = try SharedSegment.publish("maxon-spec-shm-publish-twice", bytes: 4096) otherwise return 6
 	let whileHeld = publishOutcome("maxon-spec-shm-publish-twice")
-	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop)
-	first.close()
-	let afterClose = publishOutcome("maxon-spec-shm-publish-twice")
-	print("while-held={whileHeld} after-close={afterClose}\n")
+	release(first)
+	let afterRelease = publishOutcome("maxon-spec-shm-publish-twice")
+	print("while-held={whileHeld} after-release={afterRelease}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-while-held=3 after-close=5
+while-held=3 after-release=5
 ```
 ```exitcode
 0

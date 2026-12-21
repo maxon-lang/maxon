@@ -9,67 +9,25 @@ category: memory
 
 ## Documentation
 
-Under the compiler's static single-owner model an owned heap value (an owned `String`, a struct box) has
-exactly ONE owner **per NAME that holds it**: a binding owns one reference and releases it once, at
-its scope exit. A value reaches a second owner only by a DURABLE STORE, which takes a reference of its
-own — so the record's refcount always equals the number of live owners, and each owner
-releases exactly the reference it took. What a binding-to-binding bind may never do is CONFER a second
-owner without a second reference, which is what the move rule below exists to prevent.
+A value of a record, union, `String` or type-parameter type has one owner (`docs/SUBSET.md`, "Ownership"). Binding a place
+(`let u = t`, `var u = t`), assigning it (`s = t`), storing it in a field, a union payload or a collection, passing it to a
+`consumes` parameter and returning it move it, whether the source was declared `let` or `var`. The old name is then a
+moved-from name: reading it, writing a field of it, calling a method on it or capturing it in a closure is **E3102**, and
+`clone()` is the way to keep both names. A scalar is copied and never moves, and a fresh value (a call's result, a
+literal, `"{x}"`) is owned by no name yet, so binding it moves nothing.
 
-**What decides whether a bare-reference bind MOVES that ownership or merely ALIASES it is the
-SOURCE's MUTABILITY** (`specs/ownership.md`; user ruling). Maxon is single-ownership and
-everything is a reference — `clone()` is the only copy — so two names for one value are safe exactly
-when neither can be written through:
+A parameter that is not `consumes` only borrows its argument, so passing one name to several such parameters moves
+nothing.
 
-```maxon
-let t = build(1)   // t owns the box
-let u = t          // t is IMMUTABLE, so u is a SECOND REFERENCE; both stay valid
-print(u)
-print(t)           // fine — the box drops ONCE, at t's scope exit
-```
+A moved-from name owns nothing, so the value ends exactly once, through its new owner. Assigning a whole moved-from `var`
+gives it a value again, and it is usable; a field store through a moved-from name is a use, not an assignment that gives
+it a value. A value moved on some paths of an `if`, a `match` or a loop is moved-from where the paths meet, and the loop
+reports the move of an earlier iteration. A part of an owner moves like a whole one: `var i = o.inner` takes the field
+out, leaving `o` partly moved, so reading `o.inner` or any part of it is **E3102** while `o`'s other fields stay readable.
+Parentheses change nothing: `(t)` names what `t` names.
 
-```maxon
-function demo()
-	var t = build(1) // t owns the box
-	let u = t // t is MUTABLE, so ownership MOVES to u; t is now moved-from
-	print(u) // u still usable
-// print(t)        // ERROR: use of moved value 't'
-end 'demo'
-```
-
-A `var` source moves because a second name for its value could watch it change: `t = <other>` would
-drop the very box `u` still names. An immutable source cannot be rebound, so the alias costs nothing
-and needs no refcount — the ONE drop stays with the owner, which structurally outlives every alias of
-it (an alias can only be declared later, in the owner's scope or one nested inside it).
-
-The mirror shape — a MUTABLE name made from an immutable one (`var u = t`, or `u = t` into a `var`) —
-MOVES a `let` local `t`, so no `let` is left reading what `u` writes, and reading `t` afterwards is **E3102**.
-A field of a `let`, or a tuple element, cannot move: the mutable name shares that record. See
-`specs/var-should-be-let.md`.
-
-When a move does happen the source is left MOVED-FROM: reading it is a compile error
-(use-after-move), and its scope-exit drop is SKIPPED — the value drops once, through its new owner. A
-fresh owned temporary (`build()`, `"{x}"`) is owned by no binding, so binding it is a CONSUME, not a
-move — nothing is poisoned.
-
-⭐ **A DURABLE STORE IS NOT A MOVE, WHATEVER THE SOURCE.** A CONSUMING hand-off — a call argument the
-callee keeps, a struct-literal or union-payload field, a container element, a write into a field, a
-global's slot, or a by-reference parameter's cell — hands the value to storage that owes a drop of its
-OWN. So the sink takes its own reference and the source stays LIVE, a `let` source included, releasing the
-reference it always held at its own scope exit; the refcount rises by one per sink and falls by one per
-owner (`specs/witness-managed-return.md`). A later WRITE through the sink writes the record the `let` still
-reads, which is legal: `let` forbids reassigning the name, not writing through it. A `var` NAME made from a
-`let` local moves it.
-
-⚠ **A second NAME is not a sink.** `let u = t` from a `var`, or `s = t` into a `var`, gives the new name
-no drop of its own — it inherits the one `t` owed — so it MOVES. The one rebind that IS a durable store
-is a write to a `mutable` parameter, whose cell is the CALLER's storage and outlives this frame.
-
-A WRITE to a moved-from `var` REVIVES it: the binding owns the new value and is usable again. A value
-moved on some-but-not-all paths of an `if`/`else`/`match` is DROPPED path-sensitively — its drop is
-placed on the paths that did not move it, reconciled at the control-flow join (see
-`conditional-move-drops.md`) — but READING it past the join stays a CONSERVATIVE use-after-move: being
-maybe-moved, it may not be read, even though it is correctly dropped where it was not moved.
+A `for` loop holds the collection it walks while its body runs, so the body cannot move the collection into another
+name (**E3186**).
 
 ## Tests
 
@@ -259,8 +217,7 @@ error E3102: <fragment>:12:8: use of moved value 't': its ownership moved to ano
 `t`, not moving the record it holds, so the destination takes the record and `t` is a moved-from name. Reading
 `t` afterwards is **E3102**, whichever keyword declared it. `clone()` is the way to keep both names.
 
-<!-- test: immutable-rebind-on-assign-aliases -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: a-let-assigned-to-a-var-is-moved-so-a-second-assignment-and-a-read-are-refused -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -282,6 +239,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3102: <fragment>:13:6: use of moved value 't': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:16:8: use of moved value 't': its ownership moved to another binding at an earlier bind or assignment
 ```
 
 ### The Destination May Outlive the Source, and the Refusal Is What Makes That Sound
@@ -348,7 +306,6 @@ A `let` assigned into a `var` moves at the assignment, so the second trip of a l
 reads a moved value: **E3102**, `it was moved in an earlier iteration of this loop`.
 
 <!-- test: immutable-rebind-on-assign-from-outside-a-loop -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -372,7 +329,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:14:10: use of moved value 'src': it was moved in an earlier iteration of this loop
+error E3102: <fragment>:15:10: use of moved value 'src': it was moved in an earlier iteration of this loop
 ```
 
 ### A `for` Element Is Copied, Not Moved
@@ -923,13 +880,12 @@ owned managed box string long enough to require heap now
 
 ### A Mutable Binding May Take a `let`'s Record
 
-The mirror of the alias above. `let` forbids reassigning the name, not writing through it, so `let t = …` then
-`var u = t` MOVES the record into `u`: `u` owns it and writes it, and `t` is a moved-from name. A mutable binding
-made from a field of a `let` (below) or a tuple element shares that field's record, so a write through the new
-name is a write through the `let`'s record. `clone()` takes an independent value.
+`let` forbids reassigning the name, not moving the record it holds, so `let t = …` then `var u = t` MOVES the record
+into `u`: `u` owns it and writes it, and `t` is a moved-from name. A mutable binding made from a field of a `let`
+(below) or a tuple element takes that part out of the `let` the same way. `clone()` takes an independent value.
 
 ⚠ A **value**-typed source is unaffected — `int`/`float`/`bool`/`byte` copy, and so does a function
-value, so there is no shared storage to reach.
+value, so nothing moves.
 
 <!-- test: var-from-a-let-struct-moves-it -->
 ```maxon
@@ -979,14 +935,13 @@ end 'main'
 14
 ```
 
-### The Share Follows the Chain, Parentheses and Tuple Positions Included
+### A Part Moves Out Through the Chain, Parentheses and Tuple Positions Included
 
-A FIELD of a `let` is not the `let`, so it cannot move: `var u = t.field` shares the field's record, and the
-spellings that reach the same storage get the same answer. Redundant parentheses change nothing about what
+A FIELD of a `let` moves out like the `let` does: `var u = t.field` takes the field's record and leaves `t` partly
+moved, and the spellings that reach the same storage get the same answer. Redundant parentheses change nothing about what
 `(t).field` names, and a tuple's positional member `t.0` is its field `_0` under another spelling.
 
-<!-- test: var-from-a-let-field-through-parens-shares-the-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: var-from-a-let-field-through-parens-moves-the-field -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1001,20 +956,21 @@ end 'Inner'
 type Outer
 	export var inner as Inner
 
-	static function create(inner Inner) returns Self
+	static function create(consumes inner Inner) returns Self
 		return Self{inner: inner}
 	end 'create'
 end 'Outer'
 
 function main() returns ExitCode
 	let o = Outer.create(Inner.create(5))
-	let i = (o).inner
+	var i = (o).inner
 	i.value = 9
-	return o.inner.value
+	print("{o.inner.value}\n")
+	return 0
 end 'main'
 ```
-```exitcode
-9
+```maxoncstderr
+error E3102: <fragment>:24:18: 'o.inner.value' overlaps 'o.inner', which was moved into variable 'i' at line 22; assign 'o.inner' again before using it
 ```
 
 <!-- test: var-from-a-let-tuple-element-shares-the-element -->
@@ -1043,8 +999,8 @@ end 'main'
 ### A Destructuring Is Its Element Bindings
 
 `var (a, b) = t` means `var a = t.0` and `var b = t.1`, so the rule above is asked of each ELEMENT. Scalars copy,
-so a tuple of numbers destructures out of a `let` source with no shared storage for the writable names to reach,
-and a managed element is shared with the source tuple, as `var b = t.0` shares it.
+so a tuple of numbers destructures out of a `let` source without moving anything, and a managed element moves out
+of the source tuple, as `var b = t.0` takes it.
 
 <!-- test: var-destructure-scalars-from-immutable -->
 ```maxon
@@ -1130,19 +1086,17 @@ end 'main'
 0
 ```
 
-<!-- test: moves.a-record-moved-out-of-the-loops-source-is-cleared-inside-the-loop -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-`taken` takes the record the loop walks and clears it. `x` holds its own reference to the element it read, so
-it is still readable after the clear.
+<!-- test: moves.error.a-var-taking-the-array-a-for-walks-is-refused -->
+The loop holds `items` and lends its elements while the body runs, so the body cannot move the array into another variable to clear it, which would leave `x` reading an element of an emptied array. Loop over `items.clone()`, or move the array after the loop.
 ```maxon
 typealias Words = Array with String
 
 function main() returns ExitCode
-	let items = Words.create(0)
+	var items = Words.create(0)
 	items.push("first padded out long enough to heap allocate {1}")
 	items.push("second padded out long enough to heap allocate {2}")
 	for x in items 'each'
-		let taken = items
+		var taken = items
 		taken.clear()
 		print("{x} {taken.count()}\n")
 		break
@@ -1150,15 +1104,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-first padded out long enough to heap allocate 1 0
+```maxoncstderr
+error E3186: <fragment>:9:15: 'items' is borrowed by the enclosing loop over 'items', which lends its elements while the body runs; loop over a copy: 'for x in items.clone()', or change it after the loop
 ```
 
-<!-- test: moves.error.a-var-handed-in-parentheses-to-an-isolated-parameter-is-moved -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- test: moves.error.a-var-handed-in-parentheses-to-a-consumes-parameter-is-moved -->
 Parentheses around the argument change nothing: `sink((b))` consumes `b` exactly as `sink(b)` does, so reading `b` afterwards is a use of a moved value.
 
 ```maxon
@@ -1166,7 +1116,7 @@ typealias Count = int(0 to 1000)
 
 typealias Boxes = Array with Box
 
-typealias Sink = function(Box)
+typealias Sink = function(consumes Box)
 
 type Box
 	export var n as Count
@@ -1178,8 +1128,7 @@ end 'Box'
 
 function stash(consumes b Box)
 	var kept = Boxes.create(0)
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	kept.push(merge b)
+	kept.push(b)
 end 'stash'
 
 function feed(sink Sink) returns Count
@@ -1195,19 +1144,18 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:22:9: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:24:9: use of moved value 'b': its ownership moved to parameter '1'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: moves.error.a-door-read-on-one-branch-is-reported-at-that-read-once -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-A `var` handed to an `isolated` parameter is read first inside one branch only. The report points at that read, the read after the join is a second use of the same moved name and adds no report of its own, and the arm that never read the name does not hide the door from the join.
+<!-- test: moves.error.a-read-on-one-branch-after-a-move-is-reported-at-that-read-once -->
+A `var` handed to a `consumes` parameter is read first inside one branch only. The report points at that read, the read after the join is a second use of the same moved name and adds no report of its own, and the arm that never read the name does not hide the move from the join.
 
 ```maxon
 typealias Count = int(0 to 1000)
 
 typealias Boxes = Array with Box
 
-typealias Sink = function(Box)
+typealias Sink = function(consumes Box)
 
 type Box
 	export var n as Count
@@ -1219,8 +1167,7 @@ end 'Box'
 
 function stash(consumes b Box)
 	var kept = Boxes.create(0)
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	kept.push(merge b)
+	kept.push(b)
 end 'stash'
 
 function feed(sink Sink, branch Count) returns Count
@@ -1239,19 +1186,18 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:24:11: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:25:11: use of moved value 'b': its ownership moved to parameter '1'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: moves.error.a-door-on-one-branch-is-seen-by-the-read-after-the-join -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The door sits in one arm of an `if` and the other arm never touches the name, so the join carries the door from one edge and nothing from the other; the first read after the join is where the move is observed.
+<!-- test: moves.error.a-move-on-one-branch-is-seen-by-the-read-after-the-join -->
+The door sits in one arm of an `if` and the other arm never touches the name, so the join carries the move from one edge and nothing from the other; the first read after the join is where the move is observed.
 
 ```maxon
 typealias Count = int(0 to 1000)
 
 typealias Boxes = Array with Box
 
-typealias Sink = function(Box)
+typealias Sink = function(consumes Box)
 
 type Box
 	export var n as Count
@@ -1263,8 +1209,7 @@ end 'Box'
 
 function stash(consumes b Box)
 	var kept = Boxes.create(0)
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	kept.push(merge b)
+	kept.push(b)
 end 'stash'
 
 function feed(sink Sink, branch Count) returns Count
@@ -1282,5 +1227,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:26:9: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:26:9: use of moved value 'b': its ownership moved to parameter '1'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```

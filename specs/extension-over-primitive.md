@@ -1,18 +1,17 @@
 ---
 feature: extension-over-primitive
 status: stable
-keywords: [extension, primitive, int, float, bool, byte, self, conformance, dispatch]
+keywords: [extension, primitive, int, float, bool, self, conformance, dispatch]
 category: type-system
 ---
 
-# An `extension` whose target is a PRIMITIVE
+# An `extension` whose target is a primitive
 
 ## Documentation
 
-`extension` takes a **type name**, and three of Maxon's types are spelled with a KEYWORD — `int`,
-`float`, `bool` (and `byte`). An extension over one of those is an ordinary type extension: the target
-is its own sole conformer, its methods become that primitive's methods, and a `Self` inside the body
-means the primitive: for `int`, the integer type of the receiver the method is called on.
+`extension` takes a type name, and three of Maxon's types are spelled with a keyword: `int`, `float` and `bool`. An
+extension over one of those is an ordinary type extension: the target is its own sole conformer, its methods become that
+primitive's methods, and a `Self` inside the body means the primitive: for `int`, the integer type of the receiver the method is called on.
 
 ```maxon
 extension int implements Hashable
@@ -22,20 +21,10 @@ extension int implements Hashable
 end 'int'
 ```
 
-### The target is a keyword, and the keyword's spelling IS its name
+### `Self` on a primitive extension is the primitive
 
-Every other extension target arrives as an `identifier` token. A primitive target does not — `int` is
-lexed as `TokenKind.int` — so the header reader admits the four primitive keywords and reads the name
-off the token's own bytes. There is **one** header reader, shared by the pre-scan, the fold and the real
-parse, so the four keywords are admitted in exactly one place.
-
-### `Self` on a primitive extension is the PRIMITIVE, not a struct
-
-`equals(other Self)`, `compare(other Self)` and `clone() returns Self` are the shapes that force this.
-A `Self` resolved through the ordinary named-type road would produce a reference to a struct type no
-registry holds — an `extension float` block declaring its `__self` as a *named* Float rather than the
-float primitive breaks `"{self}"` interpolation. `Self` here is the primitive's
-own type, in parameter and return position alike.
+`equals(other Self)`, `compare(other Self)` and `clone() returns Self` take and return the primitive itself, in parameter and
+return position alike, and `"{self}"` interpolates it.
 
 For `int` that is the type of the receiver. Every member of an extension of `int` is generic over `Self`, a type
 parameter bounded by the integers alone, and a call binds it to its receiver's type: `port.itself()` is a `Port`, and
@@ -45,14 +34,27 @@ with an integer constant (the comparison that the receiver's own type has outsid
 it on. Arithmetic, bitwise and shift operators and negation on a `Self` are `E2004`: convert it first, with `try self as FullRangeInt otherwise ...`, or take
 its bits with `self as Word64`.
 
-### ⭐ An extension adds members and never redeclares one
+### An extension adds members and never redeclares one
 
-The compiler synthesizes a conformance surface for the primitives — `hash`, `equals`, `compare` come from a
-generated impl, and `toString` and `clone` are lowered **inline**, calling no symbol at all. An `extension int`
-that declares one of those names redeclares a member `int` already has, and is refused with E3006.
+The primitives already have `hash`, `equals`, `compare`, `toString` and `clone`. An `extension int implements Hashable` that
+declares `hash` implements `Hashable` a second time, which is refused at the extension, and the call to `hash` is then
+ambiguous.
 
-A primitive that lacks a member takes the declaration as a new one: `bool` has no `hash`, so an `extension bool`
-may declare it, and the direct call and the witness reach the same body.
+A primitive that lacks a member takes the declaration as a new one: `bool` has no `hash`, so an `extension bool` may declare
+it, and the direct call and the witness reach the same body.
+
+### An extension adds behaviour, never storage
+
+A `var` in an extension body is refused by the grammar, whatever the target.
+
+### `byte` names no type
+
+A byte-sized value is an `int` range (`typealias Byte = int(0 to u8.max)`), so `extension byte` extends an unknown type.
+
+### An interface's extension reaches a primitive conformer
+
+A primitive may be conformed to an interface by an extension, and an extension of that interface reaches it like any other
+conformer.
 
 ## Tests
 
@@ -474,13 +476,7 @@ error E2011: specs/extension-over-primitive/error.a-pattern-above-i64-max-in-a-m
 ```
 
 <!-- test: a-declared-conformance-supplies-a-protocol-the-primitive-lacks -->
-⭐⭐ **A DECLARATION CAN EXTEND THE SYNTHESIZED SURFACE.**
-`bool` has no intrinsic `Hashable` at all: `IrInterface.isIntrinsicBuiltinConformance` grants it
-`Comparable` and nothing else, so a bare `t.hash()` is **`E2015 'bool' has no method named 'hash': the methods of 'bool' are the
-members that the standard library's and the program's `extension bool` declare`**. That makes
-this the case where the declared body is not competing with a compiler answer but is the *only* one,
-and it is the sharper test of the witness road: the table cannot be inherited from a synthesized impl,
-because there is none to inherit. Both roads are compared in one program, so a split is a differing line rather than two green runs nobody put side by side.
+`bool` has no `hash` of its own, so the declared body is the only one: a direct call and the witness through a generic type reach the same body, and both are compared in one program, so a split is a differing line rather than two green runs nobody put side by side.
 ```maxon
 extension bool implements Hashable
 	function hash() returns HashValue
@@ -514,9 +510,7 @@ direct=9 witness=9
 ```
 
 <!-- test: error.an-extension-may-not-redeclare-a-member-the-primitive-already-has -->
-<!-- skip: language difference: extensions and the conformances they declare are scoped as Hylo scopes them, so what an extension adds is judged where it is seen (E4006 for a method of an extension the call does not see, E3941 for a second conformance seen at one place), where maxon sees every extension of the program and refuses by the member (E3008, E3006) (docs/DIFFERENCES.md: extension) -->
-`int` already has the synthesized `hash`, so the extension's declaration is a duplicate and is refused at the
-redeclared name.
+`int` already has `hash`, so an extension that implements `Hashable` for it again is refused at the extension, and the call of `hash` is ambiguous between the two.
 ```maxon
 extension int implements Hashable
 	function hash() returns HashValue
@@ -530,13 +524,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3006: <fragment>:3:11: Duplicate method 'hash' in type 'int'
+error E3941: specs/extension-over-primitive/error.an-extension-may-not-redeclare-a-member-the-primitive-already-has.maxon:2:26: 'int(-9223372036854775808 to 9223372036854775807)' implements stdlib.core.Hashable twice where the project root sees it: by an extension in the project root and by an extension in module stdlib.core, and a generic is given one conformance; remove one of them
+error E3942: specs/extension-over-primitive/error.an-extension-may-not-redeclare-a-member-the-primitive-already-has.maxon:10:11: 'int(-9223372036854775808 to 9223372036854775807).hash' is ambiguous here: an extension in the project root and an extension in module stdlib.core both add 'hash' to 'int(-9223372036854775808 to 9223372036854775807)', and the project root sees both; a call cannot name the method through its module, so rename or remove one of the two
 ```
 
 <!-- test: an-extension-on-a-primitive-may-not-declare-storage -->
-<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2015 for a var or let declared in an extension body is the parser's E2010 here (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-An extension adds behaviour, never storage — there is no layout for a field to join. The primitive
-target does not relax that, and the refusal is the same one every other extension body gets.
+An extension adds behaviour, never storage, and a primitive target does not relax that: a `var` in an extension body is refused by the grammar.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -549,16 +542,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:5:2: Unsupported: a `var` declaration in an `extension` body — an extension adds methods to types other declarations named and declares no storage of its own, so there is no type for this binding to belong to; declare it as a field of the `type` body
+error E2010: <fragment>:5:2: Expected '@', 'export', 'function', 'public', 'static' or 'typealias' but got 'var'
 ```
 
 <!-- test: error.byte-is-not-an-extendable-primitive -->
-<!-- skip: language difference: there is no byte type, so byte names no type to extend here and an extension of it is an unknown type (E3011), where maxon refuses the extension as E2015 (docs/DIFFERENCES.md: sizeof) -->
-⭐ **`byte` is admitted by `namesAPrimitiveType` and is NOT an extendable target, and the difference is
-the point.** That predicate names the set with STATICS (`byte.fromString`); this door needs the set with
-VALUES. `byte` names no type in the compiler — a byte-sized value is an `int` range (`typealias Byte = int(0 to
-u8.max)`) reaching every receiver door tagged `integer` — so an `extension byte` body would publish
-`byte.<method>` symbols nothing could ever dispatch: a silent declaration. **Refused with a position rather than compiled to nothing.**
+`byte` names no type: a byte-sized value is an `int` range (`typealias Byte = int(0 to u8.max)`), so an `extension byte` extends an unknown type.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -573,7 +561,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:4:11: Unsupported: `extension byte` — `byte` is the qualifier of a static (`byte.fromString`) and names no type of its own, so it has no values for these methods to be dispatched on; a byte-sized value is an `int` range (`typealias Byte = int(0 to u8.max)`), so extend `int`
+error E3011: <fragment>:4:11: Unknown type 'byte'
 ```
 
 <!-- test: error.self-in-a-primitive-extension-has-no-fields -->
@@ -597,16 +585,8 @@ end 'main'
 error E2015: <fragment>:6:10: Unsupported: a field access through `self` in a method of `extension int` — a primitive IS its value and declares no fields, so `self` here is the int itself and has no members to read
 ```
 
-<!-- test: error.an-interface-extension-publishes-nothing-onto-a-primitive -->
-<!-- skip: language difference: an extension of an interface reaches every conformer, an integer type too (docs/DIFFERENCES.md: `extension`) -->
-⭐⭐ **THE BOUNDARY OF PRIMITIVE EXTENSIONS, PINNED SO IT CANNOT DRIFT INTO A WRONG ANSWER.** A
-primitive may be an extension TARGET, and this case's `extension int implements Doubler` is accepted and
-conformance-checked. It may NOT be an interface CONFORMER: `ProgramSignatures.conformersOf` builds its
-list by walking `structNamesInDeclOrder`, so `int` is in no interface's conformer set and an
-`extension Doubler` body is expanded onto every declared conforming `type` and onto no primitive.
-⚠ **The guarantee worth pinning is that this is a REFUSAL rather than silence** — the same shape
-`conformersOf` already documents for `enum` and `union`. A capability the compiler does not have, stated by
-a case instead of by a comment nobody reruns.
+<!-- test: an-interface-extension-reaches-a-primitive-conformer -->
+A primitive may be the target of an extension that conforms it to an interface, and an extension of that interface reaches it like any other conformer: `5` doubled is 10, and its `quadrupled`, written in the interface's extension, is 20.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -616,23 +596,24 @@ end 'Doubler'
 
 extension int implements Doubler
 	function doubled() returns Integer
-		return self * 2
+		let value = try self as Integer otherwise panic("an int receiver is a 64-bit integer")
+		return try value * 2 otherwise panic("out of range")
 	end 'doubled'
 end 'int'
 
 extension Doubler
 	function quadrupled() returns Integer
-		return self.doubled() * 2
+		return try self.doubled() * 2 otherwise panic("out of range")
 	end 'quadrupled'
 end 'Doubler'
 
 function main() returns ExitCode
 	let n = 5
-	return n.quadrupled() as ExitCode
+	return try n.quadrupled() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:22:11: Unsupported: 'int' has no method named 'quadrupled': the methods of 'int' are the members that the standard library's and the program's `extension int` declare
+```exitcode
+20
 ```
 
 <!-- test: error.an-alias-that-a-cast-made-is-a-distinct-type-for-the-self-at-full-range-int -->
@@ -1159,10 +1140,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: specs/extension-over-primitive/error.r18-mutself.maxon:19:2: the 'mutates' parameter 'self' changes its argument, so pass a variable, or a field or an element of one
-error E2013: specs/extension-over-primitive/error.r18-mutself.maxon:20:2: the 'mutates' parameter 'self' changes its argument, so pass a variable, or a field or an element of one
-error E2013: specs/extension-over-primitive/error.r18-mutself.maxon:21:2: the 'mutates' parameter 'self' changes its argument, so pass a variable, or a field or an element of one
-error E2013: specs/extension-over-primitive/error.r18-mutself.maxon:22:2: the 'mutates' parameter 'self' changes its argument, so pass a variable, or a field or an element of one
+error E2013: specs/extension-over-primitive/error.r18-mutself.maxon:19:2: 'Five' is a module-level let, so the 'mutates' parameter 'self' cannot change it; bind a copy to a `var` and change that
+error E2013: specs/extension-over-primitive/error.r18-mutself.maxon:20:2: 'Big' is a module-level let, so the 'mutates' parameter 'self' cannot change it; bind a copy to a `var` and change that
+error E2013: specs/extension-over-primitive/error.r18-mutself.maxon:21:2: 'Five' is a module-level let, so the 'mutates' parameter 'self' cannot change it; bind a copy to a `var` and change that
+error E2013: specs/extension-over-primitive/error.r18-mutself.maxon:22:2: 'Big' is a module-level let, so the 'mutates' parameter 'self' cannot change it; bind a copy to a `var` and change that
 ```
 
 <!-- test: r20-constfloat -->

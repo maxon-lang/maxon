@@ -453,6 +453,69 @@ export function methodLookup(p Project, ms ModuleState, from diag.ModuleID, t Ty
 	return extendedMethod(p, ms: ms, from: from, t: t, name: name, deps: extensionsSeen(p, ms: ms, from: from, filter: SeenFilter.named(name.clone())))
 end 'methodLookup'
 
+export typealias MethodNames = Array with String
+
+// methodNameCandidates are the names that a call of a method on a value of type t, written in the module from, may be found
+// under: the type's own methods and the methods that extensions add to the type or to an interface where the module sees them,
+// by name in order, none twice. A lookup of each says which a call finds (methodLookup), so the names that are served are
+// among them and nothing that is served is left out.
+export function methodNameCandidates(p Project, ms ModuleState, from diag.ModuleID, t TypeID) returns MethodNames
+	var names = MethodNames.create(0)
+	if hasPrimitiveMethods(p.builtins, t: t) 'primitive'
+		let ofPrimitive = methodTable(p.builtins, primitive: primitiveMethodsOf(p.builtins, t: t).unwrap())
+		for slot in ofPrimitive.inKeyOrder() 'own'
+			names.push(ofPrimitive.keyAt(slot).clone())
+		end 'own'
+	end 'primitive' else 'declared'
+		let entry = typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t))
+		for i in 0 upto entry.methods.count() 'own'
+			names.push(entry.methodAt(i).name.clone())
+		end 'own'
+	end 'declared'
+	if from != diag.stdlibID then addExtensionNames(p, ms: ms, from: from, key: extensionKey(p, ms: ms, t: t), into: names)
+	names.sort()
+	var unique = MethodNames.create(0)
+	for name in names 'names'
+		if unique.count() == 0 or unique.last() != name then unique.push(name.clone())
+	end 'names'
+	return unique
+end 'methodNameCandidates'
+
+// addExtensionNames appends the names of the methods that the extensions the module from sees add to the type key, or to an
+// interface, to names.
+function addExtensionNames(p Project, ms ModuleState, from diag.ModuleID, key Option with TypeID, mutates into MethodNames)
+	let own = tablesOf(p, ms: ms, module: from)
+	for k in 0 upto own.partCount() 'parts'
+		for m in own.extMethodsAt(k) 'each'
+			if namesCandidate(p, ms: ms, m: m, key: key) then into.push(m.name.clone())
+		end 'each'
+	end 'parts'
+	if from == ms.module 'own'
+		addSeenNames(p, ms: ms, deps: ms.seen, key: key, into: into)
+		return
+	end 'own'
+	addSeenNames(p, ms: ms, deps: extensionsSeen(p, ms: ms, from: from, filter: SeenFilter.every), key: key, into: into)
+end 'addExtensionNames'
+
+// addSeenNames appends the names of the methods that deps holds, as addExtensionNames says, to names.
+function addSeenNames(p Project, ms ModuleState, deps ExtensionsSeen, key Option with TypeID, mutates into MethodNames)
+	for slot in deps.methodNames.inKeyOrder() 'names'
+		let b = deps.methodNames.valueAt(slot)
+		for j in deps.methods.startOf(b) upto deps.methods.endOf(b) 'sites'
+			if namesCandidate(p, ms: ms, m: methodAt(p, ms: ms, site: deps.methods.siteAt(j)), key: key) 'candidate'
+				into.push(deps.methodNames.keyAt(slot).clone())
+				break 'sites'
+			end 'candidate'
+		end 'sites'
+	end 'names'
+end 'addSeenNames'
+
+// namesCandidate is whether the extension method m adds to the type key or to an interface, which a lookup of its name may find.
+function namesCandidate(p Project, ms ModuleState, m ExtMethod, key Option with TypeID) returns bool
+	if key.holds(m.owner) then return true
+	return typeKind(ms.types, reads: p.types, t: m.owner) == TypeKind.interfaceTy
+end 'namesCandidate'
+
 // extendedMethod is what methodLookup finds among the methods that extensions add, where deps is what the modules from names add.
 function extendedMethod(p Project, ms ModuleState, from diag.ModuleID, t TypeID, name String, deps ExtensionsSeen) returns MethodLookup
 	let key = extensionKey(p, ms: ms, t: t)

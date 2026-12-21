@@ -15,8 +15,7 @@ it reads out of a `let` field is a value of its own.
 
 A `var` field's record can be moved out: `let old = self.log` followed by `self.log = Log.create()` leaves `old` as
 the record's only holder, and a `let` field may take it. A `let` field takes any record, so statements between the
-load and the store, a read of the field and a record some other holder also names change nothing: every holder
-reads the same record.
+load and the store and a read of the field change nothing.
 
 ## Tests
 
@@ -327,9 +326,9 @@ end 'main'
 1
 ```
 
-<!-- test: a-record-another-holder-also-names-is-swapped-out-and-kept -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
-The `Holder` was built around a `Log` that `main` still names. Swapping the field leaves that second holder with the old record, and the `let` field keeps it: a write through `shared` is read through `kept`.
+<!-- test: error.a-record-a-holder-took-is-not-named-again -->
+The `Holder` was built around a `Log` that `main` still names. A record has one owner, so building the `Holder` moves `shared`
+into it, and the write through `shared` that would have been read through `kept` is refused: `shared` is moved.
 
 ```maxon
 typealias NameList = Array with ByteArray
@@ -341,7 +340,7 @@ type Told
 		return Self{names: NameList.create(0)}
 	end 'create'
 
-	function note(name frozen with ByteArray)
+	function note(mutates self, consumes name ByteArray)
 		self.names.push(name)
 	end 'note'
 end 'Told'
@@ -357,7 +356,7 @@ end 'Log'
 type KeepLog
 	export let log as Log
 
-	static function create(log Log) returns Self
+	static function create(consumes log Log) returns Self
 		return Self{log: log}
 	end 'create'
 end 'KeepLog'
@@ -365,30 +364,30 @@ end 'KeepLog'
 type Holder
 	var log as Log
 
-	static function create(log Log) returns Self
+	static function create(consumes log Log) returns Self
 		return Self{log: log}
 	end 'create'
 
-	function note(name frozen with ByteArray)
+	function note(mutates self, consumes name ByteArray)
 		self.log.told.note(name)
 	end 'note'
 
-	function closeWhole() returns KeepLog
-		let old = self.log
+	function closeWhole(mutates self) returns KeepLog
+		let old = self.log.clone()
 		self.log = Log.create()
 		return KeepLog.create(old)
 	end 'closeWhole'
 end 'Holder'
 
 function main() returns ExitCode
-	let shared = Log.create()
-	let holder = Holder.create(shared)
+	var shared = Log.create()
+	var holder = Holder.create(shared)
 	holder.note(b"a")
 	let kept = holder.closeWhole()
 	shared.told.note(b"b")
-	return kept.log.told.names.count() as ExitCode
+	return try kept.log.told.names.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
-```exitcode
-2
+```maxoncstderr
+error E3102: <fragment>:55:2: use of moved value 'shared': its ownership moved to parameter 'log'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```

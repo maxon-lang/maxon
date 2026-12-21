@@ -262,11 +262,11 @@ end 'nestedOwnerLength'
 // nestedIn is whether the declaration at ordinal of module is a typealias that the body of the type named owner, or an
 // extension of it, declares: an extension writes the module before the type's name.
 export function nestedIn(p Project, module diag.ModuleID, ordinal DeclOrdinal, owner String) returns bool
-	if module == diag.stdlibID then return nestedAmong(p.stdlib.nested, ordinal: ordinal, owner: owner)
-	return nestedAmong(p.moduleAt(modIndex(module)).nested, ordinal: ordinal, owner: owner)
+	if module == diag.stdlibID then return nestedAmong(p.stdlib.nestedAliases, ordinal: ordinal, owner: owner)
+	return nestedAmong(p.moduleAt(modIndex(module)).nestedAliases, ordinal: ordinal, owner: owner)
 end 'nestedIn'
 
-function nestedAmong(nested NestedAliasList, ordinal DeclOrdinal, owner String) returns bool
+function nestedAmong(nested NestedMemberList, ordinal DeclOrdinal, owner String) returns bool
 	for i in 0 upto nested.count() 'each'
 		if nested.get(i).ordinal == ordinal then return endsWithName(nested.get(i).owner, name: owner)
 	end 'each'
@@ -286,22 +286,32 @@ function endsWithName(written String, name String) returns bool
 end 'endsWithName'
 
 // nestedMembers adds to out the typealiases that the body of the type owner, or an extension of it, declares in the module
-// declaring, by the name the owner's code writes, as far as code of the module from may name them.
-export function nestedMembers(p Project, declaring diag.ModuleID, owner String, from diag.ModuleID, mutates out DeclRefIndex)
-	if declaring == diag.stdlibID 'std'
-		addNestedMembers(p, declaring: declaring, nested: p.stdlib.nested, owner: owner, from: from, out: out)
-		return
-	end 'std'
-	addNestedMembers(p, declaring: declaring, nested: p.moduleAt(modIndex(declaring)).nested, owner: owner, from: from, out: out)
+// declaring, by the name the owner's code writes. Every member is bound, whether or not the code's module may name it: a name
+// that is a member's names it, and the check refuses a hidden one (E3008).
+export function nestedMembers(p Project, declaring diag.ModuleID, owner String, mutates out DeclRefIndex)
+	addNestedMembers(declaring, nested: nestedOf(p, declaring: declaring, statics: false), owner: owner, out: out)
 end 'nestedMembers'
 
-function addNestedMembers(p Project, declaring diag.ModuleID, nested NestedAliasList, owner String, from diag.ModuleID, mutates out DeclRefIndex)
+// nestedStatics adds to out the static lets that the body of the type owner, or an extension of it, declares in the module
+// declaring, as nestedMembers does the typealiases: every static let of the type is a member a bare name in an extension of it
+// names, in whichever file of the type's directory it is declared.
+export function nestedStatics(p Project, declaring diag.ModuleID, owner String, mutates out DeclRefIndex)
+	addNestedMembers(declaring, nested: nestedOf(p, declaring: declaring, statics: true), owner: owner, out: out)
+end 'nestedStatics'
+
+function nestedOf(p Project, declaring diag.ModuleID, statics bool) returns borrowed NestedMemberList
+	if declaring == diag.stdlibID 'std'
+		if statics then return p.stdlib.nestedStatics
+		return p.stdlib.nestedAliases
+	end 'std'
+	if statics then return p.moduleAt(modIndex(declaring)).nestedStatics
+	return p.moduleAt(modIndex(declaring)).nestedAliases
+end 'nestedOf'
+
+function addNestedMembers(declaring diag.ModuleID, nested NestedMemberList, owner String, mutates out DeclRefIndex)
 	for i in 0 upto nested.count() 'each'
 		if nested.get(i).owner != owner then continue 'each'
-		let ref = DeclRef.make(declaring, ordinal: nested.get(i).ordinal)
-		if declaring == from or isVisibleFrom(p, v: declLevel(p, ref: ref), owner: declaring, from: from) 'seen'
-			out.insert(nested.get(i).member.clone(), value: ref)
-		end 'seen'
+		out.insert(nested.get(i).member.clone(), value: DeclRef.make(declaring, ordinal: nested.get(i).ordinal))
 	end 'each'
 end 'addNestedMembers'
 
@@ -314,7 +324,7 @@ typealias MemberCounts = table.StringMap with Count
 // members share, or that a declaration of the module takes, names none of them.
 export function indexFileScopeMembers(mutates m ParsedModule)
 	var counts = MemberCounts.new()
-	for entry in m.nested 'count'
+	for entry in m.nestedAliases 'count'
 		if not isFileScopeMember(m, nested: entry) then continue 'count'
 		var slot as Count
 		if counts.find(entry.member, slot: slot) 'again'
@@ -323,7 +333,7 @@ export function indexFileScopeMembers(mutates m ParsedModule)
 			counts.insert(entry.member.clone(), value: 1 as Count)
 		end 'first'
 	end 'count'
-	for entry in m.nested 'file'
+	for entry in m.nestedAliases 'file'
 		if not isFileScopeMember(m, nested: entry) then continue 'file'
 		let named = try counts.get(entry.member) otherwise panic("a file-scope member was not counted")
 		if named == 1 and not m.names.has(entry.member) then m.fileScopeMembers.insert(entry.member.clone(), value: entry.ordinal)
@@ -332,7 +342,7 @@ end 'indexFileScopeMembers'
 
 // isFileScopeMember is whether the typealias nested is one that indexFileScopeMembers files: in the body of a type with no type
 // parameters, and of a form that names an instance or a function.
-function isFileScopeMember(m ParsedModule, nested NestedAlias) returns bool
+function isFileScopeMember(m ParsedModule, nested NestedMember) returns bool
 	var ownerSlot as Count
 	if not m.names.find(nested.owner, slot: ownerSlot) then return false
 	var a as AliasDecl

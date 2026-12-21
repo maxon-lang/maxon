@@ -1,21 +1,20 @@
 ---
 feature: async-scheduler
 status: stable
-keywords: [async, await, green-threads, scheduler, concurrency, promise]
+keywords: [async, await, coroutine, scheduler, concurrency, promise, arguments]
 category: concurrency
 ---
 
-# Async / Await — the green-thread scheduler
+# Async / Await — the scheduler
 
 ## Documentation
 
-`async f(args…)` creates a **coroutine** of the calling green thread, running `f`, and yields a `Promise`
-handle; `await p` parks the caller until `p`'s coroutine completes and hands back its result. A coroutine runs
-on the machine that holds its green thread's strand, one member of the strand at a time, and hands over to a
-sibling only at a wait — an `await`, a `sleep`, a `Scheduler.yield()` or an I/O point. The GREEN THREAD around
-them is preempted: one that has held its processor for 10 ms is stopped at its next function entry, `spawn`,
-`async` call, service send, `await` or `awaitAny`, or when a service takes its next message, and put
-behind every other runnable one (`specs/sched-preempt.md`).
+`async f(args…)` creates a **coroutine** of the calling green thread, running `f`, and yields a `Promise` handle;
+`await p` parks the caller until `p`'s coroutine completes and hands back its result. A coroutine runs on the
+machine that holds its green thread's strand, one member of the strand at a time, and hands over to a sibling only
+at a wait: an `await`, a `sleep`, a `Scheduler.yield()` or an I/O point. The GREEN THREAD around them is
+preempted: one that has held its processor for 10 ms is asked to yield and is put behind every other runnable one
+(`specs/sched-preempt.md`).
 
 ```text
 function compute() returns int
@@ -29,41 +28,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
-An async call's arguments and its awaited result ride the green thread's INTEGER channel, so each is an
-integer, a bool, or a managed value — a `String`, a struct, an array — which crosses as its one box pointer
-(`async-await.managed-args-many` and `async-await.managed-generic-result` pin that road). A `float` is
-refused at compile time with **E2015** in either position, because the trampoline is hand-written assembly
-that fills the integer argument registers and captures R8, and never touches XMM; so are a value held at an
-interface type and one at an opaque type parameter, which are released through a companion the green-thread
-struct does not carry. A float or interface ARGUMENT handed to a parameter the callee reassigns is the
-exception: it rides a cell the coroutine owns, and the cell is one word that carries a witness beside the
-value (`a-float-argument-the-callee-reassigns-rides-a-cell`). A float INSIDE an async'd function is ordinary — that is
-`a-float-argument-survives-a-stack-grow` below, whose subject is the stack grower's XMM save list rather
-than the async channel.
-
-## Targets — the one statement of the green-thread gate
-
-⭐⭐ **THE GREEN-THREAD FAMILY CARRIES NO `<!-- unsupported-targets: … -->` MARKER, AND THAT IS THE
-POINT: THE COMPILER ALREADY REFUSES IT, LOUDLY.** The context switch is hand-written ASSEMBLY and the
-scheduler reaches the host's clock, its timed park and its per-OS-thread storage directly, so a lane serves
-this family only once a backend has written those out. All four native lanes have (x64-windows first —
-`X64GtRuntime`'s context switch, trampoline, relocating grower and Win32 substrate; then `Arm64GtRuntime`
-and the two Linux images). A WASI component has no addressable call stack for a context switch to move,
-so `SemanticCheck.requireTargetSupportsCallee` answers **E3104** there, naming the entry (`__gt_resched`,
-for one). `sleep` and the monotonic clock are not in that family on wasm: `__gt_sleep` is a blocking WASI
-`monotonic-clock` wait there and `__gt_now_ns` reads that clock.
-
-⛔ **AND E3104 IS REPORTED, WHICH A MARKER IS NOT.** The harness counts a target-refused case as a
-**SKIP** and prints it by name; a marker takes the case out of selection with nothing said anywhere. The
-two are not equivalent ways of spelling one fact — one of them is the fact, and the other is the fact
-made invisible. So this family states its gate by being refused, and a reader of the wasm lane can count
-exactly which cases it did not run.
-
-⚠ **IT IS NOT A PER-TARGET OPT-IN, and the test of that is what is refused and what is not.** Anything
-decided BEFORE lowering — an arity, an operand type, a shape refusal, a linearity error — is
-target-neutral and PASSES on wasm: the `-refused` cases in this file assert `E2015` and the
-`double-await` family asserts `E3102`/`E3141`, all of them green on wasm32-wasi. A marker on one
-of those would be hiding a green lane rather than describing a red one.
+An async call passes any number of arguments. Integers, floats, managed values (a `String`, a struct, an array)
+and values held at an interface type all cross, and so do arguments past the registers a call has, which ride the
+coroutine's own stack; a managed argument the coroutine holds is released when it finishes, and when the coroutine
+is cancelled before it starts. A function that returns a float cannot be started by `async` (`E2015`).
 
 ## Tests
 
@@ -301,7 +269,6 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.a-value-held-at-an-interface-type-rides-two-integer-slots -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 A value held at an interface type, handed to a parameter the callee only reads, travels as two words: the
 value in its integer slot and its witness table in the integer slot after the declared arguments.
 ```maxon
@@ -319,7 +286,7 @@ type Square implements Shape
 	end 'create'
 
 	function area() returns Integer
-		return self.side * self.side
+		return try self.side * self.side otherwise panic("out of range")
 	end 'area'
 end 'Square'
 
@@ -334,7 +301,7 @@ end 'shapeOf'
 
 function main() returns ExitCode
 	let p = async measure(shapeOf(6))
-	return (await p) as ExitCode
+	return try (await p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -342,7 +309,6 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.a-concrete-conformer-is-widened-to-an-interface-parameter-at-the-spawn -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The spawn names the witness table of the conformer the argument widens through.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -359,7 +325,7 @@ type Square implements Shape
 	end 'create'
 
 	function area() returns Integer
-		return self.side * self.side
+		return try self.side * self.side otherwise panic("out of range")
 	end 'area'
 end 'Square'
 
@@ -382,7 +348,6 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.an-interface-argument-shares-the-files-with-floats-and-integers -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The witness table takes the integer slot after the last integer argument, the float between them takes
 float slot 0, and the callee reads all four.
 ```maxon
@@ -402,13 +367,13 @@ type Square implements Shape
 	end 'create'
 
 	function area() returns Integer
-		return self.side * self.side
+		return try self.side * self.side otherwise panic("out of range")
 	end 'area'
 end 'Square'
 
 function describe(a Integer, s Shape, x Real, b Integer) returns Integer
 	Scheduler.yield()
-	return a + s.area() * 10 + (trunc(x) as Integer) * 1000 + b * 100000
+	return try a + s.area() * 10 + (trunc(x) as Integer) * 1000 + b * 100000 otherwise panic("out of range")
 end 'describe'
 
 function shapeOf(side Integer) returns Shape
@@ -429,7 +394,6 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.a-cancelled-spawn-releases-its-interface-argument -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 A spawn dropped before it runs gives back the reference it took to the interface value, through the witness
 table stored beside it. The run is leak-free.
 ```maxon
@@ -447,7 +411,7 @@ type Square implements Shape
 	end 'create'
 
 	function area() returns Integer
-		return self.side * self.side
+		return try self.side * self.side otherwise panic("out of range")
 	end 'area'
 end 'Square'
 
@@ -471,7 +435,6 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.an-interface-argument-past-the-last-register-rides-the-thread-stack -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 Five integers and an interface value need seven integer slots: the value takes the sixth and its witness
 table the seventh, which is past the six integer argument registers x64 passes and so rides the new thread's
 stack.
@@ -490,13 +453,13 @@ type Square implements Shape
 	end 'create'
 
 	function area() returns Integer
-		return self.side * self.side
+		return try self.side * self.side otherwise panic("out of range")
 	end 'area'
 end 'Square'
 
 function wide(a Integer, b Integer, c Integer, d Integer, e Integer, s Shape) returns Integer
 	Scheduler.yield()
-	return a + b + c + d + e + s.area()
+	return try a + b + c + d + e + s.area() otherwise panic("out of range")
 end 'wide'
 
 function shapeOf(side Integer) returns Shape
@@ -592,7 +555,6 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.integers-floats-and-interface-values-past-both-register-files -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 Ten integers, ten floats and two interface values: integers and floats overflow their own files
 independently, the overflow shares one run of stack words in argument order, and both witness tables are
 hidden integer arguments after the declared ones.
@@ -613,7 +575,7 @@ type Square implements Shape
 	end 'create'
 
 	function area() returns Integer
-		return self.side * self.side
+		return try self.side * self.side otherwise panic("out of range")
 	end 'area'
 end 'Square'
 
@@ -660,7 +622,6 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.a-cancelled-spawn-releases-the-arguments-it-holds-past-the-registers -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 A spawn dropped before it runs gives back the strings, the interface value and the argument image alike. The
 run is leak-free.
 ```maxon
@@ -680,14 +641,14 @@ type Square implements Shape
 	end 'create'
 
 	function area() returns Integer
-		return self.side * self.side
+		return try self.side * self.side otherwise panic("out of range")
 	end 'area'
 end 'Square'
 
 function total(a String, b String, c String, d String, e String, f String, g String, x Real, y Real, h String, i String, s Shape) returns Integer
 	Scheduler.yield()
-	let held = a.byteLength() + b.byteLength() + c.byteLength() + d.byteLength() + e.byteLength() + f.byteLength() + g.byteLength() + h.byteLength() + i.byteLength()
-	return (held as Integer) + s.area() + (trunc(x + y) as Integer)
+	let held = try a.byteLength() + b.byteLength() + c.byteLength() + d.byteLength() + e.byteLength() + f.byteLength() + g.byteLength() + h.byteLength() + i.byteLength() otherwise panic("out of range")
+	return try (held as Integer) + s.area() + (trunc(x + y) as Integer) otherwise panic("out of range")
 end 'total'
 
 function main() returns ExitCode
@@ -729,7 +690,6 @@ end 'main'
 ```
 
 <!-- test: async-scheduler.an-interface-value-and-its-witness-both-ride-the-thread-stack -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 Nine integers put the interface value on the stack on both targets, and its witness table follows it there.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -746,13 +706,13 @@ type Square implements Shape
 	end 'create'
 
 	function area() returns Integer
-		return self.side * self.side
+		return try self.side * self.side otherwise panic("out of range")
 	end 'area'
 end 'Square'
 
 function describe(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer, g Integer, h Integer, i Integer, s Shape) returns Integer
 	Scheduler.yield()
-	return a + b + c + d + e + f + g + h + i + s.area() * 1000
+	return try a + b + c + d + e + f + g + h + i + s.area() * 1000 otherwise panic("out of range")
 end 'describe'
 
 function main() returns ExitCode
@@ -1210,7 +1170,6 @@ sum=2646700 recycled=199
 ```
 
 <!-- test: async-scheduler.gt-recycle-a-hundred-returned-records-serve-the-next-hundred-spawns -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- procs: 1 -->
 **EVERY RECORD GIVEN BACK IS THERE FOR THE NEXT SPAWN.** A hundred threads are all outstanding before any is
 awaited, so no spawn in the first wave can reuse anything, and all hundred records are given back together.
@@ -1237,22 +1196,20 @@ typealias IntPromiseArray = Array with IntPromise
 
 function twice(n Integer) returns Integer
 	Scheduler.yield()
-	return n + n
+	return try n + n otherwise panic("out of range")
 end 'twice'
 
 function wave(base Integer) returns Integer
-	let ps = IntPromiseArray.create(0)
+	var ps = IntPromiseArray.create(0)
 	var i = 0 as Integer
 	while i < 100 'spawnEach'
-		ps.push(async twice(base + i))
+		let arg = try base + i otherwise panic("out of range")
+		ps.push(async twice(arg))
 		i = i + 1
 	end 'spawnEach'
 	var sum = 0 as Integer
-	var k = 0 as ElementIndex
-	while k < 100 'awaitEach'
-		let p = try ps.get(k) otherwise panic("ps.get OOB at {k} — bounded by the pushes above")
-		sum = sum + await p
-		k = k + 1
+	for p in ps.drain() 'awaitEach'
+		sum = try sum + await p otherwise panic("out of range")
 	end 'awaitEach'
 	return sum
 end 'wave'
@@ -1262,7 +1219,8 @@ function main() returns ExitCode
 	let afterFirst = Scheduler.counters().recycledThreads
 	let second = wave(1000)
 	let afterSecond = Scheduler.counters().recycledThreads
-	print("first={first} second={second} wave1={afterFirst} wave2={afterSecond - afterFirst}\n")
+	let recycledInSecond = try afterSecond - afterFirst otherwise panic("the counter only grows")
+	print("first={first} second={second} wave1={afterFirst} wave2={recycledInSecond}\n")
 	return 0
 end 'main'
 ```

@@ -51,8 +51,7 @@ The evidence is the emitted code (`--emit-ir`) of the first two cases (the guard
 the loop, a body of bound check + store and bound check + load), which nothing in the suite pins, and the CONTROLS below, which put
 every path the rewrite touches under a value the program reads back: the slow version's detach, an
 out-of-bounds fallback taken inside the fast version, a loop-defined value read after the loop, a
-value carried out through two loops at once, a hoisted load read after its loop, two names for one
-record. The callee table's `push` entry is pinned by the emitted code of
+value carried out through two loops at once, a hoisted load read after its loop, and the refusal of two names for one array. The callee table's `push` entry is pinned by the emitted code of
 `ir-specs/loop-unswitching.md`, because the cases here cannot see it: an expanded `push`'s own length store
 refuses its loop whatever the table says.
 
@@ -369,26 +368,25 @@ end 'main'
 0
 ```
 
-<!-- test: two-names-for-one-record -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
-Control for aliasing. `a` and `b` are one record, not a view: a hoisted length or buffer read through
-one name must be the record's, so writes through `a` are read back through `b`.
+<!-- test: error.two-names-for-one-array-are-refused -->
+Aliasing is refused: `a` handed to `crossWrite` as both its `mutates` array and its borrowed `b` would give the callee one array under two names, so a length or buffer read through one name could not be relied on after a write through the other (E3186).
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
 typealias WordArray = Array with Word
 
-function crossWrite(a WordArray, b WordArray, n Count) returns Word
+function crossWrite(mutates a WordArray, b WordArray, n Count) returns Word
 	var t = 0 as Word
 	for i in 0 upto n 'each'
-		try a.set(i, value: (i + 10) as Word) otherwise panic("crossWrite: i < n")
-		t = t + (try b.get(i) otherwise panic("crossWrite: i < n"))
+		let v = try (i + 10) as Word otherwise panic("crossWrite: i + 10 fits")
+		try a.set(i, value: v) otherwise panic("crossWrite: i < n")
+		t = try t + (try b.get(i) otherwise panic("crossWrite: i < n")) otherwise panic("out of range")
 	end 'each'
 	return t
 end 'crossWrite'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.resize(4)
 	if crossWrite(a, b: a, n: 4) != 46 'sum'
 		return 1
@@ -396,6 +394,6 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3186: <fragment>:19:22: 'a' and 'a' overlap, and 'a' is passed mutates, so the callee would reach one place through two names; pass separate values, or pass a copy of the borrowed one: 'a.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```

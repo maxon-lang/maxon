@@ -74,12 +74,13 @@ end 'takesOwnerAsHandle'
 // castToInterfaceHandle is whether a value of src becomes the interface handle target by a cast, `h as I.handle`, as where
 // one is expected: the handle of a service does, and an interface handle converts to no other.
 function castToInterfaceHandle(mutates c Checker, p ast.Project, ms ast.ModuleState, at diag.U32, src ast.TypeID, target ast.TypeID, queue bool, mutates errs diag.ErrorList) returns bool
+	let names = clashTypes(p, ms: ms, a: target, b: src)
 	if not ast.hasTypeKind(ms.types, reads: p.types, t: src, kind: ast.TypeKind.builtinService) 'notHandle'
-		checkFail(c.modID, off: at, code: diag.errUnsafeCast, msg: diag.castFormsAValue("'{nameOfType(p, ms: ms, t: src)}'", target: "'{nameOfType(p, ms: ms, t: target)}'", remedy: "only the handle of a service becomes an interface handle"), errs: errs)
+		checkFail(c.modID, off: at, code: diag.errUnsafeCast, msg: diag.castFormsAValue("'{names.second}'", target: "'{names.first}'", remedy: "only the handle of a service becomes an interface handle"), errs: errs)
 		return false
 	end 'notHandle'
 	if ast.isInterfaceHandle(ms.types, reads: p.types, t: src) 'interface'
-		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: diag.expectedGot(nameOfType(p, ms: ms, t: target), got: nameOfType(p, ms: ms, t: src)), errs: errs)
+		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: diag.expectedGot(names.first, got: names.second), errs: errs)
 		return false
 	end 'interface'
 	return handleValue(c, p: p, ms: ms, at: at, src: src, target: target, wrong: Mismatch.expectedGot, queue: queue, errs: errs)
@@ -185,10 +186,6 @@ function messageDisagreement(p ast.Project, ms ast.ModuleState, method ast.FuncI
 	return Option.none
 end 'messageDisagreement'
 
-// sendReceivers is how many arguments beyond a requirement's parameters a send through an interface handle takes in maxon's
-// arity message: the handle.
-let sendReceivers = 1 as Count
-
 // callInterfaceSend types a send through an interface handle of the requirement of its interface named so: its arguments
 // move into the service as a message's do, it fails with what a send of the requirement does (ast.sendErrorOf), and where the
 // requirement returns or throws it gives the reply's promise, of what the requirement returns and throws.
@@ -213,7 +210,7 @@ function callInterfaceSend(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	let replies = at.result != p.builtins.voidTy or at.thrown != ast.noType
 	let kept = replies and c.discardedSend != call
 	info.replyKept = kept
-	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: info, names: ParamNames.declared(sig), receivers: sendReceivers, argsChecked: false, sends: true, errs: errs) then return ast.noType
+	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: info, names: ParamNames.declared(sig), argsChecked: false, sends: true, errs: errs) then return ast.noType
 	if not replies then return p.builtins.voidTy
 	return replyGiven(c, p: p, ms: ms, call: call, reply: at.result, thrown: at.thrown, kept: kept, errs: errs)
 end 'callInterfaceSend'

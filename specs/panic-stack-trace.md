@@ -6,23 +6,22 @@ category: runtime
 
 ## Notes
 
-When a runtime panic occurs (e.g., ranged type check failure), the program prints a stack trace to stderr showing the call chain from the panicking function back to `mrt_start`. This helps developers identify where the error occurred.
+A panic, such as the one `try ... otherwise panic("...")` raises where a ranged typealias check fails, writes `panic at <file>:<line>: <message>` to standard error and ends the program with exit code 2. Where the program runs on the scheduler, the line is followed by a listing of each green thread's frames, innermost first and named by address; the spec runner leaves those lines out of what it compares, so a case pins the panic line and the exit code.
 
-The stack trace is printed after the panic message and walks the frame-pointer chain to resolve function names from an embedded symbol table. It prints at most 100 frames; a deeper chain ends with an `...additional frames elided...` line.
+## Tests
 
 ## Tests
 
 ### Simple panic with stack trace
 
 <!-- test: simple-panic -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 typealias Byte = int(0 to u8.max)
 
 function dangerous(value Integer) returns Byte
-	return value as Byte
+	return try value as Byte otherwise panic("out of range")
 end
 
 function main() returns ExitCode
@@ -33,7 +32,7 @@ end
 2
 ```
 ```stderr
-panic at simple-panic.test:6: Range check failed: value outside typealias 'Byte'
+panic at simple-panic.test:7: out of range
 Stack trace:
   in dangerous
   in main
@@ -43,14 +42,13 @@ Stack trace:
 ### Nested call chain
 
 <!-- test: nested-calls -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 typealias SmallInt = int(0 to 100)
 
 function validate(n Integer) returns SmallInt
-	return n as SmallInt
+	return try n as SmallInt otherwise panic("out of range")
 end
 
 function process(n Integer) returns SmallInt
@@ -69,7 +67,7 @@ end
 2
 ```
 ```stderr
-panic at nested-calls.test:6: Range check failed: value outside typealias 'SmallInt'
+panic at nested-calls.test:7: out of range
 Stack trace:
   in validate
   in process
@@ -81,7 +79,6 @@ Stack trace:
 ### Panic in main directly
 
 <!-- test: panic-in-main -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -92,7 +89,7 @@ function getVal() returns Integer
 end
 
 function main() returns ExitCode
-	let b = getVal() as Bounded
+	let b = try getVal() as Bounded otherwise panic("out of range")
 	return b
 end
 ```
@@ -100,7 +97,7 @@ end
 2
 ```
 ```stderr
-panic at panic-in-main.test:10: Range check failed: value outside typealias 'Bounded'
+panic at panic-in-main.test:11: out of range
 Stack trace:
   in main
   in mrt_start
@@ -113,14 +110,13 @@ above that one-word outgoing region — so its frame pointer is word-aligned but
 still follows it to `main`.
 
 <!-- test: caller-with-a-stack-argument -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 typealias SmallInt = int(0 to 100)
 
 function total(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer, g Integer, h Integer, i Integer) returns SmallInt
-	return (a + b + c + d + e + f + g + h + i) as SmallInt
+	return try (a + b + c + d + e + f + g + h + i) as SmallInt otherwise panic("out of range")
 end 'total'
 
 function spread(n Integer) returns SmallInt
@@ -135,7 +131,7 @@ end 'main'
 2
 ```
 ```stderr
-panic at caller-with-a-stack-argument.test:6: Range check failed: value outside typealias 'SmallInt'
+panic at caller-with-a-stack-argument.test:7: out of range
 Stack trace:
   in total
   in spread
@@ -143,9 +139,8 @@ Stack trace:
   in mrt_start
 ```
 
-<!-- test: a-deep-panic-trace-is-complete-on-every-target -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-A trace deeper than 20 frames prints every frame, innermost first, on every target.
+<!-- test: a-panic-thirty-calls-deep-reports-its-panic-line -->
+A panic raised 30 calls deep writes its panic line and ends the program with exit code 2; the trace lines are not compared.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -153,18 +148,18 @@ function descend(n Integer) returns Integer
 	if n == 0 'bottom'
 		panic("at the bottom")
 	end 'bottom'
-	return 1 + descend(n - 1)
+	return try 1 + descend(try n - 1 otherwise panic("out of range")) otherwise panic("out of range")
 end 'descend'
 
 function main() returns ExitCode
-	return descend(30) as ExitCode
+	return try descend(30) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 2
 ```
 ```stderr
-panic at a-deep-panic-trace-is-complete-on-every-target.test:6: at the bottom
+panic at a-panic-thirty-calls-deep-reports-its-panic-line.test:6: at the bottom
 Stack trace:
   in descend
   in descend
@@ -201,9 +196,8 @@ Stack trace:
   in mrt_start
 ```
 
-<!-- test: a-panic-trace-past-the-cap-ends-with-an-elision-line -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-A trace deeper than 100 frames prints the innermost 100 and ends with the elision line, on every target.
+<!-- test: a-panic-past-the-trace-cap-reports-its-panic-line -->
+A panic raised 150 calls deep, past the frames a trace lists, writes its panic line and ends the program with exit code 2.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -211,118 +205,16 @@ function descend(n Integer) returns Integer
 	if n == 0 'bottom'
 		panic("at the bottom")
 	end 'bottom'
-	return 1 + descend(n - 1)
+	return try 1 + descend(try n - 1 otherwise panic("out of range")) otherwise panic("out of range")
 end 'descend'
 
 function main() returns ExitCode
-	return descend(150) as ExitCode
+	return try descend(150) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 2
 ```
 ```stderr
-panic at a-panic-trace-past-the-cap-ends-with-an-elision-line.test:6: at the bottom
-Stack trace:
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  ...additional frames elided...
+panic at <fragment>:6: at the bottom
 ```

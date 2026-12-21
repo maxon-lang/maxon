@@ -8,7 +8,7 @@ category: intrinsic
 
 ## Documentation
 
-Returns the size of a type in bytes as a compile-time integer constant.
+Returns the size of a type in bytes as a compile-time integer constant: 1 for a `bool`, a word (8) for an integer range, a float, an enum and a `String` (which a place holds as the address of its box), and a word to each field for a record. It is an integer constant fitted where it is used, so a parameter of another alias takes it with no cast.
 
 ## Tests
 
@@ -201,15 +201,16 @@ end 'main'
 1
 ```
 
-<!-- test: sizeof.byte -->
-<!-- skip: language difference: there is no byte type, so byte names nothing here and a member read after it is an undefined name (docs/DIFFERENCES.md: sizeof) -->
+<!-- test: error.sizeof-of-byte-names-no-type -->
+There is no `byte` type, so `sizeof(byte)` names nothing: the refusal is the unknown type's, where the element of a
+byte array is the `Byte` alias a program declares.
 ```maxon
 function main() returns ExitCode
 	return sizeof(byte)
 end 'main'
 ```
-```exitcode
-1
+```maxoncstderr
+error E3011: <fragment>:3:16: Unknown type 'byte'
 ```
 
 <!-- test: sizeof.struct -->
@@ -284,53 +285,25 @@ end 'main'
 8
 ```
 
-<!-- test: sizeof.the-corpus-byte-record-embeds-the-buffer-record -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
-### A `managed` field of a builtin-literal conformer is embedded whole
-
-THE ENVELOPE COLLAPSE. A type whose `implements` clause names one of `stdlib/Builtins.maxon`'s three
-literal markers holds its `managed` `__ManagedMemory` INLINE — a whole 48-byte buffer record at offset 0,
-six machine words — rather than as an 8-byte pointer to one. That is what makes the corpus's two-field
-`type String` lay out as the 56-byte record the runtime reads: `managed` occupies 0..48 (`buffer@0`,
-`length@8`, `capacity@16`, `element_size@24`, `parent@32`, `element_destroy@40`) and the flag lands at 48.
-
-⚠ **THE SIXTH SLOT IS THE POINT, AND IT IS WHY THIS NUMBER IS 56 RATHER THAN 48.** An embedding that
-stopped at `parent@32` would let the flag take `@40` — the slot a buffer record keeps `element_destroy` in — so
-a String record and a buffer record would disagree at exactly one offset and a String's bytes could only be
-handed to buffer code through a freshly minted view, one heap record per `addressableBytes()` call.
-Embedding the buffer record WHOLE (a String's `element_destroy` is always 0: its elements are `Byte`s and
-own nothing) makes a String record a valid buffer record, and handing its bytes over is an incref.
-
-⚠ **THE SUBJECT IS THE CORPUS'S OWN `String`, AND IT HAS TO BE.** A user conformer would be the more
-direct probe, but a marker conformer of any name the compiler
-does not own the byte record for is refused at its `Self{…}`
-(`Parser.requireFusedWrapperTag`), because the value it would produce carries a byte record's bytes under a
-struct's identity and its drop, its clone and its own field reads each disagree with it. See
-`interface-conformance/error.literal-marker-conformer-*` for the three programs. So the marker
-conformers that remain are the two the corpus declares, and this reads one of them.
-
+<!-- test: sizeof-of-a-string-is-a-word -->
+A `String` is held as the address of its box, so `sizeof(String)` is a word: 8.
 ```maxon
 function main() returns ExitCode
 	return sizeof(String) as ExitCode
 end 'main'
 ```
 ```exitcode
-56
+8
 ```
 
-<!-- test: sizeof.a-plain-managed-field-is-still-a-pointer -->
-<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
+<!-- test: a-raw-buffer-field-is-a-word -->
 <!-- tier: stdlib -->
-### Without the marker, `managed` is an ordinary pointer field
+### A buffer field is one word
 
-The negative control, and it is the reason the rule is keyed on the CONFORMANCE and not on the field
-name: pointer-valued `managed` fields exist (`StringIterator`'s, an `ArrayIter`'s cursor source), and
-keying on the name alone would silently widen every one of them by 40 bytes.
-
+A field that holds a buffer holds the address of it, as every field here is a word: a buffer and a `bool` make two.
 ```maxon
 type Plain
-	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers')
-	var managed as __ManagedMemory
+	var managed as __ManagedMemory with Byte
 	var flag as bool
 end 'Plain'
 
@@ -384,7 +357,6 @@ end 'main'
 ```
 
 <!-- test: sizeof-in-a-static-reads-the-descriptor-of-the-instance-the-call-names -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 `sizeof(T)` in statics, one through an alias (`ByteCell`, `WideCell`) and one through a bare generic base whose argument fixes the instance (`Cell.widthOf(true)`). `width` is reached directly, through `Self.width` from a sibling static, and each answers the size of the instance its call names.
 ```maxon
 typealias Byte = int(0 to 255)
@@ -394,17 +366,18 @@ typealias Wide = int(i64.min to i64.max)
 type Cell uses T where T implements Equatable
 	export var v as T
 
-	static function make(v T) returns Self
-		return Self{v: v}
+	static function make(v T) returns Self where T implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
 	static function width(n Count) returns Count
-		return sizeof(T) + n
+		return try sizeof(T) + n otherwise panic("out of range")
 	end 'width'
 
-	static function widthOf(x T) returns Count
-		let c = Self{v: x}
-		return Self.width(0) + sizeof(T) + (0 if c.v == c.v else 0)
+	static function widthOf(x T) returns Count where T implements Copyable
+		let c = Self{v: x.clone()}
+		let sum = try Self.width(0) + sizeof(T) otherwise panic("out of range")
+		return sum + (0 if c.v == c.v else 0)
 	end 'widthOf'
 end 'Cell'
 
@@ -422,7 +395,7 @@ end 'main'
 0
 ```
 ```stdout
-8 8 1 56
+8 8 1 8
 1 8 2 16 2 16 true 1
 ```
 
@@ -459,9 +432,8 @@ end 'main'
 6
 ```
 
-<!-- test: error.sizeof-is-a-count -->
-<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (docs/DIFFERENCES.md: sizeof and countof) -->
-`sizeof` produces a `Count`, which a parameter of another alias refuses.
+<!-- test: sizeof-fits-the-parameter-of-another-alias -->
+`sizeof` is an integer constant fitted where it is used, so a parameter of another alias takes it with no cast.
 ```maxon
 typealias Score = int(0 to u64.max)
 
@@ -474,8 +446,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3005: <fragment>:9:2: argument type mismatch for 'v': expected 'Score', got 'Count' — cast the argument with 'as Score'
+```exitcode
+0
+```
+```stdout
+8
 ```
 
 ### `sizeof` of each parameter of a two-parameter generic
@@ -483,7 +458,8 @@ error E3005: <fragment>:9:2: argument type mismatch for 'v': expected 'Score', g
 Each parameter's block of the descriptor holds that parameter's own size.
 
 <!-- test: sizeof-of-each-parameter-of-a-two-parameter-generic -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
+Each parameter's block of the descriptor holds that parameter's own size. The two arguments differ in size (an integer
+range is a word, a `bool` is 1), so reading the wrong parameter's block gives the wrong number.
 ```maxon
 typealias Small = int(0 to 255)
 
@@ -491,8 +467,8 @@ type Holder uses T, U
 	var tag as T
 	var held as U
 
-	static function create(t T, u U) returns Self
-		return Self{tag: t, held: u}
+	static function create(t T, u U) returns Self where T implements Copyable, U implements Copyable
+		return Self{tag: t.clone(), held: u.clone()}
 	end 'create'
 
 	function sizeOfFirst() returns Count
@@ -504,15 +480,16 @@ type Holder uses T, U
 	end 'sizeOfSecond'
 
 	function bothSizes() returns Count
-		return sizeof(T) * 1000 + sizeof(U)
+		let first = try sizeof(T) * 1000 otherwise panic("out of range")
+		return try first + sizeof(U) otherwise panic("out of range")
 	end 'bothSizes'
 end 'Holder'
 
-typealias SmallStrHolder = Holder with (Small, String)
+typealias SmallFlagHolder = Holder with (Small, bool)
 
 function main() returns ExitCode
-	let h = SmallStrHolder.create(3, u: "alpha {40 + 2} value long enough for a heap record")
-	print("{h.sizeOfFirst()} {h.sizeOfSecond()} {h.bothSizes()} {sizeof(Small)} {sizeof(String)}\n")
+	let h = SmallFlagHolder.create(3, u: true)
+	print("{h.sizeOfFirst()} {h.sizeOfSecond()} {h.bothSizes()} {sizeof(Small)} {sizeof(bool)}\n")
 	return 0
 end 'main'
 ```
@@ -520,7 +497,7 @@ end 'main'
 0
 ```
 ```stdout
-8 56 8056 8 56
+8 1 8001 8 1
 ```
 
 ### `sizeof` of a two-parameter generic's parameter reached through forwarded descriptors
@@ -528,7 +505,7 @@ end 'main'
 A sibling call forwards the whole descriptor, and a nested instance over a run of the caller's parameters forwards the block the run begins at.
 
 <!-- test: sizeof-of-a-two-parameter-generic-through-forwarded-descriptors -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
+A sibling call forwards the whole descriptor, and a nested instance over a run of the caller's parameters forwards the block the run begins at.
 ```maxon
 typealias Small = int(0 to 255)
 
@@ -536,12 +513,13 @@ type Probe uses A, B
 	var a as A
 	var b as B
 
-	static function create(a A, b B) returns Self
-		return Self{a: a, b: b}
+	static function create(a A, b B) returns Self where A implements Copyable, B implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
 
 	function sizes() returns Count
-		return sizeof(A) * 1000 + sizeof(B)
+		let first = try sizeof(A) * 1000 otherwise panic("out of range")
+		return try first + sizeof(B) otherwise panic("out of range")
 	end 'sizes'
 end 'Probe'
 
@@ -549,7 +527,7 @@ type Holder uses T, U
 	typealias Straight = Probe with (T, U)
 	var straight as Straight
 
-	static function create(t T, u U) returns Self
+	static function create(t T, u U) returns Self where T implements Copyable, U implements Copyable
 		return Self{straight: Straight.create(t, b: u)}
 	end 'create'
 
@@ -566,10 +544,10 @@ type Holder uses T, U
 	end 'viaNested'
 end 'Holder'
 
-typealias SmallStrHolder = Holder with (Small, String)
+typealias SmallFlagHolder = Holder with (Small, bool)
 
 function main() returns ExitCode
-	let h = SmallStrHolder.create(3, u: "alpha {40 + 2} value long enough for a heap record")
+	let h = SmallFlagHolder.create(3, u: true)
 	print("{h.viaSibling()} {h.viaNested()}\n")
 	return 0
 end 'main'
@@ -578,13 +556,12 @@ end 'main'
 0
 ```
 ```stdout
-56 8056
+1 8001
 ```
 
 ### `sizeof` of a two-parameter generic's parameter through a permuted instance, a closure and a static
 
 <!-- test: sizeof-of-a-two-parameter-generic-through-a-permutation-a-closure-and-a-static -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 ```maxon
 typealias Small = int(0 to 255)
 
@@ -592,12 +569,13 @@ type Probe uses A, B
 	var a as A
 	var b as B
 
-	static function create(a A, b B) returns Self
-		return Self{a: a, b: b}
+	static function create(a A, b B) returns Self where A implements Copyable, B implements Copyable
+		return Self{a: a.clone(), b: b.clone()}
 	end 'create'
 
 	function sizes() returns Count
-		return sizeof(A) * 1000 + sizeof(B)
+		let first = try sizeof(A) * 1000 otherwise panic("out of range")
+		return try first + sizeof(B) otherwise panic("out of range")
 	end 'sizes'
 end 'Probe'
 
@@ -605,12 +583,12 @@ type Holder uses T, U
 	typealias Swapped = Probe with (U, T)
 	var swapped as Swapped
 
-	static function create(t T, u U) returns Self
+	static function create(t T, u U) returns Self where T implements Copyable, U implements Copyable
 		return Self{swapped: Swapped.create(u, b: t)}
 	end 'create'
 
 	static function widthOfSecond(n Count) returns Count
-		return sizeof(U) + n
+		return try sizeof(U) + n otherwise panic("out of range")
 	end 'widthOfSecond'
 
 	function viaSwapped() returns Count
@@ -623,11 +601,11 @@ type Holder uses T, U
 	end 'viaClosure'
 end 'Holder'
 
-typealias SmallStrHolder = Holder with (Small, String)
+typealias SmallFlagHolder = Holder with (Small, bool)
 
 function main() returns ExitCode
-	let h = SmallStrHolder.create(3, u: "alpha {40 + 2} value long enough for a heap record")
-	print("{h.viaSwapped()} {h.viaClosure()} {SmallStrHolder.widthOfSecond(1)}\n")
+	let h = SmallFlagHolder.create(3, u: true)
+	print("{h.viaSwapped()} {h.viaClosure()} {SmallFlagHolder.widthOfSecond(1)}\n")
 	return 0
 end 'main'
 ```
@@ -635,7 +613,7 @@ end 'main'
 0
 ```
 ```stdout
-56008 56 57
+1008 1 2
 ```
 
 ### `sizeof` read by a call chained on a method's result

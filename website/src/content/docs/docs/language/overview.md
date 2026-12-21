@@ -50,8 +50,8 @@ child the program starts begins with the default `SIGPIPE` action.
 - A file contains top-level declarations: functions, types, enums, unions, interfaces, extensions,
   typealiases, variables and — in `*.maxtest` files — tests. There are no top-level statements.
 - A file's namespace comes from its directory (see [Namespaces](/docs/language/namespaces/)).
-- An unmarked declaration is visible to its directory and that directory's subdirectories; `export` and
-  `public` make it visible to every file (see [Visibility](/docs/language/namespaces/#visibility)).
+- An unmarked declaration is visible to the files of its own directory; `export` makes it visible to the tree
+  rooted at its directory's parent, and `public` to every file (see [Visibility](/docs/language/namespaces/#visibility)).
 - Declaration order does not matter: a function may call one declared later or in another file.
 - The standard library is available to every file, and the scriptlib packages to a program that is one source file
   (see [Namespaces](/docs/language/namespaces/)).

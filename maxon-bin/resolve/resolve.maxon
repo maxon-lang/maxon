@@ -228,13 +228,13 @@ function bareLookup(r Resolver, p ast.Project, name String) returns LookupResult
 	if r.members.find(name, slot: memberSlot) then return LookupResult.hit(r.members.valueAt(memberSlot).clone())
 	var fileSlot as Count
 	if r.fileAliases.find(name, slot: fileSlot) then return LookupResult.hit(r.fileAliases.valueAt(fileSlot).clone())
-	match consumes declaredBare(p, module: r.modID, name: name) 'own'
+	match consumes ast.declaredBare(p, module: r.modID, name: name) 'own'
 		some(ref) then return LookupResult.hit(ref)
 		none then break
 	end 'own'
 	let ownIdx = ast.modIndex(r.modID)
 	if p.moduleAt(ownIdx).tier.testsRuntime 'tested'
-		match consumes declaredBare(p, module: ast.runtimeSourceModule(p), name: name) 'runtime'
+		match consumes ast.declaredBare(p, module: ast.runtimeSourceModule(p), name: name) 'runtime'
 			some(ref) then return LookupResult.hit(ref)
 			none then break
 		end 'runtime'
@@ -291,22 +291,6 @@ function layerLookup(r Resolver, p ast.Project, declarers ast.ModuleIDList, name
 	end 'declarers'
 	return LookupResult.miss()
 end 'layerLookup'
-
-// declaredBare is the declaration that a name written bare in module finds among the module's own: a top-level one, or a
-// typealias that the body of a type declares for the module's files (ast.indexFileScopeMembers).
-function declaredBare(p ast.Project, module diag.ModuleID, name String) returns Option with ast.DeclRef
-	let own = ast.declarationNamed(p, module: module, name: name)
-	if own.isSome() then return own
-	return declRefIn(module, ordinal: p.moduleAt(ast.modIndex(module)).fileScopeMembers.copied(name))
-end 'declaredBare'
-
-// declRefIn is the declaration of module at ordinal, where a lookup found one.
-function declRefIn(module diag.ModuleID, consumes ordinal Option with ast.DeclOrdinal) returns Option with ast.DeclRef
-	return match consumes ordinal 'found'
-		some(o) gives Option.some(ast.DeclRef.make(module, ordinal: o))
-		none gives Option.none
-	end 'found'
-end 'declRefIn'
 
 // libraryLookup is the public declaration named name of a module of the standard library, for a module of the program: the
 // library's modules are layers that name each other qualified, as any modules do, and a program sees all of their public
@@ -1588,7 +1572,7 @@ function resolveTypeDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 	r.inTypeBody = true
 	// A bare name in the body may mean a typealias that an extension of the module declares for the type, as in maxon, but for
 	// one that takes the type's own name, which does not shadow it (resolveNestedAliases).
-	ast.nestedMembers(p, declaring: r.modID, owner: td.name, from: r.modID, out: r.members)
+	ast.nestedMembers(p, declaring: r.modID, owner: td.name, out: r.members)
 	_ = r.members.remove(td.name)
 	resolveNestedAliases(r, p: p, ms: ms, owner: td.name, aliases: td.aliases, statics: td.statics, s: s, errs: errs)
 	resolveConforms(r, p: p, s: s, conforms: td.conforms, errs: errs)
@@ -1758,8 +1742,7 @@ function resolveExtensionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleSt
 		some(ref) then fieldNames = enterExtendedMembers(r, p: p, xd: xd, ref: ref)
 		none then break
 	end 'extended'
-	enterExtensionAliases(r, p: p, xd: xd)
-	enterExtensionStatics(r, p: p, xd: xd)
+	enterExtensionMembers(r, p: p, xd: xd)
 	r.extended = ast.extensionOwnerName(r.tree, xd: xd)
 	r.inTypeBody = true
 	for i in 0 upto xd.aliases.count() 'aliases'
@@ -1791,50 +1774,26 @@ function resolveExtensionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleSt
 	r.typeParams = outer
 end 'resolveExtensionDecl'
 
-// enterExtensionAliases brings into scope the typealiases that a bare name in the extension may mean: the ones that the body
-// of the extended type declares, and the ones that the extensions of the module declare for it.
-function enterExtensionAliases(mutates r Resolver, p ast.Project, xd ast.ExtensionDecl)
+// enterExtensionMembers brings into scope the typealiases and the static lets that a bare name in the extension may mean: the
+// ones that the body of the extended type and every extension of it in its own module declare, and then the ones that the
+// extensions of this module declare for it, which outrank them. Every one is bound, whether or not the module may name it.
+function enterExtensionMembers(mutates r Resolver, p ast.Project, xd ast.ExtensionDecl)
 	match consumes extendedDecl(r, xd: xd) 'extended'
-		some(ref) then ast.nestedMembers(p, declaring: ref.module, owner: ast.declName(p, ref: ref), from: r.modID, out: r.members)
+		some(ref) then enterTypeMembers(r, p: p, declaring: ref.module, owner: ast.declName(p, ref: ref))
 		none then break
 	end 'extended'
-	ast.nestedMembers(p, declaring: r.modID, owner: ast.extensionOwnerName(r.tree, xd: xd), from: r.modID, out: r.members)
-end 'enterExtensionAliases'
+	enterTypeMembers(r, p: p, declaring: r.modID, owner: ast.extensionOwnerName(r.tree, xd: xd))
+end 'enterExtensionMembers'
 
-// enterExtensionStatics brings into scope the static lets that a bare name in the extension may mean: the ones that the body of
-// the extended declaration declares, and the extension's own, which outrank them.
-function enterExtensionStatics(mutates r Resolver, p ast.Project, xd ast.ExtensionDecl)
-	match consumes extendedDecl(r, xd: xd) 'extended'
-		some(ref) then enterBodyStatics(r, p: p, ref: ref)
-		none then break
-	end 'extended'
-	let owner = ast.extensionOwnerName(r.tree, xd: xd)
-	for i in 0 upto xd.statics.count() 'own'
-		bindNestedMember(r, p: p, owner: owner, name: xd.statics.get(i).name, noun: "static let")
-	end 'own'
-end 'enterExtensionStatics'
+function enterTypeMembers(mutates r Resolver, p ast.Project, declaring diag.ModuleID, owner String)
+	ast.nestedMembers(p, declaring: declaring, owner: owner, out: r.members)
+	ast.nestedStatics(p, declaring: declaring, owner: owner, out: r.members)
+end 'enterTypeMembers'
 
 function bindNestedMember(mutates r Resolver, p ast.Project, owner String, name String, noun String)
 	let ord = try p.moduleAt(ast.modIndex(r.modID)).names.get(ast.nestedAliasName(owner, name: name)) otherwise panic("the {noun} '{name}' of '{owner}' is not among the declarations of its module")
 	r.members.insert(name.clone(), value: ast.DeclRef.make(r.modID, ordinal: ord))
 end 'bindNestedMember'
-
-// enterBodyStatics brings into scope the static lets that the body of the declaration at ref declares.
-function enterBodyStatics(mutates r Resolver, p ast.Project, ref ast.DeclRef)
-	let statics = ast.moduleDecl(p, ref: ref).staticLets()
-	for i in 0 upto statics.count() 'each'
-		match consumes ast.declaredStatic(r.declMembers, p: p, ref: ref, member: statics.get(i).name) 'found'
-			some(found) then enterVisibleMember(r, p: p, name: statics.get(i).name, ref: found)
-			none then panic("the static let '{statics.get(i).name}' is not one of its declaration's")
-		end 'found'
-	end 'each'
-end 'enterBodyStatics'
-
-function enterVisibleMember(mutates r Resolver, p ast.Project, name String, consumes ref ast.DeclRef)
-	if ref.module == r.modID or ast.isVisibleFrom(p, v: ast.declLevel(p, ref: ref), owner: ref.module, from: r.modID) 'seen'
-		r.members.insert(name.clone(), value: ref)
-	end 'seen'
-end 'enterVisibleMember'
 
 // enterExtendedMembers brings the type parameters of the extended declaration into scope, and gives its field names.
 function enterExtendedMembers(mutates r Resolver, p ast.Project, xd ast.ExtensionDecl, ref ast.DeclRef) returns BoolStrMap
@@ -2196,7 +2155,7 @@ function nestedAliasStep(r Resolver, p ast.Project, module diag.ModuleID, owner 
 	let ownerOrdinal = ast.declaredIn(p, module: module, name: owner)
 	if not ownerOrdinal.isSome() then return AliasStep.unknown
 	if declaresTypeParam(ast.moduleDecl(p, ref: ast.DeclRef.make(module, ordinal: ownerOrdinal.unwrap())), name: spelling) then return AliasStep.unknown
-	let sibling = declRefIn(module, ordinal: ast.declaredIn(p, module: module, name: ast.nestedAliasName(owner, name: spelling)))
+	let sibling = ast.declarationNamed(p, module: module, name: ast.nestedAliasName(owner, name: spelling))
 	if sibling.isSome() then return stepTo(spelling, found: sibling)
 	return scopeAliasStep(r, p: p, module: module, spelling: spelling)
 end 'nestedAliasStep'
@@ -2224,8 +2183,8 @@ end 'namesTypeParam'
 // scopeAliasStep is the step of a target that module writes as the bare name spelling: a declaration of the module, a built-in,
 // or, from a module of the program, a declaration of the library.
 function scopeAliasStep(r Resolver, p ast.Project, module diag.ModuleID, consumes spelling String) returns AliasStep
-	var found = declaredBare(p, module: module, name: spelling)
-	if not found.isSome() then found = declRefIn(diag.stdlibID, ordinal: ast.declaredIn(p, module: diag.stdlibID, name: spelling))
+	var found = ast.declaredBare(p, module: module, name: spelling)
+	if not found.isSome() then found = ast.declarationNamed(p, module: diag.stdlibID, name: spelling)
 	if not found.isSome() and not p.moduleAt(ast.modIndex(module)).tier.isLibrary 'library'
 		var hit = scriptlibLookup(r, p: p, name: spelling)
 		if not hit.found then hit = libraryLookup(r, p: p, name: spelling)

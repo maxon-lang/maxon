@@ -5,42 +5,24 @@ keywords: [interface, existential, witness, associated, uses, with, generic]
 category: types
 ---
 
-# An INSTANCE of an interface is an existential
+# An INSTANCE of an interface is an interface value
 
 ## Documentation
 
-`Seq with Integer` — a `with` clause over an interface rather than over a `type` — names the existential
-`Seq`, held with its associated type `Element` bound to `Integer`. It is a fat pointer exactly as the bare
-`Seq` is (`MaxonType.interfaceRef`), it widens from any conformer, and every method the interface requires
-dispatches through the table the value carries.
+`Seq with Integer`, a `with` clause over an interface rather than over a `type`, names the interface value of `Seq` held with its associated type `Element` bound to `Integer`. It is a value of the interface exactly as the bare `Seq` is: it holds any conformer, and every method the interface requires dispatches on the conformer it holds.
 
-⭐⭐ **THE `with` ARGUMENTS ARE NOT RECORDED ON THE TYPE — THEY ARE CHECKED AGAINST THE CONFORMANCES,
-WHICH ALREADY RECORD THEM ONCE.** An interface's associated type has exactly ONE legal binding across a
-program that DISPATCHES through it: that is E3119, and it is forced rather than chosen — under
-dictionary-passing the shared body is compiled once, against one type, and every other conformer
-reinterprets those bits. Producing an existential IS such a dispatch. So the binding is a function of the
-interface NAME, the conformances are where the program states it, and a second copy carried on the type
-would be one fact written twice with nothing keeping the copies honest.
+What a use site writes is a claim that the compiler checks. `Seq with Integer` widened from a conformer that binds `Element` to `Integer` is accepted; widening a conformer that binds `Element` to something else to `Seq with Text` is E3127, which names the binding the conformer declares.
 
-⇒ what a use site writes is a CLAIM the compiler verifies. `Seq with Integer` where every conformer binds
-`Element` to `Integer` is admitted; `Seq with Text` against those same conformers is **E3125**, naming both
-bindings and the conformer that settled the program's.
+An associated type may be held at an interface: `Bag with (Integer, SomeCursor)`, where `SomeCursor` is itself an interface, has a requirement hand back a value of that interface, which the loop walks through its own conformer (see `specs/associated-type-held-at-an-interface.md`).
 
-⭐ **AN ASSOCIATED TYPE HELD AT AN INTERFACE IS CARRIED, AND IT IS THE ONE `with` ARGUMENT THAT IS NOT A
-RESTATEMENT.** `Bag with (Integer, SomeCursor)` where `SomeCursor` is itself an interface asks a requirement
-to hand back a value at an interface type — two words, where a witness call carries one machine word per
-result. The second word comes from a SLOT of the conformer's own witness table, appended past the method
-slots, holding the nested table for whatever THAT conformer bound the position to; see
-`specs/associated-type-held-at-an-interface.md` for the mechanism, for why only a RESULT can be supplied
-this way, and for what every conformer then owes. The remaining half of `associatedTypeBinding`'s refusal is
-an associated type a requirement TAKES.
+A call through a bare interface value of a requirement whose signature names an associated type is E3120, which names the fix: `Seq with Integer`. A `mutates` parameter of an interface type takes an interface value, so a conformer is held as one (`var u = Upto.create(4) as IntegerSeq`) before it is passed.
+
+## Tests
 
 ## Tests
 
 <!-- test: parameterized.cursor-protocol -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
-⭐ **THE CURSOR PROTOCOL THROUGH A PARAMETERIZED EXISTENTIAL.** `Seq uses Element`, `Upto implements Seq with Integer`, and the
-parameter is written at the INSTANCE. Both protocol calls are witness dispatches through the fat pointer.
+**The cursor protocol through a parameterized interface value.** `Seq uses Element`, `Upto implements Seq with Integer`, and the parameter is written at the instance: `total` walks an `IntegerSeq`, whose protocol calls dispatch on the conformer it holds. A `mutates` parameter of an interface type takes only an interface value, so `u` is held as an `IntegerSeq`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -61,7 +43,7 @@ type Upto implements Seq with Integer
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -71,16 +53,16 @@ end 'Upto'
 
 typealias IntegerSeq = Seq with Integer
 
-function total(source IntegerSeq) returns Integer
+function total(mutates source IntegerSeq) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'total'
 
 function main() returns ExitCode
-	let u = Upto.create(4)
+	var u = Upto.create(4) as IntegerSeq
 	print("{total(u)}\n")
 	return 0
 end 'main'
@@ -93,10 +75,7 @@ end 'main'
 ```
 
 <!-- test: parameterized.two-conformers -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
-⭐⭐ **THE DISPATCH THROUGH A PARAMETERIZED EXISTENTIAL IS GENUINELY DYNAMIC.** Two conformers reach ONE
-parameter, and a merge phi decides which at run time — so no static reading of the source can fold the
-witness away, and the two answers differ.
+**A call through a parameterized interface value dispatches on the conformer it holds.** Two conformers reach one parameter, and which one is decided at run time, so the two answers differ.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -117,7 +96,7 @@ type Upto implements Seq with Integer
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -136,7 +115,7 @@ type Down implements Seq with Integer
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos <= 1 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -146,10 +125,10 @@ end 'Down'
 
 typealias IntegerSeq = Seq with Integer
 
-function total(source IntegerSeq) returns Integer
+function total(mutates source IntegerSeq) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'total'
@@ -173,7 +152,9 @@ end 'pick'
 function main() returns ExitCode
 	print("{pick(true)}\n")
 	print("{pick(false)}\n")
-	print("{total(Upto.create(2)) + total(Down.create(2))}\n")
+	var upTwo = Upto.create(2) as IntegerSeq
+	var downTwo = Down.create(2) as IntegerSeq
+	print("{try total(upTwo) + total(downTwo) otherwise panic("out of range")}\n")
 	return 0
 end 'main'
 ```
@@ -187,10 +168,7 @@ end 'main'
 ```
 
 <!-- test: parameterized.managed-values -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
-⚠ **THE VALUE THE LOOP HANDS THE BODY IS AN OWNED HEAP RECORD.** The interface is parameterized and the
-traversal element is a `String` the conformer MINTS per call, so each trip must release exactly once. A leak
-or a double release is a non-zero exit here, not a wrong number.
+**The value the loop hands the body is an owned heap record.** The interface is parameterized and the traversal element is a `String` the conformer makes per call, so each trip releases it exactly once. A leak or a double release is a non-zero exit here, not a wrong number.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -216,7 +194,7 @@ type Numbered implements Lines with Integer
 		return "a managed line long enough to live on the heap, number {self.pos}"
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -226,19 +204,20 @@ end 'Numbered'
 
 typealias IntegerLines = Lines with Integer
 
-function widthOf(source IntegerLines) returns Integer
+function widthOf(mutates source IntegerLines) returns Integer
 	var total = 0 as Integer
 	for text in source 'walk'
-		total = total + (text.byteLength() as Integer)
+		total = try total + (text.byteLength() as Integer) otherwise panic("out of range")
 	end 'walk'
-	return total + source.tag()
+	return try total + source.tag() otherwise panic("out of range")
 end 'widthOf'
 
 function main() returns ExitCode
 	var i = 0 as Integer
 	var seen = 0 as Integer
 	while i < 200 'many'
-		seen = widthOf(Numbered.create(4))
+		var source = Numbered.create(4) as IntegerLines
+		seen = widthOf(source)
 		i = i + 1
 	end 'many'
 	print("{seen}\n")
@@ -253,10 +232,7 @@ end 'main'
 ```
 
 <!-- test: parameterized.early-exits -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
-⚠ **THE PER-TRIP RELEASE ON THE EXITS THE FALL-THROUGH CASE CANNOT REACH.** A `return` out of the body and a
-`break` each leave a promoted per-trip temporary live; over 200 rounds a missed release is exit 101 and a
-double release is a fault.
+**The per-trip release on the exits the fall-through case cannot reach.** A `return` out of the body and a `break` each leave a per-trip value live; over 200 rounds a missed release is exit 101 and a double release is a fault.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -282,7 +258,7 @@ type Numbered implements Lines with Integer
 		return "a managed line long enough to live on the heap, number {self.pos}"
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -292,7 +268,7 @@ end 'Numbered'
 
 typealias IntegerLines = Lines with Integer
 
-function returnsOutOfTheBody(source IntegerLines) returns Integer
+function returnsOutOfTheBody(mutates source IntegerLines) returns Integer
 	for text in source 'walk'
 		if text.byteLength() > 0 'theFirst'
 			return text.byteLength() as Integer
@@ -301,10 +277,10 @@ function returnsOutOfTheBody(source IntegerLines) returns Integer
 	return 0
 end 'returnsOutOfTheBody'
 
-function breaksOutOfTheBody(source IntegerLines) returns Integer
+function breaksOutOfTheBody(mutates source IntegerLines) returns Integer
 	var total = 0 as Integer
 	for text in source 'walk'
-		total = total + (text.byteLength() as Integer)
+		total = try total + (text.byteLength() as Integer) otherwise panic("out of range")
 		if total > 100 'enough'
 			break
 		end 'enough'
@@ -317,8 +293,10 @@ function main() returns ExitCode
 	var returned = 0 as Integer
 	var broke = 0 as Integer
 	while i < 200 'many'
-		returned = returnsOutOfTheBody(Numbered.create(30))
-		broke = breaksOutOfTheBody(Numbered.create(30))
+		var first = Numbered.create(30) as IntegerLines
+		var second = Numbered.create(30) as IntegerLines
+		returned = returnsOutOfTheBody(first)
+		broke = breaksOutOfTheBody(second)
 		i = i + 1
 	end 'many'
 	print("{returned} {broke}\n")
@@ -333,9 +311,7 @@ end 'main'
 ```
 
 <!-- test: parameterized.every-producer-of-one -->
-Every way a program can hand a parameterized existential on: a CALL RESULT, a LOCAL binding, and a struct
-FIELD declared at the instance. Each is its own producer of the witness half, and an unpaired one panics the
-compiler rather than answering.
+Every way a program can hand a parameterized interface value on: a call result, a local binding, and a struct field declared at the instance. Each hands on the conformer the value holds.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -420,12 +396,8 @@ end 'main'
 10
 ```
 
-<!-- test: error.binding-contradicts-the-conformers -->
-<!-- skip: language difference: a binding of an associated type is said by the interface value's type, and no search is made over the conformers of the program for the binding they agree on (docs/DIFFERENCES.md: E3119), so a written binding that no conformer shares is not refused (E3125) -->
-⭐⭐ **A WRITTEN BINDING IS A CLAIM, AND A FALSE ONE IS REFUSED RATHER THAN IGNORED.** The conformers bind
-`Element` to `Integer`; the use site writes `Text`. Nothing in the program could make that true — one
-dispatched interface has one binding — so accepting it would type every dispatch off a claim no conformer
-honours.
+<!-- test: error.a-conformer-is-not-widened-to-a-binding-it-does-not-have -->
+A written binding is a claim, and a false one is refused where it is used. `Upto` binds `Element` to `Integer`; widening it to `Seq with Text` is refused (E3127), because a dispatch through that value would reach an implementation written for the other binding.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -448,7 +420,7 @@ type Upto implements Seq with Integer
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -458,26 +430,25 @@ end 'Upto'
 
 typealias TextSeq = Seq with Text
 
-function total(source TextSeq) returns Integer
+function total(mutates source TextSeq) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + (item as Integer)
+		sum = try sum + (item as Integer) otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'total'
 
 function main() returns ExitCode
-	return 0
+	var u = Upto.create(4) as TextSeq
+	return try total(u) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3125: <fragment>:30:11: this use of 'Seq' binds its associated type 'Element' to 'Text', but 'Upto' binds it to 'Integer' — an interface this program DISPATCHES through has exactly one binding per associated type (E3119's rule), so a use site does not choose one, it states the one the conformances already settled. Write the binding the conformers declare, or give the two readings different interfaces
+error E3127: <fragment>:42:25: cannot widen 'Upto' to the existential type 'Seq' with its associated type 'Element' bound to 'Text' — 'Upto' binds 'Element' to 'Integer'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Element' to 'Text'
 ```
 
 <!-- test: parameterized.associated-type-held-at-an-interface -->
-⭐ **AN ASSOCIATED TYPE HELD AT AN INTERFACE.** `Iter` is bound to an INTERFACE, so `createIterator()` hands back a
-value plus the table to walk it through — two words out of a call that returns one. The second travels in the
-FIRST table (`specs/associated-type-held-at-an-interface.md`).
+**An associated type held at an interface.** `Iter` is bound to an interface, so `createIterator()` hands back a value of the interface `Cursor`, which the loop walks through its own conformer (see `specs/associated-type-held-at-an-interface.md`).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -551,12 +522,7 @@ end 'main'
 ```
 
 <!-- test: error.associated-type-bound-to-an-existential-alias -->
-⚠ **E3120 MUST STILL CATCH THE BINDING WHEN IT IS SPELLED AS AN ALIAS**, and what makes it do so is a
-RENDERING rather than a second predicate: `ProgramSignatures.declaredNameIsFatPointer` knows only the bare
-interface name, and `Parser.readConformanceWithArg` renders `IntegerSeq` to exactly that — `Seq` — so the
-alias arrives at the bare spelling's refusal. This case pins that rendering, because nothing else would
-notice if it started rendering to `Seq_Integer` instead: the binding would slip past E3120 and the dispatch
-would carry one machine word where the impl reads two.
+A conformance whose binding is spelled as an alias of an interface instance is the bare interface's binding all the same: a call through a bare `Taker` is E3120, which names the fix, `Taker with <binding>`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

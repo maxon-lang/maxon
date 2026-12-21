@@ -9,16 +9,17 @@ category: semantics
 
 ## Documentation
 
-A local handed to a `mutable` parameter is overwritten right after the call's own operands run. E3186 refuses a read of
-that local that runs BEFORE the write: an earlier operand, a ternary condition that wraps the call at any group depth, a
-closure literal that captures it, the arguments of the call itself. A read that runs after the write sees the new value
-and is accepted. The arms of a ternary count in order. Another call's by-reference argument counts only while that
-call's cell is lent, from its argument to its call, so two sibling calls that rewrite one local do not overlap, and a
-nested call does while its enclosing call holds the cell.
+Operands of one statement are evaluated left to right. An operand that reads a place into a value of its own, `label.byteLength()`
+or `label.clone()`, is finished before a later operand's `mutates` access to the place begins: it keeps what the place held
+then, and the later write does not reach it. A ternary condition that wraps the writing call, a receiver call, a match
+subject, a message operand and a service factory operand are operands in this order too, and only the taken arm of a ternary
+runs. An operand that comes after the writing call reads what it wrote.
 
-The refusal is per root binding: it counts reads of the local the cell is rooted in and of that local's field paths.
-Another name for the same record (a `view`, a `var` that took the record by move, a `let` alias of a parameter) is not
-that local, and the hold a read of it takes keeps the value it read alive across the write.
+E3186 refuses what such a value cannot protect: a plain argument that names the place and is still borrowed when an enclosing
+or nested call writes it, one local passed to two positions of a call of which one is `mutates`, a field passed beside its own
+record, and the target of an assignment that its own value hands by reference. A different field of one record is a place of
+its own, and a copy made by `.clone()` is a value, so both may stand beside a `mutates` position. A parameter only lends its
+value, so binding it to a `var` or a `let` is `E3900`, and binding or assigning a local moves it, so its next read is `E3102`.
 
 ## Tests
 
@@ -96,8 +97,7 @@ ok
 ```
 
 <!-- test: union-literal-argument-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A union literal takes the local and the by-reference call's result. The read runs before the write.
+A union literal takes a copy of the local and the by-reference call's result. The copy is read before the write, so the payload keeps the old text while the local holds the new one.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -108,27 +108,25 @@ union UA
 end 'UA'
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
 
-function keep(_ T) uses T
-end 'keep'
-
-function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
-end 'two'
-
 function main() returns ExitCode
 	var label = "original"
-	let u = UA.two(label, second: put(label))
-	keep(u)
-	print("ok\n")
+	let u = UA.two(label.clone(), second: put(label))
+	match u 'u'
+		two(first, second) then print("{first} {second} {label}\n")
+		none then break
+	end 'u'
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:24:36: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+original 1 new
+```
+```exitcode
+0
 ```
 
 <!-- test: union-literal-argument-after -->
@@ -176,30 +174,28 @@ ok
 ```
 
 <!-- test: tuple-literal-element-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A tuple literal holds the local and the by-reference call's result. The read runs before the write.
+A tuple literal holds a copy of the local and the by-reference call's result. The copy is read before the write, so the tuple keeps the old text while the local holds the new one.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
 
-function keep(_ T) uses T
-end 'keep'
-
 function main() returns ExitCode
 	var label = "original"
-	let t = (label, put(label))
-	keep(t)
-	print("ok\n")
+	let t = (label.clone(), put(label))
+	print("{t.0} {t.1} {label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:15:22: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+original 1 new
+```
+```exitcode
+0
 ```
 
 <!-- test: tuple-literal-element-after -->
@@ -292,37 +288,6 @@ ok
 ```
 ```exitcode
 0
-```
-
-<!-- test: call-field-read-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A call takes a field read of the local and the by-reference call's result. The read runs before the write.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-function put(mutates text String) returns Tally
-	text = "replaced"
-	return 1
-end 'put'
-
-function keep(_ T) uses T
-end 'keep'
-
-function sum(a Tally, b Tally) returns Tally
-	return a + b
-end 'sum'
-
-function main() returns ExitCode
-	var label = "original"
-	let k = sum(label.byteLength() as Tally, b: put(label))
-	keep(k)
-	print("ok\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3186: <fragment>:19:50: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
 ```
 
 <!-- test: call-field-read-after -->
@@ -640,30 +605,28 @@ ok
 ```
 
 <!-- test: ternary-condition-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A ternary wrapping the call has a condition reading the local. The read runs before the write.
+A ternary wrapping the call has a condition reading the local. The condition reads the old text, 8 bytes, so the arm that writes runs and the local holds the new one.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
-
-function keep(_ T) uses T
-end 'keep'
 
 function main() returns ExitCode
 	var label = "original"
 	let k = put(label) if label.byteLength() > 3 else 0
-	keep(k)
-	print("ok\n")
+	print("{k} {label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:15:14: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+1 new
+```
+```exitcode
+0
 ```
 
 <!-- test: ternary-condition-after -->
@@ -696,30 +659,28 @@ ok
 ```
 
 <!-- test: ternary-two-levels-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A ternary wraps a ternary that wraps the call. The read runs before the write.
+A ternary wraps a ternary that wraps the call, and the read sits in the outer condition. The condition reads the old text, so the call runs and the local holds the new one.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
 
-function keep(_ T) uses T
-end 'keep'
-
 function main() returns ExitCode
 	var label = "original"
-	let k = (put(label) if label.byteLength() > 3 else 0) if label.byteLength() > 100 else 1
-	keep(k)
-	print("ok\n")
+	let k = (put(label) if label.byteLength() > 3 else 0) if label.byteLength() > 3 else 1
+	print("{k} {label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:15:15: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+1 new
+```
+```exitcode
+0
 ```
 
 <!-- test: ternary-two-levels-after -->
@@ -752,30 +713,28 @@ ok
 ```
 
 <!-- test: ternary-three-levels-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-Three nested ternaries, the read in the outermost condition. The read runs before the write.
+Three nested ternaries, the read in the outermost condition. The condition reads the old text, so the call runs and the local holds the new one.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
-
-function keep(_ T) uses T
-end 'keep'
 
 function main() returns ExitCode
 	var label = "original"
 	let k = ((put(label) if true else 0) if true else 0) if label.byteLength() > 3 else 0
-	keep(k)
-	print("ok\n")
+	print("{k} {label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:15:16: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+1 new
+```
+```exitcode
+0
 ```
 
 <!-- test: ternary-three-levels-after -->
@@ -871,31 +830,29 @@ ok
 ```
 
 <!-- test: ternary-chained-else-arm-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-The inner ternary sits in the outer one's else arm, and the outer then arm reads the local beside the call: the arms are numbered in order, so the read runs before the write.
+The inner ternary sits in the outer one's else arm and the outer then arm reads the local beside the call. Only the taken arm runs, so the then arm reads the local and the call never writes it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function bump(mutates n Tally) returns bool
-	n = n + 1
+	n = try n + 1 otherwise panic("out of range")
 	return true
 end 'bump'
-
-function keep(_ T) uses T
-end 'keep'
 
 function main() returns ExitCode
 	var n = 5 as Tally
 	let flag = n > 3
 	let k = n if flag else 7 if bump(n) else 0
-	keep(k)
-	print("ok\n")
+	print("{k} {n}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:16:35: argument 'n' is read by another operand of this statement and passed by reference to 'bump' (parameter 'n') — a hold cannot protect a value its by-reference cell overwrites. Copy 'n' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+5 5
+```
+```exitcode
+0
 ```
 
 <!-- test: ternary-chained-else-arm-then-arm-after -->
@@ -929,19 +886,15 @@ ok
 ```
 
 <!-- test: ternary-arms-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-The arms of a ternary count in order: the arm that reads the local runs beside the arm that writes it. The read runs before the write.
+The arm that reads the local and the arm that writes it are operands of one statement. The condition takes the writing arm, so the call writes the local and the reading arm never runs.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
-
-function keep(_ T) uses T
-end 'keep'
 
 function wrap(k Tally) returns Tally
 	return k
@@ -949,15 +902,17 @@ end 'wrap'
 
 function main() returns ExitCode
 	var label = "original"
-	let flag = label.byteLength() > 3
+	let flag = label.byteLength() > 100
 	let k = wrap(label.byteLength() as Tally) if flag else put(label)
-	keep(k)
-	print("ok\n")
+	print("{k} {label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:20:61: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+1 new
+```
+```exitcode
+0
 ```
 
 <!-- test: ternary-arms-after -->
@@ -1137,14 +1092,13 @@ ok
 ```
 
 <!-- test: nested-outer-call-writes -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-The writing call reads the local in its own later operand, which runs before the write.
+The writing call reads the local in its own later operand. The operand reads the old text, 8 bytes, before the call writes the new one.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function putK(mutates text String, k Tally) returns Tally
-	text = "replaced"
+	text = "new"
 	return k
 end 'putK'
 
@@ -1152,19 +1106,18 @@ function rd(text String) returns Tally
 	return text.byteLength() as Tally
 end 'rd'
 
-function keep(_ T) uses T
-end 'keep'
-
 function main() returns ExitCode
 	var label = "original"
 	let k = putK(label, k: rd(label))
-	keep(k)
-	print("ok\n")
+	print("{k} {label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:19:15: argument 'label' is read by another operand of this statement and passed by reference to 'putK' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+8 new
+```
+```exitcode
+0
 ```
 
 <!-- test: nested-writing-call-then-read -->
@@ -1205,8 +1158,7 @@ ok
 ```
 
 <!-- test: sibling-by-reference-calls-before -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-Two sibling calls rewrite the local, with another read around them. The read runs before the write.
+Two sibling calls rewrite the local while an enclosing call also holds it as a plain argument. The plain argument is still borrowed when the sibling calls write the local.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1220,11 +1172,11 @@ function keep(_ T) uses T
 end 'keep'
 
 function sum(a Tally, b Tally) returns Tally
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'sum'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 function main() returns ExitCode
@@ -1236,7 +1188,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:23:32: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: <fragment>:22:32: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
+error E3186: <fragment>:22:47: 'label' is borrowed by the argument 'label', which the enclosing call holds while this runs; pass a copy: 'label.clone()', or compute this first into a variable
 ```
 
 <!-- test: sibling-by-reference-calls-after -->
@@ -1341,14 +1294,13 @@ error E3186: specs/regions-byref-order/inner-call-writes-while-the-outer-lends.m
 ```
 
 <!-- test: read-between-sibling-writes -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A read between two sibling writes of the local.
+A read between two sibling writes of the local sees the first write and not the second: the first call writes 3 bytes, the read counts them, the second call writes again.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
 
@@ -1356,28 +1308,26 @@ function rd(text String) returns Tally
 	return text.byteLength() as Tally
 end 'rd'
 
-function keep(_ T) uses T
-end 'keep'
-
 function sum3(a Tally, b Tally, c Tally) returns Tally
-	return a + b + c
+	return try a + b + c otherwise panic("out of range")
 end 'sum3'
 
 function main() returns ExitCode
 	var label = "original"
 	let k = sum3(put(label), b: rd(label), c: put(label))
-	keep(k)
-	print("ok\n")
+	print("{k} {label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:23:48: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+5 new
+```
+```exitcode
+0
 ```
 
 <!-- test: match-subject-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A match subject reads the local and then rewrites it.
+A match subject takes a copy of the local and then the by-reference call's result. The copy is read before the write, so the payload keeps the old text while the local holds the new one.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1388,26 +1338,24 @@ union UA
 end 'UA'
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
 
-function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
-end 'two'
-
 function main() returns ExitCode
 	var label = "original"
-	match UA.two(label, second: put(label)) 'subject'
-		two then break
+	match UA.two(label.clone(), second: put(label)) 'subject'
+		two(first, second) then print("{first} {second} {label}\n")
 		none then break
 	end 'subject'
-	print("ok\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:21:34: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+original 1 new
+```
+```exitcode
+0
 ```
 
 <!-- test: match-subject-after -->
@@ -1609,14 +1557,13 @@ ok
 ```
 
 <!-- test: two-locals-read-before-each-write -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-Each local is read before the other's rewrite, one of them rewritten twice.
+One local is read before it is written, another is written between the reads, and the first is written last. The read counts the old text, 8 bytes, and each local holds the new text after the statement.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
 
@@ -1624,24 +1571,23 @@ function rd(text String) returns Tally
 	return text.byteLength() as Tally
 end 'rd'
 
-function keep(_ T) uses T
-end 'keep'
-
 function sum3(a Tally, b Tally, c Tally) returns Tally
-	return a + b + c
+	return try a + b + c otherwise panic("out of range")
 end 'sum3'
 
 function main() returns ExitCode
 	var label = "original"
 	var other = "other"
 	let k = sum3(rd(label), b: put(other), c: put(label))
-	keep(k)
-	print("ok\n")
+	print("{k} {label} {other}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:24:48: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+10 new new
+```
+```exitcode
+0
 ```
 
 <!-- test: field-cell-before -->
@@ -1752,8 +1698,7 @@ ok
 ```
 
 <!-- test: field-cell-two-levels-sibling-read-before -->
-<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A two-level field cell is handed by reference and a sibling of its parent is read before the write.
+A field two levels down is handed by reference and another field of the same inner record is read by an earlier operand. The other field is a place of its own: its text is read before the write and it is not written.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1767,11 +1712,11 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
@@ -1788,28 +1733,27 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
-
-function keep(_ T) uses T
-end 'keep'
 
 function main() returns ExitCode
 	var w = Wrapper.create()
 	let p = PA.build(w.h.g, second: put(w.h.f))
-	keep(p)
-	print("ok\n")
+	print("{p.first} {p.second} {w.h.f} {w.h.g}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:49:38: argument 'w.h.f' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'w.h.g' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+other 1 new other
+```
+```exitcode
+0
 ```
 
 <!-- test: field-cell-two-levels-whole-root-read-before -->
@@ -1923,8 +1867,7 @@ ok
 ```
 
 <!-- test: field-cell-sibling-read-before -->
-<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A field is handed by reference and a sibling field read before the write.
+A field is handed by reference and a sibling field is read by an earlier operand. The sibling is a place of its own: its text is read before the write and it is not written.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1938,11 +1881,11 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
@@ -1951,28 +1894,27 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
-
-function keep(_ T) uses T
-end 'keep'
 
 function main() returns ExitCode
 	var h = Holder.create()
 	let p = PA.build(h.g, second: put(h.f))
-	keep(p)
-	print("ok\n")
+	print("{p.first} {p.second} {h.f} {h.g}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:41:36: argument 'h.f' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h.g' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+other 1 new other
+```
+```exitcode
+0
 ```
 
 <!-- test: field-cell-whole-record-before -->
@@ -2073,8 +2015,7 @@ ok
 ```
 
 <!-- test: field-cell-ternary-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A ternary condition reads the field its arm hands by reference. The read runs before the write.
+A ternary condition reads the field its arm hands by reference. The condition reads the old text, 8 bytes, so the arm that writes runs and the field holds the new text.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -2088,32 +2029,31 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
-
-function keep(_ T) uses T
-end 'keep'
 
 function main() returns ExitCode
 	var h = Holder.create()
 	let k = put(h.f) if h.f.byteLength() > 3 else 0
-	keep(k)
-	print("ok\n")
+	print("{k} {h.f}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:32:14: argument 'h.f' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h.f' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+1 new
+```
+```exitcode
+0
 ```
 
 <!-- test: field-cell-ternary-after -->
@@ -2163,8 +2103,7 @@ ok
 ```
 
 <!-- test: field-cell-twice-between -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A read of the field between two writes of it.
+A read of the field between two writes of it sees the first write and not the second: the first call writes 3 bytes, the read counts them, the second call writes again.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -2178,16 +2117,16 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
 
@@ -2195,34 +2134,32 @@ function rd(text String) returns Tally
 	return text.byteLength() as Tally
 end 'rd'
 
-function keep(_ T) uses T
-end 'keep'
-
 function sum3(a Tally, b Tally, c Tally) returns Tally
-	return a + b + c
+	return try a + b + c otherwise panic("out of range")
 end 'sum3'
 
 function main() returns ExitCode
 	var h = Holder.create()
 	let k = sum3(put(h.f), b: rd(h.f), c: put(h.f))
-	keep(k)
-	print("ok\n")
+	print("{k} {h.f}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:40:44: argument 'h.f' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h.f' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+5 new
+```
+```exitcode
+0
 ```
 
 <!-- test: write-between-reads -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A read before and a read after the write: the one before decides.
+A read before a write and a read after it in one statement each see their own text: the one before counts the old 8 bytes, the one after counts the 3 the call wrote.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
 
@@ -2230,23 +2167,22 @@ function rd(text String) returns Tally
 	return text.byteLength() as Tally
 end 'rd'
 
-function keep(_ T) uses T
-end 'keep'
-
 function sum3(a Tally, b Tally, c Tally) returns Tally
-	return a + b + c
+	return try a + b + c otherwise panic("out of range")
 end 'sum3'
 
 function main() returns ExitCode
 	var label = "original"
 	let k = sum3(rd(label), b: put(label), c: label.byteLength() as Tally)
-	keep(k)
-	print("ok\n")
+	print("{k} {label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:23:33: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+12 new
+```
+```exitcode
+0
 ```
 
 <!-- test: write-then-two-reads -->
@@ -2364,9 +2300,8 @@ ok
 0
 ```
 
-<!-- test: returned-alias-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-An operand returns the local's own value. The read runs before the write.
+<!-- test: a-copy-returned-by-an-operand-is-read-before-the-write -->
+An operand returns a copy of the local's text and a later operand writes the local. The copy is read before the write, so the result keeps the old text while the local holds the new one.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -2376,32 +2311,31 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
 
-function keep(_ T) uses T
-end 'keep'
-
 function id(text String) returns String
-	return text
+	return text.clone()
 end 'id'
 
 function main() returns ExitCode
 	var label = "original"
 	let p = PA.build(id(label), second: put(label))
-	keep(p)
-	print("ok\n")
+	print("{p.first} {p.second} {label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:28:42: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+original 1 new
+```
+```exitcode
+0
 ```
 
 <!-- test: returned-alias-after -->
@@ -2749,18 +2683,14 @@ ok
 ```
 
 <!-- test: async-holds-the-cell-by-reference -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-The `async` call hands the local by reference, and a reading operand precedes it in the statement: the coroutine's write is not ordered against any read of the statement.
+The `async` call hands the local by reference, and a reading operand precedes it in the statement. The operand reads the old text, 8 bytes, and the coroutine writes the new one.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function keep(_ T) uses T
-end 'keep'
-
 function slow2(k Tally, mutates text String) returns Tally
 	sleep(1)
-	text = "replaced"
+	text = "new"
 	return k
 end 'slow2'
 
@@ -2768,24 +2698,25 @@ function main() returns ExitCode
 	var label = "original"
 	let promise = async slow2(label.byteLength() as Tally, text: label)
 	let k = await promise
-	keep(k)
-	print("ok\n")
+	print("{k} {label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:16:63: argument 'label' is read by another operand of this statement and passed by reference to 'slow2' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+8 new
+```
+```exitcode
+0
 ```
 
-<!-- test: nested-outer-call-with-an-alias-argument -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-The writing call's own later operand returns the local's value.
+<!-- test: a-writing-call-takes-a-nested-operand-that-returns-a-copy-of-the-local -->
+The writing call's own later operand takes a copy of the local's text. The copy is read before the write, so it counts the old 8 bytes while the local holds the new text.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function putK(mutates text String, k Tally) returns Tally
-	text = "replaced"
+	text = "new"
 	return k
 end 'putK'
 
@@ -2793,55 +2724,52 @@ function rd(text String) returns Tally
 	return text.byteLength() as Tally
 end 'rd'
 
-function keep(_ T) uses T
-end 'keep'
-
 function id(text String) returns String
-	return text
+	return text.clone()
 end 'id'
 
 function main() returns ExitCode
 	var label = "original"
 	let k = putK(label, k: rd(id(label)))
-	keep(k)
-	print("ok\n")
+	print("{k} {label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:23:15: argument 'label' is read by another operand of this statement and passed by reference to 'putK' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+8 new
+```
+```exitcode
+0
 ```
 
 <!-- test: await-of-an-async-then-a-read -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-An `async` started and awaited inside one operand, the local read by the next operand of the same statement.
+An `async` started and awaited inside one operand writes the local before the next operand of the same statement reads it, so the read counts the 3 bytes the coroutine wrote.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-function keep(_ T) uses T
-end 'keep'
-
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
 function slow(mutates text String) returns Tally
 	sleep(1)
-	text = "replaced"
+	text = "new"
 	return 0
 end 'slow'
 
 function main() returns ExitCode
 	var label = "original"
 	let k = two2(await async slow(label), text: label)
-	keep(k)
-	print("ok\n")
+	print("{k} {label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:20:32: argument 'label' is read by another operand of this statement and passed by reference to 'slow' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+3 new
+```
+```exitcode
+0
 ```
 
 <!-- test: closure-capture-before -->
@@ -3063,9 +2991,8 @@ ok
 0
 ```
 
-<!-- test: assignment-target-after-the-write -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-The assignment target is the local being rewritten by the right-hand side.
+<!-- test: error.an-assignment-target-handed-by-reference-in-its-own-value-is-refused -->
+The right-hand side of an assignment hands the field that is the assignment's target to a call that writes it. The target changes while its value is still being computed.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -3079,11 +3006,11 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
@@ -3093,17 +3020,14 @@ function put(mutates text String) returns Tally
 end 'put'
 
 function main() returns ExitCode
-	let h = Holder.create()
+	var h = Holder.create()
 	h.g = "x" if put(h.g) > 0 else "y"
 	print("ok\n")
 	return 0
 end 'main'
 ```
-```stdout
-ok
-```
-```exitcode
-0
+```maxoncstderr
+error E3186: <fragment>:28:21: 'h.g' is the target of an assignment whose value is still being computed, and this changes it; compute the value into a variable first
 ```
 
 <!-- test: function-value-before -->
@@ -3172,31 +3096,29 @@ ok
 ```
 
 <!-- test: function-value-ternary-condition -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A ternary condition reads the local before the indirect call writes it.
+A ternary condition reads the local before the call through a function value writes it. The condition reads the old text, 8 bytes, so the arm that writes runs.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
-
-function keep(_ T) uses T
-end 'keep'
 
 function main() returns ExitCode
 	var label = "original"
 	let step = put
 	let k = step(label) if label.byteLength() > 3 else 0
-	keep(k)
-	print("ok\n")
+	print("{k} {label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:16:15: argument 'label' is read by another operand of this statement and passed by reference to 'step' — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+1 new
+```
+```exitcode
+0
 ```
 
 <!-- test: function-value-ternary-after -->
@@ -3395,8 +3317,7 @@ error E3186: specs/regions-byref-order/for-binding-field-cell-before.maxon:44:36
 ```
 
 <!-- test: for-binding-field-cell-after -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The twin with the read after the write.
+The field of a `for` binding is handed by reference and read by a later operand. The read sees the text the call wrote.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -3412,11 +3333,11 @@ type Holder
 	end 'create'
 
 	function mix(text String, k Tally) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix'
 
 	function mix2(k Tally, text String) returns Tally
-		return (text.byteLength() as Tally) + k
+		return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 	end 'mix2'
 end 'Holder'
 
@@ -3425,30 +3346,30 @@ type PB
 	export var second as String
 
 	static function build(first Tally, second String) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first, second: second.clone()}
 	end 'build'
 end 'PB'
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
 
-function keep(_ T) uses T
-end 'keep'
-
 function main() returns ExitCode
-	let items = HolderArray.create(0)
+	var items = HolderArray.create(0)
 	items.push(Holder.create())
-	for e in items 'each'
-		keep(PB.build(put(e.f), second: e.f))
+	for mutates e in items 'each'
+		let p = PB.build(put(e.f), second: e.f)
+		print("{p.first} {p.second}\n")
 	end 'each'
-	print("ok\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2013: <fragment>:44:17: 'e' is a let and cannot be passed to the `mutable` parameter 'text'; bind it to a `var`
+```stdout
+1 new
+```
+```exitcode
+0
 ```
 
 <!-- test: loop-body-alias-after-the-write -->
@@ -3486,7 +3407,7 @@ ok
 ```
 
 <!-- test: let-alias-sibling-field-before -->
-A `let` alias of a parameter is another name for the record a field cell lends, and the hold on `h2.f` keeps the old string alive across the write of `h.f`: `p.first` is the string `h.f` held before the call.
+A copy of the record is taken before the call that writes the record's field. The copy is a value of its own, so it still holds the old string after the write: `p.first` is the string `h.f` held before the call.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -3531,33 +3452,6 @@ original replaced
 ```
 ```exitcode
 0
-```
-```mm-trace
-mm_alloc Holder #1 size=16
-mm_alloc StringRecord #2 size=65
-mm_alloc StringRecord #3 size=62
-mm_incref StringRecord #2 rc=2
-mm_alloc StringRecord #4 size=65
-mm_decref StringRecord #2 rc=1
-mm_alloc StringRecord #5 size=65
-mm_incref StringRecord #5 rc=2
-mm_alloc StringRecord #6 size=65
-mm_decref StringRecord #5 rc=1
-mm_decref StringRecord #5 rc=0
-mm_free StringRecord #5
-mm_decref StringRecord #2 rc=0
-mm_free StringRecord #2
-mm_alloc StringRecord #7 size=75
-mm_decref StringRecord #7 rc=0
-mm_free StringRecord #7
-mm_decref StringRecord #6 rc=0
-mm_free StringRecord #6
-mm_decref Holder #1 rc=0
-mm_decref StringRecord #4 rc=0
-mm_free StringRecord #4
-mm_decref StringRecord #3 rc=0
-mm_free StringRecord #3
-mm_free Holder #1
 ```
 
 <!-- test: let-alias-sibling-field-after -->
@@ -3608,9 +3502,8 @@ other replaced
 0
 ```
 
-<!-- test: let-alias-source-reassigned-in-a-loop -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The source of a `let` alias of a parameter is reassigned later in the loop. `h2` reads the record `start` named: the first lap reads it before the write of `h.f`, the second lap reads what that write left.
+<!-- test: error.a-parameter-bound-to-a-var-and-a-let-is-refused -->
+A parameter only lends its value, so binding it to a `var` and to a `let` is refused at each bind, before the loop that reassigns the first.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -3629,7 +3522,7 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
@@ -3655,12 +3548,9 @@ function main() returns ExitCode
 	return run(Holder.create())
 end 'main'
 ```
-```stdout
-original
-replaced
-```
-```exitcode
-0
+```maxoncstderr
+error E3900: <fragment>:28:10: 'start' is borrowed, not owned, so it cannot be moved into variable 'h'; use 'start.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:29:11: 'start' is borrowed, not owned, so it cannot be moved into variable 'h2'; use 'start.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: view-alias-source-reassigned-before-the-statement -->
@@ -3805,9 +3695,8 @@ end 'main'
 error E3102: specs/regions-byref-order/error.let-alias-of-a-var-rebound-on-one-path-is-moved-after-the-branch.maxon:34:37: use of moved value 'h': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: let-alias-source-rebound-to-the-alias -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The source of a `let` alias is rebound to the alias itself, so `h` and `h2` name one record and the by-reference write of `h.f` is read through `h2` after the write.
+<!-- test: error.a-let-assigned-to-a-var-is-moved-and-its-read-after-is-refused -->
+A parameter cannot be bound to a `var` and a `let`, and assigning the `let` to the `var` moves it, so the read of the `let` after the assignment is a use of a moved value.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -3826,7 +3715,7 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
@@ -3848,11 +3737,10 @@ function main() returns ExitCode
 	return run(Holder.create())
 end 'main'
 ```
-```stdout
-a replaced
-```
-```exitcode
-0
+```maxoncstderr
+error E3900: <fragment>:28:10: 'start' is borrowed, not owned, so it cannot be moved into variable 'h'; use 'start.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:29:11: 'start' is borrowed, not owned, so it cannot be moved into variable 'h2'; use 'start.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: <fragment>:31:19: use of moved value 'h2': its ownership moved to another binding at an earlier bind or assignment
 ```
 
 <!-- test: let-alias-source-rebound-to-another-alias -->
@@ -3905,9 +3793,8 @@ a replaced
 0
 ```
 
-<!-- test: let-alias-source-rebound-to-a-conditional-of-the-alias -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The source of a `let` alias is rebound to a conditional whose taken arm is the alias.
+<!-- test: error.a-let-in-a-conditional-assigned-to-a-var-is-moved-and-its-read-after-is-refused -->
+A parameter cannot be bound to a `var` and a `let`, and assigning a conditional whose taken arm is the `let` to the `var` moves the `let`, so its read after the assignment is a use of a moved value.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -3926,7 +3813,7 @@ type PA
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'PA'
 
@@ -3949,11 +3836,10 @@ function main() returns ExitCode
 	return run(Holder.create())
 end 'main'
 ```
-```stdout
-a replaced
-```
-```exitcode
-0
+```maxoncstderr
+error E3900: <fragment>:28:10: 'start' is borrowed, not owned, so it cannot be moved into variable 'h'; use 'start.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:29:11: 'start' is borrowed, not owned, so it cannot be moved into variable 'h2'; use 'start.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: <fragment>:32:19: use of moved value 'h2': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: let-alias-source-rebound-to-a-call-that-returns-the-alias -->
@@ -4162,7 +4048,7 @@ b replaced
 ```
 
 <!-- test: let-alias-source-moved-into-a-var-then-rebound -->
-A `var` that took the record by move names the record `h2` aliases, and `h` was rebound to another record. The cell is `o.f`; the hold on `h2.f` keeps the old string alive across its write.
+A `var` that took the record by move is the cell `o.f`, and `h` is rebound to another record. A copy made before the call is read by an earlier argument of the writing call: it keeps the old string while `o.f` is written and `h` keeps its own record.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -4209,44 +4095,6 @@ a replaced a
 ```
 ```exitcode
 0
-```
-```mm-trace
-mm_alloc Holder #1 size=16
-mm_alloc StringRecord #2 size=58
-mm_alloc StringRecord #3 size=58
-mm_incref Holder #1 rc=2
-mm_alloc Holder #4 size=16
-mm_alloc StringRecord #5 size=58
-mm_alloc StringRecord #6 size=58
-mm_incref StringRecord #2 rc=2
-mm_alloc StringRecord #7 size=65
-mm_decref StringRecord #2 rc=1
-mm_alloc StringRecord #8 size=58
-mm_incref StringRecord #8 rc=2
-mm_alloc StringRecord #9 size=58
-mm_decref StringRecord #8 rc=1
-mm_decref StringRecord #8 rc=0
-mm_free StringRecord #8
-mm_decref StringRecord #2 rc=0
-mm_free StringRecord #2
-mm_alloc StringRecord #10 size=70
-mm_decref StringRecord #10 rc=0
-mm_free StringRecord #10
-mm_decref StringRecord #9 rc=0
-mm_free StringRecord #9
-mm_decref Holder #1 rc=1
-mm_decref Holder #4 rc=0
-mm_decref StringRecord #5 rc=0
-mm_free StringRecord #5
-mm_decref StringRecord #6 rc=0
-mm_free StringRecord #6
-mm_free Holder #4
-mm_decref Holder #1 rc=0
-mm_decref StringRecord #7 rc=0
-mm_free StringRecord #7
-mm_decref StringRecord #3 rc=0
-mm_free StringRecord #3
-mm_free Holder #1
 ```
 
 <!-- test: let-alias-moved-var-aliased-again -->
@@ -4608,8 +4456,7 @@ error E3186: specs/regions-byref-order/keyword-named-root-before.maxon:14:26: 't
 ```
 
 <!-- test: map-literal-key-reads-the-root -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A map literal's key is an operand that reads the local before the call rewrites it.
+A map literal's key is an operand that reads the local before the call rewrites it: the map holds the key 0, and the local holds 1 after the statement.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -4617,27 +4464,27 @@ typealias Tally = int(0 to u64.max)
 typealias CountMap = Map with (Tally, Tally)
 
 function bump(mutates n Tally) returns Tally
-	n = n + 1
+	n = try n + 1 otherwise panic("out of range")
 	return n
 end 'bump'
 
 function tally(m CountMap, k Tally) returns Tally
-	return (m.count() as Tally) + k
+	let seen = try m.get(0 as Tally) otherwise 99
+	return try seen + k otherwise panic("out of range")
 end 'tally'
-
-function keep(_ T) uses T
-end 'keep'
 
 function main() returns ExitCode
 	var n = 0 as Tally
 	let k = tally([n: 1 as Tally], k: bump(n))
-	keep(k)
-	print("ok\n")
+	print("{k} {n}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:20:41: argument 'n' is read by another operand of this statement and passed by reference to 'bump' (parameter 'n') — a hold cannot protect a value its by-reference cell overwrites. Copy 'n' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+2 1
+```
+```exitcode
+0
 ```
 
 <!-- test: for-binder-named-like-the-root -->
@@ -5007,22 +4854,18 @@ error E3186: specs/regions-byref-order/self-field-explicit-path-cell-before.maxo
 ```
 
 <!-- test: self-field-sibling-field-before -->
-<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-Another field of `self` read by an earlier operand is a read of the same root, as a sibling field of a local record is.
+Another field of `self` is read by an earlier operand while a later operand hands a field of `self` by reference. The other field is a place of its own: it keeps its text while the field is written.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
 
-function keep(_ T) uses T
-end 'keep'
-
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 type Holder
@@ -5033,39 +4876,38 @@ type Holder
 		return Self{label: "original", other: "other"}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally
 		return two(other, k: put(label))
 	end 'run'
 end 'Holder'
 
 function main() returns ExitCode
 	var h = Holder.create()
-	keep(h.run())
-	print("ok\n")
+	let k = h.run()
+	print("{k} {h.label} {h.other}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:26:28: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'other' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+6 new other
+```
+```exitcode
+0
 ```
 
 <!-- test: self-field-method-receiver-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A method called on a field of `self` reads the root before a later operand's write.
+A method called on a field of `self` reads the old text, 8 bytes, before a later operand hands the same field by reference and writes it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
 
-function keep(_ T) uses T
-end 'keep'
-
 function sum(a Tally, b Tally) returns Tally
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'sum'
 
 type Holder
@@ -5075,20 +4917,23 @@ type Holder
 		return Self{label: "original"}
 	end 'create'
 
-	function run() returns Tally
+	function run(mutates self) returns Tally
 		return sum(label.byteLength() as Tally, b: put(label))
 	end 'run'
 end 'Holder'
 
 function main() returns ExitCode
 	var h = Holder.create()
-	keep(h.run())
-	print("ok\n")
+	let k = h.run()
+	print("{k} {h.label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:25:50: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+9 new
+```
+```exitcode
+0
 ```
 
 <!-- test: local-var-cell-before -->
@@ -5193,38 +5038,36 @@ error E3186: specs/regions-byref-order/local-var-field-path-cell-before.maxon:26
 ```
 
 <!-- test: local-var-method-receiver-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A method called on a local `var` reads it before a later operand's write.
+A method called on a local `var` is read before a later operand of the same call writes the local: the sum counts the old text, 8 bytes and the call's 1, and the local holds the new one.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
 
-function keep(_ T) uses T
-end 'keep'
-
 function sum(a Tally, b Tally) returns Tally
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'sum'
 
 function main() returns ExitCode
 	var label = "original"
 	let k = sum(label.byteLength() as Tally, b: put(label))
-	keep(k)
-	print("ok\n")
+	print("{k} {label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:19:50: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+9 new
+```
+```exitcode
+0
 ```
 
 <!-- test: function-value-two-cells-one-local -->
-One local handed to two `mutable` positions of a call through a function value overlaps itself: nothing names the callee's body, so the ordering rule owns it.
+One local handed to two `mutates` positions of a call through a function value overlaps itself: the call is refused, whatever the function the value names does.
 
 ```maxon
 function swapTexts(mutates a String, mutates b String)
@@ -5245,7 +5088,7 @@ error E3186: specs/regions-byref-order/function-value-two-cells-one-local.maxon:
 ```
 
 <!-- test: witness-dispatch-two-cells-one-local -->
-One local handed to two `mutable` positions of an interface requirement overlaps itself: the callee is not known here, so the ordering rule owns it.
+One local handed to two `mutates` positions of an interface requirement overlaps itself: the call is refused, whatever the conformer does.
 
 ```maxon
 interface Swapper
@@ -5283,35 +5126,32 @@ error E3186: specs/regions-byref-order/witness-dispatch-two-cells-one-local.maxo
 ```
 
 <!-- test: leading-sibling-method-call-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A later argument that leads with the local but is not the whole local is read before the call's write; only a whole local beside a cell is the argument-overlap check's.
+A later argument that leads with the local but is not the whole local is read before the call writes the local: it reads the old 8 bytes while the local holds the new text.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function fill(mutates text String, n Tally) returns Tally
-	text = "replaced"
+	text = "new"
 	return n
 end 'fill'
-
-function keep(_ T) uses T
-end 'keep'
 
 function main() returns ExitCode
 	var label = "original"
 	let k = fill(label, n: label.byteLength() as Tally)
-	keep(k)
-	print("ok\n")
+	print("{k} {label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:15:15: argument 'label' is read by another operand of this statement and passed by reference to 'fill' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+8 new
+```
+```exitcode
+0
 ```
 
 <!-- test: call-receiver-write-then-argument-read -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-The compiler runs a receiver call before the arguments of the method call, and the program is refused anyway: the order the rule is stated in evaluates a method call's arguments before its receiver, so the receiver call's write follows the argument's read, which no hold can protect.
+A call that is the receiver of a method call runs before that method call's arguments: the receiver writes the local, and the argument reads the 3 bytes it wrote.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -5324,28 +5164,27 @@ type Meter
 	end 'create'
 
 	function add(text String) returns Tally
-		return self.n + (text.byteLength() as Tally)
+		return try self.n + (text.byteLength() as Tally) otherwise panic("out of range")
 	end 'add'
 end 'Meter'
 
 function putMeter(mutates text String) returns Meter
-	text = "replaced"
+	text = "new"
 	return Meter.create()
 end 'putMeter'
-
-function keep(_ T) uses T
-end 'keep'
 
 function main() returns ExitCode
 	var label = "original"
 	let k = putMeter(label).add(label)
-	keep(k)
-	print("ok\n")
+	print("{k} {label}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:27:19: argument 'label' is read by another operand of this statement and passed by reference to 'putMeter' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+6 new
+```
+```exitcode
+0
 ```
 
 <!-- test: call-receiver-write-then-other-argument -->
@@ -5523,8 +5362,7 @@ error E3186: specs/regions-byref-order/witness-candidates-disagree-on-a-cell.max
 ```
 
 <!-- test: self-field-receiver-beside-a-field-cell -->
-<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A method called on one field of `self` reads the root before the call that takes another field of `self` by reference writes it.
+A method called on one field of `self` takes another field of `self` by reference. The receiver field and the cell are places of their own: the method reads its own 3 and the cell field holds 4 plus 3.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -5537,7 +5375,7 @@ type Gauge
 	end 'create'
 
 	function bump(mutates by Tally)
-		by = by + self.n
+		by = try by + self.n otherwise panic("out of range")
 	end 'bump'
 end 'Gauge'
 
@@ -5549,7 +5387,7 @@ type Holder
 		return Self{gauge: Gauge.create(), level: 4}
 	end 'create'
 
-	function run()
+	function run(mutates self)
 		gauge.bump(level)
 	end 'run'
 end 'Holder'
@@ -5561,8 +5399,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:25:14: argument 'level' is read by another operand of this statement and passed by reference to 'bump' (parameter 'by') — a hold cannot protect a value its by-reference cell overwrites. Copy 'gauge' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+7
+```
+```exitcode
+0
 ```
 
 <!-- test: self-field-receiver-parameter-beside-a-field-cell -->
@@ -5610,8 +5451,7 @@ end 'main'
 ```
 
 <!-- test: record-method-result-beside-a-field-cell-before -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A later argument that is a method call on the record whose field the call hands by reference reads the record before the write, whatever the call returns.
+A later argument that is a method call on the record whose field the call hands by reference reads the record before the write: the result holds the old 5 while the field holds 6.
 
 ```maxon
 typealias Coord = int(i64.min to i64.max)
@@ -5629,7 +5469,7 @@ type Holder
 end 'Holder'
 
 function bump(mutates n Coord, h Holder) returns Coord
-	n = n + 1
+	n = try n + 1 otherwise panic("out of range")
 	return h.n
 end 'bump'
 
@@ -5640,16 +5480,20 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:23:18: argument 'h.n' is read by another operand of this statement and passed by reference to 'bump' (parameter 'n') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+5 6
+```
+```exitcode
+0
 ```
 
-<!-- test: captured-record-field-cell-before -->
-<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures, so a closure that hands a capture to a mutates parameter is E3210 before maxon's exclusivity check reaches the operands (docs/DIFFERENCES.md: Function values) -->
-A field of a captured record is handed by reference inside a closure body and read by an earlier operand of the same statement.
+<!-- test: error.a-closure-handing-a-captured-field-by-reference-beside-a-read-of-it-is-refused -->
+A closure typed `mutates captures` hands a field of a record it captured to a call that writes it, and an earlier argument of the same call reads the field. The read is a plain argument that the enclosing call still borrows when the field is written.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
+typealias Probe = function() returns Tally mutates captures
 
 type Box
 	export var s as String
@@ -5668,27 +5512,28 @@ function keep(_ T) uses T
 end 'keep'
 
 function two(text String, k Tally) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two'
 
 function main() returns ExitCode
 	var c = Box.create()
-	let f = function() gives two(c.s, k: put(c.s))
+	var f = (function() gives two(c.s, k: put(c.s))) as Probe
 	keep(f())
 	print("ok\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:27:43: argument 'c.s' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'c.s' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: <fragment>:28:46: 'c.s' is borrowed by the argument 'c.s', which the enclosing call holds while this runs; pass a copy: 'c.s.clone()', or compute this first into a variable
 ```
 
 <!-- test: captured-record-field-cell-after -->
-<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures (docs/DIFFERENCES.md: Function values) -->
-A field of a captured record is handed by reference inside a closure body and read by a later operand.
+A closure that writes the field of a record it captured is typed `mutates captures`. A later operand of its body reads the field after the call wrote it, and the closure reads the 3 bytes the call wrote.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
+
+typealias Probe = function() returns Tally mutates captures
 
 type Box
 	export var s as String
@@ -5699,34 +5544,31 @@ type Box
 end 'Box'
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
 	return 1
 end 'put'
 
-function keep(_ T) uses T
-end 'keep'
-
 function two2(k Tally, text String) returns Tally
-	return (text.byteLength() as Tally) + k
+	return try (text.byteLength() as Tally) + k otherwise panic("out of range")
 end 'two2'
 
 function main() returns ExitCode
-	let c = Box.create()
-	let f = function() gives two2(put(c.s), text: c.s)
-	keep(f())
-	print("ok\n")
+	var c = Box.create()
+	var f = (function() gives two2(put(c.s), text: c.s)) as Probe
+	let k = f()
+	print("{k}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-ok
+4
 ```
 ```exitcode
 0
 ```
 
 <!-- test: same-call-sibling-of-a-string-cell-the-callee-appends-to -->
-A `mutable` value parameter the callee only appends to is still a by-reference cell, so a sibling argument of the same call that reads the local is read before the write.
+A `mutates` String parameter that the callee only appends to still takes the local by reference, so a plain argument of the same call that names the same local overlaps it.
 
 ```maxon
 function fillStr(mutates a String, b String)
@@ -5746,7 +5588,7 @@ error E3186: specs/regions-byref-order/same-call-sibling-of-a-string-cell-the-ca
 ```
 
 <!-- test: same-call-sibling-of-a-record-parameter-the-callee-only-writes -->
-`mutable` on a record parameter is the write-through capability and lends no cell, so the same two arguments are legal: nothing overwrites what the sibling read.
+A `mutates` array parameter that the callee pushes to, beside a copy of the same local, is legal: nothing overwrites what the copy read.
 
 ```maxon
 typealias StringArray = Array with String
@@ -5770,7 +5612,7 @@ end 'main'
 ```
 
 <!-- test: two-cells-of-one-local-the-callee-appends-to -->
-Two `mutable` value positions of one call that name the same local overlap whether or not the callee reassigns either.
+Two `mutates` String positions of one call that name the same local overlap whether or not the callee reassigns either.
 
 ```maxon
 function both(mutates a String, mutates b String)
@@ -5789,9 +5631,8 @@ end 'main'
 error E3186: specs/regions-byref-order/two-cells-of-one-local-the-callee-appends-to.maxon:9:13: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass separate values
 ```
 
-<!-- test: cure-names-the-other-operand-a-sibling-field -->
-<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-The cure names the operand that reads the local, which is not the cell's own path.
+<!-- test: a-sibling-field-read-beside-a-field-cell-is-a-place-of-its-own -->
+A sibling field of the cell's record is read as a plain argument beside the cell: it is a place of its own, so the call reads its 5 bytes and the cell's new 6.
 
 ```maxon
 typealias Coord = int(i64.min to i64.max)
@@ -5806,8 +5647,8 @@ type Holder
 end 'Holder'
 
 function bump(mutates n Coord, text String) returns Coord
-	n = n + 1
-	return (text.byteLength() as Coord) + n
+	n = try n + 1 otherwise panic("out of range")
+	return try (text.byteLength() as Coord) + n otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
@@ -5817,8 +5658,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:20:15: argument 'h.n' is read by another operand of this statement and passed by reference to 'bump' (parameter 'n') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h.a' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+11
+```
+```exitcode
+0
 ```
 
 <!-- test: cure-names-the-other-operand-a-receiver -->
@@ -5962,9 +5806,8 @@ end 'main'
 0
 ```
 
-<!-- test: two-cells-of-one-root-the-cure-is-a-var -->
-<!-- skip: language difference: a field that a `mutates` argument does not reach is a place of its own, where maxon's hold covers the whole root (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-Two `mutable` positions that name fields of one record are two cells of one root; the cure for a cell is a `var` copy stored back, since a `let` at a `mutable` position is refused.
+<!-- test: two-fields-of-one-record-handed-by-reference-are-two-places -->
+Two `mutates` positions that name different fields of one record are two cells of two places: the call swaps them.
 
 ```maxon
 typealias Coord = int(i64.min to i64.max)
@@ -5991,8 +5834,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:21:15: argument 'h.b' is read by another operand of this statement and passed by reference to 'swap' (parameter 'y') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h.a' into a `var` in an earlier statement (`.clone()` a record, array or string), pass the copy for that operand and store it back into 'h.a' after the call
+```stdout
+2 1
+```
+```exitcode
+0
 ```
 
 <!-- test: cure-rewrite-of-two-cells-of-one-root-compiles -->
@@ -6182,7 +6028,7 @@ aba
 ```
 
 <!-- test: write-based-callee-never-writes-its-cell -->
-A `mutable` position lends its cell only if the callee writes the parameter. `look` never writes `a`, so a sibling argument that reads the same local reads a value nothing overwrites.
+The callee never writes its `mutates` parameter, and the plain argument that names the same local is a copy of it: the call reads both.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -6226,7 +6072,7 @@ error E3186: specs/regions-byref-order/write-based-callee-assigns-its-cell.maxon
 ```
 
 <!-- test: write-based-forwarded-to-a-writer -->
-A `mutable` parameter that is only forwarded writes through the parameter it is forwarded to, so the outer call lends its cell.
+A `mutates` parameter that is only forwarded writes through the parameter it is forwarded to, so a plain argument that names the same local overlaps it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -6251,7 +6097,7 @@ error E3186: specs/regions-byref-order/write-based-forwarded-to-a-writer.maxon:1
 ```
 
 <!-- test: write-based-forwarded-to-a-reader -->
-Forwarding to a `mutable` parameter that is never written writes nothing.
+A `mutates` parameter forwarded to another that is never written writes nothing: the plain argument is a copy of the local, and both are read.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -6307,7 +6153,7 @@ error E3186: specs/regions-byref-order/write-based-forwarded-two-hops-to-a-write
 ```
 
 <!-- test: write-based-mutual-recursion-neither-writes-ping-first -->
-Two `mutable` parameters that forward to each other and are never written are never written, whichever is declared first.
+Two functions that forward a `mutates` parameter to each other and never write it take a copy of the local beside it, whichever is declared first.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -6435,7 +6281,7 @@ error E3186: specs/regions-byref-order/write-based-mutual-recursion-one-writes-p
 ```
 
 <!-- test: write-based-function-value-counts-every-position -->
-A call through a function value knows no body, so a `mutable` position counts as written even when the function the value names never writes.
+A call through a function value knows no body, so a plain argument that names the local passed to a `mutates` position overlaps it, even when the function the value names never writes.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -6456,7 +6302,7 @@ error E3186: specs/regions-byref-order/write-based-function-value-counts-every-p
 ```
 
 <!-- test: write-based-interface-requirement-counts-every-position -->
-A call through an interface requirement counts a `mutable` position as written even when every conformer only reads it.
+A call through an interface requirement refuses a plain argument that names the local passed to a `mutates` position, even when every conformer only reads it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -6537,16 +6383,15 @@ end 'main'
 error E3186: app/specs/regions-byref-order/write-based-callee-in-another-file-writes.maxon:11:20: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
-<!-- test: write-based-async-callee-never-writes -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-An `async` call lends its cell only if the coroutine writes the parameter.
+<!-- test: error.an-async-call-of-one-local-at-a-mutates-and-a-plain-parameter-is-refused -->
+An `async` call hands one local to a `mutates` parameter and to a plain parameter. The two names overlap, and the callee would reach one place through both, whether or not it writes.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function look(mutates a String, b String) returns Tally
 	sleep(1)
-	return (a.byteLength() as Tally) + (b.byteLength() as Tally)
+	return try (a.byteLength() as Tally) + (b.byteLength() as Tally) otherwise panic("out of range")
 end 'look'
 
 function main() returns ExitCode
@@ -6557,11 +6402,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-6
-```
-```exitcode
-0
+```maxoncstderr
+error E3186: <fragment>:11:33: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-async-callee-writes -->
@@ -6589,7 +6431,7 @@ error E3186: specs/regions-byref-order/write-based-async-callee-writes.maxon:12:
 ```
 
 <!-- test: write-based-two-cells-only-one-written -->
-Two `mutable` positions name one local and the callee writes only the second: the first is a read of the local before that write.
+Two `mutates` positions name one local and the callee writes only the second: the call is refused for the overlap.
 
 ```maxon
 function both(mutates a String, mutates b String)
@@ -6608,33 +6450,8 @@ end 'main'
 error E3186: specs/regions-byref-order/write-based-two-cells-only-one-written.maxon:9:13: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass separate values
 ```
 
-<!-- test: write-based-two-cells-neither-written -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-Two `mutable` positions that name one local overlap nothing when the callee writes neither.
-
-```maxon
-function both(mutates a String, mutates b String)
-	print("{a}{b}\n")
-end 'both'
-
-function main() returns ExitCode
-	var s = "ab"
-	both(s, b: s)
-	print("{s}\n")
-	return 0
-end 'main'
-```
-```stdout
-abab
-ab
-```
-```exitcode
-0
-```
-
-<!-- test: a-send-after-an-operand-read-of-the-cell-and-a-writing-hand-over-is-refused -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A message operand reads a cell-resident `var`, and a later operand hands the same cell to a callee that overwrites it. The send would take the record the first operand read out of a cell that was stored into in between, so the statement is refused at the hand-over and never reaches the take.
+<!-- test: a-send-of-a-copy-beside-a-writing-hand-over-takes-the-old-text -->
+A message operand takes a copy of a local and a later operand hands the local by reference to a callee that overwrites it. The service receives the old text, 8 bytes, and the local holds the new one.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -6646,14 +6463,55 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(text String, n Tally) returns Tally
-		self.seen = self.seen + n
+	export function keep(mutates self, text String, n Tally) returns Tally
+		self.seen = try self.seen + n otherwise panic("out of range")
 		return text.byteLength() as Tally
 	end 'keep'
 end 'Store'
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
+	return 1
+end 'put'
+
+function main() returns ExitCode
+	let sink = spawn Store.create()
+	var a = "original"
+	let n = try await sink.keep(a.clone(), n: put(a)) otherwise 0
+	print("{n} {a}\n")
+	sink.handle.shutdown()
+	sink.wait()
+	return 0
+end 'main'
+```
+```stdout
+8 new
+```
+```exitcode
+0
+```
+
+<!-- test: error.a-send-of-a-plain-operand-beside-a-writing-hand-over-is-refused -->
+A message operand is the local itself, and a later operand hands the local by reference to a callee that overwrites it. A message moves its operands into the service, so the later operand uses a moved value.
+
+```maxon
+typealias Tally = int(0 to u64.max)
+
+service Store
+	var seen as Tally
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function keep(mutates self, text String, n Tally) returns Tally
+		self.seen = try self.seen + n otherwise panic("out of range")
+		return text.byteLength() as Tally
+	end 'keep'
+end 'Store'
+
+function put(mutates text String) returns Tally
+	text = "new"
 	return 1
 end 'put'
 
@@ -6662,11 +6520,13 @@ function main() returns ExitCode
 	var a = "original"
 	let n = try await sink.keep(a, n: put(a)) otherwise 0
 	print("{n} {a}\n")
+	sink.handle.shutdown()
+	sink.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:27:40: argument 'a' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'a' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3102: <fragment>:25:40: use of moved value 'a': its ownership moved to parameter 'text'
 ```
 
 <!-- test: a-send-after-an-operand-read-of-the-cell-and-a-reading-hand-over-runs -->
@@ -6709,9 +6569,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-spawn-after-an-operand-read-of-the-cell-and-a-writing-hand-over-is-refused -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-A service factory operand takes a cell-resident `var` the same way a message does, so a later operand that overwrites the cell is refused before the take.
+<!-- test: a-spawn-of-a-copy-beside-a-writing-hand-over-takes-the-old-text -->
+A service factory operand takes a copy of a local and a later operand hands the local by reference to a callee that overwrites it. The service is built from the old text, 8 bytes, and the local holds the new one.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -6720,7 +6579,7 @@ service Store
 	var seen as Tally
 
 	static function create(text String, n Tally) returns Self
-		return Self{seen: (text.byteLength() as Tally) + n}
+		return Self{seen: try (text.byteLength() as Tally) + n otherwise panic("out of range")}
 	end 'create'
 
 	export function total() returns Tally
@@ -6729,7 +6588,47 @@ service Store
 end 'Store'
 
 function put(mutates text String) returns Tally
-	text = "replaced"
+	text = "new"
+	return 1
+end 'put'
+
+function main() returns ExitCode
+	var a = "original"
+	let sink = spawn Store.create(a.clone(), n: put(a))
+	let n = try await sink.total() otherwise 0
+	print("{n} {a}\n")
+	sink.handle.shutdown()
+	sink.wait()
+	return 0
+end 'main'
+```
+```stdout
+9 new
+```
+```exitcode
+0
+```
+
+<!-- test: error.a-spawn-of-a-plain-operand-beside-a-writing-hand-over-is-refused -->
+A service factory operand is the local itself, and a later operand hands the local by reference to a callee that overwrites it. A factory moves its operands into the service, so the later operand uses a moved value.
+
+```maxon
+typealias Tally = int(0 to u64.max)
+
+service Store
+	var seen as Tally
+
+	static function create(text String, n Tally) returns Self
+		return Self{seen: try (text.byteLength() as Tally) + n otherwise panic("out of range")}
+	end 'create'
+
+	export function total() returns Tally
+		return self.seen
+	end 'total'
+end 'Store'
+
+function put(mutates text String) returns Tally
+	text = "new"
 	return 1
 end 'put'
 
@@ -6738,11 +6637,13 @@ function main() returns ExitCode
 	let sink = spawn Store.create(a, n: put(a))
 	let n = try await sink.total() otherwise 0
 	print("{n} {a}\n")
+	sink.handle.shutdown()
+	sink.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:24:42: argument 'a' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'a' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3102: <fragment>:23:42: use of moved value 'a': its ownership moved to parameter 'text'
 ```
 
 <!-- test: a-spawn-after-an-operand-read-of-the-cell-and-a-reading-hand-over-runs -->
@@ -6811,38 +6712,8 @@ end 'main'
 error E3186: specs/regions-byref-order/an-async-after-an-operand-read-of-the-cell-and-a-writing-hand-over-is-refused.maxon:15:37: 'a' is borrowed by the argument 'a', which the enclosing call holds while this runs; pass a copy: 'a.clone()', or compute this first into a variable
 ```
 
-<!-- test: an-async-after-an-operand-read-of-the-cell-and-a-reading-hand-over-runs -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-A coroutine argument that reads the cell and a later operand whose callee only reads it lend nothing, so the coroutine takes the record.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-function work(text String, n Tally) returns Tally
-	return (text.byteLength() as Tally) + n
-end 'work'
-
-function put(mutates text String) returns Tally
-	return text.byteLength() as Tally
-end 'put'
-
-function main() returns ExitCode
-	var a = "original"
-	let promise = async work(a, n: put(a))
-	let n = await promise
-	print("{n} {a}\n")
-	return 0
-end 'main'
-```
-```stdout
-16 original
-```
-```exitcode
-0
-```
-
 <!-- test: write-based-generic-template-never-writing-its-parameter-is-accepted -->
-A generic body never reassigns a `mutable T` parameter, so a template whose body does not write it through anything else lends nothing, and a sibling argument may read the same local.
+A generic body that never reassigns its `mutates T` parameter takes a copy of the local beside it, and compares the two.
 
 ```maxon
 function look(mutates a T, b T) uses T returns bool where T implements Equatable
@@ -6863,9 +6734,8 @@ true ab
 0
 ```
 
-<!-- test: write-based-generic-template-forwarding-to-a-writer-is-refused -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-A template that forwards its `mutable T` parameter to a by-reference parameter its callee reassigns writes the caller's local.
+<!-- test: error.a-generic-body-passing-its-mutates-parameter-to-a-string-writer-is-refused -->
+The body of a generic function passes its `mutates` parameter of type `T` to a function that writes a `String`. A `T` is not a `String`, so the body is refused where the parameter is passed, and the call that hands one local to both positions is refused for overlap.
 
 ```maxon
 function replace(mutates x String)
@@ -6885,11 +6755,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:14:18: argument 's' is read by another operand of this statement and passed by reference to 'look' (parameter 'a') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3005: <fragment>:7:2: argument type mismatch for 'x': expected 'String', got 'T'
+error E3186: <fragment>:13:24: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
 <!-- test: write-based-generic-template-second-position-is-judged-at-its-own-position -->
-The fact is per parameter position of the template: the first parameter is read and the second, which is `mutable`, is never written.
+The `mutates` parameter of a generic is the second of three: the call hands it the local and copies of the local for the other two, and the body compares the three.
 
 ```maxon
 function look(a T, mutates b T, c T) uses T returns bool where T implements Equatable
@@ -6910,9 +6781,8 @@ true ab
 0
 ```
 
-<!-- test: write-based-generic-template-second-position-written-through-a-forward-is-refused -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-The second position forwarded to a writer is refused at the second position and not the first.
+<!-- test: error.a-generic-body-passing-its-second-parameter-to-a-string-writer-is-refused -->
+The `mutates` parameter is the second of three. The body passes it to a function that writes a `String`, which a `T` is not, and each of the other two positions the call hands the same local to overlaps it.
 
 ```maxon
 function replace(mutates x String)
@@ -6932,12 +6802,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: <fragment>:14:24: argument 's' is read by another operand of this statement and passed by reference to 'look' (parameter 'b') — a hold cannot protect a value its by-reference cell overwrites. Copy 's' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3005: <fragment>:7:2: argument type mismatch for 'x': expected 'String', got 'T'
+error E3186: <fragment>:13:24: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
+error E3186: <fragment>:13:30: 's' and 's' overlap, and 's' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 's.clone()', or pass separate values
 ```
 
-<!-- test: write-based-field-write-through-a-mutable-isolated-parameter-is-accepted -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A `mutable isolated` parameter whose callee only writes a field of the record never rebinds the caller's variable, so a sibling argument may read a field of the same variable.
+<!-- test: write-based-field-write-through-a-mutates-parameter-is-accepted -->
+A field write through a `mutates` parameter never rebinds the caller's variable, so a sibling argument may read a field of the same variable: it reads the old 1, and the field holds 2.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -6951,10 +6822,7 @@ type Box
 end 'Box'
 
 function bump(mutates box Box, seen Tally) returns Tally
-	// TODO: modify blocks are not supported in minimaxon
-	modify box 'edit'
-		box.n = box.n + seen
-	end 'edit'
+	box.n = try box.n + seen otherwise panic("out of range")
 	return seen
 end 'bump'
 
@@ -6973,7 +6841,7 @@ end 'main'
 ```
 
 <!-- test: write-based-field-write-through-a-mutable-unique-parameter-is-accepted -->
-A `unique` record behaves as an isolated one: a field write through the by-reference parameter leaves the caller's variable bound to the same record.
+A field write through a `mutates` parameter of a noncopyable record never rebinds the caller's variable, so a sibling argument may read a field of the same variable: it reads the old 1, and the field holds 2.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -7031,7 +6899,7 @@ error E3186: specs/regions-byref-order/write-based-transitive-append-through-a-f
 ```
 
 <!-- test: write-based-forwarding-to-a-function-value-position-the-callee-may-write-is-refused -->
-A parameter handed to a `mutable` position of a function value is written by the unknown body the value may name.
+A parameter handed to a `mutates` position of a function value is written by the unknown body the value may name, so a plain argument that names the same local overlaps it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -7093,7 +6961,7 @@ abc
 ```
 
 <!-- test: write-based-forwarding-to-an-interface-requirement-position-is-refused -->
-A parameter handed to a `mutable` position of an interface requirement is written by a conformer the call may reach.
+A parameter handed to a `mutates` position of an interface requirement is written by a conformer the call may reach, so a plain argument that names the same local overlaps it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -7207,36 +7075,8 @@ end 'main'
 error E3186: specs/regions-byref-order/write-based-nested-both-written.maxon:16:20: 's' is borrowed by the argument 's', which the enclosing call holds while this runs; pass a copy: 's.clone()', or compute this first into a variable
 ```
 
-<!-- test: write-based-nested-neither-written -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-Neither call writes its cell, so the nested hand-overs lend nothing and the statement runs.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-function f(mutates a String, k Tally) returns Tally
-	return (a.byteLength() as Tally) + k
-end 'f'
-
-function g(mutates x String) returns Tally
-	return x.byteLength() as Tally
-end 'g'
-
-function main() returns ExitCode
-	var s = "abc"
-	print("{f(s, k: g(s))}\n")
-	return 0
-end 'main'
-```
-```stdout
-6
-```
-```exitcode
-0
-```
-
 <!-- test: write-based-tuple-assignment-writes-both-cells -->
-A tuple assignment to two `mutable` parameters reassigns each, so a sibling read of the first is refused.
+A tuple assignment to two `mutates` parameters reassigns each, and a plain argument that names the first local overlaps it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -7338,7 +7178,7 @@ error E3186: specs/regions-byref-order/write-based-assignment-in-a-loop-body-wri
 ```
 
 <!-- test: write-based-isolated-occupant-at-a-send-beside-a-by-reference-hand-over-is-sent -->
-An isolated record sent in the same call as a by-reference hand-over of its own variable is sent: the send moves the box, and the service reads it.
+A record sent to a service as a copy, in the same call as a by-reference hand-over of its own variable that only reads it, is sent: the service reads the copy.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -7387,7 +7227,7 @@ end 'main'
 ```
 
 <!-- test: write-based-write-through-keeps-a-pending-field-read-alive -->
-A callee that replaces a String field of a unique record while a sibling argument still reads that field leaves the read intact: the call holds the old text until it returns.
+A callee that replaces a String field of a noncopyable record while a sibling argument holds a copy of that field leaves the copy intact: it counts the old 8 bytes while the field holds the new text.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -7420,7 +7260,7 @@ end 'main'
 ```
 
 <!-- test: write-based-method-by-reference-parameter-reading-twin-is-accepted -->
-A method whose `mutable` parameter is only read lends nothing, so a sibling argument may name the same variable; the receiver offset leaves the parameter position unchanged.
+A method whose `mutates` parameter is only read takes a copy of the same variable as a plain argument.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -7451,9 +7291,8 @@ end 'main'
 0
 ```
 
-<!-- test: write-based-ternary-arms-are-both-operands-of-the-statement -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-The arms of a conditional expression are numbered as operands in source order, whichever is taken, so a read in one arm and a by-reference write in the other are refused.
+<!-- test: a-ternary-with-a-reading-arm-and-a-writing-arm-is-accepted -->
+A read in one arm of a conditional expression and a by-reference write in the other are accepted: only the taken arm runs, so the read counts the old 8 bytes and nothing writes the local.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -7471,8 +7310,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:13:50: argument 'a' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'a' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+8 original
+```
+```exitcode
+0
 ```
 
 <!-- test: error.a-view-argument-is-held-while-a-later-argument-rewrites-its-array -->

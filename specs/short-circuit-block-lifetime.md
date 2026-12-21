@@ -9,56 +9,23 @@ category: memory-safety
 
 ## Documentation
 
-When a managed value is passed as a CONSUMED argument to a callee (its `+1` moves
-into the callee without a copy-incref), the caller must not release it again — the
-reference is the callee's now. The refcount inserter suppresses the caller's
-last-use decref for such a move.
+A managed value passed as a `consumes` argument belongs to the callee: the caller does not release it again, on the
+success path or on the path where the call throws, and cannot read it after the call. A scalar the caller loaded from
+the value before the call, such as an `id` field, is a copy: it stays readable after the call, in any block of the
+function that follows, however many blocks lie between the call and the use.
 
-That suppression is PATH-AWARE rather than block-local. The inserter's interior-borrow
-liveness extension deliberately treats every pointer-width field load of a value as
-a possible interior pointer of it (an integer `.id`/length read is indistinguishable
-from a real interior pointer at the load site), which keeps the value's SSA range
-alive PAST its consume — often into a LATER block entirely. There the release
-planner lands a last-use decref that a guard recognising only a consume in the SAME
-basic block cannot see, because the consume and the death live in different blocks.
-That decref would over-release: the value's reference already left on the consume's
-success edge (or was released by the caller's try-error cleanup on a throwing edge),
-so the object would be freed with an owner still pointing at it. A consume that
-DOMINATES the death point (walking the dominator chain, with the tryCall's success
-edge required to dominate) proves the `+1` is already gone on every path there, so
-the decref is suppressed.
-
-The compiler's own short-circuit parse has this shape. Parsing `a or b` inside a
-`type` method (e.g. the stdlib
-`Ascii.isAlphanumeric = return Ascii.isAlpha(c) or Ascii.isDigit(c)`) runs
-`Parser.emitShortCircuit`: it allocates an `rhsBlock` (owned by `module.blocks`),
-loads `rhsBlock.id`, then hands `rhsBlock` to `parseExpressionBP` — a THROWING call
-that consumes it. `rhsBlock.id`, read before the call and fed into the `cond_br`
-built several blocks later, keeps `rhsBlock` live to that later block, where a
-spurious last-use decref would free a block `module.blocks` still references
-(surfacing under `--rc-sanitize` as `INCREF of freed object … in
-Parser.emitShortCircuit`, and in a leak build as a null-deref when the freed slab is
-recycled).
-
-These tests run under the suite's leak gate AND `--rc-sanitize`, so the recycled
-over-release (`--rc-sanitize`) and any over-suppression it might introduce (a leak)
-both fail them.
+These tests run under the suite's leak gate and `--rc-sanitize`: a release of the block after the callee consumed it
+shows as a use of a freed object, and a missing release as a leak.
 
 ## Tests
 
 <!-- test: consumed-arg-scalar-borrow-survives-throwing-call -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A managed `Blk` owned by a `blocks` array, aliased into a `currentBlock` cursor
-field, then handed to a THROWING recursive method (`parseExpressionBP`) that
-consumes it. Its scalar `.id`, loaded before the call and used AFTER it, keeps the
-block's SSA live into a later block; without the cross-block consumed suppression
-the caller's last-use decref frees the block while `blocks` still owns it, and the
-final `sumIds` walk reads a recycled slab (`INCREF of freed object … in
-Parser.emitShortCircuit` under `--rc-sanitize`). The `sum != 205` guard also catches
-the recycled read on a plain build when the freed slab was reused.
-
+A `Blk` is handed down a chain of throwing recursive functions, each of which consumes it. The scalar `id` that each
+level loads before its call is used after the call returns, in another block of the function: it is a copy, so the
+block that the callee drops is never read again. A read of the dropped block would show under `--rc-sanitize`, and the
+sum the program checks would be wrong on a plain build once the freed slab was reused.
 ```maxon
-typealias Num = int(0 to u64.max)
+typealias Num = int(0 to 1000)
 
 enum ParseErr implements Error
 	bad
@@ -70,116 +37,37 @@ type Blk
 	static function create(i Num) returns Blk
 		return Blk{id: i}
 	end 'create'
-
-	function bump()
-		id = id + 1
-	end 'bump'
 end 'Blk'
 
-typealias BlkArray = Array with Blk
+function leaf(consumes block Blk, fail bool) returns Num throws ParseErr
+	if fail 'failing'
+		throw ParseErr.bad
+	end 'failing'
+	return block.id
+end 'leaf'
 
-type Module
-	var blocks as BlkArray
-
-	static function create() returns Module
-		return Module{blocks: BlkArray.create(0)}
-	end 'create'
-
-	function addBlock(i Num) returns Blk
-		let b = Blk.create(i)
-		blocks.push(b)
-		return b
-	end 'addBlock'
-
-	function sumIds() returns Num
-		var sum = 0 as Num
-		for b in blocks 'each'
-			sum = sum + b.id
-		end 'each'
-		return sum
-	end 'sumIds'
-end 'Module'
-
-type Parser
-	var currentBlock as Blk
-	var module as Module
-
-	static function create(m Module, entry Blk) returns Parser
-		return Parser{currentBlock: entry, module: m}
-	end 'create'
-
-	function parseIdentifierExpr(block Blk, hasCall bool) returns Num throws ParseErr
-		currentBlock = block
-		var acc = block.id
-		if hasCall 'callArgs'
-			let args = try parseCallArgsRaw(block)
-			acc = acc + args
-		end 'callArgs'
-		return acc + block.id
-	end 'parseIdentifierExpr'
-
-	function parseCallArgsRaw(block Blk) returns Num throws ParseErr
-		currentBlock = block
-		let arg = try parseExpressionBP(block, opCount: 0, hasCall: false)
-		return arg + block.id
-	end 'parseCallArgsRaw'
-
-	function parsePrimary(block Blk, hasCall bool) returns Num throws ParseErr
-		currentBlock = block
-		let inner = try parseIdentifierExpr(block, hasCall: hasCall)
-		return inner + block.id
-	end 'parsePrimary'
-
-	function parseUnary(block Blk, hasCall bool) returns Num throws ParseErr
-		currentBlock = block
-		let inner = try parsePrimary(block, hasCall: hasCall)
-		return inner + block.id
-	end 'parseUnary'
-
-	function parseExpressionBP(block Blk, opCount Num, hasCall bool) returns Num throws ParseErr
-		var blk = block
-		currentBlock = blk
-		var left = try parseUnary(blk, hasCall: hasCall)
-		blk = currentBlock
-		var remaining = opCount
-		while remaining > 0 'prattLoop'
-			let merge = try emitShortCircuit(blk)
-			blk = currentBlock
-			left = left + merge
-			remaining = remaining - 1
-		end 'prattLoop'
-		return left
-	end 'parseExpressionBP'
-
-	function emitShortCircuit(entryBlock Blk) returns Num throws ParseErr
-		let entryId = entryBlock.id
-		let rhsBlock = module.addBlock(101)
-		let rhsId = rhsBlock.id
-		currentBlock = rhsBlock
-		let rhsResult = try parseExpressionBP(rhsBlock, opCount: 0, hasCall: true)
-		let mergeBlock = module.addBlock(102)
-		mergeBlock.bump()
-		let cond = rhsId + entryId
-		currentBlock = mergeBlock
-		return rhsResult + cond
-	end 'emitShortCircuit'
-end 'Parser'
+function descend(consumes block Blk, depth Num, fail bool) returns Num throws ParseErr
+	let id = block.id
+	if depth == 0 'bottom'
+		return try leaf(block, fail: fail)
+	end 'bottom'
+	let inner = try descend(block, depth: depth - 1, fail: fail)
+	return try inner + id otherwise panic("sum out of range")
+end 'descend'
 
 function main() returns ExitCode
-	let m = Module.create()
-	let entry = m.addBlock(1)
-	let p = Parser.create(m, entry: entry)
-	let r = try p.parseExpressionBP(entry, opCount: 1, hasCall: true) otherwise return 3
-	let sum = m.sumIds()
-	if sum != 205 'corrupt'
+	let r = try descend(Blk.create(5), depth: 3, fail: false) otherwise return 3
+	if r != 20 'corrupt'
 		return 1
 	end 'corrupt'
-	if r == 0 'noResult'
+	let failed = try descend(Blk.create(6), depth: 2, fail: true) otherwise 77
+	if failed != 77 'notFailed'
 		return 2
-	end 'noResult'
+	end 'notFailed'
 	return 0
 end 'main'
 ```
 ```exitcode
 0
 ```
+

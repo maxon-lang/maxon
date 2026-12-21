@@ -17,7 +17,7 @@ child still runs, and deciding for itself when to give up — gets its answers t
   another process has taken the child's exit status. It does not block and it does not terminate.
 - `streamHasEnded(stream)` answers `false` until a read of that stream has met its end, and `true` after.
 - A read that may wait runs in a service of its own, one per stream: the reader `takeStdout()` or
-  `takeStderr()` hands out moves into the service's factory through an `isolated` parameter, and the owner
+  `takeStderr()` hands out moves into the service's factory through a `consumes` parameter, and the owner
   `awaitAny`s over `async` calls that await the service's next read, beside a timer coroutine, while it runs on.
 
 ⛔ **A BLANK LINE IS A LINE.** `echo.` writes a line whose text is `""`, and the read answers
@@ -155,8 +155,6 @@ runningSeen=5 exitedSeen=-1
 ```
 
 <!-- test: streaming-subprocess-nonblocking.a-read-in-a-service-leaves-the-owner-running -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- skip: 'service' is a keyword in minimaxon and cannot be used as a name; rename it -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A stdout reader handed to a service of its own parks there while the child has written nothing, and the owner
 runs on: it waits for the first of the service's next line and a 50 ms timer, the timer arrives first, and only
@@ -173,7 +171,7 @@ typealias Arrivals = Array with ArrivalPromise
 
 function shown(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives "ended"
 	end 'read'
 end 'shown'
@@ -182,11 +180,11 @@ service LineService
 	var reader as ChildOutputReader
 
 	static function create(consumes reader ChildOutputReader) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{reader: merge reader}
+		return Self{reader: reader}
 	end 'create'
 
-	export function next() returns String
+	@policy Keep
+	export function next(mutates self) returns String
 		let read = try self.reader.readLine() otherwise (e) 'unread'
 			return "threw {e.name}"
 		end 'unread'
@@ -194,8 +192,8 @@ service LineService
 	end 'next'
 end 'LineService'
 
-function nextLine(service LineService.handle) returns String
-	return try await service.next() otherwise panic("the line service stopped while its owner held its handle")
+function nextLine(lines LineService.handle) returns String
+	return try await lines.next() otherwise panic("the line service stopped while its owner held its handle")
 end 'nextLine'
 
 function timerAfter(delay Milliseconds) returns String
@@ -203,14 +201,14 @@ function timerAfter(delay Milliseconds) returns String
 	return "timer"
 end 'timerAfter'
 
-function firstOf(arrivals Arrivals) returns String
+function firstOf(mutates arrivals Arrivals) returns String
 	let ready = arrivals.awaitAny()
 	let arrived = try arrivals.remove(ready) otherwise panic("awaitAny answered a slot of this array")
 	return await arrived
 end 'firstOf'
 
 function gatedChildArguments() returns StringArray
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("/c")
 	argv.push("set")
 	argv.push("/p")
@@ -221,12 +219,11 @@ function gatedChildArguments() returns StringArray
 end 'gatedChildArguments'
 
 function main() returns ExitCode
-	let child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: gatedChildArguments()) otherwise return 3
-	let reader = try child.takeStdout() otherwise return 4
-	// TODO: 'service' is a keyword in minimaxon and cannot be used as a name; rename it
-	let service = spawn LineService.create(reader)
-	let arrivals = Arrivals.create(0)
-	arrivals.push(async nextLine(service))
+	var child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: gatedChildArguments()) otherwise return 3
+	var reader = try child.takeStdout() otherwise return 4
+	let lines = spawn LineService.create(reader)
+	var arrivals = Arrivals.create(0)
+	arrivals.push(async nextLine(lines.handle.clone()))
 	arrivals.push(async timerAfter(50))
 	let first = firstOf(arrivals)
 	try child.writeStdinLine("go") otherwise panic("the child reads its standard input before it exits")
@@ -234,7 +231,9 @@ function main() returns ExitCode
 	let code = try child.wait() otherwise panic("the child ends once it has echoed its line")
 	child.release()
 	print("first={first} line={line} code={code}\n")
-	return line.byteLength() as ExitCode
+	lines.handle.shutdown()
+	lines.wait()
+	return try line.byteLength() as ExitCode otherwise panic("a line of a few bytes fits an exit code")
 end 'main'
 ```
 ```stdout
@@ -245,8 +244,6 @@ first=timer line=latehello code=0
 ```
 
 <!-- test: streaming-subprocess-nonblocking.a-parked-read-keeps-a-partial-line -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- skip: 'service' is a keyword in minimaxon and cannot be used as a name; rename it -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐ **A READ WAITING FOR THE REST OF A LINE MUST NOT LOSE WHAT IS ALREADY BUFFERED.** The child writes `abc`
 with NO newline (`set /p=abc<nul`), then announces on stderr that it has, and `echo def` supplies the
@@ -266,7 +263,7 @@ typealias Arrivals = Array with ArrivalPromise
 
 function shown(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives "ended"
 	end 'read'
 end 'shown'
@@ -275,11 +272,11 @@ service LineService
 	var reader as ChildOutputReader
 
 	static function create(consumes reader ChildOutputReader) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{reader: merge reader}
+		return Self{reader: reader}
 	end 'create'
 
-	export function next() returns String
+	@policy Keep
+	export function next(mutates self) returns String
 		let read = try self.reader.readLine() otherwise (e) 'unread'
 			return "threw {e.name}"
 		end 'unread'
@@ -287,8 +284,8 @@ service LineService
 	end 'next'
 end 'LineService'
 
-function nextLine(service LineService.handle) returns String
-	return try await service.next() otherwise panic("the line service stopped while its owner held its handle")
+function nextLine(lines LineService.handle) returns String
+	return try await lines.next() otherwise panic("the line service stopped while its owner held its handle")
 end 'nextLine'
 
 function timerAfter(delay Milliseconds) returns String
@@ -296,14 +293,14 @@ function timerAfter(delay Milliseconds) returns String
 	return "timer"
 end 'timerAfter'
 
-function firstOf(arrivals Arrivals) returns String
+function firstOf(mutates arrivals Arrivals) returns String
 	let ready = arrivals.awaitAny()
 	let arrived = try arrivals.remove(ready) otherwise panic("awaitAny answered a slot of this array")
 	return await arrived
 end 'firstOf'
 
 function partialThenRestArguments() returns StringArray
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("/c")
 	argv.push("set")
 	argv.push("/p=abc<nul&")
@@ -318,14 +315,13 @@ function partialThenRestArguments() returns StringArray
 end 'partialThenRestArguments'
 
 function main() returns ExitCode
-	let child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: partialThenRestArguments()) otherwise return 3
-	let announcements = try child.takeStderr() otherwise return 4
+	var child = try StreamingSubprocess.spawn(Executable.name("cmd"), arguments: partialThenRestArguments()) otherwise return 3
+	var announcements = try child.takeStderr() otherwise return 4
 	_ = try announcements.readLine() otherwise return 5
-	let reader = try child.takeStdout() otherwise return 6
-	// TODO: 'service' is a keyword in minimaxon and cannot be used as a name; rename it
-	let service = spawn LineService.create(reader)
-	let arrivals = Arrivals.create(0)
-	arrivals.push(async nextLine(service))
+	var reader = try child.takeStdout() otherwise return 6
+	let lines = spawn LineService.create(reader)
+	var arrivals = Arrivals.create(0)
+	arrivals.push(async nextLine(lines.handle.clone()))
 	arrivals.push(async timerAfter(50))
 	let first = firstOf(arrivals)
 	try child.writeStdinLine("go") otherwise panic("the child reads its standard input before it exits")
@@ -333,7 +329,9 @@ function main() returns ExitCode
 	let code = try child.wait() otherwise panic("the child ends once it has echoed its line")
 	child.release()
 	print("first={first} line={line} code={code}\n")
-	return line.byteLength() as ExitCode
+	lines.handle.shutdown()
+	lines.wait()
+	return try line.byteLength() as ExitCode otherwise panic("a line of a few bytes fits an exit code")
 end 'main'
 ```
 ```stdout

@@ -1,7 +1,7 @@
 ---
 feature: union-interface-payload
 status: experimental
-keywords: [union, interface, payload, dispatch, witness, E4006]
+keywords: [union, interface, payload, dispatch, conformer]
 category: type-system
 ---
 
@@ -9,32 +9,19 @@ category: type-system
 
 ## Documentation
 
-A union case may carry a payload of any concrete type, but **not** an interface
-type. An interface value is a 16-byte fat pointer — a value half plus a witness
-half that carries the method table used for dynamic dispatch. A union stores
-only the value half of its payload, so an interface-typed payload loses its
-witness the moment it is placed in the union. When such a payload is later bound
-in a match arm (`live(who) gives ...`), the binding `who` has no witness, and
-any method or field access on it (`who.volume()`) cannot be dispatched.
+A union case may carry a payload of an interface type. An interface value is one word that owns the value it holds, so it
+may stand where any value may, a union's payload among them: the case `live(who Speaker)` holds the conformer it was
+given, and when the payload is bound in a match arm (`live(who) gives ...`) the binding `who` is an interface value whose
+methods dispatch to that conformer.
 
-The compiler rejects binding an interface-typed union payload with E4006. To
-carry a dynamically-dispatched value, hold the concrete conformer type in the
-payload, or store the interface value in a struct field (struct fields keep both
-halves of the fat pointer).
-
-A payload of a **concrete** type — including a struct — is unaffected: the
-binding retains its type and can be used normally.
+A payload of a concrete type, including a struct, keeps its type: the binding can be used normally.
 
 ## Tests
 
-<!-- test: error.dispatch-interface-payload -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-⚠ **The compiler REFUSES THE DECLARATION, NOT THE DISPATCH.** It refuses `live(who Speaker)` itself rather
-than the `who.volume()` that would have no witness to dispatch against, and the reason is what makes the
-earlier site the right one: a value held at an interface type is a two-word
-`(value, witness)` fat pointer, a payload slot is ONE machine word, and unlike a struct field it cannot
-widen — every case of a union shares one slot region. That is a fact about the DECLARATION, so no use of it
-could ever have worked and the diagnostic that names it is the one an author can act on.
+## Tests
+
+<!-- test: an-interface-held-in-a-union-payload-dispatches-to-its-conformer -->
+A union case may carry a payload of an interface type: `live(who Speaker)` holds the conformer it was given, and the binding `who` in a match arm dispatches to that conformer's method, so `speak` returns the volume of `Quiet`, 3.
 ```maxon
 typealias Vol = int(0 to 1000)
 
@@ -67,17 +54,16 @@ function speak(s Sound) returns Vol
 end 'speak'
 
 function main() returns ExitCode
-	return speak(Sound.live(Quiet.create()))
+	return try speak(Sound.live(Quiet.create())) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:21:11: Unsupported: a union case payload declared at the interface type 'Speaker' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a payload slot is one machine word, and unlike a struct field it cannot widen — every case of a union shares one slot region. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+```exitcode
+3
 ```
 
 <!-- test: struct-payload-dispatch -->
 A union payload of a concrete struct type keeps its type when bound; a field
-access on the binding resolves normally. Only interface-typed payloads are
-rejected.
+access on the binding resolves normally.
 ```maxon
 typealias Val = int(0 to 1000)
 

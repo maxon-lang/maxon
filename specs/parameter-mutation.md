@@ -1,7 +1,7 @@
 ---
 feature: parameter-mutation
 status: experimental
-keywords: [mutation, parameter, let, immutable, call, E2013, E3207]
+keywords: [mutation, parameter, let, mutates, call, E2013, E3900]
 category: semantics
 ---
 
@@ -9,52 +9,41 @@ category: semantics
 
 ## Documentation
 
-A function may write a parameter's data whichever binding the caller names: `let` forbids only reassigning the
-name, so a `let` local, a `let` alias of a parameter and a `let` field may all be handed to a parameter the
-callee writes, and the write is seen through every name of the record. A `let` bound to a compile-time constant
-is immutable image data instead, and handing it to a parameter the callee writes is `E3207`. A `let` passed to a
-`mutable` parameter, which reassigns the caller's binding, is `E2013`. The receiver-writing methods called
-directly on a `let` binding are in `immutable-method-call.md`.
+A function writes the data of a parameter only through a `mutates` parameter, or `mutates self` for a receiver,
+and the caller names a `var`, or a field or element of one, at that position. A plain parameter is read-only:
+writing it is `E2013`. A `let`, whether a local, a field, a parameter or a constant such as a literal array, handed
+to a `mutates` position is `E2013` at the call. A name never stands for the same value as another, so a `var`
+made from a borrowed parameter or a field of one (`var target = block`) is `E3900`: it is made from `clone()`,
+and then writing it leaves the parameter alone. The receiver-writing methods called directly on a `let`
+binding are in `immutable-method-call.md`.
 
-Whether a parameter is written is a property of the CALLEE, not of the call, so it is answered by a
-whole-program summary: for each function, which of its parameters does its body write? A parameter is
-written when a receiver-writing container method is called on it (`dest.push(9)`), when a FIELD of it is
-assigned (`b.n = 99`, at whatever depth the chain reaches), when a self field is
-assigned (`n = n + 1`, which writes parameter `self`), or when it is passed on to another function that
-writes the parameter it lands in. That last clause makes the summary a FIXPOINT — `f` calling `g` calling
-`h` mutates its parameter if `h` does — and it terminates for a recursive and a mutually recursive call
-graph alike. It counts what is passed on BY VALUE, not by spelling: a value that may be the parameter's
-own record — the result of a call that hands it back — writes the parameter when it reaches a written
-position, so `var x = pass(p)` followed by `x.append(…)` or `x.push(…)` writes `p`.
+Whether a parameter is written is stated by the callee's signature, not found by analysing its body, so a callee
+that passes a `mutates` parameter on to another `mutates` parameter, directly, through a recursive or mutually recursive
+call or through a `mutates self` method, has declared it itself, and a call that carries a `var` there needs no
+other rule.
 
 ### A method writing its receiver
 
-A receiver-writing method on a `let` binding, whether the receiver is a container or a user type, writes the
-record the `let` names: `let acc = Accumulator.create(0)` followed by `acc.add(10)` runs whether `add` writes
-`self.total`, writes the bare `total`, or pushes onto a container held in a field. Reassigning the binding
-(`acc = other`) is `E2013`.
+A receiver-writing method, whether the receiver is a container or a user type, is declared `mutates self`, and
+is called on a `var`: `var acc = Accumulator.create(0)` followed by `acc.add(10)` runs whether `add` writes
+`self.total`, writes the bare `total`, or pushes onto a container held in a field. A callee that does nothing but
+call a receiver-writing method on its `mutates` parameter writes that parameter, and says so in its signature.
 
-The rule is the same one frame down. A callee that does nothing but call a receiver-writing method on the
-parameter it was handed writes that parameter.
-
-`self.total = self.total + value` and `total = total + value` are the same write in two spellings. The
-compiler has exactly one self-field store for both spellings, so it must give one answer
-for both; it gives the one the corpus pins (`self-keyword.md`'s `self-with-params`, which runs at 42).
+`self.total = self.total + value` and `total = total + value` are the same write in two spellings, and give the
+same answer (`self-keyword.md`'s `self-with-params`, which runs at 42).
 
 ### A call through a function VALUE
 
-`let f = grow` followed by `f(a)` calls a function chosen at run time, so there is no single callee to summarise.
-The call is judged against every function whose type can flow into the value's type: if any of them writes the
-parameter, `f(a)` writes `a`.
-A function that forwards a parameter to such a value is summarised the same way, so `apply(xs, f)` whose body
-is `f(xs)` writes `xs` when any of those functions does. A position some candidate writes is passed as the
-argument's own storage whichever body the call reaches, so a candidate that writes it updates the caller's
-variable exactly as a direct call does (`pass-by-reference.md` pins the runs).
+A function type spells its `mutates` positions (`function(mutates IntArray)`), so `let f = grow` followed by
+`f(a)` writes the `var` array `a` and a `let` there is `E2013`. A function that forwards a parameter to such a
+value declares the position itself, so `apply(xs, f)` whose body is `f(xs)` takes `xs` as `mutates`.
+A function value that keeps its argument takes it `consumes`, and the caller does not use the value after the
+call (`pass-by-reference.md` pins the runs).
 
 ## Tests
 
 <!-- test: let-array-to-mutating-param-ok -->
-A `let` array may be passed to a parameter the callee pushes onto: `let` forbids only reassigning the name, and the caller observes the push.
+A `var` array may be passed to a `mutates` parameter the callee pushes onto, and the caller observes the push.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -119,8 +108,8 @@ end 'main'
 ```
 
 <!-- test: transitive-let-array-ok -->
-The mutation is two calls away: `outer` writes nothing itself, but hands its parameter to `inner`, which
-pushes onto it, and the push reaches the caller's `let`.
+The mutation is two calls away: `outer` writes nothing itself, but hands its `mutates` parameter to `inner`, which
+pushes onto it, and the push reaches the caller's `var`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -146,8 +135,7 @@ end 'main'
 ```
 
 <!-- test: let-to-field-writing-callee-ok -->
-A callee writing a FIELD of its parameter writes the caller's record, and a `let` forbids only reassigning
-`a`, not writing the record it names.
+A callee writing a FIELD of its `mutates` parameter writes the caller's record.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -175,8 +163,8 @@ end 'main'
 ```
 
 <!-- test: transitive-let-field-write-ok -->
-The field write is two calls away: `relay` writes nothing itself and hands its parameter to `poke`, which
-writes a field of it, and the write reaches the record the `let` names.
+The field write is two calls away: `relay` writes nothing itself and hands its `mutates` parameter to `poke`, which
+writes a field of it, and the write reaches the caller's record.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -208,8 +196,7 @@ end 'main'
 ```
 
 <!-- test: async-transitive-let-array-ok -->
-The same mutation, one `async` further away: a spawn hands the coroutine a reference to what its caller was
-handed, so `outer` writes `d` whether the write runs before the await or after it.
+The same mutation, one `async` further away: `outer` writes `d` whether the write runs before the await or after it.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -237,7 +224,7 @@ end 'main'
 ```
 
 <!-- test: recursive-let-array-ok -->
-A self-recursive callee: the summary must reach its fixpoint rather than chase the cycle.
+A self-recursive callee passes its `mutates` parameter on to itself, and the write reaches the caller's `var`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -293,7 +280,7 @@ end 'main'
 ```
 
 <!-- test: mutually-recursive-var-array-ok -->
-The same mutually recursive graph with a `var` argument compiles and runs.
+The same mutually recursive graph, called once more with a `var` argument, compiles and runs.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -323,7 +310,7 @@ end 'main'
 ```
 
 <!-- test: labelled-arg-to-mutating-param-ok -->
-The mutating parameter is filled by a LABELLED argument, so the call must read the slotted position and
+The `mutates` parameter is filled by a LABELLED argument, so the call must read the slotted position and
 not the source order.
 
 ```maxon
@@ -346,8 +333,7 @@ end 'main'
 ```
 
 <!-- test: let-arg-at-unmutated-position-ok -->
-Only the WRITTEN position is refused: `src` is read, so a `let` fills it happily while the `var` fills
-`dest`.
+Only a `mutates` position needs a `var`: `src` is read, so a `let` fills it while the `var` fills `dest`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -370,7 +356,7 @@ end 'main'
 ```
 
 <!-- test: let-arg-at-mutated-position-ok -->
-The same two parameters with the roles swapped: now the `let` lands on the written one, and `b` is read.
+The same two parameters with the roles swapped: now the `var` lands on the written one, and `b` is read.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -393,7 +379,7 @@ end 'main'
 ```
 
 <!-- test: temporary-arg-to-mutating-param-ok -->
-A temporary has no binding to be immutable: it may be written freely.
+A `var` array handed to a `mutates` parameter is written freely, and the callee's result is used.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -415,7 +401,7 @@ end 'main'
 ```
 
 <!-- test: let-string-to-appending-param-error -->
-A `let` cannot be passed to a `mutable` parameter, which would write the caller's binding; bind the value to
+A `let` cannot be passed to a `mutates` parameter, which would write the caller's binding; bind the value to
 a `var`.
 
 ```maxon
@@ -436,7 +422,7 @@ error E2013: specs/parameter-mutation/let-string-to-appending-param-error.maxon:
 ```
 
 <!-- test: var-string-to-appending-param-ok -->
-A `var` String owns a real heap record, so the same helper is legal on it.
+A `var` String may be handed to the same helper.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -456,8 +442,8 @@ end 'main'
 ```
 
 <!-- test: let-set-to-mutating-param-ok -->
-A `Set` parameter obeys the same rule as an `Array`: `add`'s `s` counts as written through `s.insert(1)`
-writing the RECEIVER, and a `let` Set handed to it takes the insert.
+A `Set` parameter obeys the same rule as an `Array`: `add`'s `s` is written through `s.insert(1)`, which writes the
+RECEIVER, and the `var` Set handed to it takes the insert.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -479,7 +465,7 @@ end 'main'
 ```
 
 <!-- test: var-set-to-mutating-param-ok -->
-The same call with a `var` Set writes it, and the caller observes the insert.
+The same call with a second `var` Set writes it, and the caller observes the insert.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -502,7 +488,7 @@ end 'main'
 
 <!-- test: let-to-callee-calling-a-self-writing-method-ok -->
 The receiver-writing rule survives a frame: `bump` writes `self.n`, and `tick` does nothing but call it on
-the parameter it was handed, so `tick` writes `c`. A `let` handed there takes both bumps.
+its `mutates` parameter, so `tick` writes `c`. The caller's `var` takes both bumps.
 
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -535,7 +521,7 @@ end 'main'
 ```
 
 <!-- test: var-to-callee-calling-a-self-writing-method-ok -->
-The same two calls with a `var` run, and the caller observes both bumps.
+The same two calls, and the caller observes both bumps.
 
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -568,8 +554,8 @@ end 'main'
 ```
 
 <!-- test: let-to-self-writing-method-on-a-field-ok -->
-The receiver door one record down: `bump` writes its own `self`, and here its `self` is `h.inner`. A `let`
-holder forbids only reassigning `h`, so the call writes the record inside it.
+The receiver door one record down: `bump` writes its own `self`, and here its `self` is `h.inner`. The call
+writes the record inside the `var` holder.
 
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -605,7 +591,7 @@ end 'main'
 ```
 
 <!-- test: var-to-self-writing-method-on-a-field-ok -->
-The same call on a `var` holder writes the record inside it.
+The same call on a second `var` holder writes the record inside it.
 
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -642,7 +628,7 @@ end 'main'
 
 <!-- test: let-to-callee-calling-a-self-writing-method-on-a-field-ok -->
 The same door one frame down: `nudge` writes nothing itself and only calls a self-writing method on a record
-inside what it was handed, so it writes `t`, and a `let` handed there takes both bumps.
+inside what it was handed, so it writes `t`, and the caller's `var` takes both bumps.
 
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -683,7 +669,7 @@ end 'main'
 ```
 
 <!-- test: var-to-callee-calling-a-self-writing-method-on-a-field-ok -->
-The same two calls with a `var` holder run, and the caller observes both bumps.
+The same two calls with a second `var` holder, and the caller observes both bumps.
 
 ```maxon
 typealias Tally = int(0 to 1000)
@@ -724,8 +710,7 @@ end 'main'
 ```
 
 <!-- test: let-global-string-to-appending-param-error -->
-A top-level `let` is immutable wherever it is read, and its String is the same immortal record a local
-`let`'s is.
+A top-level `let` is a constant wherever it is read, so it cannot be handed to a `mutates` parameter.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -742,12 +727,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: specs/parameter-mutation/let-global-string-to-appending-param-error.maxon:12:18: the 'mutates' parameter 's' changes its argument, so pass a variable, or a field or an element of one
+error E2013: specs/parameter-mutation/let-global-string-to-appending-param-error.maxon:12:18: 'GREETING' is a module-level let, so the 'mutates' parameter 's' cannot change it; bind a copy to a `var` and change that
 ```
 
 <!-- test: let-global-array-to-reading-param-ok -->
-A top-level `let` at a parameter the callee only reads stays legal — the refusal is per written
-position, so a global argument is not refused for being a global.
+A top-level `let` at a parameter the callee only reads stays legal: the refusal is per `mutates` position, so a
+global argument is not refused for being a global.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -767,7 +752,7 @@ end 'main'
 ```
 
 <!-- test: let-alias-of-parameter-to-mutating-param-ok -->
-A `let` that ALIASES a parameter names the parameter's record, so the callee's push is seen through it.
+A `var` made from a clone of a parameter is a copy of its own, so the callee's push lands in the copy.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -794,7 +779,7 @@ end 'main'
 ```
 
 <!-- test: var-alias-of-parameter-to-mutating-param-ok -->
-A `var` alias of a parameter is writable, exactly as the parameter is.
+A `var` clone of a parameter is writable, and the caller's `let` stays as it was.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -821,8 +806,8 @@ end 'main'
 ```
 
 <!-- test: parameter-passed-on-to-mutating-param-ok -->
-A parameter is a borrowed reference to the caller's record, so passing it on to a mutating parameter is
-ordinary Maxon — the refusal happens at the OUTERMOST call, against the binding that owns the value.
+A `mutates` parameter may be passed on to another `mutates` parameter: the refusal happens at the OUTERMOST call, against
+the binding that owns the value.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -848,8 +833,8 @@ end 'main'
 ```
 
 <!-- test: let-struct-to-self-mutating-method-ok -->
-A method writing its receiver's field is legal on a `let` struct. This is the BARE spelling; the
-`self.`-prefixed one is `self-keyword.md`'s `self-with-params`, and the two must mean the same thing.
+A method declared `mutates self` that writes its receiver's field runs on a `var` struct. This is the BARE
+spelling; the `self.`-prefixed one is `self-keyword.md`'s `self-with-params`, and the two must mean the same thing.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -903,7 +888,7 @@ end 'main'
 ```
 
 <!-- test: let-struct-to-transitive-self-mutating-method-ok -->
-`bumpTwice` writes no field itself; it calls a sibling that does, passing `self` on, and a `let` receiver
+`bumpTwice` writes no field itself; it calls a sibling that does, passing `self` on, and a `var` receiver
 takes both writes.
 
 ```maxon
@@ -937,7 +922,7 @@ end 'main'
 ```
 
 <!-- test: self-to-sibling-mutating-method-ok -->
-`self` is a parameter, so a sibling call that passes it on is never refused — the caller's own binding is
+`self` is a parameter, so a sibling call that passes it on is never refused: the caller's own binding is
 where the rule applies.
 
 ```maxon
@@ -997,7 +982,7 @@ end 'main'
 
 <!-- test: let-struct-with-array-field-to-mutating-method-ok -->
 A method that pushes onto a container held in a self FIELD is the same ruling once more: writing the array
-`self.items` points at is as legal on a `let` receiver as writing `self.total`.
+`self.items` points at takes a `mutates self` receiver, as writing `self.total` does.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1063,8 +1048,8 @@ end 'main'
 ```
 
 <!-- test: function-value-call-writes-a-let -->
-A call through a function VALUE is judged against every function that may flow into the value's type. `grow`
-writes its parameter, so `f(a)` writes the record `a`, a `let`, names.
+A call through a function VALUE writes the record the `mutates` position names: `grow`
+writes its parameter, so `f(a)` writes the `var` array `a`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1087,7 +1072,7 @@ end 'main'
 ```
 
 <!-- test: function-value-call-writes-a-var -->
-The same call with a `var`.
+The same call with a second `var`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1110,8 +1095,8 @@ end 'main'
 ```
 
 <!-- test: function-value-forwarded-through-a-parameter-writes-a-let -->
-The function value arrives as a parameter, so `apply` names no callee at all: it writes `d` if any function that
-may flow into `Grower` does, and `grow` does.
+The function value arrives as a parameter, so `apply` names no callee at all: its `mutates` position is the value
+type's, and `grow` writes it.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1139,8 +1124,8 @@ end 'main'
 ```
 
 <!-- test: function-value-call-of-an-unrelated-type-leaves-a-let-alone -->
-Only the functions that may flow into the called value's type are judged. `grow` writes its parameter, but it is
-not a `Sizer`, so calling a `Sizer` through `apply` hands `a` to a reader and the `let` is accepted.
+Only the function type's own positions are `mutates`. `grow` writes its parameter, but it is not a `Sizer`, so
+calling a `Sizer` through `apply` hands `a` to a reader and the `let` is accepted.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1173,11 +1158,10 @@ end 'main'
 ```exitcode
 1
 ```
-<!-- test: function-value-call-keeps-its-argument-in-a-let-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: error.a-function-value-call-that-keeps-its-argument-moves-it -->
 The same judgement covers what a function value KEEPS: `shelve` stores its parameter in a `let` field, so the
-call through `build`'s `Maker` keeps `v`, which is read again afterwards. The `let` field names the same array
-as `v`, so the later push is seen through the shelf.
+call through `build`'s `Maker` keeps `v`. A kept value has one owner, so `v` is moved by the call and the
+later push is refused.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1187,36 +1171,36 @@ typealias IntArray = Array with Integer
 type Shelf
 	export let items as IntArray
 
-	static function create(items IntArray) returns Self
+	static function create(consumes items IntArray) returns Self
 		return Self{items: items}
 	end 'create'
 end 'Shelf'
 
-typealias Maker = function(mutates IntArray) returns Shelf
+typealias Maker = function(consumes IntArray) returns Shelf
 
-function shelve(mutates d IntArray) returns Shelf
+function shelve(consumes d IntArray) returns Shelf
 	return Shelf.create(d)
 end 'shelve'
 
-function build(m Maker, mutates d IntArray) returns Shelf
+function build(m Maker, consumes d IntArray) returns Shelf
 	return m(d)
 end 'build'
 
 function main() returns ExitCode
-	let v = IntArray.create(0)
+	var v = IntArray.create(0)
 	v.push(1)
 	let shelf = build(shelve, d: v)
 	v.push(2)
-	return shelf.items.count() as ExitCode
+	return try shelf.items.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-2
+```maxoncstderr
+error E3102: <fragment>:28:2: use of moved value 'v': its ownership moved to parameter 'd'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: function-value-call-keeps-an-argument-it-is-last-used-in -->
 The same call when `v` is not read after it. The function value keeps its parameter, so `Maker` and
-`shelve` declare it `mutable`.
+`shelve` declare it `consumes`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1253,16 +1237,15 @@ end 'main'
 ```
 
 <!-- test: error.function-value-call-with-a-literal-container-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A call through a function VALUE may still not carry a LITERAL container: `a` is a `let` array literal, a
-constant the compiler read its range columns from, and the call may write it.
+constant, and the call may write it, so the argument of the `mutates` position has to be a `var`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 typealias IntArray = Array with Integer
 
-function grow(d IntArray)
+function grow(mutates d IntArray)
 	d.push(9)
 end 'grow'
 
@@ -1270,11 +1253,11 @@ function main() returns ExitCode
 	let a = [1 as Integer]
 	let f = grow
 	f(a)
-	return a.count() as ExitCode
+	return try a.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:12:3: 'grow' writes 'd' (line 6: `d.push(9)`); 'a' is immutable
+error E2013: <fragment>:13:4: 'a' cannot be changed because 'a' is a let; declare it with 'var'
 ```
 
 <!-- test: function-value-call-with-a-let-array-to-a-read-only-callback-is-accepted -->
@@ -1346,7 +1329,7 @@ end 'main'
 ```
 
 <!-- test: function-value-call-with-a-let-record-to-a-writing-callback-is-accepted -->
-A `let` record handed to a callback that writes one of its fields takes the write.
+A `var` record handed to a callback that writes one of its fields takes the write.
 
 ```maxon
 type Box
@@ -1372,24 +1355,23 @@ end 'main'
 99
 ```
 
-<!-- test: a-closure-literal-callee-that-writes-its-parameter-accepts-a-let -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-A closure literal is the exact callee, and its body's write lands in the `let` array.
+<!-- test: a-closure-literal-callee-that-writes-its-parameter-accepts-a-var -->
+A closure literal is the exact callee, and its body's write lands in the `var` array.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 typealias IntArray = Array with Integer
 
-function growAndCount(d IntArray) returns Count
+function growAndCount(mutates d IntArray) returns Count
 	d.push(9)
 	return d.count()
 end 'growAndCount'
 
 function main() returns ExitCode
-	let a = IntArray.create(0)
-	let f = function(d IntArray) gives growAndCount(d)
-	return f(a) as ExitCode
+	var a = IntArray.create(0)
+	let f = function(mutates d IntArray) gives growAndCount(d)
+	return try f(a) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1397,8 +1379,8 @@ end 'main'
 ```
 
 <!-- test: a-callback-parameter-that-may-write-accepts-a-let-handed-through-the-caller -->
-`apply` forwards its array to an unknown callback; some function of the callback's shape writes it, so `apply`
-writes its parameter, and a `let` handed to `apply` takes the write.
+`apply` forwards its array to a callback whose type has a `mutates` position, so `apply` has one too, and a `var`
+handed to `apply` takes the write.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1427,7 +1409,7 @@ end 'main'
 ```
 
 <!-- test: a-callback-parameter-whose-candidates-only-read-accepts-a-let -->
-When no function of the callback's shape that is used as a value writes the parameter, the `let` is accepted.
+When the callback's type has no `mutates` position, the `let` is accepted.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1456,7 +1438,7 @@ end 'main'
 ```
 
 <!-- test: a-higher-order-call-is-written-through-two-levels -->
-The write is carried through a second forwarding function, and lands in the `let` array.
+The write is carried through a second forwarding function, and lands in the `var` array.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1489,10 +1471,8 @@ end 'main'
 ```
 
 <!-- test: var-self-field-passed-to-mutating-param-ok -->
-A `var` field is writable BOTH ways — as a method receiver (`items.push(v)`) and as an ARGUMENT handed to a
-callee that writes it (`grow(items)`). They are one question about one field, and the two askers derive the
-answer from one place (`Parser.selfFieldIsWritable`); derived twice, and once INVERTED, a `var` field could
-become one a method may push onto but no callee may be handed.
+A `var` field is writable BOTH ways: as a method receiver (`items.push(v)`) and as an ARGUMENT handed to a
+callee that writes it (`grow(items)`). They are one question about one field, answered one way.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1531,8 +1511,8 @@ end 'main'
 ```
 
 <!-- test: let-self-field-passed-to-mutating-param-ok -->
-The `let` half of the same pair: a `let` field forbids only reassigning the field, so handing it to a callee
-that writes it is legal. The receiver half of this (`items.push(v)`) is `immutable-method-call.md`'s
+The same pair from a second method: a `var` field handed to a callee that writes it, in a method that declares
+`mutates self`. The receiver half of this (`items.push(v)`) is `immutable-method-call.md`'s
 `push-on-let-self-field-array`.
 
 ```maxon
@@ -1571,9 +1551,9 @@ end 'main'
 ```
 
 <!-- test: a-returned-string-bound-to-a-var-is-a-copy-the-callee-writes-nothing-through -->
-A `String` a name does not own is copied when it is bound to a `var`, so the `var` made from `pass(p)` is the
-callee's own string: `tag` appends to the copy and writes nothing through `p`. The same shape over a record
-(`let-record-written-through-an-alias-in-the-callee`) names the parameter's record and writes it.
+A `String` a callee returns is a value of its own, so the `var` made from `pass(p)` is the callee's own string:
+`tag` extends the copy and writes nothing through `p`. The same shape over an array is
+`a-returned-array-bound-to-a-var-is-a-copy-the-callee-writes-nothing-through`.
 
 ```maxon
 function pass(s String) returns String
@@ -1602,10 +1582,10 @@ lit7 TAGGED
 lit7
 ```
 
-<!-- test: let-record-written-through-an-alias-in-the-callee -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A container method called through a mutable name made from a call's result writes every parameter
-that result may be, so `tag` writes `p`, and a `let` argument takes the write.
+<!-- test: a-returned-array-bound-to-a-var-is-a-copy-the-callee-writes-nothing-through -->
+An array a callee returns is a value of its own, so the `var` made from `pass(p)` is the callee's own array:
+`tag` pushes onto the copy and writes nothing through `p`. The same shape over a `String` is
+`a-returned-string-bound-to-a-var-is-a-copy-the-callee-writes-nothing-through`.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1613,29 +1593,25 @@ typealias Integer = int(i64.min to i64.max)
 typealias IntArray = Array with Integer
 
 function pass(s IntArray) returns IntArray
-	return s
+	return s.clone()
 end 'pass'
 
 function tag(p IntArray)
-	let x = pass(p)
+	var x = pass(p)
 	x.push(9)
 end 'tag'
 
 function main() returns ExitCode
 	let a = IntArray.create(0)
 	tag(a)
-	return a.count() as ExitCode
+	return try a.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
-1
+0
 ```
 
-<!-- test: a-write-through-a-var-bound-to-a-parameter-writes-that-parameter -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A `var` made from a parameter names the caller's record, so writing a field of it writes the parameter and a
-`let` argument takes the write.
-
+<!-- test: error.a-var-bound-to-a-borrowed-parameter-is-refused -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1648,24 +1624,21 @@ type Blk
 end 'Blk'
 
 function retarget(block Blk, id Integer)
-	let target = block
+	var target = block
 	target.id = id
 end 'retarget'
 
 function main() returns ExitCode
 	let a = Blk.create(1)
 	retarget(a, id: 5)
-	return a.id as ExitCode
+	return try a.id as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-5
+```maxoncstderr
+error E3900: <fragment>:13:15: 'block' is borrowed, not owned, so it cannot be moved into variable 'target'; use 'block.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-write-through-a-var-bound-to-a-parameter-accepts-a-var-argument -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The same call with a `var` argument writes it.
-
+<!-- test: error.a-var-bound-to-a-mutates-parameter-is-refused -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1677,25 +1650,24 @@ type Blk
 	end 'create'
 end 'Blk'
 
-function retarget(block Blk, id Integer)
-	let target = block
+function retarget(mutates block Blk, id Integer)
+	var target = block
 	target.id = id
 end 'retarget'
 
 function main() returns ExitCode
-	let a = Blk.create(1)
+	var a = Blk.create(1)
 	retarget(a, id: 5)
-	return a.id as ExitCode
+	return try a.id as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-5
+```maxoncstderr
+error E3900: <fragment>:13:15: 'block' is borrowed, not owned, so it cannot be moved into variable 'target'; use 'block.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-write-through-a-var-bound-to-a-field-of-a-parameter-writes-that-parameter -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A `var` made from a field of a parameter names a record inside the caller's, so writing it writes the
-parameter, and a `let` argument takes the write.
+<!-- test: error.a-var-bound-to-a-field-of-a-borrowed-parameter-is-refused -->
+A `var` made from a field of a parameter would name a record inside the caller's, so the binding is
+refused: the field is borrowed, not owned.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1717,23 +1689,23 @@ type Outer
 end 'Outer'
 
 function retargetInner(outer Outer, id Integer)
-	let target = outer.inner
+	var target = outer.inner
 	target.id = id
 end 'retargetInner'
 
 function main() returns ExitCode
 	let o = Outer.create(2)
 	retargetInner(o, id: 6)
-	return o.inner.id as ExitCode
+	return try o.inner.id as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-6
+```maxoncstderr
+error E3900: <fragment>:21:21: 'outer.inner' is borrowed, not owned, so it cannot be moved into variable 'target'; use 'outer.inner.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-write-through-a-var-bound-to-a-field-of-a-parameter-accepts-a-var-argument -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The same call with a `var` argument writes it.
+<!-- test: error.a-var-bound-to-a-field-of-a-mutates-parameter-is-refused -->
+The same binding from a `mutates` parameter, with a `var` argument, is refused as well: a `mutates`
+parameter lends its field and does not give it away.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1754,24 +1726,24 @@ type Outer
 	end 'create'
 end 'Outer'
 
-function retargetInner(outer Outer, id Integer)
-	let target = outer.inner
+function retargetInner(mutates outer Outer, id Integer)
+	var target = outer.inner
 	target.id = id
 end 'retargetInner'
 
 function main() returns ExitCode
-	let o = Outer.create(2)
+	var o = Outer.create(2)
 	retargetInner(o, id: 6)
-	return o.inner.id as ExitCode
+	return try o.inner.id as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-6
+```maxoncstderr
+error E3900: <fragment>:21:21: 'outer.inner' is borrowed, not owned, so it cannot be moved into variable 'target'; use 'outer.inner.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-write-through-a-merge-of-two-parameters-writes-both -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A `var` that is one parameter or the other writes whichever it is, and a `let` argument at either takes the write.
+<!-- test: error.a-var-bound-to-either-of-two-parameters-is-refused -->
+A `var` that is one parameter or the other would write whichever it is, so each of the two operands is
+refused: both are borrowed, not owned.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1785,7 +1757,7 @@ type Blk
 end 'Blk'
 
 function retargetEither(first Blk, second Blk, which bool, id Integer)
-	let target = first if which else second
+	var target = first if which else second
 	target.id = id
 end 'retargetEither'
 
@@ -1793,16 +1765,16 @@ function main() returns ExitCode
 	let c = Blk.create(4)
 	let b = Blk.create(3)
 	retargetEither(c, second: b, which: false, id: 7)
-	return b.id as ExitCode
+	return try b.id as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-7
+```maxoncstderr
+error E3900: <fragment>:13:15: 'first' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'first.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:13:35: 'second' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'second.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-write-through-a-merge-of-two-parameters-accepts-var-arguments -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The same call with `var` arguments writes the one the merge picks.
+<!-- test: error.a-var-bound-to-either-of-two-mutates-parameters-is-refused -->
+The same merge over `mutates` parameters, with `var` arguments, is refused too.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1815,20 +1787,21 @@ type Blk
 	end 'create'
 end 'Blk'
 
-function retargetEither(first Blk, second Blk, which bool, id Integer)
-	let target = first if which else second
+function retargetEither(mutates first Blk, mutates second Blk, which bool, id Integer)
+	var target = first if which else second
 	target.id = id
 end 'retargetEither'
 
 function main() returns ExitCode
-	let c = Blk.create(4)
-	let b = Blk.create(3)
+	var c = Blk.create(4)
+	var b = Blk.create(3)
 	retargetEither(c, second: b, which: false, id: 7)
-	return b.id as ExitCode
+	return try b.id as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-7
+```maxoncstderr
+error E3900: <fragment>:13:15: 'first' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'first.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:13:35: 'second' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'second.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: let-array-in-parentheses-to-mutating-param-ok -->
@@ -1854,7 +1827,8 @@ end 'main'
 ```
 
 <!-- test: let-to-callee-appending-to-a-string-field-ok -->
-`nudge` appends to a `String` field of its parameter, which writes the parameter's record, and a `let` handed to it takes the write. A `String` is a value, but the field that holds it is storage of the record.
+`nudge` extends a `String` field of its `mutates` parameter, which writes the parameter's record, and a `var`
+handed to it takes the write.
 
 ```maxon
 type Holder
@@ -1884,7 +1858,8 @@ abXY
 ```
 
 <!-- test: let-to-callee-passing-a-string-field-to-an-appending-param-ok -->
-`nudge` hands a `String` field of its parameter to `grow`, which appends to its parameter, so the field is passed by reference and `nudge` writes `t`; a `let` handed to it takes the write.
+`nudge` hands a `String` field of its `mutates` parameter to `grow`, which extends its parameter, so the field is passed
+by reference and `nudge` writes `t`; a `var` handed to it takes the write.
 
 ```maxon
 type Holder
@@ -1917,25 +1892,25 @@ abXY
 0
 ```
 
-<!-- test: constant-let-array-to-mutating-param-error -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `let` bound to an array literal is immutable image data, so a callee that pushes onto its parameter is refused.
+<!-- test: error.a-let-literal-array-is-refused-at-a-mutating-param -->
+A `let` bound to an array literal is a constant, so a callee that pushes onto its `mutates` parameter is
+refused at the call.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 typealias IntArray = Array with Integer
 
-function grow(d IntArray)
+function grow(mutates d IntArray)
 	d.push(9)
 end 'grow'
 
 function main() returns ExitCode
 	let a = [1 as Integer]
 	grow(a)
-	return a.count() as ExitCode
+	return try a.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:11:7: 'grow' writes 'd' (line 6: `d.push(9)`); 'a' is immutable
+error E2013: <fragment>:12:7: 'a' cannot be changed because 'a' is a let; declare it with 'var'
 ```

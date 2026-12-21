@@ -10,8 +10,8 @@ category: concurrency
 ## Documentation
 
 `async f()` mints a promise. That promise is **typed** — `Promise with T`, or `Promise with (T, E)` when
-`f` throws — from the moment it is minted, exactly as `stdlib/Builtins.maxon` declares it: an *opaque
-handle*, typed by both the value its thunk returns and the error its thunk throws.
+`f` throws — from the moment it is minted: an *opaque handle*, typed by both the value its function returns
+and the error it throws.
 
 The handle IS a machine word, but that is a representation, not a type, and a value carrying its
 representation as its type would be accepted everywhere that word is accepted: `return async work()`
@@ -191,10 +191,8 @@ end 'main'
 error E3141: specs/promise-typing/promise-typing.error.clone-a-record-holding-an-array-of-promises.maxon:25:19: a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `Batch` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT
 ```
 
-<!-- test: promise-typing.error.append-an-array-of-promises -->
-<!-- skip: language difference: a door that copies elements (append, filter) bounds them Copyable, so an element that is not Copyable is refused by the bound, where maxon refuses a promise at the door and copies another element (docs/DIFFERENCES.md: A read of an element lends it) -->
-`append` copies every element of its argument, so an array of promises appended to another would leave each
-thread with two arrays to reclaim it.
+<!-- test: promise-typing.append-an-array-of-promises-moves-them-in -->
+`append` consumes its argument and moves every element in, so each promise's thread has one owner after it and the program ends with the one element in `first`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -212,11 +210,11 @@ function main() returns ExitCode
 	var second = IntPromiseArray.create(0)
 	second.push(async plain())
 	first.append(second)
-	return first.count() as ExitCode
+	return try first.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3141: <fragment>:15:9: a promise cannot be borrowed through 'append': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. an element of this array is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT
+```exitcode
+1
 ```
 
 <!-- test: promise-typing.error.clone-an-array-of-records-holding-a-promise -->
@@ -280,9 +278,7 @@ error E3141: specs/promise-typing/promise-typing.error.clone-a-list-of-promises.
 ```
 
 <!-- test: promise-typing.error.filter-a-list-of-promises -->
-<!-- skip: language difference: a door that copies elements (append, filter) bounds them Copyable, so an element that is not Copyable is refused by the bound, where maxon refuses a promise at the door and copies another element (docs/DIFFERENCES.md: A read of an element lends it) -->
-`filter` keeps each element its predicate accepts by copying it into a new array, so a list of promises
-filtered would give each kept thread two owners.
+`filter` keeps each element its predicate accepts by copying it into a new array, so it bounds the element `Copyable`, and a list of promises is refused at the call because a promise has one owner.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -299,17 +295,15 @@ function main() returns ExitCode
 	var pending = IntPromiseList.create()
 	pending.append(async plain())
 	let kept = pending.filter(function(p IntPromise) gives p.isComplete())
-	return kept.count() as ExitCode
+	return try kept.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:14:22: a promise cannot be borrowed through 'filter': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. Read it through a door that names its slot (`get(i)`, `first()`, `for … in`, or an array's cursor), or move it out with `pop`/`remove`
+error E3017: <fragment>:16:21: the type argument 'Promise with Integer' for 'Element' must be Copyable, but 'Promise with Integer' owns a coroutine, which exactly one owner awaits: 'await' the promise, and copy or drop a value that holds its result
 ```
 
-<!-- test: promise-typing.error.clone-a-generic-array-field-instantiated-with-a-promise -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so its copy of an Array with T is refused in the body for want of a Copyable bound, where maxon refuses the instantiation that makes T a promise (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-A generic type's shared body copies an `Array with T` field without knowing what `T` is, so the copy is
-refused at the instantiation that makes `T` a promise, as every opaque-element copy is.
+<!-- test: promise-typing.error.clone-a-generic-array-field-needs-a-copyable-bound -->
+A generic type's body copies an `Array with T` field without knowing what `T` is, so the copy is refused in the body for want of a `Copyable` bound, and a promise never reaches it as `T`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -325,7 +319,7 @@ type Bag uses T
 		return Self{items: TArray.create(0)}
 	end 'create'
 
-	function add(item T)
+	function add(mutates self, consumes item T)
 		self.items.push(item)
 	end 'add'
 
@@ -347,12 +341,11 @@ function main() returns ExitCode
 	var bag = IntPromiseBag.create()
 	bag.add(async plain())
 	let copy = bag.copied()
-	return copy.count() as ExitCode
+	return try copy.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:4:11: a promise cannot be borrowed through 'slice': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `IntPromiseBag` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT
-note: stdlib/Array.maxon:83:32: raised inside the library, on behalf of the construct above
+error E3918: <fragment>:21:33: a value of 'Array with T' cannot be copied: 'Array with T' holds 'T' as its elements; the type parameter 'T' is not known to be Copyable; add the bound 'where T implements Copyable', or move the value instead of copying it
 ```
 
 <!-- test: promise-typing.error.inner-is-library-tier -->

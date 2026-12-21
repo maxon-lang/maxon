@@ -16,7 +16,7 @@ Create a mutable array using `var` with square brackets:
 
 ```text
 var numbers = [10, 20, 30]
-numbers.set(0, value: 100)  // Can modify elements
+numbers.set(0, value: 100)  // Can change elements
 ```
 
 ## Immutable Array Literals
@@ -55,7 +55,7 @@ buffer.push(42)      // Now length is 1
 ## Element Access
 
 Access array elements using the `.get()` method with a zero-based index.
-The method returns an optional value (throws on out of bounds), so use `try ... otherwise default`:
+The method throws on an index out of bounds, so write `try ... otherwise default`:
 
 ```text
 let arr = [10, 20, 30]
@@ -66,7 +66,7 @@ let third = try arr.get(2) otherwise 0   // 30
 
 ## Element Assignment
 
-Modify mutable array elements using the `.set()` method:
+Change the elements of a `var` array with the `.set()` method:
 
 ```text
 var arr = [10, 20, 30]
@@ -462,12 +462,10 @@ end 'main'
 60
 ```
 
-<!-- test: error.unused-array-typealias -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-A `typealias X = Array with Y` declaration must be referenced **explicitly**
-by name (`X.create()`, `let v X = ...`, etc.) — being implicitly inferable
-from a bare `[...]` array literal does not count as a use. This avoids silent
-"used implicitly" semantics that masked real unused-typealias mistakes.
+<!-- test: an-array-literal-needs-no-typealias-naming-it -->
+A bare `[...]` array literal is inferred on its own, so the `typealias X = Array with Y` beside it is no use of it and
+the literal is no use of the alias: the literal walks as an array of its own numbers whether or not a typealias of an
+array stands unused in the same file.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -477,26 +475,25 @@ let numbers = [1, 2, 3, 4, 5]
 
 function main() returns ExitCode
 	var sum = 0 as Integer
+
 	for n in numbers 'loop'
-		sum = sum + n
+		sum = try sum + n otherwise panic("a small sum")
 	end 'loop'
-	return sum
+
+	return try sum as ExitCode otherwise panic("a small sum")
 end 'main'
 ```
-```maxoncstderr
-error E3062: specs/arrays/error.unused-array-typealias.maxon:3:11: unused typealias: 'IntArray'
+```exitcode
+15
 ```
 
 ### A generic-instance typealias is unreachable from another file unless it is exported
 
-`error.unused-array-typealias` above states what counts as a use of an `Array with T` alias, and
-`X.create()` is the first spelling it names. A non-exported typealias of any form is unreachable from
-another file, exactly as `specs/export-keyword.md`'s `error.non-exported-typealias-cross-file` states
-for a ranged one: the far spelling is refused at the name, it credits no declaration, and the
-declaration nothing in its own file spells is unused. Both ends agree.
+A non-exported typealias of any form is unreachable from another file, exactly as
+`specs/export-keyword.md`'s `error.non-exported-typealias-cross-file` states for a ranged one: the
+far spelling of an `Array with T` alias is refused at the name.
 
 <!-- test: error.generic-instance-consumer-alias-as-a-static-call-receiver -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 The alias appears exactly once at the use site, as the base of a static call, in a file that did not
 declare it.
 ```maxon
@@ -510,17 +507,15 @@ typealias ThingArray = Array with Thing
 // --- file: main.maxon
 function main() returns ExitCode
 	var xs = ThingArray.create(0)
-	xs.push(Thing.made("x"))
+	xs.push(probe.Thing.made("x"))
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:11:11: typealias 'ThingArray' is not exported
-error E3062: probe/<fragment>:7:11: unused typealias: 'ThingArray'
+error E3008: <fragment>:11:11: 'ThingArray' is not exported from module probe: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.generic-instance-consumer-alias-as-a-receiver-and-a-return-type -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 Same two files, same alias, same declaration — the use site additionally names `ThingArray` in a
 TYPE position, as a return type. Each spelling is refused.
 ```maxon
@@ -538,25 +533,21 @@ end 'makeThings'
 
 function main() returns ExitCode
 	var xs = makeThings()
-	xs.push(Thing.made("x"))
+	xs.push(probe.Thing.made("x"))
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:10:31: typealias 'ThingArray' is not exported
-error E3008: <fragment>:11:9: typealias 'ThingArray' is not exported
-error E3062: probe/<fragment>:7:11: unused typealias: 'ThingArray'
+error E3008: <fragment>:10:31: 'ThingArray' is not exported from module probe: mark it 'export' to use it from the project root
+error E3008: <fragment>:11:9: 'ThingArray' is not exported from module probe: mark it 'export' to use it from the project root
 ```
 
-<!-- test: error.generic-instance-consumer-a-second-file-declares-the-alias -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-⛔ The CONTROL that bounds the two cases above, and the direction they may not be paid for. Both
-files declare `ThingArray` over the identical instance, and only `main.maxon` spells it. Deleting
-`probe.maxon`'s declaration changes nothing about this program — `main.maxon` resolves `ThingArray`
-to its OWN declaration, which is what every alias form does — so `probe.maxon`'s declaration is
-unused in exactly the sense E3062 names, and a spelling that never reached it may not credit it.
-Two declarations coexist here (`specs/export-keyword.md`'s duplicate rule refuses only one FILE
-declaring a name twice), so no collision diagnostic explains it either.
+<!-- test: a-second-file-may-declare-the-alias-of-an-instance-the-first-declares -->
+The CONTROL that bounds the two cases above. Both files declare `ThingArray` over the identical instance, and only
+`main.maxon` spells it. Each file's declaration is its own, so `main.maxon` resolves `ThingArray` to its OWN declaration,
+which is what every alias form does, and the program is accepted: two declarations coexist (`specs/export-keyword.md`'s
+duplicate rule refuses only one FILE declaring a name twice), and the one `probe.maxon` declares and nothing spells
+harms nothing.
 ```maxon
 // --- file: probe/probe.maxon
 export union Thing
@@ -566,16 +557,17 @@ end 'Thing'
 typealias ThingArray = Array with Thing
 
 // --- file: main.maxon
-typealias ThingArray = Array with Thing
+typealias ThingArray = Array with probe.Thing
 
 function main() returns ExitCode
 	var xs = ThingArray.create(0)
-	xs.push(Thing.made("x"))
+	xs.push(probe.Thing.made("x"))
+	xs.clear()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3062: probe/<fragment>:7:11: unused typealias: 'ThingArray'
+```exitcode
+0
 ```
 
 ### String Array Literals
@@ -651,14 +643,13 @@ end 'main'
 ### Slice
 
 <!-- test: slice-basic -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
 	let arr = [10, 20, 30, 40, 50]
-	let sub = try arr.slice(1, endIndex: 4) otherwise [1]
-	let a = try sub.get(0) otherwise 0
-	let b = try sub.get(1) otherwise 0
-	let c = try sub.get(2) otherwise 0
+	let sub = try arr.slice(1, endIndex: 4) otherwise return 42
+	let a = try sub.get(0) otherwise return 41
+	let b = try sub.get(1) otherwise return 41
+	let c = try sub.get(2) otherwise return 41
 	return a + b + c
 end 'main'
 ```
@@ -667,12 +658,11 @@ end 'main'
 ```
 
 <!-- test: slice-from-start -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
 	let arr = [10, 20, 30, 40, 50]
-	let sub = try arr.slice(0, endIndex: 3) otherwise [1]
-	return sub.count()
+	let sub = try arr.slice(0, endIndex: 3) otherwise return 42
+	return try sub.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -680,13 +670,12 @@ end 'main'
 ```
 
 <!-- test: slice-to-end -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
 	let arr = [10, 20, 30, 40, 50]
-	let sub = try arr.slice(3, endIndex: 5) otherwise [1]
-	let a = try sub.get(0) otherwise 0
-	let b = try sub.get(1) otherwise 0
+	let sub = try arr.slice(3, endIndex: 5) otherwise return 42
+	let a = try sub.get(0) otherwise return 41
+	let b = try sub.get(1) otherwise return 41
 	return a + b
 end 'main'
 ```
@@ -695,12 +684,11 @@ end 'main'
 ```
 
 <!-- test: slice-empty -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
 	let arr = [10, 20, 30]
-	let sub = try arr.slice(1, endIndex: 1) otherwise [1]
-	return sub.count()
+	let sub = try arr.slice(1, endIndex: 1) otherwise return 42
+	return try sub.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -708,14 +696,13 @@ end 'main'
 ```
 
 <!-- test: slice-full -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
 	let arr = [10, 20, 30]
-	let sub = try arr.slice(0, endIndex: 3) otherwise [1]
-	let a = try sub.get(0) otherwise 0
-	let b = try sub.get(1) otherwise 0
-	let c = try sub.get(2) otherwise 0
+	let sub = try arr.slice(0, endIndex: 3) otherwise return 42
+	let a = try sub.get(0) otherwise return 41
+	let b = try sub.get(1) otherwise return 41
+	let c = try sub.get(2) otherwise return 41
 	return a + b + c
 end 'main'
 ```
@@ -862,8 +849,9 @@ goes at the CALL, the panic names the caller's own line, and there is no callee 
 (`Parser.recordArmServedIndexRangeCheck`). The RANGE is the same one either way — both read it out of the
 same declaration in `stdlib/Array.maxon` — and only the position the failure is reported at differs.
 
-<!-- test: get-laundered-negative-index-panics-at-the-door -->
-<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (docs/DIFFERENCES.md: try x as T is the checked cast of any value) -->
+<!-- test: get-of-a-laundered-negative-index-fails-the-cast-to-an-element-index -->
+A negative index the compiler cannot fold is refused by the cast to `ElementIndex`, which fails into its own `try`: `get`
+never runs, so neither its fallback nor the value of any element is the result.
 ```maxon
 typealias Signed = int(i64.min to i64.max)
 
@@ -873,22 +861,18 @@ end 'launder'
 
 function main() returns ExitCode
 	let arr = [10, 20, 30]
-	let val = try arr.get(launder(-1) as ElementIndex) otherwise 99
+	let index = try launder(-1) as ElementIndex otherwise return 7
+	let val = try arr.get(index) otherwise return 99
 	return val
 end 'main'
 ```
 ```exitcode
-2
-```
-```stderr
-panic at get-laundered-negative-index-panics-at-the-door.test:10: Range check failed: value outside typealias 'ElementIndex'
-Stack trace:
-  in main
-  in mrt_start
+7
 ```
 
-<!-- test: set-laundered-negative-index-panics-at-the-door -->
-<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (docs/DIFFERENCES.md: try x as T is the checked cast of any value) -->
+<!-- test: set-at-a-laundered-negative-index-fails-the-cast-to-an-element-index -->
+A negative index the compiler cannot fold is refused by the cast to `ElementIndex`, which fails into its own `try`: `set`
+never runs, so the array keeps what it held.
 ```maxon
 typealias Signed = int(i64.min to i64.max)
 
@@ -897,23 +881,19 @@ function launder(n Signed) returns Signed
 end 'launder'
 
 function main() returns ExitCode
-	let arr = FullRangeIntArray from [10, 20, 30]
-	try arr.set(launder(-1) as ElementIndex, value: 5) otherwise return 99
+	var arr = FullRangeIntArray from [10, 20, 30]
+	let index = try launder(-1) as ElementIndex otherwise return 7
+	try arr.set(index, value: 5) otherwise return 99
 	return 0
 end 'main'
 ```
 ```exitcode
-2
-```
-```stderr
-panic at set-laundered-negative-index-panics-at-the-door.test:10: Range check failed: value outside typealias 'ElementIndex'
-Stack trace:
-  in main
-  in mrt_start
+7
 ```
 
-<!-- test: insert-laundered-negative-index-panics-at-the-door -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- test: insert-at-a-laundered-negative-index-fails-the-cast-to-an-element-index -->
+A negative index the compiler cannot fold is refused by the cast to `ElementIndex`, which fails into its own `try`: `insert`
+never runs, so nothing is printed and the array keeps its length.
 ```maxon
 typealias Signed = int(i64.min to i64.max)
 
@@ -922,20 +902,15 @@ function launder(n Signed) returns Signed
 end 'launder'
 
 function main() returns ExitCode
-	let arr = FullRangeIntArray from [10, 20, 30]
-	arr.insert(launder(-1) as ElementIndex, value: 99)
+	var arr = FullRangeIntArray from [10, 20, 30]
+	let index = try launder(-1) as ElementIndex otherwise return 7
+	arr.insert(index, value: 99)
 	print("inserted, count is now {arr.count()}\n")
 	return 0
 end 'main'
 ```
 ```exitcode
-2
-```
-```stderr
-panic at insert-laundered-negative-index-panics-at-the-door.test:10: Range check failed: value outside typealias 'ElementIndex'
-Stack trace:
-  in main
-  in mrt_start
+7
 ```
 
 ### Append
@@ -1025,9 +1000,8 @@ SENTENCE: `append` declares its parameter `other` and `appendMemory` declares it
 refusal names the parameter of the method the author actually wrote.
 
 <!-- test: appendMemory-copies-a-raw-buffers-elements -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
-### An `Array` receiver takes a raw `__ManagedMemory` — `stdlib/String.maxon:865`'s exact shape
+### An `Array` receiver takes a raw `__ManagedMemory`
 The receiver is a genuine `Array` and the argument is a buffer nothing wrapped, which is the whole
 point of the member existing beside `append`.
 ```maxon
@@ -1035,21 +1009,23 @@ typealias Byte = int(0 to u8.max)
 
 typealias ByteArray = Array with Byte
 
+typealias ByteMemory = __ManagedMemory with Byte
+
 function main() returns ExitCode
-	let a = ByteArray.create(0)
+	var a = ByteArray.create(0)
 	a.push(7)
-	let piece = try __ManagedMemory.create(4, 1) otherwise return 9
-	try piece.set(0, 20) otherwise return 8
-	try piece.set(1, 30) otherwise return 8
-	try piece.setLength(2) otherwise return 8
+	var piece = try ByteMemory.create(4, elementSize: 1) otherwise return 9
+	piece.setLength(2)
+	try piece.set(0, value: 20) otherwise return 8
+	try piece.set(1, value: 30) otherwise return 8
 	a.appendMemory(piece)
 	var sum = 0 as Count
 	var i = 0 as Count
 	while i < a.count() 'loop'
-		sum = sum + (try a.get(i) otherwise 0) as Count
+		sum = try sum + a.get(i) as Count otherwise panic("a small sum")
 		i = i + 1
 	end 'loop'
-	return sum as ExitCode
+	return try sum as ExitCode otherwise panic("a small sum")
 end 'main'
 ```
 ```exitcode
@@ -1107,22 +1083,24 @@ error E3005: specs/arrays/error.appendMemory-names-its-own-parameter.maxon:14:4:
 ```
 
 <!-- test: error.appendMemory-on-a-let-array -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 <!-- tier: stdlib -->
 ### It WRITES the receiver, so an immutable array refuses it
-`appendMemory` is a receiver-writing method (`arrayMethodMutatesReceiver`), which is the same answer
-E3207 and the storage-written mask both read. Served as a member but omitted from that
-answer, this program would have compiled and silently written through an immutable array.
+`appendMemory` is a receiver-writing method, so a `let` array refuses it as it refuses `push`. Served as a member but
+omitted from that answer, this program would have compiled and silently written through an immutable array.
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
+typealias IntegerArray = Array with Integer
+
 function main() returns ExitCode
-	let a = [1, 2]
-	let b = [3]
+	let a = IntegerArray.create(0)
+	let b = IntegerArray.create(0)
 	a.appendMemory(b.managed)
-	return a.count()
+	return try a.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:5:4: 'appendMemory' needs a writable receiver; 'a' is immutable
+error E2013: <fragment>:9:2: 'a' cannot be changed because 'a' is a let; declare it with 'var'
 ```
 
 <!-- test: appendMemory-keeps-an-element-read-before-it -->
@@ -1281,9 +1259,10 @@ the second long string that lives on the heap 43
 3 2
 ```
 
-<!-- test: append-of-an-array-of-unique-records -->
-<!-- skip: language difference: a door that copies elements (append, filter) bounds them Copyable, so an element that is not Copyable is refused by the bound, where maxon refuses a promise at the door and copies another element (docs/DIFFERENCES.md: A read of an element lends it) -->
-### Appending an array of `unique` records
+<!-- test: append-of-an-array-of-noncopyable-records-moves-them -->
+### Appending an array of noncopyable records
+A record that cannot be copied is appended by moving it: the source array gives its elements to the destination, and what it
+held is the destination's alone.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1298,11 +1277,11 @@ end 'Token'
 typealias Tokens = Array with Token
 
 function main() returns ExitCode
-	let src = Tokens.create(0)
+	var src = Tokens.create(0)
 	src.push(Token.create(1))
-	let dest = Tokens.create(0)
+	var dest = Tokens.create(0)
 	dest.append(src)
-	print("{dest.count()} {src.count()}\n")
+	print("{dest.count()}\n")
 	return 0
 end 'main'
 ```
@@ -1310,7 +1289,7 @@ end 'main'
 0
 ```
 ```stdout
-1 1
+1
 ```
 
 <!-- test: error.appendMemory-is-not-a-value -->
@@ -1329,20 +1308,17 @@ error E2004: specs/arrays/error.appendMemory-is-not-a-value.maxon:5:12: Function
 ```
 
 <!-- test: error.insert-on-a-let-array -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-### `insert` owes the same two answers
-`appendMemory`'s twins above exist because the omission would be a silent write. `insert` is on the
-same `arrayMethodMutatesReceiver` answer, so it owes the same two cases (and see
-`ranged-typealias.error.array-insert-out-of-range` for the same gap one door over).
+### `insert` writes its receiver, so a `let` array refuses it
+`insert` grows the array in place, so a `let` array refuses it as it refuses `append`.
 ```maxon
 function main() returns ExitCode
 	let arr = [1, 2, 3]
-	arr.insert(0, value: 9)
-	return arr.count()
+	arr.insert(0, value: 3)
+	return try arr.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:4:2: 'insert' writes its receiver (line 265: `self.resize(len + 1)`); 'arr' is immutable
+error E2013: <fragment>:4:2: 'arr' cannot be changed because 'arr' is a let; declare it with 'var'
 ```
 
 <!-- test: insert-keeps-an-element-read-before-it -->
@@ -1366,22 +1342,20 @@ end 'main'
 ```
 
 <!-- test: error.set-on-a-let-array -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-### … and `set` is the THIRD member of that pair
-⚠ `set` is on the same `arrayMethodMutatesReceiver` answer as `insert`, reached through the same
-`parseArraySet`, so it owes the same two answers, and they are pinned here: a change to how `set` is served
-inherits a guard rather than a green suite.
+### `set` writes its receiver, so a `let` array refuses it
+`set` replaces an element in place, so a `let` array refuses it as it refuses `insert`: the refusal is at the call, and the
+`try` around it changes nothing.
 ```maxon
 function main() returns ExitCode
 	let arr = [1, 2, 3]
-	try arr.set(0, value: 9) otherwise 'oob'
+	try arr.set(0, value: 3) otherwise 'oob'
 		return 9
 	end 'oob'
-	return arr.count()
+	return try arr.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:4:10: 'set' needs a writable receiver; 'arr' is immutable
+error E2013: <fragment>:4:6: 'arr' cannot be changed because 'arr' is a let; declare it with 'var'
 ```
 
 <!-- test: set-keeps-the-element-it-displaces-readable -->
@@ -1405,20 +1379,17 @@ end 'main'
 ```
 
 <!-- test: error.reserve-on-a-let-array -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-### … and `reserve` is the FOURTH
-⚠ `reserve` is served by the corpus declaration, whose own write mask carries the rule. `reserve` allocates
-capacity and rewrites `buffer@0`/`capacity@16`, so an immutable array must refuse it exactly as `push`
-and `set` do.
+### `reserve` writes its receiver, so a `let` array refuses it
+`reserve` allocates capacity in place, so a `let` array refuses it exactly as it refuses `push` and `set`.
 ```maxon
 function main() returns ExitCode
 	let arr = [1, 2, 3]
 	arr.reserve(16)
-	return arr.count()
+	return try arr.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:4:2: 'reserve' writes its receiver (line 318: `try managed.grow(minCapacity)`); 'arr' is immutable
+error E2013: <fragment>:4:2: 'arr' cannot be changed because 'arr' is a let; declare it with 'var'
 ```
 
 <!-- test: reserve-keeps-an-element-read-before-it -->
@@ -1441,24 +1412,17 @@ end 'main'
 ```
 
 <!-- test: error.clear-on-a-let-array -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-### … and `clear` is the FIFTH
-⚠ `clear` shortens the array and RELEASES every element on the way out, so an immutable array must refuse
-it exactly as `push` and `set` do.
-
-⛔ **A WRITE REACHING A CALLER THROUGH A METHOD'S OWN FIELD IS A USE-AFTER-FREE WHEN IT IS MISSED**, and
-`borrow-liveness.receiver-method-writing-its-own-field-through-a-corpus-member` pins that rule on another
-corpus member. This case is the local half, the one the corpus declaration's own write mask
-carries.
+### `clear` writes its receiver, so a `let` array refuses it
+`clear` shortens the array and releases every element on the way out, so a `let` array refuses it exactly as it refuses `push` and `set`.
 ```maxon
 function main() returns ExitCode
 	let arr = [1, 2, 3]
 	arr.clear()
-	return arr.count()
+	return try arr.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:4:2: 'clear' writes its receiver (line 306: `managed.clear()`); 'arr' is immutable
+error E2013: <fragment>:4:2: 'arr' cannot be changed because 'arr' is a let; declare it with 'var'
 ```
 
 <!-- test: clear-keeps-an-element-read-before-it -->
@@ -1579,22 +1543,22 @@ writes, at which point that side copies out. The sharing is invisible — every 
 eager copy would. A buffer that lives in its record's own allocation is copied at once instead, as
 [co-allocated-arrays](co-allocated-arrays.md) states.
 
-<!-- test: slice-capacity-is-a-view-until-written -->
-<!-- skip: language difference: an array's slice is a view, which owns nothing and reports no capacity of its own, and keeping one takes a copy (toArray, which fix writes), so its capacity is the copy's from the start (docs/DIFFERENCES.md: An array's slice is a view) -->
-A slice reports a negative capacity — its buffer is not its own — until a write gives it a private one
-sized to its live elements. This is the one place the sharing is directly observable, and it is what says
-no buffer was allocated: an eager copy would report a grown positive capacity from the moment it was made.
+<!-- test: a-slice-kept-as-an-array-has-a-capacity-of-its-own-from-the-start -->
+A slice is a view and reports no capacity; keeping one takes a copy with `toArray`, and the copy owns a buffer from the
+moment it is made: its capacity is the three elements it holds, and a write to it
+neither allocates again nor changes it.
 ```maxon
 function main() returns ExitCode
 	let arr = FullRangeIntArray from [10, 20, 30, 40, 50]
-	let sub = try arr.slice(1, endIndex: 4) otherwise return 1
-	let notMine = -1
-	let asView = sub.capacity()
+	var sub = try arr.slice(1, endIndex: 4).toArray() otherwise return 1
+	let beforeWrite = sub.capacity()
 	try sub.set(0, value: 99) otherwise panic("index 0 is in bounds")
 	let afterWrite = sub.capacity()
-	if asView == notMine and afterWrite == 3 'ok'
+
+	if beforeWrite == 3 and afterWrite == 3 'ok'
 		return 0
 	end 'ok'
+
 	return 2
 end 'main'
 ```
@@ -1602,25 +1566,28 @@ end 'main'
 0
 ```
 
-<!-- test: slice-and-clone-of-a-co-allocated-array-report-a-capacity-of-their-own -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: the-copy-of-a-slice-and-the-clone-of-an-adopted-array-report-a-capacity-of-their-own -->
 <!-- tier: stdlib -->
-An array whose buffer lives in its record's own allocation is copied, not viewed, by `slice` and `clone`, so
-the copy reports the capacity of a buffer it owns, the larger of its length and the growth policy's minimum of 4,
-where the slice of an ordinary array reports -1.
+An array that adopted a raw buffer is cloned into a buffer of its own, and the copy of one of its slices is one too, so each
+reports the capacity of the buffer it owns: the clone the capacity of the whole, 8, the copy of the slice its two elements.
 ```maxon
+typealias ByteMemory = __ManagedMemory with Byte
+
 function main() returns ExitCode
-	let memory = try __ManagedMemory.create(8, 1) otherwise return 1
-	try memory.setLength(8) otherwise return 2
+	var memory = try ByteMemory.create(8, elementSize: 1) otherwise return 1
+	memory.setLength(8)
 	let source = ByteArray.init(memory)
-	let sub = try source.slice(1, endIndex: 3) otherwise return 3
+	let sub = try source.slice(1, endIndex: 3).toArray() otherwise return 3
 	let whole = source.clone()
-	if sub.capacity() != 4 'slice'
+
+	if sub.capacity() != 2 'slice'
 		return 4
 	end 'slice'
+
 	if whole.capacity() != 8 'clone'
 		return 5
 	end 'clone'
+
 	return 0
 end 'main'
 ```
@@ -3103,49 +3070,6 @@ end 'main'
 4
 ```
 
-<!-- test: error.a-raw-byte-write-is-refused-on-a-float-element -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-### A raw byte write is refused on a float element, and it is the SLOT's rule that refuses it
-E3118 admits raw bytes into an element only when the element's own value set covers every bit
-pattern of its slot. A `float`'s bounds are IEEE-754 patterns that order nothing like integers, so
-there is no comparison to make and the honest answer is refusal — the same one an element with no
-integer value set gets everywhere else. The element is nameable, so this rule is reachable from
-source as well as from a literal.
-```maxon
-function main() returns ExitCode
-	var a = [1.5 as FullRangeFloat, 2.5]
-	try a.managed.setByte(0, value: 223) otherwise panic("test invariant: setByte OOB")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3118: <fragment>:4:16: 'setByte' writes a RAW BYTE at a byte OFFSET, so what the element's own accessors read back is any bit pattern of its 8-byte slot — every value of int(0 to 18446744073709551615). The element 'FullRangeFloat' (float(-1.7976931348623157E+308 to 1.7976931348623157E+308)) does not admit all of them. Widen the element's declared range to cover its whole slot, or store through the `Array` surface's `set`, which range-checks each value against the element
-```
-
-<!-- test: error.a-raw-byte-write-is-refused-on-a-declared-float-element -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-### The same refusal, off the element's DECLARED float alias
-The alias arm of the element's value set (`integerAliasValueRange`) answers *"not integer valued"*
-for a float alias for the reason the bare keyword's arm does; before the element was nameable that
-arm had no program that could reach it.
-```maxon
-typealias Real = float(f64.min to f64.max)
-
-typealias Reals = Array with Real
-
-function main() returns ExitCode
-	var a = Reals.create(0)
-	a.push(1.5)
-	try a.managed.setByte(0, value: 223) otherwise panic("test invariant: setByte OOB")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3118: <fragment>:8:16: 'setByte' writes a RAW BYTE at a byte OFFSET, so what the element's own accessors read back is any bit pattern of its 8-byte slot — every value of int(0 to 18446744073709551615). The element 'Real' (float(-1.7976931348623157E+308 to 1.7976931348623157E+308)) does not admit all of them. Widen the element's declared range to cover its whole slot, or store through the `Array` surface's `set`, which range-checks each value against the element
-```
-
 <!-- test: an-array-literal-returned-builds-the-declared-instance -->
 ```maxon
 typealias Measure = int(0 to 100)
@@ -3391,13 +3315,9 @@ end 'main'
 error E3008: specs/arrays/error.an-array-from-head-another-file-keeps-private-is-refused.maxon:13:11: 'Smalls' is not exported from module probe: mark it 'export' to use it from the project root
 ```
 
-<!-- test: a-consumed-promise-slot-read-by-a-for-reaches-the-consume-abort -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-A promise read out of an array and awaited leaves its slot empty: the await vacates it, so the array no
-longer owns the thread. An empty slot of a managed element is a panic when it is read, but a CONSUMED
-promise slot is not that — it is a promise already given away, and awaiting it again is the
-consumed-twice abort (**118**, `promiseSlotConsumedTwice`) on every read door. These three cases read slot
-0 again after its promise was awaited, through `for`, `get` and a cursor, and each reaches the abort.
+<!-- test: error.a-promise-read-by-a-for-is-not-awaited -->
+A promise read out of an array stays the array's: the loop lends it, so it is not awaited from the read. An element leaves an
+array by `pop`, `remove(at)` or `drain()`, which hand the promise to the awaiter.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3414,26 +3334,26 @@ function main() returns ExitCode
 	var ps = IntPromiseArray.create(0)
 	ps.push(async plain(4))
 	ps.push(async plain(5))
-	let first = try ps.get(0) otherwise panic("two were pushed")
-	var sum = await first
+	var sum = 0 as Integer
+
+	for p in ps 'walk'
+		sum = try sum + await p otherwise panic("a small sum")
+	end 'walk'
+
 	for p in ps.drain() 'drain'
-		sum = sum + await p
+		sum = try sum + await p otherwise panic("a small sum")
 	end 'drain'
-	return sum as ExitCode
+
+	return try sum as ExitCode otherwise panic("a small sum")
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-fatal error: runtime abort 118 (promiseSlotConsumedTwice)
+```maxoncstderr
+error E3141: specs/arrays/error.a-promise-read-by-a-for-is-not-awaited.maxon:20:25: 'p' is or holds a promise the loop only lends, so it cannot be moved into an 'await': a promise has one owner, which awaits it; walk the array with 'drain()', which hands over each promise, or take them out one at a time with 'pop()'
 ```
 
-<!-- test: a-consumed-promise-slot-read-by-get-reaches-the-consume-abort -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-`at(0)` is 0 at run time and a fresh value to the compiler, so the second `get` is a read the compiler
-cannot match to the first. It is not refused as an empty slot: it hands back the vacated handle, and the
-await aborts.
+<!-- test: error.a-promise-read-by-get-is-not-awaited -->
+`get` lends the element where it lies, so the promise stays the array's and is refused at the `await`, however the index was
+written: an element leaves an array by `pop`, `remove(at)` or `drain()`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3448,29 +3368,30 @@ end 'plain'
 
 function at(n Integer) returns ElementIndex
 	Scheduler.yield()
-	return n as ElementIndex
+	return try n as ElementIndex otherwise panic("an index")
 end 'at'
 
 function main() returns ExitCode
-	let ps = IntPromiseArray.create(0)
+	var ps = IntPromiseArray.create(0)
 	ps.push(async plain(4))
 	ps.push(async plain(5))
-	let first = try ps.get(0) otherwise panic("two were pushed")
-	var sum = await first
-	let again = try ps.get(at(0)) otherwise panic("the slot is still in range")
-	sum = sum + await again
-	return sum as ExitCode
+	let again = try ps.get(at(0)) otherwise panic("the slot is in range")
+	var sum = await again
+
+	for p in ps.drain() 'drain'
+		sum = try sum + await p otherwise panic("a small sum")
+	end 'drain'
+
+	return try sum as ExitCode otherwise panic("a small sum")
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-fatal error: runtime abort 118 (promiseSlotConsumedTwice)
+```maxoncstderr
+error E3141: specs/arrays/error.a-promise-read-by-get-is-not-awaited.maxon:23:18: 'again' is or holds a promise it only borrows from what holds it, so it cannot be moved into an 'await': a promise has one owner, which awaits it; take the promise out of what holds it ('pop()' or 'remove(at:)' of an array, or a 'drain()' walk) instead of reading it through a borrow
 ```
 
-<!-- test: a-consumed-promise-slot-read-by-a-cursor-reaches-the-consume-abort -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
+<!-- test: error.a-promise-read-by-a-cursor-is-not-awaited -->
+A cursor's `current` lends the element where it lies, so the promise stays the array's and is refused at the `await`: an
+element leaves an array by `pop`, `remove(at)` or `drain()`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3484,22 +3405,18 @@ function plain(n Integer) returns Integer
 end 'plain'
 
 function main() returns ExitCode
-	let ps = IntPromiseArray.create(0)
+	var ps = IntPromiseArray.create(0)
 	ps.push(async plain(4))
 	ps.push(async plain(5))
-	let first = try ps.get(0) otherwise panic("two were pushed")
-	var sum = await first
+	var sum = 0 as Integer
 	let cursor = try ps.cursor() otherwise panic("two were pushed")
 	let again = cursor.current()
-	sum = sum + await again
-	return sum as ExitCode
+	sum = try sum + await again otherwise panic("a small sum")
+	return try sum as ExitCode otherwise panic("a small sum")
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-fatal error: runtime abort 118 (promiseSlotConsumedTwice)
+```maxoncstderr
+error E3141: specs/arrays/error.a-promise-read-by-a-cursor-is-not-awaited.maxon:20:24: 'again' is or holds a promise it only borrows from what holds it, so it cannot be moved into an 'await': a promise has one owner, which awaits it; take the promise out of what holds it, by a function of it that hands the promise over, instead of reading it through a borrow
 ```
 
 <!-- test: a-let-array-read-is-range-known-through-get-first-and-last -->
@@ -3671,10 +3588,10 @@ end 'main'
 error E3005: <fragment>:12:10: Value 2000 is outside the range of 'Small' (int(0 to 100)) — 'Small' does not hold every value of 'int(0 to 2000)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
-<!-- test: error.an-unnamed-argument-aliasing-a-let-array-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `let` array literal is an immutable root: an argument that names no binding but returns the same record (`pass(a)`)
-reaches the refusal `grow(a)` does.
+<!-- test: error.a-borrowed-array-is-not-returned-as-another-name-for-it -->
+A function that returns its borrowed array parameter would give the caller a second name for the caller's own array, which an
+argument such as `grow(pass(a))` could then write. A parameter is borrowed, so it is refused at the `return`; the copy
+that may change apart is `a.clone()`. And the result of a call is no variable, so it is refused as the argument of a `mutates` parameter.
 ```maxon
 typealias CountArray = Array with Count
 
@@ -3682,23 +3599,24 @@ function pass(a CountArray) returns CountArray
 	return a
 end 'pass'
 
-function grow(a CountArray)
+function grow(mutates a CountArray)
 	a.push(2)
 end 'grow'
 
 function main() returns ExitCode
-	let a = [1 as Count]
+	var a = [1 as Count]
 	grow(pass(a))
-	return a.count() as ExitCode
+	return try a.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:14:7: 'grow' writes 'a' (line 9: `a.push(2)`); 'pass(a)' is immutable
+error E3900: <fragment>:5:9: 'a' is borrowed, not owned, so it cannot be moved into the return value; use 'a.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: <fragment>:14:7: the 'mutates' parameter 'a' changes its argument, so pass a variable, or a field or an element of one
 ```
 
-<!-- test: error.an-unnamed-receiver-aliasing-a-let-array-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The receiver spelling of the same route.
+<!-- test: error.a-borrowed-array-is-not-written-through-a-call-result -->
+The receiver spelling of the route above. `pass(a)` is the same refused return, and `push` changes its receiver, which a call result is not:
+a method that mutates `self` needs a variable, or a field or an element of one.
 ```maxon
 typealias CountArray = Array with Count
 
@@ -3709,16 +3627,16 @@ end 'pass'
 function main() returns ExitCode
 	let a = [1 as Count]
 	pass(a).push(2)
-	return a.count() as ExitCode
+	return try a.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:10:10: cannot write 'a container' through 'a call result', which is immutable
+error E3900: <fragment>:5:9: 'a' is borrowed, not owned, so it cannot be moved into the return value; use 'a.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: <fragment>:10:2: the 'mutates' parameter 'self' changes its argument, so pass a variable, or a field or an element of one
 ```
 
 <!-- test: error.a-closure-capturing-a-let-array-cannot-write-it -->
-<!-- skip: language difference: a let is a read-only place, so a closure that writes a captured let is refused as a function value that writes what it captured (E3210), where maxon refuses the write through the let's immutable data (E3197) (docs/DIFFERENCES.md: Function values) -->
-A closure that captures a `let` array and writes it is refused.
+A closure that captures a `let` array and writes it is refused: its function type does not declare that it changes what it captured.
 ```maxon
 function main() returns ExitCode
 	let a = [1 as Count]
@@ -3730,12 +3648,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:4:32: cannot write 'a' through the closure that captures it: 'a' is immutable
+error E3210: <fragment>:4:32: function value for 'fn() returns Count' writes data it captured, but 'fn() returns Count' does not declare `mutates captures`
 ```
 
-<!-- test: error.a-let-array-stored-in-a-var-struct-field-cannot-be-written-through-it -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-A `let` array stored into a field of a `var` record is still the immutable record.
+<!-- test: error.a-let-array-is-not-stored-into-a-field-of-a-record-that-keeps-it -->
+A `let` array handed to a record that keeps it stays the caller's: the parameter borrows it, so storing it in the field of a
+`var` record is refused rather than given a second owner.
 ```maxon
 typealias CountArray = Array with Count
 
@@ -3751,11 +3669,11 @@ function main() returns ExitCode
 	let a = [1 as Count]
 	var h = Holder.create(a)
 	h.a.push(2)
-	return a.count() as ExitCode
+	return try a.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:15:6: cannot write 'a container' through 'a call result', which is read-only
+error E3900: <fragment>:8:18: 'a' is borrowed, not owned, so it cannot be moved into field 'a'; use 'a.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.a-let-array-element-in-a-dead-branch-outside-a-narrower-alias -->
@@ -3782,66 +3700,51 @@ error E3005: <fragment>:12:12: Value 400 is outside the range of 'Small' (int(0 
 ```
 
 <!-- test: reserve-past-the-signed-range-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A reservation no allocation can satisfy is an error, never a no-op: `reserve(u64.max)` reaches the growth door and its capacity overflow, exactly as `reserve(1 shl 62)` does.
 ```maxon
 function main() returns ExitCode
-	let arr = [1 as Count].clone()
+	var arr = [1 as Count].clone()
 	arr.reserve(u64.max)
-	return arr.count() as ExitCode
+	return try arr.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```exitcode
 2
 ```
 ```stderr
-panic at Array.maxon:319: Array.reserve: the requested capacity exceeds what the buffer can hold
-Stack trace:
-  in Array.reserve
-  in main
-  in mrt_start
+panic: array size overflows
 ```
 
-<!-- test: reserve-a-byte-array-whose-bit-total-wraps-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-The refusal is on the capacity times the element's BITS, so a one-byte element wraps at `1 shl 60` (eight bits each, `2^63` in all) long before the byte count itself would overflow. That is the first count the signed bit total cannot hold, and it is refused the way `reserve(1 shl 62)` of a word-sized element is.
+<!-- test: reserve-a-byte-array-past-the-address-space-ends-out-of-memory -->
+A reservation of `1 shl 60` bytes fits a word, so the size does not overflow, but no address space holds it: the allocation ends `fatal error: runtime: out of memory`, as an allocation past the largest user address space does on every target.
 ```maxon
 function main() returns ExitCode
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	bytes.reserve(1 shl 60)
-	return bytes.count() as ExitCode
+	return try bytes.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```exitcode
 2
 ```
 ```stderr
-panic at Array.maxon:319: Array.reserve: the requested capacity exceeds what the buffer can hold
-Stack trace:
-  in Array.reserve
-  in main
-  in mrt_start
+fatal error: runtime: out of memory
 ```
 
-<!-- test: reserve-a-word-array-past-the-bit-total-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-A word-sized element is 64 bits, so `1 shl 62` of them is `2^68` bits: the wrapped total is refused, and the array keeps the buffer it had.
+<!-- test: reserve-a-word-array-past-the-byte-total-panics -->
+A word-sized element is 8 bytes, so `1 shl 62` of them is `2^65` bytes, which overflows a word: the size is refused, and the array keeps the buffer it had.
 ```maxon
 function main() returns ExitCode
-	let words = [1 as Count].clone()
+	var words = [1 as Count].clone()
 	words.reserve(1 shl 62)
-	return words.count() as ExitCode
+	return try words.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```exitcode
 2
 ```
 ```stderr
-panic at Array.maxon:319: Array.reserve: the requested capacity exceeds what the buffer can hold
-Stack trace:
-  in Array.reserve
-  in main
-  in mrt_start
+panic: array size overflows
 ```
 
 <!-- test: growth-by-pushing-keeps-every-element-across-the-doublings -->
@@ -3906,12 +3809,11 @@ end 'main'
 ```
 
 <!-- test: error.a-let-array-handed-to-a-function-value-that-writes-it-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `let` array literal is a constant its range columns were read from: handing it to an indirect call is refused.
+A `let` array literal is a constant: handing it to an indirect call whose function changes its argument is refused, as the direct call is.
 ```maxon
 typealias CountArray = Array with Count
 
-function grow(a CountArray)
+function grow(mutates a CountArray)
 	a.push(2)
 end 'grow'
 
@@ -3919,20 +3821,19 @@ function main() returns ExitCode
 	let a = [1 as Count]
 	let f = grow
 	f(a)
-	return a.count() as ExitCode
+	return try a.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:11:3: 'grow' writes 'a' (line 5: `a.push(2)`); 'a' is immutable
+error E2013: <fragment>:11:4: 'a' cannot be changed because 'a' is a let; declare it with 'var'
 ```
 
 <!-- test: error.a-let-fixed-array-handed-to-a-function-value-that-writes-it-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The same for a `FixedArray from` literal.
 ```maxon
 typealias CountVector = FixedArray with 3 Count
 
-function poke(v CountVector)
+function poke(mutates v CountVector)
 	v.set(0, value: 9)
 end 'poke'
 
@@ -3940,11 +3841,11 @@ function main() returns ExitCode
 	let v = FixedArray from [1 as Count, 2 as Count, 3 as Count]
 	let f = poke
 	f(v)
-	return v.count() as ExitCode
+	return try v.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:11:3: 'poke' writes 'v' (it calls 'set', which writes its receiver); 'v' is immutable
+error E2013: <fragment>:11:4: 'v' cannot be changed because 'v' is a let; declare it with 'var'
 ```
 
 <!-- test: a-let-array-holding-u64-max-reads-back-u64-max -->
@@ -4088,7 +3989,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: specs/arrays/error.resize-cannot-grow-an-array-whose-element-excludes-zero.maxon:8:5: 'resize' cannot grow an array of 'Percent': the grown slots are zero and zero is not a value of 'Percent'. Append with 'push(value)' or 'growFilled(n, value:)'
+error E3106: specs/arrays/error.resize-cannot-grow-an-array-whose-element-excludes-zero.maxon:8:5: 'resize' is refused for an array of 'Percent': it may grow, and the grown slots are zero and zero is not a value of 'Percent'. Shrink with 'truncate(n)'; grow with 'push(value)' or 'growFilled(n, value:)'
 ```
 
 <!-- test: growfilled-supplies-the-element-an-excluding-alias-needs -->
@@ -4125,12 +4026,12 @@ error E3106: specs/arrays/error.a-fixed-array-cannot-hold-an-alias-that-excludes
 ```
 
 <!-- test: error.a-closure-handing-a-captured-let-array-to-a-function-value-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The same for a captured `let` array literal.
+The same for a captured `let` array literal: the closure hands what it captured to a function that changes it, and its function type
+does not declare that it changes what it captured.
 ```maxon
 typealias CountArray = Array with Count
 
-function grow(a CountArray) returns Count
+function grow(mutates a CountArray) returns Count
 	a.push(2)
 	return a.count()
 end 'grow'
@@ -4139,20 +4040,19 @@ function main() returns ExitCode
 	let a = [1 as Count]
 	let f = grow
 	let g = function() gives f(a)
-	return g() as ExitCode
+	return try g() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:12:29: cannot write 'a' through the closure that captures it: 'a' is immutable
+error E3210: <fragment>:12:29: function value for 'fn() returns Count' writes data it captured, but 'fn() returns Count' does not declare `mutates captures`
 ```
 
 <!-- test: error.a-closure-handing-a-captured-let-fixed-array-to-a-function-value-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 The same for a captured `FixedArray from` literal.
 ```maxon
 typealias CountVector = FixedArray with 3 Count
 
-function poke(v CountVector) returns Count
+function poke(mutates v CountVector) returns Count
 	v.set(0, value: 9)
 	return v.count()
 end 'poke'
@@ -4161,29 +4061,30 @@ function main() returns ExitCode
 	let v = FixedArray from [1 as Count, 2 as Count, 3 as Count]
 	let f = poke
 	let g = function() gives f(v)
-	return g() as ExitCode
+	return try g() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:12:29: cannot write 'v' through the closure that captures it: 'v' is immutable
+error E3210: <fragment>:12:29: function value for 'fn() returns Count' writes data it captured, but 'fn() returns Count' does not declare `mutates captures`
 ```
 
 <!-- test: a-closure-capturing-a-var-array-may-hand-it-to-a-function-value -->
-<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures (docs/DIFFERENCES.md: Function values) -->
-An array that is a clone of the literal is writable, so the same closure is accepted.
+An array that is a clone of the literal is writable, so the same closure is accepted where its function type declares that it changes what it captured.
 ```maxon
 typealias CountArray = Array with Count
 
-function grow(a CountArray) returns Count
+typealias Grow = function() returns Count mutates captures
+
+function grow(mutates a CountArray) returns Count
 	a.push(2)
 	return a.count()
 end 'grow'
 
 function main() returns ExitCode
-	let a = [1 as Count].clone()
+	var a = [1 as Count].clone()
 	let f = grow
-	let g = function() gives f(a)
-	return g() as ExitCode
+	var g = (function() gives f(a)) as Grow
+	return try g() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```exitcode
@@ -4341,7 +4242,6 @@ end 'main'
 ```
 
 <!-- test: error.a-merge-of-a-negative-and-an-unsigned-value-has-no-known-range -->
-<!-- skip: language difference: a merge of a value that may be negative and one past i64.max has no 64-bit word to be computed in, which is E3005 where the two meet, where maxon refuses the let that starts from it (E2004) (docs/DIFFERENCES.md: A full-range integer and a `Count` have no common word) -->
 A merge needing both a negative value and a value above `i64.max` has no common interval, so the `let` is refused as it is for any value of unknown range.
 ```maxon
 function main() returns ExitCode
@@ -4351,7 +4251,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:4:10: A let cannot start from a number whose range is unknown: write 'let name = expr as Type'.
+error E3005: specs/arrays/error.a-merge-of-a-negative-and-an-unsigned-value-has-no-known-range.maxon:4:10: no 64-bit word holds both int(1 to 18446744073709551615) and -1: one may be negative and the other is past i64.max; cast one with 'as <Alias>' to a range that is not negative, or that stays within i64.max
 ```
 
 <!-- test: error.a-set-from-a-mixed-sign-literal-is-refused -->
@@ -4616,7 +4516,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: <fragment>:11:9: 'resize' cannot grow an array of 'Level': the grown slots are zero and zero is not a value of 'Level'. Append with 'push(value)' or 'growFilled(n, value:)'
+error E3106: <fragment>:11:9: 'resize' is refused for an array of 'Level': it may grow, and the grown slots are zero and zero is not a value of 'Level'. Shrink with 'truncate(n)'; grow with 'push(value)' or 'growFilled(n, value:)'
 ```
 
 <!-- test: error.create-with-capacity-zeroed-cannot-hold-a-payload-free-union-whose-tags-exclude-zero -->
@@ -4750,7 +4650,6 @@ end 'main'
 ```
 
 <!-- test: error.a-handle-of-a-type-nothing-spawns-is-an-unknown-type -->
-<!-- skip: language difference: an error is reported once, and the use of what it refused (a later call on a value of the unknown type) is a consequence of it, which is not shown, where maxon repeats E3011 at the use (docs/COMPILER.md, Pipeline: the use of what an earlier error refused is a consequence of that error) -->
 Whether a type is a service is a whole-program property, so `Worker.handle` names a type only in a program that spawns a `Worker`. Without a `spawn` the element is an unknown type, and it is refused as one rather than judged for a zero value.
 ```maxon
 export typealias Digit = int(0 to 9)
@@ -4776,8 +4675,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3011: <fragment>:14:32: Unknown type 'Worker.handle'
-error E3011: <fragment>:19:22: Unknown type 'Worker.handle'
+error E3011: <fragment>:14:32: Unknown type 'Worker.handle': 'Worker' is no service, so nothing spawns it
 ```
 
 <!-- test: error.create-with-capacity-zeroed-cannot-hold-an-unknown-type -->
@@ -4841,7 +4739,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: specs/arrays/error.resize-cannot-grow-an-array-of-promises.maxon:10:11: 'resize' cannot grow an array of 'Promise with Digit': a grown slot holds NO element — Maxon has no default constructor — so 'count()' would not agree with 'get()'. Append with 'push(value)'
+error E3106: specs/arrays/error.resize-cannot-grow-an-array-of-promises.maxon:10:11: 'resize' is refused for an array of 'Promise with Digit': it may grow, and a grown slot holds NO element — Maxon has no default constructor — so 'count()' would not agree with 'get()'. Shrink with 'truncate(n)'; grow by appending with 'push(value)'
 ```
 
 <!-- test: create-with-capacity-not-zeroed-holds-a-promise -->
@@ -4938,47 +4836,27 @@ error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-a-tuple.
 ```
 
 <!-- test: create-with-capacity-zeroed-holds-an-enum-whose-first-case-is-zero -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
-A plain enum numbers its first case 0, an explicit raw value of 0 names a case too, and a string-backed enum stores declaration indices, so each admits the zeroed form and its zeroed slots read as the case numbered 0.
+A plain enum numbers its first case 0 and writes no raw value, so it admits the zeroed form and its zeroed slots read as its first case.
 ```maxon
 enum Plain
 	first
 	second
 end 'Plain'
 
-enum Gauge
-	idle = 0
-	busy = 5
-end 'Gauge'
-
-enum Mime
-	json = "application/json"
-	html = "text/html"
-end 'Mime'
-
 typealias PlainArray = Array with Plain
-
-typealias GaugeArray = Array with Gauge
-
-typealias MimeArray = Array with Mime
 
 function main() returns ExitCode
 	let plain = PlainArray.create(2)
-	let gauges = GaugeArray.create(2, zeroed: true)
-	let mimes = MimeArray.create(0)
-	mimes.resize(2)
 	let first = try plain.get(1) otherwise Plain.second
-	let second = try gauges.get(1) otherwise Gauge.busy
-	let third = try mimes.get(1) otherwise Mime.html
-	print("{first.name} {second.name} {third.name}\n")
-	return (plain.count() + gauges.count() + mimes.count()) as ExitCode
+	print("{first.name}\n")
+	return try plain.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```exitcode
-6
+2
 ```
 ```stdout
-first idle json
+first
 ```
 
 <!-- test: an-enum-whose-raw-values-exclude-zero-is-filled-with-a-case -->
@@ -5071,9 +4949,49 @@ error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-a-tag-se
 error E3106: specs/arrays/error.create-with-capacity-zeroed-cannot-hold-a-tag-set-without-zero-at-any-backing.maxon:46:28: 'create(n)' cannot publish zeroed slots of 'Mark': zero is not a value of 'Mark'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
-<!-- test: create-with-capacity-zeroed-holds-an-enum-with-a-zero-tag-at-any-backing -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
-A tag of 0 is a case whichever way it arrives: an auto-increment that lands on 0, a float `0.0`, a character `'\0'`, and a struct or function backing, whose tags are declaration indices. A zeroed slot reads as the case that owns 0.
+<!-- test: error.zeroed-slots-of-an-enum-with-a-raw-value-of-0-or-a-string-are-refused -->
+An explicit raw value of 0 names a case by its raw value rather than its place, and a string-backed enum stores declaration
+indices behind its strings, so neither has a zero value: `create(2, zeroed: true)` and `resize` are refused for both.
+```maxon
+enum Gauge
+	idle = 0
+	busy = 5
+end 'Gauge'
+
+enum Mime
+	json = "application/json"
+	html = "text/html"
+end 'Mime'
+
+typealias GaugeArray = Array with Gauge
+
+typealias MimeArray = Array with Mime
+
+function gauges() returns Count
+	let gauges = GaugeArray.create(2, zeroed: true)
+	return gauges.count()
+end 'gauges'
+
+function mimes() returns Count
+	var mimes = MimeArray.create(0)
+	mimes.resize(2)
+	return mimes.count()
+end 'mimes'
+
+function main() returns ExitCode
+	print("{gauges()} {mimes()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3106: specs/arrays/error.zeroed-slots-of-an-enum-with-a-raw-value-of-0-or-a-string-are-refused.maxon:17:33: 'create(n)' cannot publish zeroed slots of 'Gauge': zero is not a value of 'Gauge'. Create it empty with 'create(0)' and append with 'push(value)'
+error E3106: specs/arrays/error.zeroed-slots-of-an-enum-with-a-raw-value-of-0-or-a-string-are-refused.maxon:23:8: 'resize' is refused for an array of 'Mime': it may grow, and the grown slots are zero and zero is not a value of 'Mime'. Shrink with 'truncate(n)'; grow with 'push(value)' or 'growFilled(n, value:)'
+```
+
+<!-- test: error.create-with-capacity-zeroed-of-an-enum-that-writes-a-raw-value-is-refused -->
+An enum has a zero value only when none of its cases writes a raw value: its first case is the zeroed slot. A raw value of
+any kind, an auto-increment that lands on 0, a float `0.0`, a character `'\0'`, and a struct or function backing, names a case
+by something other than its place, so no zeroed slot is one of them and the `create` is refused, whichever way the raw value arrives.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -5086,11 +5004,11 @@ type Meta
 end 'Meta'
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise 0
 end 'double'
 
 function triple(x Integer) returns Integer
-	return x * 3
+	return try x * 3 otherwise 0
 end 'triple'
 
 enum Climb
@@ -5129,26 +5047,42 @@ typealias TimingArray = Array with Timing
 
 typealias OpArray = Array with Op
 
-function main() returns ExitCode
+function climbs() returns Count
 	let climbs = ClimbArray.create(2)
+	return climbs.count()
+end 'climbs'
+
+function ratios() returns Count
 	let ratios = RatioArray.create(2)
+	return ratios.count()
+end 'ratios'
+
+function marks() returns Count
 	let marks = MarkArray.create(2)
+	return marks.count()
+end 'marks'
+
+function timings() returns Count
 	let timings = TimingArray.create(2)
+	return timings.count()
+end 'timings'
+
+function ops() returns Count
 	let ops = OpArray.create(2)
-	let climb = try climbs.get(1) otherwise Climb.above
-	let ratio = try ratios.get(1) otherwise Ratio.whole
-	let mark = try marks.get(1) otherwise Mark.letter
-	let timing = try timings.get(1) otherwise Timing.slow
-	let op = try ops.get(1) otherwise Op.tripleOp
-	print("{climb.name} {ratio.name} {mark.name} {timing.name} {op.name}\n")
+	return ops.count()
+end 'ops'
+
+function main() returns ExitCode
+	print("{climbs()} {ratios()} {marks()} {timings()} {ops()}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-zero none nul fast doubleOp
+```maxoncstderr
+error E3106: <fragment>:57:33: 'create(n)' cannot publish zeroed slots of 'Climb': zero is not a value of 'Climb'. Create it empty with 'create(0)' and append with 'push(value)'
+error E3106: <fragment>:62:33: 'create(n)' cannot publish zeroed slots of 'Ratio': zero is not a value of 'Ratio'. Create it empty with 'create(0)' and append with 'push(value)'
+error E3106: <fragment>:67:31: 'create(n)' cannot publish zeroed slots of 'Mark': zero is not a value of 'Mark'. Create it empty with 'create(0)' and append with 'push(value)'
+error E3106: <fragment>:72:35: 'create(n)' cannot publish zeroed slots of 'Timing': zero is not a value of 'Timing'. Create it empty with 'create(0)' and append with 'push(value)'
+error E3106: <fragment>:77:27: 'create(n)' cannot publish zeroed slots of 'Op': zero is not a value of 'Op'. Create it empty with 'create(0)' and append with 'push(value)'
 ```
 
 <!-- test: a-map-keyed-by-an-enum-whose-raw-values-exclude-zero-still-compiles -->
@@ -5290,7 +5224,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: specs/arrays/error.resize-in-a-user-generic-body-is-refused-for-a-managed-instantiation.maxon:11:9: 'resize' cannot grow an array of a type parameter: 'Element' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so the grown slots are zero and zero is not a value of it. Append with 'push(value)' or 'growFilled(n, value:)'
+error E3106: specs/arrays/error.resize-in-a-user-generic-body-is-refused-for-a-managed-instantiation.maxon:11:9: 'resize' is refused for an array of a type parameter: 'Element' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so a grown slot would be zero and zero is not a value of it. Shrink with 'truncate(n)'; grow with 'push(value)' or 'growFilled(n, value:)'
 ```
 
 <!-- test: error.resize-in-a-user-generic-body-is-refused-for-an-enum-instantiation -->
@@ -5326,7 +5260,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: specs/arrays/error.resize-in-a-user-generic-body-is-refused-for-an-enum-instantiation.maxon:16:9: 'resize' cannot grow an array of a type parameter: 'Element' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so the grown slots are zero and zero is not a value of it. Append with 'push(value)' or 'growFilled(n, value:)'
+error E3106: specs/arrays/error.resize-in-a-user-generic-body-is-refused-for-an-enum-instantiation.maxon:16:9: 'resize' is refused for an array of a type parameter: 'Element' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so a grown slot would be zero and zero is not a value of it. Shrink with 'truncate(n)'; grow with 'push(value)' or 'growFilled(n, value:)'
 ```
 
 <!-- test: error.resize-in-a-user-generic-body-is-refused-for-a-zero-excluding-alias-instantiation -->
@@ -5359,7 +5293,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: specs/arrays/error.resize-in-a-user-generic-body-is-refused-for-a-zero-excluding-alias-instantiation.maxon:13:9: 'resize' cannot grow an array of a type parameter: 'Element' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so the grown slots are zero and zero is not a value of it. Append with 'push(value)' or 'growFilled(n, value:)'
+error E3106: specs/arrays/error.resize-in-a-user-generic-body-is-refused-for-a-zero-excluding-alias-instantiation.maxon:13:9: 'resize' is refused for an array of a type parameter: 'Element' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so a grown slot would be zero and zero is not a value of it. Shrink with 'truncate(n)'; grow with 'push(value)' or 'growFilled(n, value:)'
 ```
 
 <!-- test: error.one-zero-excluding-instantiation-refuses-a-generic-body-that-resizes -->
@@ -5400,12 +5334,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3106: specs/arrays/error.one-zero-excluding-instantiation-refuses-a-generic-body-that-resizes.maxon:16:9: 'resize' cannot grow an array of a type parameter: 'Element' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so the grown slots are zero and zero is not a value of it. Append with 'push(value)' or 'growFilled(n, value:)'
+error E3106: specs/arrays/error.one-zero-excluding-instantiation-refuses-a-generic-body-that-resizes.maxon:16:9: 'resize' is refused for an array of a type parameter: 'Element' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so a grown slot would be zero and zero is not a value of it. Shrink with 'truncate(n)'; grow with 'push(value)' or 'growFilled(n, value:)'
 ```
 
-<!-- test: a-generic-body-that-zero-fills-is-accepted-when-every-instantiation-admits-zero -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
-`create(n)` and `resize` over the type parameter are accepted while every instantiation has a zero value: a plain integer alias and an enum with a case whose raw value is 0.
+<!-- test: error.a-generic-body-that-zero-fills-is-refused-whatever-its-instantiations-are -->
+A generic body is checked once, against its bounds, and not once per instantiation: `create(n)` and `resize` over the type
+parameter are refused because `Element` may be instantiated with a type that has no zero value, though the only instantiations
+here, a plain integer alias and an enum with a case whose raw value is 0, would each have admitted it.
 ```maxon
 enum Gauge
 	idle = 0
@@ -5427,10 +5362,6 @@ type Pool uses Element
 	function size() returns Count
 		return items.count()
 	end 'size'
-
-	function first() returns Element
-		return try items.get(0) otherwise panic("a zeroed slot")
-	end 'first'
 end 'Pool'
 
 typealias CountPool = Pool with Count
@@ -5442,15 +5373,13 @@ function main() returns ExitCode
 	let gauges = GaugePool.create()
 	counts.grow()
 	gauges.grow()
-	print("{counts.size()} {gauges.size()} {counts.first()} {gauges.first().name}\n")
+	print("{counts.size()} {gauges.size()}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-5 5 0 idle
+```maxoncstderr
+error E3106: specs/arrays/error.a-generic-body-that-zero-fills-is-refused-whatever-its-instantiations-are.maxon:12:35: 'create(n)' cannot publish zeroed slots of a type parameter: 'Element' may be instantiated with a type that has no zero value (a managed type, a slot key, an enum, or a ranged alias that excludes 0). Create it empty with 'create(0)' and append with 'push(value)'
+error E3106: specs/arrays/error.a-generic-body-that-zero-fills-is-refused-whatever-its-instantiations-are.maxon:16:9: 'resize' is refused for an array of a type parameter: 'Element' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), so a grown slot would be zero and zero is not a value of it. Shrink with 'truncate(n)'; grow with 'push(value)' or 'growFilled(n, value:)'
 ```
 
 <!-- test: a-generic-body-that-appends-is-accepted-at-an-enum-that-excludes-zero -->
@@ -5620,45 +5549,75 @@ end 'main'
 error E2015: <fragment>:4:42: Unsupported: 'zeroed:' takes the literal 'true' or 'false' — whether a type has a zero value is decided where 'create' is written
 ```
 
-<!-- test: create-with-capacity-allocates-one-record-and-buffer-together -->
-<!-- MmTrace -->
-The zeroed form is one `__mm_alloc`: the record and its buffer share a box.
+<!-- test: create-with-capacity-allocates-once-for-record-and-buffer -->
+The zeroed form is one allocation, whatever the capacity within the co-allocation bound: the record and its buffer share it, and dropping the array is one free. The counts come from a loop, so no array is a frame area.
 ```maxon
+function made(count Count) returns Count
+	let bytes = ByteArray.create(count)
+	return bytes.count()
+end 'made'
+
 function main() returns ExitCode
-	let bytes = ByteArray.create(16)
-	return try bytes.count() as ExitCode otherwise panic("out of range")
+	var count = 16 as Count
+	while count < 18 'each'
+		let allocsBefore = HeapStats.threadAllocations()
+		let freesBefore = HeapStats.threadFrees()
+		let size = made(count)
+		let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+		let released = try HeapStats.threadFrees() - freesBefore otherwise panic("a counter falls")
+		if size != count 'size'
+			return 1
+		end 'size'
+		if allocs != 1 'allocs'
+			return 2
+		end 'allocs'
+		if released != 1 'frees'
+			return 3
+		end 'frees'
+		count = count + 1
+	end 'each'
+	return 0
 end 'main'
 ```
 ```exitcode
-16
+0
 ```
 
-```mm-trace
-mm_alloc ArrayRecord #1 size=80
-mm_decref ArrayRecord #1 rc=0
-mm_free ArrayRecord #1
-```
-
-<!-- test: create-with-capacity-not-zeroed-allocates-one-record-and-buffer-together -->
-<!-- MmTrace -->
-The not-zeroed form is one `__mm_alloc` too, and 16 pushes after it allocate nothing more.
+<!-- test: create-with-capacity-not-zeroed-allocates-once-and-pushes-allocate-nothing-more -->
+The not-zeroed form is one allocation too, and pushing as many bytes as its capacity allocates nothing more. The counts come from a loop, so no array is a frame area.
 ```maxon
-function main() returns ExitCode
-	var bytes = ByteArray.create(16, zeroed: false)
-	for i in 0 upto 16 'eachByte'
-		bytes.push(i as Byte)
+function made(count Count) returns Count
+	var bytes = ByteArray.create(count, zeroed: false)
+	for i in 0 upto count 'eachByte'
+		bytes.push(try i as Byte otherwise panic("a byte"))
 	end 'eachByte'
-	return try bytes.count() as ExitCode otherwise panic("out of range")
+	return bytes.count()
+end 'made'
+
+function main() returns ExitCode
+	var count = 16 as Count
+	while count < 18 'each'
+		let allocsBefore = HeapStats.threadAllocations()
+		let freesBefore = HeapStats.threadFrees()
+		let size = made(count)
+		let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+		let released = try HeapStats.threadFrees() - freesBefore otherwise panic("a counter falls")
+		if size != count 'size'
+			return 1
+		end 'size'
+		if allocs != 1 'allocs'
+			return 2
+		end 'allocs'
+		if released != 1 'frees'
+			return 3
+		end 'frees'
+		count = count + 1
+	end 'each'
+	return 0
 end 'main'
 ```
 ```exitcode
-16
-```
-
-```mm-trace
-mm_alloc ArrayRecord #1 size=80
-mm_decref ArrayRecord #1 rc=0
-mm_free ArrayRecord #1
+0
 ```
 
 <!-- test: create-of-zero-is-an-empty-array-for-any-element -->

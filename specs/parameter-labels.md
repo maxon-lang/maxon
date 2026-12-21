@@ -19,11 +19,11 @@ The first argument is passed positionally. Every argument after the first must b
 typealias Score = int(i64.min to i64.max)
 
 function add(a Score, b Score) returns Score
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'add'
 
 function main() returns ExitCode
-	return add(3, b: 4)
+	return try add(3, b: 4) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -39,11 +39,11 @@ After the first (positional) argument, named arguments can appear in any order:
 typealias Score = int(i64.min to i64.max)
 
 function subtract(a Score, b Score) returns Score
-	return a - b
+	return try a - b otherwise panic("out of range")
 end 'subtract'
 
 function main() returns ExitCode
-	return subtract(10, b: 3)
+	return try subtract(10, b: 3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -59,25 +59,21 @@ Parameters with default values can be omitted. A required first parameter is pas
 typealias Score = int(i64.min to i64.max)
 
 function repeat(value Score, times Score = 1) returns Score
-	return value * times
+	return try value * times otherwise panic("out of range")
 end 'repeat'
 
 function main() returns ExitCode
-	return repeat(7, times: 6)
+	return try repeat(7, times: 6) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 42
 ```
 
-### the compiler note on the four expected-error blocks
+### The errors
 
-The four `error-*` cases below carry the compiler's own DEDICATED codes rather than generic ones.
-`ErrorCodeRegistry.maxon` defines **E2053** (`callArgMissingLabel`) and **E3037**
-(`callUnknownArgLabel`) for exactly these two rules and claims them for the compiler alone. The compiler also
-positions the missing-label error at the OFFENDING ARGUMENT rather than at the call, which is what
-`consumeArgLabel`'s per-argument anchor buys. The two E2052 cases keep their registered code and
-differ only in wording.
+A later argument without its label is `E2053`, at that argument; a label that names no parameter of the callee is `E3037`;
+a label on the first argument of a callee whose first parameter has no default is `E2052`.
 
 ## Tests
 
@@ -820,16 +816,14 @@ end 'main'
 ```
 
 <!-- test: multi-line-call-match-expression-argument -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 A `match` expression written over several lines inside a split argument list keeps its own line structure.
 ```maxon
 function main() returns ExitCode
 	let n = 2
-	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 	print(match n 'pick'
-			1 gives "one\n"
-			default gives "many\n"
-		end 'pick')
+		1 gives "one\n"
+		default gives "many\n"
+	end 'pick')
 	return 0
 end 'main'
 ```
@@ -841,23 +835,23 @@ many
 ```
 
 <!-- test: multi-line-call-after-an-inactive-branch-with-an-unclosed-call -->
-<!-- skip: language difference: a directive's branches are laid out by fmt, so a branch the target leaves out has to parse too, where maxon reads nothing of it (docs/DIFFERENCES.md: A directive stands at the indent of the code around it, and every branch parses) -->
 An unclosed call in an inactive `#if` branch does not leak into the live code after it.
 ```maxon
-typealias Integer = int(i64.min to i64.max)
+typealias Integer = int(0 to 1000)
 
 function pair(a Integer, b Integer) returns Integer
-	return a * 10 + b
+	return try a * 10 + b otherwise panic("out of range")
 end 'pair'
 
 #if testing(true)
 
-function dead() returns Integer
-	return pair(1,
-	#endif
+	function dead() returns Integer
+		return pair(1,
+#endif
+
 function main() returns ExitCode
 	let r = pair(1, b: 3)
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -877,7 +871,6 @@ end 'main'
 ```
 
 <!-- test: multi-line-call-handler-block-argument-holding-nested-blocks -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 A labelled `otherwise` handler written as an argument keeps its own line structure through every block nested inside it: an `if`, a `for`, a `while`, a `match` statement and a `try` block each end at their own `end`, and the statements after them stay separate statements.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -885,7 +878,7 @@ typealias Integer = int(i64.min to i64.max)
 typealias IntArray = Array with Integer
 
 function pair(a Integer, b Integer) returns Integer
-	return a * 10 + b
+	return try a * 10 + b otherwise panic("out of range")
 end 'pair'
 
 enum Mode
@@ -894,14 +887,14 @@ enum Mode
 end 'Mode'
 
 function main() returns ExitCode
-	let xs = IntArray.create(0)
+	var xs = IntArray.create(0)
 	xs.push(4)
 	let mode = Mode.loud
-	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 	let r = pair(try xs.get(5) otherwise 'missing'
 		if xs.count() > 0 'some'
 			print("some\n")
-		end 'some' else 'none' print("none\n")
+		end 'some' else 'none'
+			print("none\n")
 		end 'none'
 		for x in xs 'each'
 			print("x={x}\n")
@@ -914,8 +907,9 @@ function main() returns ExitCode
 			quiet then print("quiet\n")
 			loud then print("loud\n")
 		end 'say'
+		var at = 9 as ElementIndex
 		try 'probe'
-			print("{xs.get(0)}\n")
+			print("{xs.get(at)}\n")
 		end 'probe' otherwise (e) 'failed'
 			match e 'why'
 				indexOutOfBounds or
@@ -925,7 +919,7 @@ function main() returns ExitCode
 		print("n={n}\n")
 		return 3
 	end 'missing', b: 1)
-	return r as ExitCode
+	return try r as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -935,22 +929,19 @@ end 'main'
 some
 x=4
 loud
-4
+failed
 n=2
 ```
 
 <!-- test: multi-line-call-match-argument-with-keyword-named-cases -->
-<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 A `match` expression written as an argument keeps its own line structure when its arms are cases named by block keywords: `end(m) gives` and `if gives` are arms, not the match's end or a new block.
 ```maxon
 typealias Num = int(0 to 1000)
 
 union Kw
 	alpha(n Num)
-	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end(m Num)
-	while (m Num)
+	while(m Num)
 	if
 	omega
 end 'Kw'
@@ -961,11 +952,12 @@ end 'show'
 
 function main() returns ExitCode
 	let k = Kw.end(2)
-	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 	show(match k 'm'
 		alpha(n) gives "alpha {n}"
-		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
-		end(m) gives "end {m}" while (m) gives "while {m}" if gives "if" omega gives "omega"
+		end(m) gives "end {m}"
+		while(m) gives "while {m}"
+		if gives "if"
+		omega gives "omega"
 	end 'm',
 		tail: "\n"
 	)

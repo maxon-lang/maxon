@@ -31,9 +31,9 @@ frame of the call and are cleared before it returns. The data may be any length 
 of associated data or cipher text is read as exactly the bytes it has, zero-padded to 16 bytes inside the routine, and the
 key stream of a partial last data block is applied to exactly those bytes, so no byte of an array past its span is read or
 written. `aesGcmSeal` needs `plaintext.count() + 16` bytes of `output` from `outputAt`, `aesGcmOpen` needs
-`sealed.count() - 16`, and `sealed` is at least 16 bytes. `output` and the array the data comes from are either the
-same bytes at the same address, which transforms the data in place, or regions that do not overlap, a zero-byte region
-overlapping nothing wherever it lies; any other overlap is refused. `aesGcmOpen` compares the two tags without a branch or an address that depends on them, and answers `false`
+`sealed.count() - 16`, and `sealed` is at least 16 bytes. `output` and the array the data comes from are two arrays,
+since one array passed as both is refused (`E3186`): to transform data in place, pass a `.clone()` of the data as the
+source, so the regions never overlap. `aesGcmOpen` compares the two tags without a branch or an address that depends on them, and answers `false`
 for a mismatch with the plain text already written, which the caller discards.
 
 `aesCtrXor` encrypts the counter blocks `counterBlock` with its last four bytes, read as a big-endian 32-bit counter,
@@ -329,10 +329,10 @@ true true 51
 0
 ```
 
-<!-- test: aes-hardware.error.a-literal-array-is-refused-as-an-output -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- test: aes-hardware.a-var-bound-to-a-literal-is-its-own-buffer-for-an-output -->
 <!-- tier: stdlib -->
-A `var` bound to a literal still names the program's constant data, so the block cannot be stored into it.
+An output `var` bound to a literal holds its own copy of the bytes, so the block is stored into the `var` and a
+second literal of the same text is unchanged.
 ```maxon
 function main() returns ExitCode
 	var key = ByteArray.create(0)
@@ -345,11 +345,16 @@ function main() returns ExitCode
 	var output = b"0123456789abcdef0123456789abcdef"
 	let plain = b"00112233445566778899aabbccddeeff"
 	__Builtins.aesEncryptBlock(output, 3, schedule, plain, 0)
+	let again = b"0123456789abcdef0123456789abcdef"
+	print("{try output.get(2) otherwise 0} {(try output.get(16) otherwise 0) != (try again.get(16) otherwise 0)} {try again.get(2) otherwise 0} {try again.get(16) otherwise 0} {try again.get(18) otherwise 0}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3207: <fragment>:15:13: 'aesEncryptBlock' needs a writable argument; 'output' is immutable
+```stdout
+50 true 50 48 50
+```
+```exitcode
+0
 ```
 
 <!-- test: aes-hardware.a-key-of-another-length-ends-the-program -->
@@ -1292,10 +1297,10 @@ true false 102
 0
 ```
 
-<!-- test: aes-hardware.error.a-literal-key-block-is-refused-as-the-gcm-init-target -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- test: aes-hardware.a-var-bound-to-a-literal-is-its-own-buffer-for-the-gcm-init-target -->
 <!-- tier: stdlib -->
-A key block that names a literal cannot be filled by `aesGcmInit`.
+A key block `var` bound to a literal holds its own copy of the bytes, so `aesGcmInit` fills the `var` and a second
+literal of the same text is unchanged.
 ```maxon
 function main() returns ExitCode
 	var key = ByteArray.create(0)
@@ -1305,13 +1310,24 @@ function main() returns ExitCode
 	end 'eachKeyByte'
 	schedule.resize(352)
 	__Builtins.aesExpandKey(schedule, key)
-	var keyBlock = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	var keyBlock = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	__Builtins.aesGcmInit(keyBlock, schedule)
+	let again = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	var same = true
+	for position in 0 upto 16 'cmp'
+		if (try keyBlock.get(position) otherwise 0) != (try again.get(position) otherwise 1) 'diff'
+			same = false
+		end 'diff'
+	end 'cmp'
+	print("{same} {keyBlock.count()} {again.count()} {try again.get(0) otherwise 0}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3207: <fragment>:14:13: 'aesGcmInit' needs a writable argument; 'keyBlock' is immutable
+```stdout
+false 432 432 48
+```
+```exitcode
+0
 ```
 
 <!-- test: aes-hardware.a-gcm-nonce-of-another-length-ends-the-program -->
@@ -1418,42 +1434,6 @@ end 'main'
 ```
 ```stdout
 the last span fits
-```
-```exitcode
-2
-```
-```stderr
-fatal error: a hardware crypto routine was handed a buffer or schedule of the wrong size
-```
-
-<!-- test: aes-hardware.a-gcm-output-that-partly-overlaps-its-source-ends-the-program -->
-<!-- skip: language difference: a call cannot pass the array it writes as another of its arguments, so the conversion passes a copy of the sealed array and the two regions never overlap (docs/DIFFERENCES.md) -->
-<!-- tier: stdlib -->
-`aesGcmOpen` over the array it reads is in place at 0, where the two regions are the same bytes, and refused at 8, where
-they overlap without being the same.
-```maxon
-function main() returns ExitCode
-	let key = ByteArray.create(0)
-	let schedule = ByteArray.create(0)
-	let keyBlock = ByteArray.create(0)
-	let nonce = ByteArray.create(0)
-	let sealed = ByteArray.create(0)
-	let additional = ByteArray.create(0)
-	key.resize(16)
-	schedule.resize(352)
-	keyBlock.resize(432)
-	nonce.resize(12)
-	sealed.resize(48)
-	__Builtins.aesExpandKey(schedule, key)
-	__Builtins.aesGcmInit(keyBlock, schedule)
-	_ = __Builtins.aesGcmOpen(sealed, 0, keyBlock, nonce, additional, sealed)
-	print("the same bytes are in place\n")
-	_ = __Builtins.aesGcmOpen(sealed, 8, keyBlock, nonce, additional, sealed)
-	return 0
-end 'main'
-```
-```stdout
-the same bytes are in place
 ```
 ```exitcode
 2

@@ -11,11 +11,11 @@ category: concurrency
 
 Cancelling a coroutine, with `.cancel()` or by dropping its promise, never tears it down mid-frame. It marks the
 coroutine cancelled, and the coroutine runs to completion through its own code. A `sleep` the coroutine is parked in
-ends early, and every `sleep` it makes afterwards yields once, so its siblings run, and returns at once. A linear value the coroutine holds is consumed by its
+ends early, and every `sleep` it makes afterwards returns at once. A linear value the coroutine holds is consumed by its
 own code, on the path the early return of the wait leads it down, so a finalizer runs and nothing leaks.
 
-`.cancel()` on a promise that is not tied returns at once and the coroutine finishes on its own, its result discarded.
-On a tied promise it waits for the coroutine to finish.
+`.cancel()` on a promise whose coroutine has started waits for the coroutine to finish, so everything the coroutine
+does on its way out comes before what the caller does after the cancel.
 
 A cancel reaches the coroutines the cancelled coroutine waits on. When it is parked in an `await` or an `awaitAny`, or
 enters one later, every coroutine it waits on there is cancelled too, and so on down the chain: their waits end early,
@@ -25,9 +25,8 @@ as it would have without the cancel.
 ## Tests
 
 <!-- test: a-cancelled-coroutine-parked-in-sleep-consumes-its-linear-value -->
-<!-- skip: language difference: p.cancel() waits for a coroutine that has started, where maxon's returns at once and lets the coroutine run on behind it, so what the coroutine prints after its cancel comes before what the caller prints after it (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- procs: 1 -->
-The coroutine builds a `Resp`, parks in `sleep(20000)`, and is cancelled. The sleep ends early, the second sleep returns at once, and the coroutine's own code consumes the value: the finalizer prints and the exit code is 0.
+The coroutine builds a `Resp`, parks in `sleep(20000)`, and is cancelled. `p.cancel()` waits for the coroutine: the sleep ends early, the second sleep returns at once, and the coroutine's own code consumes the value, so the finalizer prints before the caller's `cancelled`, and the exit code is 0.
 ```maxon
 typealias Code = int(0 to 999)
 
@@ -71,10 +70,10 @@ end 'main'
 ```
 ```stdout
 parking
-cancelled
 woke
 woke again
 fin 1
+cancelled
 done
 ```
 ```exitcode
@@ -114,11 +113,10 @@ done
 0
 ```
 
-<!-- test: a-sleep-of-a-cancelled-coroutine-lets-a-sibling-run-before-it-returns -->
-<!-- skip: language difference: p.cancel() waits for a coroutine that has started, where maxon's returns at once and lets the coroutine run on behind it, so what the coroutine prints after its cancel comes before what the caller prints after it (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
+<!-- test: a-cancel-waits-for-a-cancelled-coroutine-that-sleeps-before-a-sibling-runs -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-One processor and no preemption leave the cancelled coroutine's own sleeps as the only point where a sibling can run. The first sleep ends early when the coroutine is cancelled, and the second returns at once but yields once first, so the sibling spawned behind the cancelled coroutine prints before the coroutine finishes its loop.
+One processor and no preemption leave the cancelled coroutine's own sleeps as the only point where a sibling could run. The first sleep ends early when the coroutine is cancelled, and the second returns at once, so the coroutine finishes its loop inside `p.cancel()`, which waits for it, and the sibling started after the cancel prints after `ticks 3`.
 ```maxon
 typealias Tick = int(0 to 99)
 
@@ -149,8 +147,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-sibling
 ticks 3
+sibling
 done
 ```
 ```exitcode

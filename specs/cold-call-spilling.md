@@ -609,7 +609,6 @@ end 'main'
 ```
 
 <!-- test: a-cold-arm-that-divides-reads-its-live-values-after-the-divide -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Control for the division above with the handler running. The counter, the running sum and the
 multiplier are live across both divides of the message and are read after them, so each is saved
 before the run and reloaded after the capture of the remainder; the message reads them back.
@@ -624,28 +623,30 @@ function walk(a WordArray, n Count, m Scale, d Scale) returns Word
 	var t = 0 as Word
 	var w = 1 as Word
 	for i in 0 upto n 'each'
-		w = w * 3 + (i as Word)
+		w = try w * 3 + (i as Word) otherwise panic("out of range")
 		let v = try a.get(i) otherwise panic("ratio {m / d} remainder {m mod d} sum {t} multiplier {w} index {i}")
-		t = t + v
+		t = try t + v otherwise panic("out of range")
 	end 'each'
 	return t
 end 'walk'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 5 'seed'
 		a.push(i + 3)
 	end 'seed'
 	let dividend = try a.get(4) otherwise 1
 	let divisor = try a.get(2) otherwise 1
-	return 0 if walk(a, n: 8, m: dividend as Scale, d: divisor as Scale) == 25 else 1
+	let m = try dividend as Scale otherwise panic("out of range")
+	let d = try divisor as Scale otherwise panic("out of range")
+	return 0 if walk(a, n: 8, m: m, d: d) == 25 else 1
 end 'main'
 ```
 ```exitcode
 2
 ```
 ```stderr
-panic at a-cold-arm-that-divides-reads-its-live-values-after-the-divide.test:11: ratio 1 remainder 2 sum 25 multiplier 908 index 5
+panic at a-cold-arm-that-divides-reads-its-live-values-after-the-divide.test:13: ratio 1 remainder 2 sum 25 multiplier 908 index 5
 Stack trace:
   in walk
   in main
@@ -653,7 +654,6 @@ Stack trace:
 ```
 
 <!-- test: a-cold-arm-that-divides-by-a-constant-reads-its-live-values-after-the-divide -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Control for a divisor known at compile time. The division becomes a multiply that keeps only the high
 half of the product, whose answer is read from RDX, and the remainder is taken from that quotient. The
 run is the pre-moves into RAX, the high multiply and the capture of RDX, and the sum, multiplier and
@@ -667,27 +667,28 @@ function walk(a WordArray, n Count, m Word) returns Word
 	var t = 0 as Word
 	var w = 1 as Word
 	for i in 0 upto n 'each'
-		w = w * 3 + (i as Word)
+		w = try w * 3 + (i as Word) otherwise panic("out of range")
 		let v = try a.get(i) otherwise panic("ratio {m / 7} remainder {m mod 7} sum {t} multiplier {w} index {i}")
-		t = t + v
+		t = try t + v otherwise panic("out of range")
 	end 'each'
 	return t
 end 'walk'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 0 upto 5 'seed'
 		a.push(i + 3)
 	end 'seed'
 	let seed = try a.get(4) otherwise 1
-	return 0 if walk(a, n: 8, m: seed * 31 + 3) == 25 else 1
+	let m = try seed * 31 + 3 otherwise panic("out of range")
+	return 0 if walk(a, n: 8, m: m) == 25 else 1
 end 'main'
 ```
 ```exitcode
 2
 ```
 ```stderr
-panic at a-cold-arm-that-divides-by-a-constant-reads-its-live-values-after-the-divide.test:10: ratio 31 remainder 3 sum 25 multiplier 908 index 5
+panic at a-cold-arm-that-divides-by-a-constant-reads-its-live-values-after-the-divide.test:11: ratio 31 remainder 3 sum 25 multiplier 908 index 5
 Stack trace:
   in walk
   in main

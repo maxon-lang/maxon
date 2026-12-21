@@ -125,7 +125,7 @@ function main() returns ExitCode
 	xs.push(10)
 	xs.push(20)
 	xs.push(30)
-	try xs.managed.shiftRight(1, 1) otherwise return 98
+	try xs.managed.swap(0, j: 2) otherwise return 98
 	for x in xs 'each'
 		print("{x}\n")
 	end 'each'
@@ -137,21 +137,19 @@ error E3185: specs/library-tier-surface/error.a-managed-read-is-refused-outside-
 ```
 
 <!-- test: a-managed-read-compiles-in-the-library-tier -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
-The same program in the library tier. `shiftRight(1, 1)` releases slot 2, slides slot 1 up into it and zeroes slot 1;
-the length stays 3.
+The same program in the library tier. `swap(0, j: 2)` exchanges the first and the last slot; the length stays 3.
 ```maxon
 typealias Small = int(0 to 255)
 
 typealias SmallArray = Array with Small
 
 function main() returns ExitCode
-	let xs = SmallArray.create(0)
+	var xs = SmallArray.create(0)
 	xs.push(10)
 	xs.push(20)
 	xs.push(30)
-	try xs.managed.shiftRight(1, 1) otherwise return 98
+	try xs.managed.swap(0, j: 2) otherwise return 98
 	for x in xs 'each'
 		print("{x}\n")
 	end 'each'
@@ -159,9 +157,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-10
-0
+30
 20
+10
 ```
 ```exitcode
 0
@@ -251,7 +249,7 @@ Naming the buffer type in a declaration is refused at the type, before any value
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function bufferLength(m __ManagedMemory) returns Integer
+function bufferLength(m __ManagedMemory with Byte) returns Integer
 	return m.length()
 end 'bufferLength'
 
@@ -264,13 +262,12 @@ error E3185: <fragment>:4:25: '__ManagedMemory' named outside the library tiers:
 ```
 
 <!-- test: a-managed-memory-type-compiles-in-the-library-tier -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
-The same program in the library tier.
+The same program in the library tier, with the element type the buffer type takes.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function bufferLength(m __ManagedMemory) returns Integer
+function bufferLength(m __ManagedMemory with Byte) returns Integer
 	return m.length()
 end 'bufferLength'
 
@@ -301,12 +298,13 @@ error E3185: <fragment>:3:19: '__ManagedMemory' named outside the library tiers:
 ```
 
 <!-- test: a-managed-memory-static-compiles-in-the-library-tier -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
-The same program in the library tier.
+The same program in the library tier, with the element type the buffer type takes.
 ```maxon
+typealias Buffer = __ManagedMemory with Byte
+
 function main() returns ExitCode
-	let buffer = try __ManagedMemory.create(16, 1) otherwise return 1
+	let buffer = try Buffer.create(16, 1) otherwise return 1
 	print("{buffer.length()}\n")
 	return 0
 end 'main'
@@ -563,9 +561,9 @@ error E2015: specs/library-tier-surface/an-async-builtins-call-in-the-library-ti
 ```
 
 <!-- test: error.a-bare-managed-in-a-user-array-extension-is-refused -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 Inside an `extension Array`, `managed` names the receiver's buffer field without a `self.`; it is the same
 door as `.managed`.
+
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -586,13 +584,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:7:10: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use the 'Array' methods
+error E3185: specs/library-tier-surface/error.a-bare-managed-in-a-user-array-extension-is-refused.maxon:8:10: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use the 'Array' methods
 ```
 
 <!-- test: a-bare-managed-in-an-array-extension-compiles-in-the-library-tier -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
-The same program in the library tier.
+The same program in the library tier, where the receiver's buffer may be read.
+
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -605,7 +603,7 @@ extension Array
 end 'Array'
 
 function main() returns ExitCode
-	let xs = IntArray.create(0)
+	var xs = IntArray.create(0)
 	xs.push(7)
 	xs.push(8)
 	print("{xs.rawLength()}\n")
@@ -633,7 +631,7 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function lengthOf(m __ManagedMemory) returns Integer
+function lengthOf(m __ManagedMemory with Byte) returns Integer
 	return m.length()
 end 'lengthOf'
 ```
@@ -643,7 +641,6 @@ error E3185: <fragment>:10:21: '__ManagedMemory' named outside the library tiers
 ```
 
 <!-- test: several-raw-doors-compile-in-the-library-tier -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The same program in the library tier.
 ```maxon
@@ -655,7 +652,7 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function lengthOf(m __ManagedMemory) returns Integer
+function lengthOf(m __ManagedMemory with Byte) returns Integer
 	return m.length()
 end 'lengthOf'
 ```
@@ -682,9 +679,29 @@ error E3185: specs/library-tier-surface/error.a-managed-directory-static-is-refu
 ```
 
 <!-- test: a-managed-directory-static-compiles-in-the-library-tier -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
-The same program in the library tier.
+The library tier calls the one static the library declares of the raw OS directory type, `resolve`, which throws for a path
+that names nothing.
+```maxon
+function main() returns ExitCode
+	let physical = try __ManagedDirectory.resolve(b"no-such-directory-for-this-case".managed) otherwise (e) 'missing'
+		print("missing\n")
+		return 0
+	end 'missing'
+	print("{physical.length()}\n")
+	return 0
+end 'main'
+```
+```stdout
+missing
+```
+```exitcode
+0
+```
+
+<!-- test: error.a-managed-directory-static-that-the-library-does-not-declare-is-undefined-in-the-library-tier -->
+<!-- tier: stdlib -->
+The same program as the refusal above, in the library tier: `currentPath` is not a static of the type there.
 ```maxon
 function main() returns ExitCode
 	let cwd = try __ManagedDirectory.currentPath() otherwise return 1
@@ -692,11 +709,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-true
-```
-```exitcode
-0
+```maxoncstderr
+error E3004: <fragment>:3:35: call to undefined function '__ManagedDirectory.currentPath': the '__' prefix names a compiler intrinsic, and no intrinsic of that name exists
 ```
 
 <!-- test: error.the-managed-directory-type-is-refused-outside-the-library-tiers -->
@@ -716,12 +730,11 @@ error E3185: specs/library-tier-surface/error.the-managed-directory-type-is-refu
 ```
 
 <!-- test: the-managed-directory-type-compiles-in-the-library-tier -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
-The same program in the library tier.
+The library tier names the handle type in a signature.
 ```maxon
 public function nameLength(d __ManagedDirectory) returns Count
-	return d.filename().length()
+	return 0
 end 'nameLength'
 
 function main() returns ExitCode
@@ -736,31 +749,55 @@ declared
 0
 ```
 
-<!-- test: error.a-managed-file-static-is-refused-outside-the-library-tiers -->
+<!-- test: error.a-managed-directory-method-that-the-library-does-not-declare-is-undefined-in-the-library-tier -->
+<!-- tier: stdlib -->
+The same program as the refusal above, in the library tier: `filename` is not a method of the type there.
 ```maxon
+public function nameLength(d __ManagedDirectory) returns Count
+	return d.filename().length()
+end 'nameLength'
+
 function main() returns ExitCode
-	let there = __ManagedFile.exists(b"no-such-file-for-this-case.bin".managed)
-	print("{there}\n")
+	print("declared\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:3:14: '__ManagedFile' named outside the library tiers: the raw OS file handle type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'File'
+error E4006: <fragment>:3:11: Type '__ManagedDirectory' has no method named 'filename'
+```
+
+<!-- test: error.a-managed-file-static-is-refused-outside-the-library-tiers -->
+```maxon
+function main() returns ExitCode
+	let opened = try __ManagedFile.openRead(b"no-such-file-for-this-case.bin".managed) otherwise (e) 'missing'
+		print("missing\n")
+		return 0
+	end 'missing'
+	try opened.close() otherwise ignore
+	print("opened\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3185: <fragment>:3:19: '__ManagedFile' named outside the library tiers: the raw OS file handle type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'File'
 ```
 
 <!-- test: a-managed-file-static-compiles-in-the-library-tier -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The same program in the library tier.
 ```maxon
 function main() returns ExitCode
-	let there = __ManagedFile.exists(b"no-such-file-for-this-case.bin".managed)
-	print("{there}\n")
+	let opened = try __ManagedFile.openRead(b"no-such-file-for-this-case.bin".managed) otherwise (e) 'missing'
+		print("missing\n")
+		return 0
+	end 'missing'
+	try opened.close() otherwise ignore
+	print("opened\n")
 	return 0
 end 'main'
 ```
 ```stdout
-0
+missing
 ```
 ```exitcode
 0
@@ -775,10 +812,15 @@ type Reader
 	static function open(path ByteArray) returns Self throws __ManagedFileError
 		return Self{file: try __ManagedFile.openRead(path.managed)}
 	end 'open'
+
+	function close(destructs self) throws __ManagedFileError
+		try self.file.close()
+	end 'close'
 end 'Reader'
 
 function opens(path ByteArray) returns bool
-	_ = try Reader.open(path) otherwise return false
+	let reader = try Reader.open(path) otherwise return false
+	try reader.close() otherwise return false
 	return true
 end 'opens'
 
@@ -792,7 +834,6 @@ error E3185: <fragment>:3:14: '__ManagedFile' named outside the library tiers: t
 ```
 
 <!-- test: the-managed-file-type-compiles-in-the-library-tier -->
-<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
 <!-- tier: stdlib -->
 The same program in the library tier.
 ```maxon
@@ -802,10 +843,15 @@ type Reader
 	static function open(path ByteArray) returns Self throws __ManagedFileError
 		return Self{file: try __ManagedFile.openRead(path.managed)}
 	end 'open'
+
+	function close(destructs self) throws __ManagedFileError
+		try self.file.close()
+	end 'close'
 end 'Reader'
 
 function opens(path ByteArray) returns bool
-	_ = try Reader.open(path) otherwise return false
+	let reader = try Reader.open(path) otherwise return false
+	try reader.close() otherwise return false
 	return true
 end 'opens'
 
@@ -896,7 +942,6 @@ declared
 ```
 
 <!-- test: error.a-self-managed-read-in-an-array-extension-is-refused-at-the-field -->
-<!-- skip: minimaxon has no identity operator -->
 An `extension Array` in a program file is not the standard library: `self.managed` is the raw buffer, and the refusal
 lands on the field itself, not on a later member.
 
@@ -904,8 +949,7 @@ lands on the field itself, not on a later member.
 extension Array
 	function probe() returns bool
 		let m = self.managed
-		// TODO: minimaxon has no identity operator
-		return m is self.managed
+		return m.length() > 0
 	end 'probe'
 end 'Array'
 
@@ -919,16 +963,13 @@ error E3185: <fragment>:4:16: '.managed' read from outside the library tiers: a 
 ```
 
 <!-- test: a-self-managed-read-in-an-array-extension-compiles-in-the-library-tier -->
-<!-- skip: minimaxon has no identity operator -->
 <!-- tier: stdlib -->
-The same program in the library tier.
+The same read in the library tier, used in place: the buffer is not kept in a binding there.
 
 ```maxon
 extension Array
 	function probe() returns bool
-		let m = self.managed
-		// TODO: minimaxon has no identity operator
-		return m is self.managed
+		return self.managed.length() > 0
 	end 'probe'
 end 'Array'
 
@@ -939,6 +980,28 @@ end 'main'
 ```
 ```exitcode
 1
+```
+
+<!-- test: error.a-self-managed-read-bound-in-an-array-extension-is-refused-in-the-library-tier -->
+<!-- tier: stdlib -->
+The same program as the refusal outside the library tiers, with its binding: the buffer is the array seen as one, so a name
+cannot take it from the borrowed receiver, and the local would end holding an array of an element that may not be dropped.
+```maxon
+extension Array
+	function probe() returns bool
+		let m = self.managed
+		return m.length() > 0
+	end 'probe'
+end 'Array'
+
+function main() returns ExitCode
+	let bytes = b"hello".clone()
+	return 1 if bytes.probe() else 0
+end 'main'
+```
+```maxoncstderr
+error E3900: <fragment>:4:11: 'self' is borrowed, not owned, so it cannot be moved into variable 'm'; use 'self.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3919: <fragment>:5:3: 'm' still holds its value at this 'return', which drops it, but '__ManagedMemory with Element' cannot be dropped ('__ManagedMemory with Element' holds 'Element' as its elements; the type parameter 'Element' is not known to be Droppable); add the bound 'where Element implements Droppable', or end it with one of its destructors or move it on
 ```
 
 <!-- test: error.a-self-managed-call-in-an-array-extension-is-refused-at-the-field -->
@@ -961,8 +1024,8 @@ error E3185: <fragment>:4:15: '.managed' read from outside the library tiers: a 
 ```
 
 <!-- test: error.a-bare-managed-read-in-an-array-extension-is-refused-at-the-field -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 The bare spelling of the same field.
+
 
 ```maxon
 extension Array
@@ -974,23 +1037,22 @@ end 'Array'
 
 function main() returns ExitCode
 	let bytes = b"hello".clone()
-	return bytes.rawLength() as ExitCode
+	return try bytes.rawLength() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:4:11: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use the 'Array' methods
+error E3185: specs/library-tier-surface/error.a-bare-managed-read-in-an-array-extension-is-refused-at-the-field.maxon:4:11: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use the 'Array' methods
 ```
 
-<!-- test: error.a-self-managed-read-in-a-string-extension-is-refused-at-the-field -->
-<!-- skip: minimaxon has no identity operator -->
-A `String`'s buffer is the same raw surface.
+<!-- test: error.a-self-managed-read-in-a-string-extension-names-no-field -->
+A `String` has no raw buffer field to read, so `self.managed` names no field.
+
 
 ```maxon
 extension String
 	function probe() returns bool
 		let m = self.managed
-		// TODO: minimaxon has no identity operator
-		return m is self.managed
+		return m.length() > 0
 	end 'probe'
 end 'String'
 
@@ -1000,7 +1062,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:4:16: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use the 'Array' methods
+error E3018: <fragment>:4:16: type 'String' has no field named 'managed'
 ```
 
 <!-- test: an-array-extension-that-uses-only-the-public-methods-compiles -->

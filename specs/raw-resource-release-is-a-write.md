@@ -1,63 +1,70 @@
 ---
 feature: raw-resource-release-is-a-write
 status: experimental
-keywords: [SharedSegment, DebugPort, SampleTimer, close, release, raw memory, read-only, shared, E3207]
+keywords: [SharedSegment, DebugPort, SampleTimer, close, release, raw memory, drop, E3900]
 category: memory
 ---
 
-# Releasing a resource, or writing its raw memory, is a write of the value that owns it
+# Releasing a resource
 
 ## Documentation
 
-A `SharedSegment` or a `DebugPort` owns an operating-system resource: a mapping, a window of scratch pages, and a
-`SampleTimer` the state of its being open. `close()` hands the resource back or closes the timer, and a method that
-lets the kernel fill the scratch pages writes them. Neither stores into a field, but both change what the value stands for, so the
-compiler counts them as writes of the receiver, exactly as it counts `push` on an array.
+A `SharedSegment`, a `DebugPort`, a `ProcessTrace`, a `SampleTimer` and a `MachinePin` own an operating-system resource: a
+mapping, a window of scratch pages, a timer's state of being open, a green thread's binding to its machine.
 
-A write needs a value that is not frozen and that other threads do not read: a registry `default` or
-`SharedValue` read, and any other frozen or read-only view, refuse the call (E3207). A `let` binding only
-forbids reassigning the name, so a `let` resource is closed exactly as a `var` one is. A resource that no one
-closed is released when its last reference drops.
+- A `SharedSegment` has no `close()`: its drop unmaps the view, closes the handle and, for the segment that published
+  the name, withdraws it. Its owner releases it by ending its scope, or sooner by passing it to a function that
+  consumes it. A function handed a segment only borrows it, so it cannot release it (E3900).
+- A `DebugPort`, a `ProcessTrace` and a `SampleTimer` are closed by `close()`, which declares `mutates self`: it
+  changes what the value stands for without storing into a field, so it takes a `var`.
+- A `MachinePin` is released by `release()`, which consumes the pin.
+
+A resource that no one released is released when its last owner drops.
 
 ## Tests
 
-<!-- test: a-let-segment-is-closed-by-its-owner -->
-<!-- skip: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop) -->
-A `let` segment is never reassigned, and the call that unmaps it writes the resource it names, so it is accepted;
-every accessor then throws `closed`.
+<!-- test: a-let-segment-is-released-by-its-owners-scope -->
+The owner of a `let` segment releases it by ending its scope: the drop withdraws the name, so the same name is published again by the next owner, which a segment still held would refuse.
 ```maxon
+function hold() returns ExitCode
+	let segment = try SharedSegment.publish("maxon-spec-raw-let", bytes: 4096) otherwise return 1
+	try segment.writeWord(0, value: 7) otherwise return 2
+	return 0
+end 'hold'
+
 function main() returns ExitCode
-	let segment = try SharedSegment.create("maxon-spec-raw-let", bytes: 4096) otherwise return 1
-	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop)
-	segment.close()
-	let refused = try segment.copyOut(0, byteCount: 8) otherwise 'closed'
-		return 0
-	end 'closed'
-	return refused.count() as ExitCode
+	let first = hold()
+	let second = hold()
+	return try (first + second) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 0
 ```
 
-<!-- test: error.a-registry-segment-cannot-be-closed-by-a-reader -->
-<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-Every thread reads a registry `default`, so no thread may unmap it under the others.
+<!-- test: error.a-borrowed-segment-cannot-be-released-by-its-reader -->
+A segment a function was handed is borrowed from its owner, so a reader cannot release it under the other holders: passing it to a function that consumes it is refused.
 ```maxon
-// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)
-default SharedSegment = try SharedSegment.create("maxon-spec-raw-registry", bytes: 4096) otherwise panic("no segment")
+function release(consumes segment SharedSegment)
+	print("{segment.segmentName()}\n")
+end 'release'
+
+function reader(segment SharedSegment)
+	release(segment)
+end 'reader'
 
 function main() returns ExitCode
-	SharedSegment.current().close()
+	let segment = try SharedSegment.publish("maxon-spec-raw-reader", bytes: 4096) otherwise return 1
+	reader(segment)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:5:25: 'close' writes its receiver; the receiver is immutable
+error E3900: <fragment>:7:10: 'segment' is borrowed, not owned, so it cannot be moved into parameter 'segment'; 'SharedSegment' cannot be copied ('SharedSegment' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
 <!-- test: a-let-pin-is-released -->
-A `MachinePin` owns the binding of a green thread to its machine, and `release()` hands it back. A `let` pin is never reassigned, so the call that unpins it is accepted.
+A `MachinePin` owns the binding of a green thread to its machine, and `release()` consumes the pin, so the call that unpins it is accepted on a `let` and the pin is not used afterwards.
 wasm32-wasi has no green threads, so it answers `E3104` for `MachinePin`; the case is pinned on the native lanes.
 ```maxon
 function main() returns ExitCode
@@ -70,23 +77,26 @@ end 'main'
 0
 ```
 
-<!-- test: a-var-segment-is-closed-by-its-owner -->
-<!-- skip: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop) -->
-The accepted twin: the owner holds the segment in a `var`, closes it, and every accessor then throws `closed`.
-
+<!-- test: a-var-segment-is-released-by-handing-it-to-a-consumer -->
+The owner of a `var` segment releases it sooner than its scope ends by passing it to a function that consumes it: the name is withdrawn at once, so the same name is published again in the same scope.
 ```maxon
+function release(consumes segment SharedSegment)
+	print("{segment.segmentName()}\n")
+end 'release'
+
 function main() returns ExitCode
-	let segment = try SharedSegment.create("maxon-spec-raw-var", bytes: 4096) otherwise return 1
-	// TODO: language difference: a SharedSegment has no close(), and its drop releases it, so a close that a later line of its scope could tell from the drop at the segment's end is not dropped (docs/DIFFERENCES.md: A shared segment is released by its drop)
-	segment.close()
-	let refused = try segment.copyOut(0, byteCount: 8) otherwise 'closed'
-		return 0
-	end 'closed'
-	return refused.count() as ExitCode
+	var segment = try SharedSegment.publish("maxon-spec-raw-var", bytes: 4096) otherwise return 1
+	release(segment)
+	segment = try SharedSegment.publish("maxon-spec-raw-var", bytes: 4096) otherwise return 2
+	try segment.writeWord(0, value: 7) otherwise return 3
+	return 0
 end 'main'
 ```
 ```exitcode
 0
+```
+```stdout
+maxon-spec-raw-var
 ```
 
 <!-- test: a-var-debug-port-is-closed-by-its-owner -->
@@ -110,8 +120,7 @@ false
 <!-- test: a-let-sample-timer-is-closed -->
 wasm32-wasi declares no SampleTimer, so the call is refused with E3004 (call to undefined function 'SampleTimer.create'), not E3104.
 
-A `SampleTimer`'s `close()` writes it — it marks the timer closed — and a `let` timer is never reassigned, so `close()`
-is accepted.
+A `SampleTimer`'s `close()` writes it (`mutates self`: it marks the timer closed), so the timer is a `var`.
 
 ```maxon
 function main() returns ExitCode

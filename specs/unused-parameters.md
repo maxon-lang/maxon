@@ -9,45 +9,24 @@ category: diagnostics
 
 ## Documentation
 
-Maxon requires all function parameters to be used. Declaring unused parameters causes a compilation error.
-
-### Example Error
+A parameter that the body never reads is accepted: the compiler checks no style rule of unused names for parameters,
+and the generated code does not depend on one. A local `let` or `var` that nothing reads is reported by `lint` (`E3219`),
+which a parameter is not.
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
 
 function add(a Score, b Score) returns Score
-	return a // Error: 'b' is unused
+	return a // accepted: 'b' is never read
 end 'add'
 ```
-Error message:
-```
-Semantic Error: The parameter 'b' is declared but its value is never used
-```
 
-### Solution
+A method that implements an interface declares every parameter the contract names, whether or not its body reads one.
 
-Only declare parameters you need:
-
-```maxon
-typealias Score = int(i64.min to i64.max)
-
-function identity(a Score) returns Score
-	return a // OK: 'a' is used
-end 'identity'
-```
-
-### Interface Method Exception
-
-Methods that implement an interface are exempt from this check (see
-`interface-conformance` spec). The implementer is forced to declare every
-parameter the contract names, even when a particular implementation does
-not need one of them. The check still applies to non-interface methods on
-the same type and to local `var`/`let` bindings inside interface methods.
 ## Tests
 
-<!-- test: single-unused -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: an-unused-parameter-is-accepted -->
+A parameter that the body never reads is accepted, and the call runs: `add` returns its first argument and the second changes nothing.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -57,30 +36,11 @@ function add(a Integer, b Integer) returns Integer
 end 'add'
 
 function main() returns ExitCode
-	return add(5, b: 10)
+	return try add(5, b: 10) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3012: specs/unused-parameters/single-unused.maxon:5:25: unused variable: 'b'
-```
-
-<!-- test: multiple-unused -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-
-typealias Integer = int(i64.min to i64.max)
-
-function test(a Integer, b Integer, c Integer) returns Integer
-	return a
-end 'test'
-
-function main() returns ExitCode
-	return test(1, b: 2, c: 3)
-end 'main'
-```
-```maxoncstderr
-error E3012: specs/unused-parameters/multiple-unused.maxon:5:26: unused variable: 'b'
-error E3012: specs/unused-parameters/multiple-unused.maxon:5:37: unused variable: 'c'
+```exitcode
+5
 ```
 
 <!-- test: all-used-ok -->
@@ -120,11 +80,9 @@ end 'main'
 
 
 <!-- test: void-function-unused -->
-⚠ **AN UNUSED NAME IS REPORTED ONLY WHEN NOTHING ELSE IS.** The unnamed second argument is `E2053`, so `main`
-is abandoned, and the unused-name reports — held back while any other diagnostic stands — say nothing, not even
-for `doNothing`, which is read in full. **The unused-parameter behaviour this case is named for is pinned by the
-other cases in this file** — `single-unused`, `multiple-unused` and `method-on-non-conforming-type-still-errors` —
-so this case pins only that the parse error is the one diagnostic.
+⚠ **A FINDING IS REPORTED ONLY WHEN NOTHING ELSE IS.** The unnamed second argument is `E2053`, so `main`
+is abandoned, and the one diagnostic is that error: `doNothing`, which is read in full, has a local that nothing
+reads, and it is not reported beside it.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -142,8 +100,8 @@ end 'main'
 error E2053: specs/unused-parameters/void-function-unused.maxon:10:15: the second and later arguments must be named ('name: value')
 ```
 
-<!-- test: method-on-non-conforming-type-still-errors -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: a-method-parameter-the-body-never-reads-is-accepted -->
+A method of a type that implements no interface may leave a parameter unread too: `helper` returns the field and `unused` changes nothing.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -162,9 +120,9 @@ end 'Plain'
 
 function main() returns ExitCode
 	let p = Plain.create(1)
-	return p.helper(5)
+	return try p.helper(5) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3012: specs/unused-parameters/method-on-non-conforming-type-still-errors.maxon:8:18: unused variable: 'unused'
+```exitcode
+1
 ```

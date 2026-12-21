@@ -10,32 +10,29 @@ category: type-system
 ## Documentation
 
 `Array` conforms to `Hashable` and `Equatable` only `where Element is Hashable and Equatable`
-(`stdlib/Array.maxon`, and `specs/array-hashable.md` for what the conformance DOES). An array whose
+(`stdlib/collections/array/Array.maxon`, and `specs/array-hashable.md` for what the conformance DOES). An array whose
 element does not satisfy that clause has no `hash`, no `equals` and no `==`/`!=`, and cannot be a `Map` or
 `Set` key.
 
 This file is the WITHHELD half; the positive cases are `array-hashable.md`'s.
 
-**One clause, one walk, three doors.** The element's conformance is decided by a single predicate
-(`ProgramSignatures.arrayElementConstraintCheck`) under a single list (`Array`'s own intrinsic conformance
-row), and three doors consume its verdict:
+**One clause, three doors.** The element's conformance is one clause, and three doors consume its verdict:
 
 - the METHOD surface — `arr.hash()` / `a.equals(b)` — refused with **E4006**, the sentence a user's own
   conditional extension is withheld with, naming the unmet interface and the element that failed it;
 - the `==` / `!=` OPERATOR, which IS `Array.equals`, so it is refused with the same sentence at the
   operator's own span;
-- a `Map` KEY or a `Set` ELEMENT, where the same verdict decides whether the array reduces to a conformer
-  name the `where` clause can discharge. `Map` and `Set` are ordinary generics (`stdlib/Map.maxon`,
-  `stdlib/Set.maxon`) with no container-specific key gate: the refusal is the ordinary **E3017**, at the
-  instantiation, and it names the constraint the argument failed.
+- a `Map` KEY or a `Set` ELEMENT. `Map` and `Set` are ordinary generics with no container-specific key gate: the refusal
+  is the ordinary **E3017**, at the instantiation, and it names the constraint the argument failed.
 
-A copy of the walk at any one of those doors is a silent wrong answer in either direction: `a == b` refused
-while the same array is still given a `Hashable` witness table and admitted as a key, or the reverse.
-Neither is a compile error and neither shows up as a failing test, which is why the cases below hold all
-three doors to one clause.
+A door that read the clause differently would admit an array as a key that `a == b` refuses, or the reverse, and neither is
+a failing program by itself, which is why the cases below hold all three doors to one clause.
 
 An array whose element satisfies the clause is a key whatever that element is — `Array with String`
 included — because `hash` and `equals` work element by element (`array-hashable.md`).
+
+A bound of a generic type's `where` clause that an `extension` declares is met like one the type declares: when another bound
+is unmet, the instantiation is refused for that bound alone.
 
 ## Tests
 
@@ -127,19 +124,6 @@ than byte-blitting a managed pointer, and
 program that COPIES NOTHING (`for … in` over a nested array, an `isEmpty()`, a `clear()`) is accepted too,
 although `stdlib/Array.maxon:147`'s `managed.slice(0, len)` is in a body compiled once for the whole program.
 
-⚠ **A stdlib-body refusal is BLAMED AT THE USER'S OWN CONSTRUCT, and the library line is kept as a
-NOTE** — the arrangement the opaque-gate cases print. It is RAISED at `stdlib/Array.maxon:83:32`,
-a line no user wrote, and REPORTED at the `typealias` whose instantiation made the element uncopyable. The
-library location reads REPO-RELATIVE because the runner rewrites the compiler's absolute `stdlib/` root the
-way it rewrites a staged fragment's path (`SpecTestRunner.rewriteSourceTierPaths`). Only the NOTE carries
-the library's line number, so an edit above `stdlib/Array.maxon:147` moves those expectations — a real
-cost, and the same one the four cases pinning `Array.maxon:407`'s panic pay. The cases that print it are
-`array-clone-managed-elements.error.clone-of-a-struct-holding-a-compiler-owned-handle-is-refused`,
-`generic-instance-clone.error.a-container-of-opaque-element-containers-is-refused`,
-`generic-type-nested-array-typealias.opaque-copy-uncopyable-instantiation-rejected` and
-`typealias-file-scope.error.contested-generic-alias-at-the-opaque-copy-gate` — each over an element
-NOTHING can clone (an OS handle).
-
 ⚠ **WHAT THE GATE REFUSES** is a compiler-owned aggregate, a base-struct-less generic instance with no
 runtime copy of its own, an existential, or a type owning one of those — and nothing else.
 ```maxon
@@ -168,47 +152,15 @@ end 'main'
 cloned
 ```
 
-<!-- test: error.the-suppression-may-not-read-a-weaker-index-than-the-report -->
-<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
+<!-- test: error.an-unmet-copyable-bound-is-reported-though-an-extension-meets-the-other-bound -->
 <!-- tier: stdlib -->
-### A `where` clause satisfied by an EXTENSION still refuses the copy gate
+### A `where` clause met by an EXTENSION still refuses the instance whose other bound is unmet
 
-⛔⛔ **THE SUPPRESSION MAY NOT READ A WEAKER CONFORMANCE INDEX THAN E3017's REPORT — THAT IS THE DIRECTION
-THAT FAILS SILENTLY.** The case above is the copy gate speaking when it should; this one pins it speaking
-where a withheld refusal would leave nothing said.
-
-`instantiationViolatesItsOwnWhereClause` withholds the refusal whenever the instantiation's own `where`
-clause is unmet, on the ground that E3017 will speak instead. That is sound only while the suppression's
-index is a SUPERSET of the report's. E3017 reads `project.conformances`, which holds every
-`extension <T> implements <I>` the real parse records (`Parser.recordExtensionConformance`) as well as each
-`type` declaration's own `implements` clause; `ProgramSignatures.sweptConformanceIndex` —
-`StructLayout.conformsTo` — holds only the latter. A weaker index yields MORE `unmet` verdicts, not fewer, so
-a suppression reading it alone fires on an instantiation E3017 then finds perfectly satisfied, and the
-program compiles with no diagnostic over a byte-blitted managed pointer.
-
-⚠ **THE CONTROL IS ONE WORD.** The same program with `where Element is Cloneable` — an interface
-`type Array … implements … Cloneable` declares on the TYPE, so the swept index HAS it — is refused whichever
-index is read, so only the extension-declared clause exercises the divergence.
-
-⭐ The suppression's index includes `ProgramSignatures.extensionDeclaredConformances`, filed by the extension
-fold BEFORE the per-conformer `where` verdict: an over-grant there can only withhold a suppression and
-restore a loud over-refusal, where an under-grant is a silent accept.
-
-⛔⛔ **THE CONFORMER IS A USER STRUCT, NOT `Array`, AND IT HAS TO BE.** This case needs an element the copy
-gate genuinely refuses, so that a WITHHELD refusal is observable, AND it needs the offending instance to be
-one the program never WROTE (`Array with Handle`, minted by `Container`'s inner
-`typealias ElementArray = Array with Element`) so that the refusal is blamed at the `NestedContainer` line
-the `where` clause hangs off. A managed-element `Array` is deep-cloneable, and any nested spelling that is
-uncopyable is uncopyable at a level the author spelled out loud — `typealias HandleArray = Array with
-__ManagedFile` is refused AT ITS OWN LINE, which blames the alias and never reaches `Container`'s clause at
-all. An OS handle behind ONE user struct gives both: `Array with Handle` is uncopyable, is minted by the
-substitution, and `Handle` takes the extension-declared `Sizer` the suppression is about.
-
-⚠ **`extension Handle implements Sizer` IS THE MECHANISM `Array`'s OWN `Hashable`/`Equatable` ARE DECLARED
-WITH** (`stdlib/Array.maxon`'s `extension Array implements Hashable, Equatable`): a conformance in
-`project.conformances` and not in `StructLayout.conformsTo`. `Sizer` rather than `Hashable` because
-`Hashable` is ALSO granted intrinsically to an array (`isIntrinsicBuiltinConformance`'s row), which would
-hide the divergence behind an answer both indexes agree on.
+`Container`'s clause has two bounds. `Element implements Sizer` is met by `extension Handle implements Sizer`, a conformance that an
+extension declares and not the type; `Element implements Copyable` is not met, because `Handle` holds an open file, which cannot be
+copied. `Container with Handle` is refused at the typealias that writes it, for the `Copyable` bound alone (E3017): the extension's
+conformance counts as met and is not named. The body's `self.items.clone()` is legal because the clause gives `Copyable`, so no
+array of handles is ever copied.
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -217,7 +169,7 @@ typealias Integer = int(i64.min to i64.max)
 type Handle
 	export var f as __ManagedFile
 
-	static function create(f __ManagedFile) returns Self
+	static function create(consumes f __ManagedFile) returns Self
 		return Self{f: f}
 	end 'create'
 end 'Handle'
@@ -232,7 +184,7 @@ extension Handle implements Sizer
 	end 'size'
 end 'Handle'
 
-type Container uses Element where Element implements Sizer
+type Container uses Element where Element implements Sizer, Element implements Copyable
 	typealias ElementArray = Array with Element
 	export var items as ElementArray
 
@@ -240,7 +192,7 @@ type Container uses Element where Element implements Sizer
 		return Self{items: ElementArray.create(0)}
 	end 'create'
 
-	function push(item Element)
+	function push(mutates self, consumes item Element)
 		self.items.push(item)
 	end 'push'
 
@@ -254,13 +206,12 @@ typealias NestedContainer = Container with Handle
 function main() returns ExitCode
 	var nc = NestedContainer.create()
 	let dup = nc.duplicate()
-	let n = dup.items.count()
-	return n as ExitCode
+	print("{dup.items.count()}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:41:11: Unsupported: `slice` COPIES each element of an `Array with <type parameter>` field, but this generic type is instantiated with a type whose managed element cannot be deep-cloned — a compiler-owned aggregate (`__ManagedFile`), a base-struct-less generic instance with no runtime copy of its own, an ELEMENT held at an interface type (an element slot is one machine word and a fat pointer is two), or a generic instance that owns one of those. String / struct / boxed-union / container (`Array with int`, `List with String`, `Array with (Array with String)`) / trivial instantiations, a record holding an interface-typed FIELD, and a declared generic's instance whose own substituted fields are all deep-cloneable (`Box with String`), ARE supported.
-note: stdlib/Array.maxon:83:32: raised inside the library, on behalf of the construct above
+error E3017: <fragment>:41:11: the type argument 'Handle' for 'Element' must be Copyable, but 'Handle' holds '__ManagedFile' in its field 'f'; '__ManagedFile' has a destructor: a '__ManagedFile' is ended only by calling one of its destructors; remove them if its values may be copied and dropped
 ```
 
 <!-- test: error.a-map-key-array-is-refused-for-its-element -->

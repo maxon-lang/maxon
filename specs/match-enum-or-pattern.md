@@ -15,11 +15,11 @@ the scrutinee equals **any** of the listed alternatives:
 ```text
 match cls 'm'
 	freshRc0 or
-		selfReturnBorrow or
-		incomingOwner gives true
+	selfReturnBorrow or
+	incomingOwner gives true
 	notManaged or
-		callReturnRc1 or
-		borrowed gives false
+	callReturnRc1 or
+	borrowed gives false
 end 'm'
 ```
 
@@ -29,7 +29,7 @@ and regardless of whether the case ordinals are contiguous.
 
 Every alternative counts, wherever it sits in the chain — toward exhaustiveness
 (no false E2026) and toward overlap detection (an alternative re-covering a case
-a prior arm already covered is E2027, even when it is not the arm's first).
+a prior arm already covered is E3006, even when it is not the arm's first).
 
 A payload binding introduced by any alternative is in scope for the arm body,
 even when it appears on a non-first alternative (`stay or walk(dir) gives dir`).
@@ -320,9 +320,8 @@ error E3129: specs/match-enum-or-pattern/error.nonfirst-alternative-payload-bind
 ```
 
 <!-- test: error.nonfirst-alternative-overlap -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 A non-first alternative (`b or c or d`) still participates in overlap detection:
-a later arm re-covering `c` is E2027, reported at the offending arm.
+a later arm re-covering `c` is E3006, reported at the offending arm.
 ```maxon
 enum E
 	a
@@ -346,7 +345,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2027: specs/match-enum-or-pattern/error.nonfirst-alternative-overlap.maxon:15:3: overlapping pattern in match: 'c' is already covered
+error E3006: <fragment>:15:3: case 'c' is matched twice
 ```
 
 <!-- test: error.a-payload-less-alternative-cannot-read-a-bound-name -->

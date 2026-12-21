@@ -1,20 +1,19 @@
 ---
 feature: isolated-recovery-advice
 status: stable
-keywords: [isolated, swap, return, advice, E3200]
+keywords: [borrow, lent, bind, exchange, clone, E3900]
 category: semantics
 ---
-# E3200 names what its position wants
+# E3900 names the way out for the position it refuses
 
 ## Documentation
 
-A value wanted isolated that is not gets advice for its position: a plain local is asked to declare itself `as isolated T`, an isolated binding is asked for a clean initializer, and a call result or another expression is asked for a fresh value, a clean call, a `swap` or an `isolated` local.
+A part of a lent record is borrowed: the caller still owns it. Moving it into a variable, or handing it to `exchange` as the value that goes into a slot, would leave two names for one value, so each is `E3900`, and the message names the ways out for that position: `.clone()` for a copy of its own or, to keep one value, passing it `mutates` to what changes it or taking it `consumes` and handing it back.
 
 ## Tests
 
-<!-- test: error.a-call-result-returned-as-isolated-names-the-clean-ways -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`source.view()` hands back the source's own cell, so a `returns isolated` return cannot be fixed by declaring anything: the advice names the values that are isolated.
+<!-- test: error.a-part-of-a-lent-record-bound-to-a-variable-is-refused -->
+`held` is a variable that would name the lent record's own cell, so it is written and returned as if it were the caller's to give: the cell is borrowed and cannot be moved into the variable.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -28,77 +27,15 @@ type Cell
 end 'Cell'
 
 type Source
-	var cell as Cell
+	export var cell as Cell
 
 	static function create() returns Self
 		return Self{cell: Cell.create(1)}
 	end 'create'
-
-	function view() returns Cell
-		return self.cell
-	end 'view'
 end 'Source'
-
-type Slot
-	export var held as Cell
-
-	static function create() returns Self
-		return Self{held: Cell.create(0)}
-	end 'create'
-end 'Slot'
-
-function viaCall(source Source) returns Cell
-	return source.view()
-end 'viaCall'
-
-function main() returns ExitCode
-	let source = Source.create()
-	let got = viaCall(source)
-	print("{got.n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:32:9: 'source.view()' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; use a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: error.a-plain-local-returned-as-isolated-is-asked-to-declare-itself -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`held` is a local that a declaration can make isolated, so the advice names the declaration.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Cell
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Cell'
-
-type Source
-	var cell as Cell
-
-	static function create() returns Self
-		return Self{cell: Cell.create(1)}
-	end 'create'
-
-	function view() returns Cell
-		return self.cell
-	end 'view'
-end 'Source'
-
-type Slot
-	export var held as Cell
-
-	static function create() returns Self
-		return Self{held: Cell.create(0)}
-	end 'create'
-end 'Slot'
 
 function viaLocal(source Source) returns Cell
-	let held = source.view()
+	var held = source.cell
 	held.n = 3
 	return held
 end 'viaLocal'
@@ -111,12 +48,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:35:9: 'held' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted. Declare it `as isolated Cell`, or pass a copy
+error E3900: <fragment>:21:20: 'source.cell' is borrowed, not owned, so it cannot be moved into variable 'held'; use 'source.cell.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-binding-initialised-from-a-view-is-asked-for-a-clean-value -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`kept` is already declared isolated, so the advice is about what initializes it.
+<!-- test: error.a-part-of-a-lent-record-is-not-the-value-of-an-exchange -->
+The value an `exchange` puts into the slot is moved there, so the lent record's own cell is refused as that value: the slot and the record would name one cell.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -130,15 +66,11 @@ type Cell
 end 'Cell'
 
 type Source
-	var cell as Cell
+	export var cell as Cell
 
 	static function create() returns Self
 		return Self{cell: Cell.create(1)}
 	end 'create'
-
-	function view() returns Cell
-		return self.cell
-	end 'view'
 end 'Source'
 
 type Slot
@@ -149,121 +81,18 @@ type Slot
 	end 'create'
 end 'Slot'
 
-function viaBinding(source Source) returns Tally
-	let kept = source.view() as Cell
-	return kept.n
-end 'viaBinding'
+function viaSwapOfAField(mutates slot Slot, source Source) returns Cell
+	return exchange(slot.held, value: source.cell)
+end 'viaSwapOfAField'
 
 function main() returns ExitCode
+	var slot = Slot.create()
 	let source = Source.create()
-	print("{viaBinding(source)}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:32:13: 'source.view() as isolated Cell' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: error.a-swap-of-a-call-result-names-the-clean-ways -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The replacement of a `swap` is wanted isolated: a call result that views another record is not.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Cell
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Cell'
-
-type Source
-	var cell as Cell
-
-	static function create() returns Self
-		return Self{cell: Cell.create(1)}
-	end 'create'
-
-	function view() returns Cell
-		return self.cell
-	end 'view'
-end 'Source'
-
-type Slot
-	export var held as Cell
-
-	static function create() returns Self
-		return Self{held: Cell.create(0)}
-	end 'create'
-end 'Slot'
-
-function viaSwapOfACall(slot Slot, source Source) returns Cell
-	return exchange(slot.held, value: source.view())
-end 'viaSwapOfACall'
-
-function main() returns ExitCode
-	let slot = Slot.create()
-	let source = Source.create()
-	let old = viaSwapOfACall(slot, source: source)
+	let old = viaSwapOfAField(slot, source: source)
 	print("{old.n}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:32:29: 'source.view()' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; use a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: error.a-swap-of-a-plain-local-is-asked-to-declare-it -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`spare` is a local the swap wants isolated, so the advice names the declaration.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Cell
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Cell'
-
-type Source
-	var cell as Cell
-
-	static function create() returns Self
-		return Self{cell: Cell.create(1)}
-	end 'create'
-
-	function view() returns Cell
-		return self.cell
-	end 'view'
-end 'Source'
-
-type Slot
-	export var held as Cell
-
-	static function create() returns Self
-		return Self{held: Cell.create(0)}
-	end 'create'
-end 'Slot'
-
-function viaSwapOfALocal(slot Slot, source Source) returns Cell
-	let spare = source.view()
-	spare.n = 9
-	return exchange(slot.held, value: spare)
-end 'viaSwapOfALocal'
-
-function main() returns ExitCode
-	let slot = Slot.create()
-	let source = Source.create()
-	let old = viaSwapOfALocal(slot, source: source)
-	print("{old.n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:35:29: 'spare' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted. Declare it `as isolated Cell`, or pass a copy
+error E3900: <fragment>:29:43: 'source.cell' is borrowed, not owned, so it cannot be moved into parameter 'value'; use 'source.cell.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```

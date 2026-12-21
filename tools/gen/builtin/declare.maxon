@@ -727,6 +727,22 @@ function surfaceIf(test String, label String, s Surface) returns String
 	return "\tif {test} '{label}'\n\t\treturn {someSurface(s)}\n\tend '{label}'\n"
 end 'surfaceIf'
 
+// unprovidedText is the table of the members that maxon provides on a type and this compiler does not: the type that says why
+// and what to write instead, and the lookup by the owner and the member.
+function unprovidedText(t Types, built Built) returns String
+	var sb = "// Unprovided is a member of maxon's that this compiler does not provide: why, and what a program writes instead. provided is\n// whether the owner has a member of the name for another use (byteAt of a buffer of bytes), which keeps the name in the roster of\n// the owner's surface, since only the use the refusal names is refused.\n"
+	sb = "{sb}type Unprovided\n\tvar why as String\n\tvar instead as String\n\tvar provided as bool\n\n"
+	sb = "{sb}\tstatic function make(consumes why String, consumes instead String, provided bool) returns Unprovided\n\t\treturn Unprovided\{why: why, instead: instead, provided: provided\}\n\tend 'make'\nend 'Unprovided'\n\n"
+	sb = "{sb}// unprovidedMember is the row of the members that this compiler does not provide that names the member of that name of the type\n// owner, or none for a member that is not in the table.\n"
+	sb = "{sb}function unprovidedMember(b Builtins, owner TypeID, name String) returns Option with Unprovided\n"
+	for r in built.unprovided 'rows'
+		let test = "owner == {maxonOwner(t, key: r.owner)} and name == {output.quoted(r.name)}"
+		let row = "Option.some(Unprovided.make({output.literal(r.why)}, instead: {output.literal(r.instead)}, provided: {built.isProvided(r.owner, name: r.name)}))"
+		sb = "{sb}\tif {test} '{output.lowerFirst(r.owner)}{output.upperFirst(r.name)}'\n\t\treturn {row}\n\tend '{output.lowerFirst(r.owner)}{output.upperFirst(r.name)}'\n"
+	end 'rows'
+	return "{sb}\treturn Option.none\nend 'unprovidedMember'\n\n"
+end 'unprovidedText'
+
 // rawSurfaceText is what the checker refuses outside the library tiers (E3185): the types of maxon's raw surface, the static
 // functions of the records whose calls are raw, and the views.
 function rawSurfaceText(t Types, built Built) returns String
@@ -807,6 +823,7 @@ function rawSurfaceText(t Types, built Built) returns String
 		if f.row.raw and f.row.rawHidden then sb = "{sb}\tif owner == {maxonOwner(t, key: f.row.methodOwner())} and name == {output.quoted(f.row.name)} then return true\n"
 	end 'hidden'
 	sb = "{sb}\treturn false\nend 'rawMemberHidden'\n\n"
+	sb = "{sb}{unprovidedText(t, built: built)}"
 	sb = "{sb}// ViewRead is what reading a built-in view gives: the value of its owner seen as an instance of another type at the same\n// type arguments (asType), or the handle of the green thread that a promise holds, a prim of the table (promiseHandle).\nenum ViewRead\n"
 	for read in ViewRead.allCaseNames 'reads'
 		sb = "{sb}\t{read}\n"

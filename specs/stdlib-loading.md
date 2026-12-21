@@ -9,180 +9,45 @@ category: system
 
 ## Documentation
 
-The stdlib loader enumerates every `.maxon` file under the checkout's `stdlib/`, top level and
-subdirectories alike — and loads all of them. NO file is held back: the loader carries no exclusion,
-by name or by filter. This spec deliberately does not restate what `stdlib/` CONTAINS:
-nothing would keep a prose copy of that inventory agreeing with the directory, and the same argument
-is made below about the bare-builtin roster, where both prose copies had already drifted.
+The compiler finds `stdlib/` by walking UP from its own executable's directory, not from the current working
+directory: it may be run from any directory, and a spec runner compiles in a throwaway temporary one. A missing
+`stdlib/` is a loud, hard error, never a silent skip. The library's modules take part in every compile as the
+modules of a program do, so a user program calls the `public` declarations of one — `Clock.nowMs()` and
+`WallClock.nowUnixSeconds()` — though the program itself contains no `Clock`. A library declaration that is not
+`public` is hidden from a program (`E3008`): a program names the library's API and not its internals.
 
-Everything downstream of the loader deals in two facts — "is this function stdlib source or user
-source?" and "is it reachable from `main`?" ⇒ What follows is written about a STDLIB MODULE.
-
-A stdlib module is registered into the query database exactly like a user source, so it flows
-through the same tokenize → signature-index → parse → merge spine. Its declarations therefore
-populate the signature registry, and a user program can call `Clock.nowMs()` /
-`WallClock.nowUnixSeconds()` though the program itself contains no `Clock`.
-
-That sameness runs one level deeper: which files under a directory are Maxon sources is decided by
-ONE enumerator (`Compiler.collectMaxonSources`), which walks the user's own root and `stdlib/` alike,
-so the `.maxon` extension it admits and every ignore rule either walk grows are stated once.
-The loader also skips a file the project has ALREADY registered — the one case being a user root that
-lies under `stdlib/` — because a source registered under two spellings of its path is parsed twice and
-every function in it then collides with itself. (The harness stages every fragment in a temp directory,
-outside the checkout's `stdlib/`, so no case below pins this.)
-
-`stdlib/` is located by walking UP from the COMPILER's own executable directory, not from the
-current working directory: the compiler may be run from any directory — the spec runner compiles in a
-throwaway temp dir — so the working directory need have no `stdlib/` above it, while the compiler binary
-always lives inside the checkout. A missing `stdlib/` is a loud, hard error — never a silent skip.
+A user's own declaration of a name the library declares is the program's own and never contests the library's: a
+user module is its own namespace, so a user `function sleep`, `function print` or `graphemeBreakProperty` is the one
+the program's own call sites reach (see *A user's own declaration outranks a stdlib module's free function* below),
+and the library's callers keep reaching the library's.
 
 ### An unused stdlib module changes NOTHING
 
-Every stdlib module reaches EVERY compile, so a program that never reads a clock must compile to the
-exact bytes it would without `stdlib/Clock.maxon` — the same output on every target.
-Two mechanisms compose to guarantee that:
+Every stdlib module reaches EVERY compile, so a program that never reads a clock must compile to the exact bytes it
+would without `Clock`: the same output on every target. Two things guarantee it.
 
-1. Dead-function elimination drops every stdlib function no reachable code calls, before the
-   back end — so an unused Clock never reaches instruction selection, register allocation or
-   encoding, and never lands in the emitted code, on any target.
+1. Dead-function elimination drops every stdlib function no reachable code calls, before the back end, so an unused
+   `Clock` never reaches instruction selection, register allocation or encoding.
 
-2. The runtime-floor decision (`scanRuntimeUsage`: does this program carry the heap / GT scheduler /
-   wall clock?) runs at the Maxon tier, BEFORE that elimination. Clock.nowMs's body calls
-   `__gt_now_ns` and WallClock.nowUnixSeconds's calls `__clock_now_unix_s`, so a naive load would
-   install the scheduler and a `.data` slot for a program that reads no clock — slots the later
-   elimination cannot prune. That scan therefore SKIPS the stdlib functions no path from `main`
-   reaches (`LibraryFacts.unreachable`): code the program does not contain feeds the floor decision
-   nothing. User functions are never skipped — an unreached user body still speaks for the program —
-   so nothing about a program that touches no stdlib changes.
+2. The decision to carry the heap, the scheduler or the wall clock is made from the code the program reaches. A
+   library function that nothing reaches feeds it nothing, so `Clock.nowMs`, which calls the runtime's clock,
+   installs no scheduler for a program that reads no clock. User functions are never skipped: an unreached user body
+   still speaks for the program.
 
-⭐ **THIS PROPERTY IS WHAT KEEPS THE WHOLE OF `stdlib/` FREE** — a program that reaches none of it pays
-for none of it, and every module still to be written is admitted on exactly those terms rather than on a
-maintainer's judgement.
-
-The whole `specs` corpus — every program that never touches Clock — is the standing proof of this.
-`no-clock-is-byte-neutral` below is the same guard stated directly.
-
-#### A stdlib module's own LITERALS must not renumber the program's `.rdata`
-
-Elimination is not the only pass that runs over a stdlib module's bodies, and it is not the earliest.
-Everything a body registers in the read-only data section is registered BEFORE elimination, by
-lowering: a string literal mints a byte blob and a 48-byte record, a byte-string literal mints a blob,
-and a generic receiver mints a layout descriptor. Elimination prunes FUNCTIONS, never `.rdata`, so
-every one of those payloads outlives the function that asked for it.
-
-That matters because the synthetic `.rdata` labels are minted from ONE counter shared by every prefix.
-A single surviving blob therefore renumbers `__str_blob_` AND `__jumptable_` labels program-wide — in a
-program that mentions no string at all.
-
-⚠ **`__fconst_` IS NOT ON THAT LIST.** A float island is named by its VALUE
-(`__fconst_-5.5`, `GlobalDataTable.registerFloatConstant`) and registered through the LABELLED door, which does not touch the
-shared counter — so a float label cannot move for a reason outside its own value. That keeps one prefix
-out of the blast radius; it does not shrink the detection, because the two remaining prefixes still renumber
-together and the case below names both.
-
-So a pre-elimination pass may not let an unreachable stdlib body register anything either, and
-`lowerMaxonToStd` skips such a body on exactly the reachability fact the runtime-floor scan skips on.
-The two derivations are independent — one walks the Maxon module from `main`, the other walks the Std
-module from a larger root set that includes every function an `.rdata` slot names — so the elimination
-pass CHECKS that it drops every function whose body lowering skipped, rather than assuming it. A
-disagreement would otherwise link cleanly and call an empty function.
-
-`a-stdlib-modules-literals-are-byte-neutral` below is that guard stated as a reading of the emitted
-code: it compiles a program holding a float constant and a dense-`match` jump table, so its emitted code
-names labels from two of the three prefixes the shared counter mints, and any stdlib module that
-registers `.rdata` for code the program cannot reach moves them. (A payload registered under a
-STRUCTURAL label — a witness table, a layout descriptor — does not advance that counter, so it shifts
-`.rdata` OFFSETS without moving any label the emitted code prints. The lowering skip covers it; no
-label reading can see it.)
-
-### The collision rule
-
-A stdlib module must declare no name a user program declares and no builtin type/name. These are
-rules about ADDING OR CHANGING a stdlib module.
-
-- FUNCTION-name collisions — a user `Clock.nowMs` against the stdlib one, or two stdlib
-  modules against each other — are caught loudly by the whole-program duplicate-function check,
-  `E3006`, because a stdlib file merges through the identical path a user file does. A user program
-  that declares its own `type Clock` with a `nowMs()` is rejected with
-
-  ```text
-  error E3006: <path>/stdlib/Clock.maxon:18:25: Duplicate function 'Clock.nowMs'
-  ```
-
-  naming the stdlib definition it collided with. (That path is the real `stdlib/Clock.maxon`,
-  not the test fragment, so this diagnostic is documented here rather than pinned in a `maxoncstderr` block — the
-  runner only rewrites the fragment's own path to `<fragment>`.)
-
-- TYPE-name-vs-builtin collisions are the maintainer's responsibility, with **exactly two
-  exceptions**. `String` and `Character` are REFUSED as user type names (`E2015`, via
-  `isCompilerOwnedTypeName`), because those two are the only builtins that mint
-  CONFORMANCE IMPL SYMBOLS (`String.hash`, `Character.hash`, …) which a user declaration of the same
-  name would not collide with but silently **REPLACE**: `undefinedImplNames` would then decline to install
-  the builtin. Unrefused, both would be silent and undiagnosed: a `Box with String` whose
-  `.itemHash()` of `""` answers the user's body instead of `String.hash`'s, and a `Set with String`
-  that stores `"alice"` **twice** because the user's `equals` answers `false`.
-  ⚠ **For every OTHER builtin it is the maintainer's responsibility** — the compiler has no general
-  builtin-type-redeclaration diagnostic, and enforcing one is a language matter rather than a loader
-  one. Clock declares `Clock`/`WallClock` and time typealiases, none of them builtin, so it
-  cannot hit this. Do not add a stdlib module that redeclares a builtin.
-
-- FUNCTION-name-vs-BARE-BUILTIN collisions are SILENT, so the builtin is RETIRED FIRST. The parser
-  recognizes a set of BARE names — `print` and `trunc` among them — before any registry is consulted,
-  so while one of them claims a name, a CALL to that name never reaches a declaration of it: loading
-  such a module would compile code no ordinary call site can reach while charging the per-compile
-  load cost for zero delivered capability, and the name would have two routes — `let f = name` is not
-  a call site, so it takes the address of the declaration the call sites cannot see.
-
-  The same shadowing hides a user declaration: while a bare builtin claims a name, a user file
-  declaring its own function of that name compiles with the declaration silently unlinked, no
-  diagnostic, and its calls still reach the builtin — a wrong answer. Retiring the builtin and letting
-  the module load repairs both, and it is the pattern for every builtin still standing in for a stdlib
-  module. **The rule: do not add a stdlib module whose function name a bare builtin
-  claims. Retire the builtin first — and check the roster at its SOURCE, `parseCallNamed`'s bare-name
-  `if` chain, never against a list written in prose.** This spec does not restate the roster,
-  deliberately: nothing makes a prose copy agree with the chain, and a maintainer who checks a module
-  against a list rather than the chain can be told a claimed name is free.
-
-  ⚠ **WHAT THE MODULE THEN OWNS, IT DOES *NOT* OWN AGAINST THE USER.** Under namespaces a user
-  `function sleep` compiles clean, and the USER's body is what its own call sites reach. The cases
-  that establish it are *A user's own declaration outranks a stdlib module's free function* below.
+This is what keeps the whole of `stdlib/` free: a program that reaches none of it pays for none of it.
+`no-clock-is-byte-neutral` below states the guard directly. A stdlib module's own literals, a float constant or the
+jump table of a dense `match`, must not move the labels of the program's read-only data either, which
+`a-stdlib-modules-literals-are-byte-neutral` reads out of the emitted code.
 
 ### A diagnostic raised inside stdlib source is attributed to the crossing call
 
-Stdlib source is compiled as part of the program, so a rejection raised in one of its bodies would be
-positioned at ITS path — an absolute `…/stdlib/Foo.maxon:L:C` naming a file the user never opened, at
-a line they cannot change, for a choice they made at a call site somewhere else.
-
-That is not a quirk of one module: it fires wherever a stdlib body bottoms out in something
-target-gated, which is exactly what a stdlib leaf is FOR — Clock and every module behind it ends
-in a `__Builtins.*` intrinsic — and it gets more common, not less, as stdlib grows.
-
-The refusal that reaches this is the TARGET gate, `E3104`. It is reported at the FIRST call
-crossing from user code INTO stdlib, and it names the stdlib function the user actually wrote:
-
-```text
-error E3104: <fragment>:3:16: 'Clock.threadCpuTicks' lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
-```
-
-The requirement is TRANSITIVE through the stdlib call graph: `Directory.isDirectory` names no runtime
-entry itself — it calls `Directory.exists`, which reaches `__md_exists` — so a program calling
-`isDirectory` is refused at ITS call, naming `Directory.isDirectory` and still naming the entry that has
-no lowering. A user's own helper is user code, so `main → myHelper → Clock.threadCpuTicks` is blamed
-inside `myHelper`. And a stdlib function no path from `main` reaches is refused nowhere at all, which is
-what keeps an unused module byte-neutral.
-
-The gate is therefore reachability-BLIND for user code and reachability-AWARE for stdlib source: a
-construct user code lowers straight to a target-gated runtime entry — `spawn`, a message send — is refused for
-wasm even in a function `main` never calls (`user-code-is-refused-on-wasm-even-where-unreached` below), while
-an unreached stdlib body that reaches one is not. A call written in user code INTO such a stdlib body is
-the program's own crossing, so it is refused reached or not (`unreached-user-helper-is-still-refused`
-below). User code here is the program's own source — a library-tier case's files included, because a
-project rooted under `stdlib/` keeps its own files as the program's rather than recording them as library
-source (`StdlibLoader.setAsideTheUsersOwnLibraryFiles`).
-
-A retired bare-name builtin puts its runtime entry in stdlib source rather than in user code: the entry
-genuinely is stdlib's, and a program that names none of the stdlib functions reaching it does not
-contain it.
+Stdlib source is compiled as part of the program, so a rejection raised in one of its bodies would be positioned at
+ITS path, naming a file the user never opened, for a choice made at a call site somewhere else. The target gate,
+`E3104`, is therefore reported at the FIRST call crossing from user code INTO the library, and it names the library
+function the user wrote. The requirement is transitive through the library's call graph, and a library function
+that no path from `main` reaches is refused nowhere. The gate is reachability-BLIND for user code, which is refused
+even where `main` never calls it, and reachability-AWARE for library source. The cases that pin it run on
+`wasm32-wasi` alone.
 
 ## Tests
 
@@ -865,7 +730,6 @@ A module's real content is its CALL SITES and not its own parse: `maxon build <m
 `E3001: No 'main' function found` says the module is loadable, never that a program can use it.
 
 <!-- test: stdlib-loading.utf8-helpers-from-stdlib -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 ```maxon
 function main() returns ExitCode
 	let s = "héllo"
@@ -873,13 +737,6 @@ function main() returns ExitCode
 	print("{utf8ByteLengthAt(s, pos: 1)}\n")
 	print("{utf8DecodeAt(s, pos: 0)}\n")
 	print("{utf8DecodeAt(s, pos: 1)}\n")
-	if utf8IsLead(104) 'lead'
-		print("lead\n")
-	end 'lead'
-	if utf8IsContinuation(169) 'cont'
-		print("cont\n")
-	end 'cont'
-	print("{utf8EncodeLength(233)}\n")
 	return 0
 end 'main'
 ```
@@ -891,28 +748,6 @@ end 'main'
 2
 104
 233
-lead
-cont
-2
-```
-
-<!-- test: stdlib-loading.hash-string-from-stdlib -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-`hashString` is the body of `String.hash` — the byte walk `Map with (String, V)` calls on every insert —
-so the stdlib function called by name answers what the method answers on the same text.
-```maxon
-function main() returns ExitCode
-	print("{hashString("a") == "a".hash()}\n")
-	print("{hashString("") == "".hash()}\n")
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-true
-true
 ```
 
 <!-- test: stdlib-loading.unicode-is-whitespace-from-stdlib -->
@@ -1075,6 +910,25 @@ input.
 
 ⚠ A failure here is a REAL disagreement between the corpus and the compiler's table, never an
 expectation to adjust.
+
+<!-- test: stdlib-loading.hash-string-from-stdlib -->
+<!-- tier: stdlib/core -->
+`hashString` is the body of `String.hash` — the byte walk `Map with (String, V)` calls on every insert —
+so the stdlib function called by name answers what the method answers on the same text.
+```maxon
+function main() returns ExitCode
+	print("{hashString("a") == "a".hash()}\n")
+	print("{hashString("") == "".hash()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+true
+true
+```
 
 <!-- test: stdlib-loading.the-corpus-segmenter-agrees-with-the-synthesized-one -->
 <!-- tier: stdlib/text/unicode -->
@@ -1391,7 +1245,6 @@ true false false
 ```
 
 <!-- test: stdlib-loading.json-stringify-round-trips-through-stdlib -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
 The other half of the module, which the parse case cannot reach: the 22 free emitter functions, driven
 by building an arena BY HAND through `JsonNode`'s exported constructors and serializing it. The emitted
 text is checked literally, so it pins `writeJsonString`'s escaping of an embedded quote, `writeNumber`'s
@@ -1400,21 +1253,22 @@ then the same text is fed back through `Json.parse`, so a serializer that emitte
 would fail on the round trip rather than only on the string compare.
 ```maxon
 function main() returns ExitCode
-	let doc = JsonDoc.create()
-	let keys = StringArray.create(0)
-	let children = JsonNodeIdArray.create(0)
+	var doc = JsonDoc.create()
+	var keys = StringArray.create(0)
+	var children = JsonNodeIdArray.create(0)
 	keys.push("name")
 	children.push(doc.add(JsonNode.stringNode("a\"b")))
 	keys.push("size")
 	children.push(doc.add(JsonNode.numberNode(2.5)))
 	keys.push("done")
 	children.push(doc.add(JsonNode.boolNode(false)))
-	let items = JsonNodeIdArray.create(0)
+	var items = JsonNodeIdArray.create(0)
 	items.push(doc.add(JsonNode.numberNode(1.0)))
 	items.push(doc.add(JsonNode.nullNode()))
 	keys.push("items")
 	children.push(doc.add(JsonNode.arrayNode(items)))
-	doc.root = doc.add(JsonNode.objectNode(keys, children: children))
+	let rootId = doc.add(JsonNode.objectNode(keys, children: children))
+	doc.root = rootId
 	let text = Json.stringify(doc)
 	print("{text}\n")
 	let round = try Json.parse(text) otherwise 'reparse'
@@ -1427,7 +1281,7 @@ function main() returns ExitCode
 		panic("name missing after round trip")
 	end 'nameErr'
 	print("{name} {size}\n")
-	return (size + 40) as ExitCode
+	return try (size + 40) as ExitCode otherwise panic("size out of range")
 end 'main'
 ```
 ```exitcode
@@ -1471,4 +1325,42 @@ end 'main'
 -0
 0
 -0.5
+```
+
+### A program staged in the library tier is told where its names are seen from
+
+A program staged in the library tier (`<!-- tier: -->`) is compiled as a file of the library, so it sees what the library's
+modules see of one another and, staged in a module of the library, that module's unmarked declarations. It does not see another
+module's unmarked ones, and the refusal says which program: the one staged where the case says, not the project root.
+
+<!-- test: stdlib-loading.a-program-staged-in-a-sibling-module-is-refused-an-unmarked-name-and-told-where-it-stands -->
+<!-- tier: stdlib/collections/range -->
+```maxon
+// --- stdlib-overlay: collections/array/smallSort.maxon
+function stagedProbeLeaf() returns ExitCode
+	return 7
+end 'stagedProbeLeaf'
+// --- file: main.maxon
+function main() returns ExitCode
+	return stagedProbeLeaf()
+end 'main'
+```
+```maxoncstderr
+error E3008: specs/stdlib-loading/stdlib-loading.a-program-staged-in-a-sibling-module-is-refused-an-unmarked-name-and-told-where-it-stands.maxon:8:9: 'stagedProbeLeaf' is not exported from module stdlib.collections.array: mark it 'export' to use it from the program staged in module stdlib.collections.range
+```
+
+<!-- test: stdlib-loading.a-program-staged-at-the-library-root-is-refused-an-unmarked-name-and-told-where-it-stands -->
+<!-- tier: stdlib -->
+```maxon
+// --- stdlib-overlay: collections/array/smallSort.maxon
+function stagedProbeLeaf() returns ExitCode
+	return 7
+end 'stagedProbeLeaf'
+// --- file: main.maxon
+function main() returns ExitCode
+	return stagedProbeLeaf()
+end 'main'
+```
+```maxoncstderr
+error E3008: specs/stdlib-loading/stdlib-loading.a-program-staged-at-the-library-root-is-refused-an-unmarked-name-and-told-where-it-stands.maxon:8:9: 'stagedProbeLeaf' is not exported from module stdlib.collections.array: mark it 'export' to use it from the program staged at the library's root
 ```

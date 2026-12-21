@@ -111,7 +111,6 @@ end 'main'
 ```
 
 <!-- test: process-liveness.an-exited-child-still-held-has-ended -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The handle is the child's own, opened from its spawn while the program holds the child, and names the process that reports
 its own id; after the program has waited for the child, the handle answers that it has ended.

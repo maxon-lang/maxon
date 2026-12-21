@@ -8,17 +8,24 @@ category: type-system
 
 ## Documentation
 
-An unexported field is reachable from every file in the directory that declares its type, and from that
-directory's subdirectories: a method of another type, a free function and an `extension` written there all
-read and write it. A reader in any other directory is refused with `E3014`, `field 'T.f' is not exported`, at
-the field token, whether it reaches the field through a value, through `self` in an `extension`, or by its bare
-name. The standard library's types are declared under `stdlib/`, outside every program directory, so their
+An unexported field is reachable from every file in the directory that declares its type: a method of another type,
+a free function and an `extension` written there all read and write it. A reader in any other directory, a
+subdirectory of that directory included, is refused with `E3014`, `field 'T.f' is not exported`, at the field token,
+whether it reaches the field through a value, through `self` in an `extension`, or by its bare name. The standard
+library's types are declared under `stdlib/`, outside every program directory, so their
 unexported fields are refused to every program file.
 
 The gate is the declaring type's directory, never the reading body's type and never its file. A compiler that
 asked "am I inside the declaring type?" would refuse the same-directory readers below, and one that asked "am I
-inside any type?" would let another directory's methods reach the field. The read and the write are pinned
-separately because the check has two callers.
+inside any type?" would let another directory's methods reach the field.
+
+Every spelling of the field is refused alike, because each asks the one field resolution: `value.field`, `self.field`,
+the bare name in an extension and in a closure inside it, `self.field = value` in a static function of an extension, a
+field that a `Self{...}` literal of an extension gives, and a field of an enum's raw value. The read and the write are
+pinned separately, and each spelling has a case of its own. A bare name that is an unmarked static let or typealias of
+the type, declared in its body or in an extension in the type's directory, is `E3008`, as `Self.limit` is, and never
+reads as undefined or as another declaration of the module: the member outranks the module's own declaration of its name,
+exported or not, and the refusal says so.
 
 ## Tests
 
@@ -195,31 +202,29 @@ error E3014: app/specs/field-visibility-is-directory-scoped/error.a-type-in-anot
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-of-the-extended-type -->
-<!-- skip: language difference: Map is minimaxon's own, on Go's design with maxon's API, so its capacities and its unmarked fields are not maxon's (docs/DIFFERENCES.md: `Map` is the library's own) -->
 `Map` is declared in the standard library, so an `extension Map` in a program file is outside its directory:
-`self.keys` is `Map`'s unmarked field.
+`self.tableDirectory` is `Map`'s unmarked field.
 
 ```maxon
 typealias Index = Map with (String, Count)
 
 extension Map
 	function slots() returns Count
-		return self.keys.count()
+		return self.tableDirectory.count()
 	end 'slots'
 end 'Map'
 
 function main() returns ExitCode
 	var index = Index.create()
 	index.upsert("key", value: 1)
-	return index.slots() as ExitCode
+	return try index.slots() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3014: <fragment>:6:15: field 'Map.keys' is not exported
+error E3014: <fragment>:6:15: field 'Map with (Key, Value).tableDirectory' is not exported from module stdlib.collections.map: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-write-an-unmarked-field-of-the-extended-type -->
-<!-- skip: language difference: Map is minimaxon's own, on Go's design with maxon's API, so its capacities and its unmarked fields are not maxon's (docs/DIFFERENCES.md: `Map` is the library's own) -->
 A write of an unmarked field breaks the type's invariants, so it is refused the same way.
 
 ```maxon
@@ -227,7 +232,7 @@ typealias Index = Map with (String, Count)
 
 extension Map
 	function corrupt()
-		self.capacity = 0
+		self.globalDepth = 0
 	end 'corrupt'
 end 'Map'
 
@@ -238,11 +243,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3014: <fragment>:6:8: field 'Map.capacity' is not exported
+error E3014: <fragment>:6:8: field 'Map with (Key, Value).globalDepth' is not exported from module stdlib.collections.map: mark it 'export' to use it from the project root
 ```
 
 <!-- test: error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-by-its-bare-name -->
-<!-- skip: language difference: Map is minimaxon's own, on Go's design with maxon's API, so its capacities and its unmarked fields are not maxon's (docs/DIFFERENCES.md: `Map` is the library's own) -->
 The bare spelling of the same read.
 
 ```maxon
@@ -250,18 +254,555 @@ typealias Index = Map with (String, Count)
 
 extension Map
 	function slots() returns Count
-		return keys.count()
+		return tableDirectory.count()
 	end 'slots'
 end 'Map'
 
 function main() returns ExitCode
 	var index = Index.create()
 	index.upsert("key", value: 1)
-	return index.slots() as ExitCode
+	return try index.slots() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3014: <fragment>:6:10: field 'Map.keys' is not exported
+error E3014: specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-by-its-bare-name.maxon:6:10: field 'Map with (Key, Value).tableDirectory' is not exported from module stdlib.collections.map: mark it 'export' to use it from the project root
+```
+
+<!-- test: error.an-extension-outside-the-types-directory-cannot-write-an-unmarked-field-by-its-bare-name -->
+The bare spelling of the write.
+
+```maxon
+// --- file: lib/box.maxon
+export type Box
+	var hidden as ExitCode
+
+	export static function create(hidden ExitCode) returns Self
+		return Self{hidden: hidden}
+	end 'create'
+end 'Box'
+
+// --- file: app/main.maxon
+extension lib.Box
+	function poke(mutates self)
+		hidden = 3
+	end 'poke'
+end 'Box'
+
+function main() returns ExitCode
+	var b = lib.Box.create(7)
+	b.poke()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3014: app/specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-write-an-unmarked-field-by-its-bare-name.maxon:14:3: field 'Box.hidden' is not exported from module lib: mark it 'export' to use it from module app
+```
+
+<!-- test: error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-by-its-bare-name-in-a-closure -->
+A closure inside the extension's method names the field by its bare name as the method does.
+
+```maxon
+// --- file: lib/box.maxon
+export type Box
+	var hidden as ExitCode
+
+	export static function create(hidden ExitCode) returns Self
+		return Self{hidden: hidden}
+	end 'create'
+end 'Box'
+
+// --- file: app/main.maxon
+extension lib.Box
+	function probe() returns ExitCode
+		let f = function() gives hidden
+		return f()
+	end 'probe'
+end 'Box'
+
+function main() returns ExitCode
+	let b = lib.Box.create(7)
+	return b.probe()
+end 'main'
+```
+```maxoncstderr
+error E3014: app/specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-read-an-unmarked-field-by-its-bare-name-in-a-closure.maxon:14:28: field 'Box.hidden' is not exported from module lib: mark it 'export' to use it from module app
+```
+
+<!-- test: error.an-extension-outside-the-types-directory-cannot-give-an-unmarked-field-in-a-static-factory -->
+A static function of the extension gives a field of the value it returns with `self.field = value`, which names the
+field as `self.hidden` names it anywhere else.
+
+```maxon
+// --- file: lib/box.maxon
+export type Box
+	var hidden as ExitCode
+
+	export static function create(hidden ExitCode) returns Self
+		return Self{hidden: hidden}
+	end 'create'
+
+	export function value() returns ExitCode
+		return hidden
+	end 'value'
+end 'Box'
+
+// --- file: app/main.maxon
+extension lib.Box
+	static function make() returns Self
+		self.hidden = 2
+		return Self{}
+	end 'make'
+end 'Box'
+
+function main() returns ExitCode
+	let b = lib.Box.make()
+	return b.value()
+end 'main'
+```
+```maxoncstderr
+error E3014: app/specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-give-an-unmarked-field-in-a-static-factory.maxon:18:8: field 'Box.hidden' is not exported from module lib: mark it 'export' to use it from module app
+```
+
+<!-- test: error.an-extension-outside-the-types-directory-cannot-give-an-unmarked-field-in-a-record-literal -->
+A record literal that an extension writes with `Self` names the field it sets, so an unmarked one is refused at the
+field, whoever writes the literal.
+
+```maxon
+// --- file: lib/box.maxon
+export type Box
+	var hidden = 0 as ExitCode
+	export var shown = 0 as ExitCode
+
+	export static function create(hidden ExitCode) returns Self
+		return Self{hidden: hidden}
+	end 'create'
+end 'Box'
+
+// --- file: app/main.maxon
+extension lib.Box
+	static function make() returns Self
+		return Self{hidden: 2}
+	end 'make'
+end 'Box'
+
+function main() returns ExitCode
+	let b = lib.Box.make()
+	return b.shown
+end 'main'
+```
+```maxoncstderr
+error E3014: app/specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-give-an-unmarked-field-in-a-record-literal.maxon:15:15: field 'Box.hidden' is not exported from module lib: mark it 'export' to use it from module app
+```
+
+<!-- test: error.a-module-cannot-read-an-unmarked-field-of-the-raw-value-of-an-enum-of-another-directory -->
+A field of the record that backs an enum's raw values is read off the case by its name, which is the field's own
+spelling, so its visibility is the field's.
+
+```maxon
+// --- file: lib/op.maxon
+export type Meta
+	var hidden as ExitCode
+	export var shown as ExitCode
+end 'Meta'
+
+export enum Op
+	add = Meta{hidden: 1, shown: 2}
+end 'Op'
+
+// --- file: app/main.maxon
+function main() returns ExitCode
+	let op = lib.Op.add
+	return op.hidden
+end 'main'
+```
+```maxoncstderr
+error E3014: app/specs/field-visibility-is-directory-scoped/error.a-module-cannot-read-an-unmarked-field-of-the-raw-value-of-an-enum-of-another-directory.maxon:15:12: field 'Meta.hidden' is not exported from module lib: mark it 'export' to use it from module app
+```
+
+<!-- test: error.an-extension-outside-the-types-directory-cannot-name-an-unmarked-static-let-by-its-bare-name -->
+A bare name in the extension names the static let whether or not the module may name it, and an unmarked one is refused
+as `Self.limit` is.
+
+```maxon
+// --- file: lib/box.maxon
+export type Box
+	static let limit = 4 as ExitCode
+
+	var hidden as ExitCode
+
+	export static function create(hidden ExitCode) returns Self
+		return Self{hidden: hidden}
+	end 'create'
+end 'Box'
+
+// --- file: app/main.maxon
+extension lib.Box
+	function probe() returns ExitCode
+		return limit
+	end 'probe'
+end 'Box'
+
+function main() returns ExitCode
+	let b = lib.Box.create(7)
+	return b.probe()
+end 'main'
+```
+```maxoncstderr
+error E3008: app/specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-name-an-unmarked-static-let-by-its-bare-name.maxon:16:10: 'Box.limit' is not exported from module lib: mark it 'export' to use it from module app
+```
+
+<!-- test: error.an-extension-outside-the-types-directory-cannot-name-an-unmarked-typealias-by-its-bare-name -->
+A typealias that the type's body declares is a member of the type, which a bare name in the extension names and the
+module may not.
+
+```maxon
+// --- file: lib/box.maxon
+export type Box
+	typealias Inner = int(0 to 9)
+
+	var hidden as ExitCode
+
+	export static function create(hidden ExitCode) returns Self
+		return Self{hidden: hidden}
+	end 'create'
+end 'Box'
+
+// --- file: app/main.maxon
+extension lib.Box
+	function probe() returns ExitCode
+		let i = 3 as Inner
+		return i as ExitCode
+	end 'probe'
+end 'Box'
+
+function main() returns ExitCode
+	let b = lib.Box.create(7)
+	return b.probe()
+end 'main'
+```
+```maxoncstderr
+error E3008: app/specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-name-an-unmarked-typealias-by-its-bare-name.maxon:16:16: 'Box.Inner' is not exported from module lib: mark it 'export' to use it from module app
+```
+
+<!-- test: error.an-extension-outside-the-types-directory-cannot-name-an-unmarked-static-let-as-a-parameter-default -->
+The default of a parameter of the extension's method is a bare name in the extension too.
+
+```maxon
+// --- file: lib/box.maxon
+export type Box
+	static let limit = 4 as ExitCode
+
+	var hidden as ExitCode
+
+	export static function create(hidden ExitCode) returns Self
+		return Self{hidden: hidden}
+	end 'create'
+end 'Box'
+
+// --- file: app/main.maxon
+extension lib.Box
+	function probe(n ExitCode = limit) returns ExitCode
+		return n
+	end 'probe'
+end 'Box'
+
+function main() returns ExitCode
+	let b = lib.Box.create(7)
+	return b.probe()
+end 'main'
+```
+```maxoncstderr
+error E3008: app/specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-name-an-unmarked-static-let-as-a-parameter-default.maxon:15:30: 'Box.limit' is not exported from module lib: mark it 'export' to use it from module app
+```
+
+<!-- test: an-extension-outside-the-types-directory-names-an-exported-static-let-that-another-extension-declares-by-its-bare-name -->
+A static let that another extension of the type declares, in the type's directory, is a member of the type as one of its
+body is: an exported one is named by its bare name in an extension of another module, as `Self.extra` names it.
+
+```maxon
+// --- file: lib/box.maxon
+export type Box
+	var hidden as ExitCode
+
+	export static function create(hidden ExitCode) returns Self
+		return Self{hidden: hidden}
+	end 'create'
+end 'Box'
+
+// --- file: lib/ext.maxon
+extension Box
+	export static let extra = 3 as ExitCode
+end 'Box'
+
+// --- file: app/main.maxon
+extension lib.Box
+	function probe() returns ExitCode
+		return extra
+	end 'probe'
+end 'Box'
+
+function main() returns ExitCode
+	let b = lib.Box.create(7)
+	return b.probe()
+end 'main'
+```
+```exitcode
+3
+```
+
+<!-- test: error.an-extension-outside-the-types-directory-cannot-name-an-unmarked-static-let-that-another-extension-declares-by-its-bare-name -->
+An unmarked static let that another extension of the type declares is refused by its bare name as one of the type's body
+is: the name is the member's whether or not the module may name it.
+
+```maxon
+// --- file: lib/box.maxon
+export type Box
+	var hidden as ExitCode
+
+	export static function create(hidden ExitCode) returns Self
+		return Self{hidden: hidden}
+	end 'create'
+end 'Box'
+
+// --- file: lib/ext.maxon
+extension Box
+	static let quiet = 2 as ExitCode
+end 'Box'
+
+// --- file: app/main.maxon
+extension lib.Box
+	function probe() returns ExitCode
+		return quiet
+	end 'probe'
+end 'Box'
+
+function main() returns ExitCode
+	let b = lib.Box.create(7)
+	return b.probe()
+end 'main'
+```
+```maxoncstderr
+error E3008: app/specs/field-visibility-is-directory-scoped/error.an-extension-outside-the-types-directory-cannot-name-an-unmarked-static-let-that-another-extension-declares-by-its-bare-name.maxon:19:10: 'Box.quiet' is not exported from module lib: mark it 'export' to use it from module app
+```
+
+<!-- test: error.a-hidden-static-let-of-another-extension-outranks-the-modules-own-let-of-its-name -->
+The member the bare name means outranks the module's own declaration of that name, so the refusal is the member's, never
+the module's value; the message names the declaration that is outranked and how to reach it.
+
+```maxon
+// --- file: lib/box.maxon
+export type Box
+	var hidden as ExitCode
+
+	export static function create(hidden ExitCode) returns Self
+		return Self{hidden: hidden}
+	end 'create'
+end 'Box'
+
+// --- file: lib/ext.maxon
+extension Box
+	static let quiet = 2 as ExitCode
+end 'Box'
+
+// --- file: app/main.maxon
+let quiet = 9 as ExitCode
+
+extension lib.Box
+	function probe() returns ExitCode
+		return quiet
+	end 'probe'
+end 'Box'
+
+function main() returns ExitCode
+	let b = lib.Box.create(7)
+	return b.probe()
+end 'main'
+```
+```maxoncstderr
+error E3008: app/specs/field-visibility-is-directory-scoped/error.a-hidden-static-let-of-another-extension-outranks-the-modules-own-let-of-its-name.maxon:21:10: 'Box.quiet' is not exported from module lib: mark it 'export' to use it from module app; the bare name 'quiet' means that member, which outranks module app's own 'quiet': rename the module's declaration, or write it 'app.quiet'
+```
+
+<!-- test: an-exported-static-let-of-another-extension-outranks-the-modules-own-let-of-its-name -->
+An exported member outranks the module's own declaration of its name in an extension of the type: the bare name reads the
+member, and the module's own let is read by its module's name.
+
+```maxon
+// --- file: lib/box.maxon
+export type Box
+	var hidden as ExitCode
+
+	export static function create(hidden ExitCode) returns Self
+		return Self{hidden: hidden}
+	end 'create'
+end 'Box'
+
+// --- file: lib/ext.maxon
+extension Box
+	export static let extra = 3 as ExitCode
+end 'Box'
+
+// --- file: app/main.maxon
+let extra = 9 as ExitCode
+
+extension lib.Box
+	function probe() returns ExitCode
+		return extra + app.extra
+	end 'probe'
+end 'Box'
+
+function main() returns ExitCode
+	let b = lib.Box.create(7)
+	return b.probe()
+end 'main'
+```
+```exitcode
+12
+```
+
+<!-- test: error.a-hidden-typealias-outranks-the-modules-own-typealias-of-its-name -->
+The same rule for a typealias: the member's refusal says that the module's own typealias of the name is outranked.
+
+```maxon
+// --- file: lib/box.maxon
+export type Box
+	typealias Inner = int(0 to 9)
+
+	var hidden as ExitCode
+
+	export static function create(hidden ExitCode) returns Self
+		return Self{hidden: hidden}
+	end 'create'
+end 'Box'
+
+// --- file: app/main.maxon
+typealias Inner = int(0 to 3)
+
+extension lib.Box
+	function probe() returns ExitCode
+		let x = 2 as Inner
+		return x as ExitCode
+	end 'probe'
+end 'Box'
+
+function main() returns ExitCode
+	let b = lib.Box.create(7)
+	return b.probe()
+end 'main'
+```
+```maxoncstderr
+error E3008: app/specs/field-visibility-is-directory-scoped/error.a-hidden-typealias-outranks-the-modules-own-typealias-of-its-name.maxon:18:16: 'Box.Inner' is not exported from module lib: mark it 'export' to use it from module app; the bare name 'Inner' means that member, which outranks module app's own 'Inner': rename the module's declaration, or write it 'app.Inner'
+```
+
+<!-- test: error.an-extension-in-a-subdirectory-of-the-types-directory-cannot-read-an-unmarked-field-by-its-bare-name -->
+A subdirectory is a module of its own: an extension written there reaches no unmarked member of the type, and its bare
+field name is refused as another directory's is.
+
+```maxon
+// --- file: lib/box.maxon
+export type Box
+	var hidden as ExitCode
+
+	export static function create(hidden ExitCode) returns Self
+		return Self{hidden: hidden}
+	end 'create'
+end 'Box'
+
+// --- file: lib/sub/probe.maxon
+extension lib.Box
+	function probe() returns ExitCode
+		return hidden
+	end 'probe'
+end 'Box'
+
+// --- file: app/main.maxon
+function main() returns ExitCode
+	return 0 as ExitCode
+end 'main'
+```
+```maxoncstderr
+error E3014: lib/sub/specs/field-visibility-is-directory-scoped/error.an-extension-in-a-subdirectory-of-the-types-directory-cannot-read-an-unmarked-field-by-its-bare-name.maxon:14:10: field 'Box.hidden' is not exported from module lib: mark it 'public' to use it from module lib.sub, which lies under module lib's directory: an 'export' that only a module there names is unused (E3092)
+```
+
+<!-- test: an-extension-in-the-types-own-directory-names-its-unmarked-static-let-and-typealias-by-their-bare-names -->
+An extension in another file of the type's directory names the type's unmarked static let and typealias bare, as it
+names its unmarked field.
+
+```maxon
+// --- file: box.maxon
+type Box
+	typealias Inner = int(0 to 9)
+
+	static let limit = 4 as ExitCode
+
+	var hidden as ExitCode
+
+	static function create(hidden ExitCode) returns Self
+		return Self{hidden: hidden}
+	end 'create'
+end 'Box'
+
+// --- file: probe.maxon
+extension Box
+	function probe(n ExitCode = limit) returns ExitCode
+		let i = 3 as Inner
+		return try (n + i as ExitCode + hidden) otherwise panic("out of range")
+	end 'probe'
+end 'Box'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	let b = Box.create(7)
+	return b.probe()
+end 'main'
+```
+```exitcode
+14
+```
+
+<!-- test: an-extension-outside-the-types-directory-names-an-exported-field-by-its-bare-name-and-in-a-literal -->
+The refusals above are of the unmarked field alone: an exported field is read and written by its bare name, in a
+closure, in a static factory with `self.field = value` and in a record literal of the extension, and an unmarked field
+that has a default is left to it.
+
+```maxon
+// --- file: lib/box.maxon
+export type Box
+	var hidden = 0 as ExitCode
+	export var shown as ExitCode
+	export static let limit = 4 as ExitCode
+
+	export static function create(hidden ExitCode) returns Self
+		return Self{hidden: hidden, shown: 0}
+	end 'create'
+end 'Box'
+
+// --- file: app/main.maxon
+extension lib.Box
+	static function make() returns Self
+		self.shown = 3
+		return Self{}
+	end 'make'
+
+	static function literal() returns Self
+		return Self{shown: 10}
+	end 'literal'
+
+	function probe(mutates self) returns ExitCode
+		shown = try shown + 1 otherwise panic("out of range")
+		let f = function() gives shown
+		return try f() + limit otherwise panic("out of range")
+	end 'probe'
+end 'Box'
+
+function main() returns ExitCode
+	var a = lib.Box.make()
+	var b = lib.Box.literal()
+	let total = a.probe() + b.probe()
+	return try total as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+23
 ```
 
 <!-- test: an-extension-in-the-types-own-file-reaches-its-unmarked-field -->

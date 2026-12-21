@@ -95,7 +95,7 @@ Output: `1 5 9` and `4 9 -1 true`.
 | Member | Description |
 |--------|-------------|
 | `reserve(minCapacity)` | Ensure an existing array has at least `minCapacity` slots; a new array is sized by `create(n, zeroed: false)`. A capacity no allocation can satisfy (`u64.max`) panics. |
-| `resize(newLength)` | Set the length. Growing exposes zero-valued elements, so it is refused at compile time (E3106) for an element type that is not a plain value — a struct, a `String`, a nested container, a `Promise` — and for a ranged alias that excludes 0 or an enum or union whose raw values include no 0, as `create(n)` is. Use `growFilled` or `truncate` for those. |
+| `resize(newLength)` | Set the length. Growing exposes zero-valued elements, and which half a call is is known only when it runs, so the call is refused at compile time (E3106), a shrink included, for an element type that is not a plain value — a struct, a `String`, a nested container, a `Promise` — and for a ranged alias that excludes 0 or an enum or union whose raw values include no 0, as `create(n)` is. Use `growFilled` or `truncate` for those. |
 | `truncate(newLength)` | Shorten to `newLength`, releasing the removed elements. A longer `newLength` does nothing. |
 | `growFilled(newLength, value Element)` | Lengthen to `newLength`, setting only the added elements to `value`. Grows capacity geometrically, so repeated small extensions stay amortized linear. A shorter `newLength` does nothing. |
 | `refill(newLength, value Element)` | Set the length to `newLength` and write `value` into every element, growing or shrinking. |
@@ -161,7 +161,8 @@ A view that `Array.slice` returns searches as the array does, over the run it se
 
 `List` is a ring buffer over an array: O(1) insertion and removal at both ends and O(1) access by index, and O(n) insertion
 and removal in the middle, which move the elements on the nearer side of the index. It implements
-`Iterable` and array construction: `List from [1, 2, 3]`, or `List from values` over any `Array`.
+`Iterable` and array construction: `List from [1, 2, 3]`, an array literal. An `Array` value after `from` is refused
+(`E3005`); a list is filled from one by appending each element.
 
 | Member | Returns | Complexity | Description |
 |--------|---------|-----------|-------------|
@@ -289,7 +290,8 @@ Output: `ann is already present`, `32 true true 1`, `ann: 32`.
 ## Set
 
 `Set` is a hash set. The element type must be `Hashable` and `Equatable`. Build one with `create()`,
-`Set from [1, 2, 3]`, or `Set from values` over any `Array`. Iteration order is unspecified and, for
+`Set from [1, 2, 3]`, an array literal; an `Array` value after `from` is refused (`E3005`), and a set is filled from
+one by inserting each element. Iteration order is unspecified and, for
 elements that hash through the process seed, differs from run to run. The seed's resistance to elements
 chosen to collide covers `String`, `Character` and `Array` elements and elements whose `hash()` is built
 with [`Hasher`](/docs/stdlib/data/#hasher); integer and float elements hash without it.
@@ -680,8 +682,8 @@ Each requirement, as the interface declares it:
 | `Iterable.createIterator()` | `Iter` | A fresh iterator at the first element, each call independent; throws `IterationError.exhausted` when empty. |
 | `Parsable.fromString(input String)` | `Self` | The value the text is; throws `ParseError`. |
 
-The literal-initialization interfaces (`InitableFromStringLiteral`, `InitableFromCharLiteral`,
-`InitableFromArrayLiteral`, `InitableFromDictionaryLiteral`) let a type be written as `MyType from <literal>`;
+The literal-initialization interfaces (`InitableFromStringLiteral`, `InitableFromArrayLiteral`) let a type be written as
+`MyType from <literal>`;
 see Initializing From Literals in [LANGUAGE_REFERENCE.md](/docs/language/overview/).
 
 A type declares `toString` once, so it implements `Stringable` or `FormattedStringable`, not both.

@@ -474,7 +474,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2062: specs/primitive-hashable/error.float-type-argument-still-refused.maxon:10:31: Cannot use bare type 'float' as a type argument; use a ranged typealias instead (e.g. typealias MyType = float(...))
+error E2062: specs/primitive-hashable/error.float-type-argument-still-refused.maxon:10:31: Cannot use bare type 'float' as a type argument; use FullRangeFloat for the whole range, or a ranged typealias instead (e.g. typealias MyType = float(...))
 ```
 
 <!-- test: bool.equatable-and-comparable -->

@@ -9,7 +9,7 @@ category: runtime
 
 ## Documentation
 
-The `panic` statement immediately terminates the program with an error message and stack trace. It is used to signal unrecoverable errors — situations that represent bugs in the program rather than expected error conditions.
+The `panic` statement immediately terminates the program with an error message. It is used to signal unrecoverable errors — situations that represent bugs in the program rather than expected error conditions.
 
 ### Syntax
 
@@ -17,7 +17,7 @@ The `panic` statement immediately terminates the program with an error message a
 panic("error message")
 ```
 
-The argument can be a string literal or an interpolated string (see `panic-interpolation` spec). The program prints a panic message to stderr including the source file and line number, followed by a stack trace, then exits with code 2.
+The argument can be a string literal or an interpolated string (see `panic-interpolation` spec). The program prints a panic message to stderr including the source file and line number, then exits with code 2. A program that runs on the scheduler follows the message with a listing of each green thread's frames, named by address.
 
 ### Example
 
@@ -28,26 +28,24 @@ function processValue(x Quantity) returns Quantity
 	if x < 0 'negative'
 		panic("processValue: negative input not allowed")
 	end 'negative'
-	return x * 2
+	return x
 end 'processValue'
 
 function main() returns ExitCode
-	return processValue(-1)
+	return try processValue(-1) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 
-Output, with the program saved as `example.maxon`:
+Output, with the program saved as `example.maxon`, and exit code 2:
 ```text
 panic at example.maxon:5: processValue: negative input not allowed
-Stack trace:
-  in processValue
-  in main
-  in mrt_start
 ```
 
 ### When to Use
 
 Use `panic` for invariant violations and unreachable code paths — situations that indicate a bug in the program. For expected error conditions (invalid user input, missing files, etc.), use error handling with `throw`/`try`/`otherwise` instead.
+
+## Tests
 
 ## Tests
 
@@ -71,10 +69,7 @@ Stack trace:
 ```
 
 <!-- test: panic.message-decodes-escapes -->
-### A panic message is read like every other string literal
-A plain literal message decodes its escapes exactly as an interpolated one does, so `panic("a\nb")`
-prints a newline, not a backslash and an `n`. Both spellings of `panic` — the statement and the match
-arm — read their message through the one door.
+A plain literal message decodes its escapes exactly as an interpolated one does, so `panic("a\nb")` prints a newline, not a backslash and an `n`. Both spellings of `panic`, the statement and the match arm, decode them the same way.
 ```maxon
 function main() returns ExitCode
 	panic("first\nsecond")
@@ -114,7 +109,6 @@ Stack trace:
 ```
 
 <!-- test: panic.after-condition -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -126,7 +120,7 @@ function check(n Integer) returns Integer
 end 'check'
 
 function main() returns ExitCode
-	return check(-1)
+	return try check(-1) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -141,7 +135,6 @@ Stack trace:
 ```
 
 <!-- test: panic.two-distinct-messages -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -162,7 +155,7 @@ end 'runB'
 function main() returns ExitCode
 	let a = runA(1) // does not panic
 	let b = runB(-1) // should print "message B"
-	return a + b
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -176,24 +169,8 @@ Stack trace:
   in mrt_start
 ```
 
-<!-- test: panic.specialized-panic-keeps-its-own-message -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-A panic's label is decided where its message is written down, and every copy keeps it. The string
-operations put a long run of CONCRETE stdlib panics into the program ahead of the guard that fires —
-the grapheme, hash, Unicode-category, UTF-8 and UTF-16 helpers all panic on invariants they never
-break — so a label re-derived rather than carried would print one of THEIRS instead of the guard that
-actually fired. That is what this case pins, and the ballast is what makes it discriminating. The `-2`
-is laundered through a function because an `ElementIndex` starts at 0: a literal `-2` is refused at
-compile time and the program would never run.
-
-⚠ **THE FRAME IS `main`, AND THAT BOUNDS WHAT THIS CASE CAN CLAIM.** A range check happens where the
-value CROSSES into the alias — at the `as ElementIndex` door in the caller — not inside the callee that
-receives it, so no stdlib frame appears and the guard is not a specialization's. `arrays.md`'s
-`insert-laundered-negative-index-panics-at-the-door` pins the same shape and the same two frames.
-⇒ **This case does NOT pin a panic label inside a monomorphized specialization**, and none can by this
-route: every remaining `panic(` in `stdlib/Array.maxon` is an unreachable internal invariant. A case
-that wants a stdlib callee frame needs a reachable PRECONDITION instead — `String.sliceBytes`'s is one
-(`string-index.md`).
+<!-- test: panic.a-panic-keeps-its-own-message-beside-library-panics -->
+A panic names the message written where it is raised. The string operations bring in a long run of library code that panics on invariants it never breaks (the grapheme, hash, Unicode-category, UTF-8 and UTF-16 helpers), and the panic that fires is the program's own `otherwise panic("out of range")` at the `as ElementIndex` of a negative index, so its line says `out of range`, not a library panic's message. The `-2` is laundered through a function because an `ElementIndex` starts at 0: a literal `-2` is refused at compile time.
 ```maxon
 typealias Signed = int(i64.min to i64.max)
 
@@ -204,18 +181,18 @@ end 'launder'
 function main() returns ExitCode
 	let s = "  héllo wörld  "
 	var n = s.trim(CharacterSet.letters).count() as Signed
-	n = n + (s.bytes().count() as Signed)
+	n = try n + (s.bytes().count() as Signed) otherwise panic("out of range")
 	for cp in "héllo".codepoints() 'c'
-		n = n + (cp as Signed)
+		n = try n + (cp as Signed) otherwise panic("out of range")
 	end 'c'
 	for u in "h€llo".utf16() 'u'
-		n = n + (u as Signed)
+		n = try n + (u as Signed) otherwise panic("out of range")
 	end 'u'
 	let m = ["a": 1, "b": 2]
-	n = n + (m.count() as Signed)
+	n = try n + (m.count() as Signed) otherwise panic("out of range")
 	print("{n}\n")
-	let a = FullRangeIntArray from [10, 20, 30]
-	a.insert(launder(-2) as ElementIndex, value: 99)
+	var a = FullRangeIntArray from [10, 20, 30]
+	a.insert(try launder(-2) as ElementIndex otherwise panic("out of range"), value: 99)
 	return 0
 end 'main'
 ```
@@ -226,18 +203,14 @@ end 'main'
 9493
 ```
 ```stderr
-panic at panic.specialized-panic-keeps-its-own-message.test:22: Range check failed: value outside typealias 'ElementIndex'
+panic at panic.a-panic-keeps-its-own-message-beside-library-panics.test:22: out of range
 Stack trace:
   in main
   in mrt_start
 ```
 
-<!-- test: panic.specialized-panic-keeps-its-own-message-twin -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-The same program again, deliberately. The runner compiles on a pool of worker threads, and a label
-derived from per-thread state answers differently on a thread that parsed the stdlib and one that did
-not — so a single copy could be handed the one thread that happens to agree with itself. Two
-independent work items cannot both land there.
+<!-- test: panic.a-panic-keeps-its-own-message-beside-library-panics-twin -->
+The same program again, deliberately: two builds of it must name the same message, so a message that depended on which build ran first would show as a different line.
 ```maxon
 typealias Signed = int(i64.min to i64.max)
 
@@ -248,18 +221,18 @@ end 'launder'
 function main() returns ExitCode
 	let s = "  héllo wörld  "
 	var n = s.trim(CharacterSet.letters).count() as Signed
-	n = n + (s.bytes().count() as Signed)
+	n = try n + (s.bytes().count() as Signed) otherwise panic("out of range")
 	for cp in "héllo".codepoints() 'c'
-		n = n + (cp as Signed)
+		n = try n + (cp as Signed) otherwise panic("out of range")
 	end 'c'
 	for u in "h€llo".utf16() 'u'
-		n = n + (u as Signed)
+		n = try n + (u as Signed) otherwise panic("out of range")
 	end 'u'
 	let m = ["a": 1, "b": 2]
-	n = n + (m.count() as Signed)
+	n = try n + (m.count() as Signed) otherwise panic("out of range")
 	print("{n}\n")
-	let a = FullRangeIntArray from [10, 20, 30]
-	a.insert(launder(-2) as ElementIndex, value: 99)
+	var a = FullRangeIntArray from [10, 20, 30]
+	a.insert(try launder(-2) as ElementIndex otherwise panic("out of range"), value: 99)
 	return 0
 end 'main'
 ```
@@ -270,7 +243,7 @@ end 'main'
 9493
 ```
 ```stderr
-panic at panic.specialized-panic-keeps-its-own-message-twin.test:22: Range check failed: value outside typealias 'ElementIndex'
+panic at panic.a-panic-keeps-its-own-message-beside-library-panics-twin.test:22: out of range
 Stack trace:
   in main
   in mrt_start

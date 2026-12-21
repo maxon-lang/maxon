@@ -869,6 +869,47 @@ release's version as its heading when the release is cut.
   ignored. An extension of a generic type extends every one of its instances: `extension Array`, with a `where` to limit
   its methods to the instances whose type arguments meet it.
   Fix: extend the generic type by its name (`extension Array`).
+- An interpreted run (`maxon interp`, the runners' `--interpret`) of a program that reads a `HeapStats` count halts at the
+  reading with the reason `heapCounts` (exit 6), where 0.6.0's interpreter answered a count of its own objects, which differed
+  from every executable's: the native counts follow the optimizer's placement and the runtime's representation, which the
+  interpreter does not run, and the bytes and a release pass it answered with 0. A program of the corpus that reads one and is
+  not marked fails, naming the line to write.
+  Fix: run the program as an executable (`maxon execute`); a corpus program says `// native-only: heapCounts`.
+- A move in a `while` loop's condition is checked as a move in its body is: the condition runs again at the top of every
+  pass, so a value it moves, a `String` or a promise given to a `consumes` parameter, is used after its move on the second
+  pass (`E3102`), where 0.6.0 compiled it and the second pass read a freed value or gave away a promise already given (a
+  deadlock, then a nil-pointer panic). A `for` over a cursor whose `current()` or `advance()` takes its receiver
+  (`consumes self` or `destructs self`) is `E3996`, and a `createIterator()` that takes its receiver moves the collection,
+  so a use of the collection after the loop is `E3102`, where 0.6.0 compiled both and read a cursor or a collection that
+  had moved.
+  Fix: make the value the condition moves inside the loop, or move it once before the loop and test what that gives; declare
+  `current()` with no receiver convention and `advance(mutates self)`; walk a `.clone()` of a collection that is used after
+  the loop.
+- Every spelling of a member of an extended type is refused by that member's visibility, as its explicit spelling is. An
+  extension written outside the type's directory that names an unmarked field of the type by its bare name, in a closure
+  inside the extension, as `self.field = value` of a static function, or as a field of a `Self{...}` literal is `E3014`,
+  where 0.6.0 compiled it and read or wrote a field the type does not export. A bare name that is a static let or typealias
+  of the type, declared in its body or in another extension in its directory, names that member, which outranks a
+  declaration of the extension's own module of that name: an unmarked one is `E3008`, and its message names the
+  declaration it outranks, and an exported one is read, where 0.6.0 skipped the member (an exported static let of another
+  extension was `E2004`, and the module's own declaration of the name was read where it had one; an unmarked one was
+  `E2004` or `E3011` where nothing else had the name).
+  Fix: export the field, or give the type a method or a static function in its own directory that the extension calls;
+  rename the declaration of the module's own that the extension meant, or write it with its module's name.
+- A `for` over a collection whose `createIterator()` takes `mutates self` is held to what the written `c.createIterator()` is:
+  the collection is a place the function may change, so a `let`, a `let` parameter or a field of one is `E2013`, through an
+  interface value as through a concrete type, where 0.6.0 compiled it and the loop changed a value the program declared
+  unchangeable.
+  Fix: declare the collection `var`, or the parameter `mutates`; where the loop must not change it, walk a `.clone()` of it
+  or make `createIterator()` take `self` unchanged.
+- A bare `float` or `int` binds no associated type: `implements Taker with float`, a bound `where T implements Taker with
+  float` of a type, a function or an interface, an `extends Taker with float` and an extension's `implements` of it are
+  `E2062` (`E2061` for `int`), as the same argument is where an instance is written as a type, where 0.6.0 took it as the
+  full range of its kind, and refused widening the conformer at `Taker with FullRangeFloat` with an `E3127` that named
+  `FullRangeFloat` for both bindings. A method meets a requirement over an associated type only by the type the binding
+  names.
+  Fix: bind the associated type to a ranged alias, `FullRangeFloat` and `FullRangeInt` for the whole of the kind, and
+  spell it in the methods that meet it.
 - A program for `wasm32-wasi` is refused with `E3104`, at the call, wherever it calls what has no implementation there: a
   file, a directory, a socket, standard input, a process or its id, the processors, the thread clock, the scheduler, an `async`
   start, a `spawn` or a message send, or a library function that reaches one. A subprocess is refused so, where 0.5.0 refused it
@@ -890,8 +931,6 @@ release's version as its heading when the release is cut.
   `tools/scripts/fetch-vendor.sh` places the wasmtime that runs a component in `vendor/wasmtime`, and `test`, `corpus` and `spec-test` with
   `--target=wasm32-wasi` use it; `spec-test` holds the target to its own list, `specs/passed.wasm32-wasi.txt`. `os(Wasi)` and `arch(wasm32)` hold in a build for it.
 
-### Added
-
 - The debugger runs on x64 and arm64 Linux, through `ptrace`: `maxon debug`, `maxon dap` and the MCP `debug_*` tools start a
   program under it, as they do on x64 Windows and arm64 macOS, and `StreamingSubprocess.spawnTraceable` with `traced` starts a
   child that stops at its `execve` under the calling thread's trace, where it threw `spawnFailed` on Linux.
@@ -907,6 +946,11 @@ release's version as its heading when the release is cut.
   open for writing no longer fails as too many open files once 256 are open (#805).
 - `File.writeText` and `File.writeBinary` throw when the close of the file fails (an `EIO` of NFS on its flush), as Go's
   `os.WriteFile` does, where they reported success on every system.
+- `HeapStats.threadAllocations()`, `threadFrees()`, `threadBytes()` and `thread()` count the calling green thread's
+  allocations, frees and bytes, as the reference says. 0.6.0 read the heap of the system thread that ran the green thread,
+  so a figure counted whatever another green thread allocated on that thread meanwhile, as a service that ran while the
+  reader waited for its reply, and depended on which thread the scheduler chose.
+
 - A call of another module's generic with `Box with Meter`, or `Array with Meter`, whose conformance holds where `Meter`
   implements an interface, compiles where only the caller sees `Meter`'s conformance, which 0.6.0 refused (`E3017` in the
   callee's module), and a send of a message whose policy is a generic type, which the service's module binds by a
@@ -980,6 +1024,12 @@ release's version as its heading when the release is cut.
 - `Json.parse` of a string whose `\u` escape, or the low half of its surrogate pair, holds a byte that is not a hex digit
   throws `JsonError.invalidEscape`, and one whose text ends inside such an escape throws `JsonError.unexpectedEof`. Both
   ended the program with `panic: out of range`.
+- A line break inside brackets straight after `otherwise` and a character literal opens a block handler: `f(try g() otherwise 'a'`
+  with the rest of the call on the next line gave the character as the handler's value in 0.6.0, and now takes the lines after
+  the break as the handler's block, as it does for the label of any `otherwise` written inside brackets. Only a label straight
+  after `otherwise` or `otherwise (e)` does: a character literal that ends a line anywhere else, as in `[try g() otherwise 'a',`
+  with `'b'` on the next line, is still a value, and so is the handler's.
+  Fix: put what follows the character literal on its line, or write the literal in parentheses: `otherwise ('a')`.
 
 ### Removed
 
@@ -1231,18 +1281,18 @@ commands of the previous compiler are not in this release and return in a later 
   'function' but got 'module'`). An unmarked declaration has the visibility `module` gave.
   Fix: delete the word `module` before each declaration.
 
-- An unmarked declaration is visible to every file in its declaring directory and that directory's
-  subdirectories: a top-level `function`, `let`, `type`, `enum`, `union`, `interface` or `typealias`, a
-  method, a static member, a nested typealias and a field alike. A file outside the subtree that names one is
+- An unmarked declaration is visible to every file in its declaring directory alone: a top-level `function`,
+  `let`, `type`, `enum`, `union`, `interface` or `typealias`, a method, a static member, a nested typealias and a
+  field alike. A file of another directory that names one is
   E3008 (`function 'helper' is not exported`), and E3014 (`field 'Box.v' is not exported`) for a field;
   another type, a free function or an `extension` in the type's directory reads and writes its unmarked
-  fields. E3062 counts a use anywhere in the subtree. E3167 calls the unmarked tier `unexported`.
+  fields. E3062 counts a use anywhere in its directory. E3167 calls the unmarked tier `unexported`.
   Fix: nothing for most code. Delete a typealias E3062 reports.
 
 - `maxon build` does not report an unused `export`: E3092 (`exported function 'lib.helper' is never
   referenced outside its declaring directory`) is reported by `maxon lint`, `spec-test` and the MCP `check`
-  tool, where `build` reported it for an `export` nothing outside its file named. It counts the declaring
-  directory's subtree, the root directory included, so an `export` in a program whose files all sit in one
+  tool, where `build` reported it for an `export` nothing outside its file named. It counts a use
+  outside the declaring directory, so an `export` in a program whose files all sit in one
   directory is reported; `public` stays exempt. E3088 (a `module` declaration used outside its subtree), E3093
   (an `export` that could be `module`) and E3094 (a `module` declaration nothing outside its file uses) are
   retired.

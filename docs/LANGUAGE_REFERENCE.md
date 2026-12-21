@@ -45,8 +45,8 @@ child the program starts begins with the default `SIGPIPE` action.
 - A file contains top-level declarations: functions, types, enums, unions, interfaces, extensions,
   typealiases, variables and — in `*.maxtest` files — tests. There are no top-level statements.
 - A file's namespace comes from its directory (see [Namespaces](#namespaces)).
-- An unmarked declaration is visible to its directory and that directory's subdirectories; `export` and
-  `public` make it visible to every file (see [Visibility](#visibility)).
+- An unmarked declaration is visible to the files of its own directory; `export` makes it visible to the tree
+  rooted at its directory's parent, and `public` to every file (see [Visibility](#visibility)).
 - Declaration order does not matter: a function may call one declared later or in another file.
 - The standard library is available to every file, and the scriptlib packages to a program that is one source file
   (see [Namespaces](#namespaces)).
@@ -843,8 +843,8 @@ end 'main'
   that fixes it where the expected type holds every value of the other: `— cast the argument with 'as Year'`
   at an argument, a builtin's included, and at an array element stored by `push`, `set` or `from [..]`, and
   `— cast the value with 'as Year'` at a store (a variable, global, field, tuple element, struct literal
-  or union payload). The hint ends only a diagnostic whose expected type carries no `(declared in <file>)`
-  note. Where the expected type does not hold every value of the other (a `Year` where an `Age` is needed,
+  or union payload). The hint ends only a diagnostic whose two sides are not told apart by a module or a
+  `(declared in <file>)` note. Where the expected type does not hold every value of the other (a `Year` where an `Age` is needed,
   a number of an unnamed range past the alias's, an integer past 2^53 where a float is needed), the cast
   fails or converts a value outside it, and the diagnostic ends with both ways out instead:
   `— 'Age' does not hold every value of 'Year': cast it with 'as Age', which fails or converts a value
@@ -1108,10 +1108,12 @@ no cost, and `return` re-brands implicitly.
 - A bare reference that reaches two `export`ed declarations, with none in the reading file's directory or
   the root, is ambiguous: an error, resolved by qualifying with the directory namespace.
 - A diagnostic names each type as source would qualify it: the standard library's as `stdlib.Name`,
-  another directory's as `dir.Name`, the root's bare. Where the two sides would still print alike, it adds
-  a parenthesised note — the shape where two function shapes differ, otherwise `(declared in <file>)`. A
-  view of a buffer prints as `__ManagedMemory with <element>`, noted `(the view of 'Name')` where two views
-  read alike.
+  another directory's as `dir.Name`, the root's bare. In the two sides of one mismatch, each
+  part spelled as its counterpart is told apart, however the rest of the sides read: by its module (`stdlib.Byte`, `dir.Byte`, the root's bare), by
+  `(declared in <file>)` where two files of one module declare it, and by `(built in)` where no declaration made it, so
+  `'__ManagedMemory with stdlib.Byte'` stands beside `'__ManagedMemory with Byte'` and beside `'__ManagedMemory (the view of Bytes)'`. A slice of an array is always named as the
+  view (`ArrayView with Int`), never by the alias of the array it was cut from. A view of a buffer prints as
+  `__ManagedMemory with <element>`, noted `(the view of 'Name')` where two views read alike.
 - The base of a generic-instance alias is read as [Generic Types](#generic-types) says: a directory-qualified
   base (`typealias Good = lib.Pair with (Integer, Integer)`) names that directory's type, and a bare base that a
   `typealias` wins for the reading file is **E2055**.
@@ -1230,7 +1232,7 @@ spells the bare name for the member its own layer declares, else for the one the
 declares, and callers of a method see the member that method's layer reads; the library's bodies and methods
 keep the library's member. Two layers' members that are different types stay different types: a value of one
 where the other is expected is **E3005**. A member without
-a visibility modifier is spelled from its declaring directory's subtree only: an extension body in another
+a visibility modifier is spelled from its declaring directory only: an extension body in another
 directory naming it is **E3008**.
 
 A per-instance **function** alias is unbranded: it spells the shared body's signature over the type's own
@@ -1273,9 +1275,9 @@ end 'main'
 - A field without a default names its type after `as` (`var x as Coord`); a field with a default takes its
   type from the default (see [Required Field Initialization](#required-field-initialization)). The type is an
   alias, `bool`, a type, or another named type — a bare `int` or `float` is refused.
-- **An unmarked field is visible to its type's declaring directory** and that directory's subdirectories:
+- **An unmarked field is visible to its type's declaring directory**:
   a method of another type, a free function and an `extension` written there all read and write it. Reading
-  or writing it from any other directory is **E3014** (`field 'Box.v' is not exported`).
+  or writing it from any other directory, a subdirectory included, is **E3014** (`field 'Box.v' is not exported`).
 - A type cannot contain itself, directly or through other types: `var next as Node` inside `Node` is
   **E4014** (`recursive type references are not allowed`). Use a container such as `Array with Node` or an
   index.
@@ -1362,7 +1364,7 @@ function main() returns ExitCode
 end 'main'
 ```
 
-- An unmarked method is visible to its declaring directory's subtree, like a top-level declaration; its
+- An unmarked method is visible to its declaring directory, like a top-level declaration; its
   visibility does not inherit from the type's. Calling it from another directory is **E3008**.
 - A local declaration inside a method (a `let`/`var`, parameter, pattern binding or loop variable) may not
   reuse a field's name (**E3006**).
@@ -1688,13 +1690,14 @@ A `fromString` that does not throw `ParseError` is **E3016**.
 
 ### Initializing From Literals
 
-A type can be written from a string or character literal with `Type from "…"`, which calls its
+A type can be written from a string literal with `Type from "…"`, which calls its
 `static function init(value String) returns Self`. The type must declare the conformance:
 
 | Interface | Literal | Requirement |
 |-----------|---------|-------------|
 | `InitableFromStringLiteral` | `T from "text"` | `static function init(value String) returns Self` |
-| `InitableFromCharLiteral` | `T from 'c'` | `static function init(value Character) returns Self` |
+
+`Type from 'c'` is not supported: `from` takes a string literal (**E3005**).
 
 ```maxon
 type Wrapper implements InitableFromStringLiteral
@@ -1723,8 +1726,8 @@ exactly as many elements as the alias holds (a [runtime-sized](#runtime-sized-fi
 as many as its literal writes). When that element is itself an array alias, each element is a
 value of it: another `Alias from [ ... ]`, a bare `[ ... ]` that takes its element type from the alias, or
 a local of the inner alias — `Rows from [Ints from [1, 2], [3], row]` over `typealias Rows = Array with
-Ints`. `Set` and `List` also take any `Array` value, under the bare name or an alias: `Set from names` builds
-a set of `names`' elements, and an alias head takes an `Array` of exactly its element; any other source is **E3005**.
+Ints`. `Set` and `List` take the literal itself, under the bare name or an alias: an `Array` value after `from`
+(`Set from names`) is **E3005**, and a set or list is filled from one by inserting or appending each element.
 An `Array` or `FixedArray` alias head takes an array literal. A type that declares `implements InitableFromArrayLiteral with
 Element` takes `Type from [ ... ]`, which is `Type.init(value ElementArray)` over the literal:
 
@@ -2336,12 +2339,11 @@ end 'main'
 
 A tuple is a record with one owner, like a `type`. Assigning a tuple moves it, and so does a cast between tuple
 types, which builds a new one only when an element converts (see [Tuple Casts](#tuple-casts)); a tuple holding
-managed values (strings, records) releases them when its owner drops it. A returned pair is the one
-exception: a two-element tuple of register-wide elements (a whole-word integer or a `bool`), returned by a
-function that does not throw and whose address is not taken, comes back in the two return registers and
-allocates nothing. Callers may be mixed: a call site that reads the two halves, or returns the pair from
-another such function, takes the registers as they are, and a call site that needs the record (it stores
-the tuple, passes it on as a value, or returns it from a function that throws) builds one from them.
+managed values (strings, records) releases them when its owner drops it. A tuple whose every element is a
+word with nothing to drop (an integer, a float, a `bool`, an enum) is held in place, whatever its length, and
+allocates nothing: a function that returns one writes its words to an area in its caller's frame, whether or
+not the function throws, and every holder that keeps the value copies the words. A tuple with any other
+element is a heap record, and so is the result of an `async` call, whose caller has no frame to lend.
 
 ---
 
@@ -2398,8 +2400,8 @@ function main() returns ExitCode
 end 'main'
 ```
 
-- A method carries its own visibility — `export` or `public` — and is visible to its declaring directory's
-  subtree without one, whatever the enum's own visibility. Calling an unmarked method from another directory
+- A method carries its own visibility — `export` or `public` — and is visible to its declaring directory
+  without one, whatever the enum's own visibility. Calling an unmarked method from another directory
   is **E3008**.
 - Inside a method, `self.name`, `self.ordinal` and `self.rawValue` read the case, and a
   [struct-backed](#struct-backed-enums) enum's backing field reads through `self` (`self.latency`). Any other
@@ -3255,7 +3257,7 @@ function main() returns ExitCode
 end 'main'
 ```
 
-- `let` declares a constant any function in its directory's subtree can read. A file-scope `var`, with or
+- `let` declares a constant any function in its directory can read. A file-scope `var`, with or
   without `export` before it, is a syntax error: state a function updates is a local `var` passed to a `mutates`
   parameter, a field of a record, or the
   fields of a [service](#services--spawn).
@@ -3303,8 +3305,8 @@ end 'main'
 - A `spawn` in a global initializer is **E3220**, like any call; start services in `main`, or declare a
   a service owned by one function. The
   defaults are built after every global initializer has run.
-- An unmarked top-level declaration is visible to its directory's subtree; `export` and `public` widen it
-  to every file (see [Visibility](#visibility)).
+- An unmarked top-level declaration is visible to its directory; `export` widens it to the tree rooted at its
+  directory's parent, and `public` to every file (see [Visibility](#visibility)).
 
 ---
 
@@ -3337,8 +3339,8 @@ end 'greet'
 - A function that can fail declares `throws ErrorType` (see
   [Error Handling](#error-handling)).
 - Name a parameter `_` to accept and ignore an argument: `function onClick(_ MouseEvent)`.
-- An unmarked function is visible to its directory's subtree; `export` and `public` widen it to every file
-  (see [Visibility](#visibility)).
+- An unmarked function is visible to its directory; `export` widens it to the tree rooted at its directory's
+  parent, and `public` to every file (see [Visibility](#visibility)).
 
 ### Named Arguments
 
@@ -4087,8 +4089,10 @@ anywhere, and `fmt` writes the normal form:
 `fmt` turns `add(`, `1,`, `b: 2` and `)` on four lines into `add(1, b: 2)`, and a comment between them into a `//`
 comment after the line.
 
-A block handler inside brackets, as in an argument, is not supported: its statements are one per line, which the joined
-lines do not keep, so the block's value is bound on a line of its own. The condition of a `#if` is written on one line.
+A `match` expression or a block handler inside brackets, as in an argument, keeps its lines: the break after the label that
+ends its header opens a block whose arms or statements stand one per line, one tab deeper than the code line the statement
+starts on, and whose closing `end` stands at that indentation and goes on in the brackets (`f(match a 'm'`, the arms,
+`end 'm', 2)`). The condition of a `#if` is written on one line.
 
 ### Expression Statements
 
@@ -5088,16 +5092,15 @@ package, whether a program reaches it or not.
 ### Visibility
 
 A top-level declaration — a function, type, enum, union, interface, typealias, `let` or `var` — written with no
-modifier is visible to every file in its declaring **directory** and in that directory's subdirectories, and to
-no other file. The root directory contains every file, so an unmarked declaration there is visible to the whole
-program. A top-level name is declared once per directory, whatever its visibility: a second declaration of it in
+modifier is visible to every file in its declaring **directory** and to no other file: a subdirectory is a
+module of its own and sees none of it. A top-level name is declared once per directory, whatever its visibility: a second declaration of it in
 one directory is **E3006** (see [Bare Names and Ambiguity](#bare-names-and-ambiguity)). Two modifiers widen
 visibility:
 
 | Modifier | Visible to |
 |----------|------------|
-| *(none)* | files in the declaring directory and its subdirectories |
-| `export` | every file |
+| *(none)* | files in the declaring directory |
+| `export` | files in the tree rooted at the declaring directory's parent (the whole program for a declaration of the project root or of a directory directly under it) |
 | `public` | every file |
 
 The checks for unused declarations (E3219 and E3092) are lint rules: `maxon lint`, the spec runner and the language
@@ -5108,25 +5111,30 @@ and so does, in the library, a spec case staged in the module (`<!-- tier: stdli
 
 ```text
 project/
-├── main.maxon                 # cannot call helper()
+├── main.maxon                 # cannot call helper(); can call share()
 └── feature/
-    ├── api.maxon              # function helper() — declared here
-    ├── routes.maxon           # can call helper()
+    ├── api.maxon              # function helper() and export function share() — declared here
+    ├── routes.maxon           # can call helper() and share()
     └── internal/
-        └── cache.maxon        # can call helper()
+        └── cache.maxon        # cannot call helper() (mark it `public`); can call share()
 ```
 
-The subtree is decided by directory, segment by segment: `feature2/` is not inside `feature/`, and
-`feature.extra/` is a directory of its own. A file outside the subtree that names an unmarked declaration is
-refused where it writes the name: **E3008** (`function 'helper' is not exported`). Program code and the standard
-library never see each other's unmarked declarations, whatever directories they sit in.
+The reach is decided by directory, segment by segment: `feature2/` is not `feature/`, `feature.extra/` is a
+directory of its own, and so is `feature/internal/`. A file of another directory that names an unmarked
+declaration is refused where it writes the name: **E3008** (`function 'helper' is not exported`). Program code
+and the standard library never see each other's unmarked declarations, whatever directories they sit in.
+
+An `export` reaches the tree rooted at the declaring directory's parent, as Go's `internal/` does: `share()`
+above is visible to `main.maxon`, because `feature/`'s parent is the project root, while an `export` in
+`feature/internal/` reaches `feature/` and every directory below it and not `main.maxon`.
 
 The same modifiers apply to members inside a type, with the same directory rule. An unmarked field is visible
-to every file in its type's declaring directory subtree: a method of another type, a free function and an
+to every file in its type's declaring directory: a method of another type, a free function and an
 `extension` written there all read and write it, and reading or writing it from any other directory is **E3014**
-(`field 'Box.v' is not exported`). An unmarked method or static member is visible the same way, and calling it
-from outside the subtree is **E3008**. A typealias declared inside a type body carries its own modifier the same
-way: unmarked, naming it from outside the subtree — bare or as `Holder.Inner` — is **E3008**. A typealias inside
+(`field 'Box.v' is not exported`), by any spelling: `value.v`, `self.v`, the bare name in an extension or in a closure inside
+one, `self.v = x` in a static function of an extension, and a field that a `Self{...}` literal of an extension gives. An unmarked method or static member is visible the same way, and calling it
+from another directory is **E3008**. A typealias declared inside a type body carries its own modifier the same
+way: unmarked, naming it from another directory — bare or as `Holder.Inner` — is **E3008**. A typealias inside
 an `interface` has the interface's visibility. At most one modifier may be written; combining two is **E2001**
 (`'export' and 'public' cannot be combined`).
 
@@ -5171,12 +5179,12 @@ export function publicAdd(a Score, b Score) returns Score
 	return try a + b otherwise panic("overflow")
 end 'publicAdd'
 
-function privateHelper(x Score) returns Score // visible to this directory's subtree
+function privateHelper(x Score) returns Score // visible to this directory
 	return try x * 2 otherwise panic("overflow")
 end 'privateHelper'
 ```
 
-Calling `privateHelper` from a file outside the declaring directory's subtree is **E3008** (`function
+Calling `privateHelper` from a file outside the declaring directory is **E3008** (`function
 'privateHelper' is not exported`).
 
 `export` states that **this program uses the declaration from outside its directory.** The entry point, every target a `.maxproj` file declares and every task a
@@ -5276,7 +5284,7 @@ decides:
    spellings that resolve it (`export.Name` for a declaration at the project root).
 
 Only a declaration the referring file may name is a candidate: an unmarked declaration counts only inside its
-directory's subtree, and the candidate list an error prints names only
+directory, and the candidate list an error prints names only
 visible ones. A bare call or a bare function value takes the type of the declaration it resolves to, and a
 function-backed enum case's function is resolved from the file that declares the enum, whichever file reads
 the case; a case that resolves to no single declaration is reported in that file.
@@ -6894,7 +6902,7 @@ Only the physical backing goes back; the address space stays reserved.
 ### Heap Statistics
 
 `HeapStats` (module `heap`) reads what the heap counts: the allocations made, freed and live and their bytes, for the
-running thread (`HeapStats.thread()`, `threadAllocations()`, `threadFrees()`, `threadBytes()`) and for the process
+calling green thread (`HeapStats.thread()`, `threadAllocations()`, `threadFrees()`, `threadBytes()`) and for the process
 (`HeapStats.process()` and the like). A reading of the thread or the process is a `HeapActivity` with `allocations`,
 `frees` and `bytes`. The runtime's own records are not counted, and neither are the records and arrays the compiler
 keeps in place, so allocation counts are not something a program may rely on across compilers. Within one compiler they

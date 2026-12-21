@@ -106,7 +106,9 @@ let entryKindUser = 1 as Count
 
 let entryKindHandle = 2 as Count
 
-// A process's entry on the systems whose event queue names a process by more than a handle's fd (macOS, Windows).
+// A process's entry, the wait for the end of a child the program started: on Windows its wait packet, on macOS its pid's exit
+// filter, on Linux the fd that ends it (the relay of a run's reaper, or a pidfd), which the event queue reports as a handle's. The
+// kind is what the dump of the runtime's state finds the child of an entry by (dumpWatched).
 let entryKindProcess = 3 as Count
 
 // A socket's entry on Windows, whose readiness is a poll of AFD (windows_poll.maxon) in place of the operation of a handle's.
@@ -114,22 +116,20 @@ let entryKindProcess = 3 as Count
 	let entryKindSocket = 4 as Count
 #endif
 
-// An open process's exit's entry on Windows and macOS. On Windows its readiness is the completion of a wait packet, and the entry has
-// the free list of a process's (freeListOf): a packet that the system has signalled and not yet delivered may arrive after the entry
-// is free. On macOS it is a kqueue's descriptor that holds the read filter alone (macos_green.maxon), which its unregister must know to
-// take off that filter and no other.
-#if os(Windows) or os(macOS)
-	let entryKindExit = 5 as Count
-#endif
+// An open process's exit's entry. On Windows its readiness is the completion of a wait packet, and the entry has the free list of a
+// process's (freeListOf): a packet that the system has signalled and not yet delivered may arrive after the entry is free. On macOS it
+// is a kqueue's descriptor that holds the read filter alone (macos_green.maxon), which its unregister must know to take off that
+// filter and no other. On Linux it is a duplicate of the process's pidfd, which the event queue reports as a handle's.
+let entryKindExit = 5 as Count
 
 let nanosPerMilli = 1000000 as Count
 
-// eventRegister registers a handle with the event queue and gives its event entry, or noEntry when the event queue refuses
-// it.
-function eventRegister(handle Count) returns Count
+// eventRegister registers a handle with the event queue as an entry of a kind (entryKindHandle, or on Linux the fd of a process's or
+// an open process's exit's) and gives the entry, or noEntry when the event queue refuses it.
+function eventRegister(handle Count, kind Count) returns Count
 	#if os(Windows) or os(Linux) or os(macOS)
 		let scheduler = schedulerOf(__Raw.threadContext())
-		let entry = entryTake(scheduler, kind: entryKindHandle, handle: handle)
+		let entry = entryTake(scheduler, kind: kind, handle: handle)
 		if not entryRegister(scheduler, entry: entry) 'refused'
 			entryGive(scheduler, entry: entry)
 			return noEntry
@@ -1046,6 +1046,10 @@ end 'tookBreak'
 	// once it is untied (waitPacketUntie).
 	let entryPacketOffset = entryReadOverlappedOffset
 
+	// Such an entry holds the handle its packet is tied to where a handle's holds the OVERLAPPED of a write, which only the dump of the
+	// runtime's state reads (dumpWatched): the owner closes the handle only once the packet is untied.
+	let entryWaitObjectOffset = entryWriteOverlappedOffset
+
 	let noPacket = 0 as Count
 
 	// NtCancelWaitCompletionPacket's RemoveSignaledPacket: a completion that the packet queued and no thread has taken out of the
@@ -1402,7 +1406,8 @@ end 'tookBreak'
 			closeHandle(packet)
 			return false
 		end 'untied'
-		__Raw.storeWord(entry, offset: entryPacketOffset, value: packet)
+		__Raw.storeWord(entry, offset: entryWaitObjectOffset, value: object)
+		__Raw.storeRelease(entry, offset: entryPacketOffset, value: packet)
 		if outcome == packetSignalled 'signalled'
 			__Raw.storeRelease(entry, offset: eventRead, value: eventQueued)
 			eventDeliveredHeld()

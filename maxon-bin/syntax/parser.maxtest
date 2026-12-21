@@ -161,3 +161,99 @@ test 'a test\'s name holds an escaped apostrophe, and a label ends at the first 
 	let unclosed = "tick\\\nrest'"
 	table.assertEqStr(unclosed.sliceBytes(0, endPos: ast.labelContentEnd(unclosed, from: 0)).clone(), expected: "tick\\", label: "a backslash before a newline passes nothing")
 end 'a test\'s name holds an escaped apostrophe, and a label ends at the first apostrophe that no backslash passes'
+
+// keptMatch is a `match` expression of two arms written over several lines, as the brackets of a statement of a function body
+// hold it: its arms are a tab deeper than the line it opens on, and so is its `end` not.
+let keptMatch = "match a 'm'\n\t\ttrue gives 1\n\t\tdefault gives 2\n\tend 'm'"
+
+// armsOfMatches is the number of arms of each `match` that the tree holds, in the order of the nodes, each followed by a space.
+function armsOfMatches(tree ast.Tree) returns String
+	var counts = ""
+	for at in 0 upto tree.records.count() 'records'
+		let id = ast.nodeOf(at)
+		if tree.kindOf(id) == ast.NodeKind.matchCore then counts = "{counts}{tree.listLen(ast.matchCoreArmsRef(tree, id: id))} "
+	end 'records'
+	return counts
+end 'armsOfMatches'
+
+function expectArms(label String, text String, expected String)
+	table.assertEqStr(armsOfMatches(parsedClean(text).tree), expected: expected, label: label)
+end 'expectArms'
+
+// inMain is a function body whose first lines are statement, each at the indentation of the body.
+function inMain(statement String) returns String
+	return "function main() returns ExitCode\n{statement}\n\treturn 0\nend 'main'\n"
+end 'inMain'
+
+test 'a match expression written over several lines stands in every bracketed position'
+	expectArms("a call's first argument", text: inMain("\tf({keptMatch}, 3)"), expected: "2 ")
+	expectArms("a call's last argument", text: inMain("\tf(3, {keptMatch})"), expected: "2 ")
+	expectArms("a labelled argument", text: inMain("\tf(3, n: {keptMatch}, m: 4)"), expected: "2 ")
+	expectArms("a method call's argument", text: inMain("\tx.g({keptMatch})"), expected: "2 ")
+	expectArms("an argument of a call that is an argument", text: inMain("\tf(g({keptMatch}), 3)"), expected: "2 ")
+	expectArms("an array literal's element", text: inMain("\tlet xs = [{keptMatch}, 4]"), expected: "2 ")
+	expectArms("a record literal's field", text: inMain("\tlet p = Pt\{x: {keptMatch}, y: 5\}"), expected: "2 ")
+	expectArms("a tuple's element", text: inMain("\tlet t = ({keptMatch}, 6)"), expected: "2 ")
+	expectArms("a parenthesised expression", text: inMain("\tlet n = ({keptMatch}) + 1"), expected: "2 ")
+	expectArms("the body of a closure in an argument", text: inMain("\tf(function() gives {keptMatch})"), expected: "2 ")
+	expectArms("the subject of a match", text: inMain("\tlet v = (match ({keptMatch}) 'o'\n\t\t1 gives 5\n\t\tdefault gives 6\n\tend 'o')"), expected: "2 2 ")
+	expectArms("a while condition", text: inMain("\twhile i < 3 and ({keptMatch}) 'w'\n\t\ti = 1\n\tend 'w'"), expected: "2 ")
+	expectArms("a while condition that is the whole bracket", text: inMain("\twhile ({keptMatch}) 'w'\n\t\tbreak\n\tend 'w'"), expected: "2 ")
+	expectArms("an if condition", text: inMain("\tif ({keptMatch}) 'c'\n\t\ti = 1\n\tend 'c'"), expected: "2 ")
+	expectArms("an else if condition", text: inMain("\tif b 'c'\n\t\ti = 1\n\tend 'c' else if ({keptMatch}) 'd'\n\t\ti = 2\n\tend 'd'"), expected: "2 ")
+	expectArms("a return's call", text: inMain("\tif b then return f({keptMatch})"), expected: "2 ")
+	expectArms("an assignment's call", text: inMain("\ti = f({keptMatch}, 3)"), expected: "2 ")
+end 'a match expression written over several lines stands in every bracketed position'
+
+test 'a match written over several lines inside the arm of another match, in a statement it holds, and in an argument it holds'
+	expectArms("an argument of an arm's value", text: inMain("\tf(match a 'o'\n\t\ttrue gives g(match b 'i'\n\t\t\tdefault gives 1\n\t\tend 'i')\n\t\tdefault gives 2\n\tend 'o')"), expected: "2 1 ")
+	expectArms("a statement of an arm", text: inMain("\tf(match a 'o'\n\t\ttrue then if b 'i'\n\t\t\ti = 1\n\t\tend 'i'\n\t\tdefault then i = 2\n\tend 'o')"), expected: "2 ")
+	expectArms("a bracket of a statement of an arm", text: inMain("\tf(match a 'o'\n\t\ttrue then i = g(match b 'i'\n\t\t\tdefault gives 1\n\t\tend 'i', 1)\n\t\tdefault then i = 2\n\tend 'o')"), expected: "2 1 ")
+	expectArms("two in one call", text: inMain("\tf({keptMatch}, n: {keptMatch})"), expected: "2 2 ")
+	expectArms("a match with no arm", text: inMain("\tf(match a 'm'\n\tend 'm', 3)"), expected: "0 ")
+end 'a match written over several lines inside the arm of another match, in a statement it holds, and in an argument it holds'
+
+test 'a match written over several lines stands in a constant, a static constant and a field default'
+	expectArms("a module's constant", text: "let LABEL = tag(match a 'm'\n\ttrue gives 1\n\tdefault gives 2\nend 'm', 3)\n", expected: "2 ")
+	expectArms("a static constant", text: "type Holder\n\tstatic let LABEL = tag(match a 'm'\n\t\ttrue gives 1\n\t\tdefault gives 2\n\tend 'm', 3)\n\tstatic let NEXT = 4\nend 'Holder'\n", expected: "2 ")
+	expectArms("a field default", text: "type Box\n\tvar label = make(match a 'm'\n\t\ttrue gives 1\n\t\tdefault gives 2\n\tend 'm', 3)\n\tvar after = true\nend 'Box'\n", expected: "2 ")
+end 'a match written over several lines stands in a constant, a static constant and a field default'
+
+test 'a block handler written over several lines stands in brackets'
+	table.assertEqStr(declNames(parsedClean(inMain("\tlet r = f(try g() otherwise 'h'\n\t\ti = 1\n\tend 'h', 3)"))), expected: "main m.maxon ", label: "a handler")
+	table.assertEqStr(declNames(parsedClean(inMain("\tlet r = f(try g() otherwise (e) 'h'\n\t\ti = 1\n\tend 'h', 3)"))), expected: "main m.maxon ", label: "a handler that binds the error")
+end 'a block handler written over several lines stands in brackets'
+
+test 'a handler that is a value, or a header that a later label does not end, leaves no block to open at a later break'
+	table.assertEqStr(declNames(parsedClean(inMain("\tlet cs = [\n\t\ttry f() otherwise 'z',\n\t\t'b'\n\t]"))), expected: "main m.maxon ", label: "a character handler, then an element that ends a line")
+	table.assertEqStr(declNames(parsedClean(inMain("\tlet x = pick(try f() otherwise 7, b: 'a'\n\t)"))), expected: "main m.maxon ", label: "a value handler, then an argument that ends a line")
+	expectArms("a character handler in the subject of a match", text: inMain("\tf(match try g() otherwise 'z' 'm'\n\t\ttrue gives 1\n\t\tdefault gives 2\n\tend 'm', 'b'\n\t)"), expected: "2 ")
+	expectArms("a match, then an element that ends a line", text: inMain("\tlet cs = [{keptMatch},\n\t\t'b'\n\t]"), expected: "2 ")
+end 'a handler that is a value, or a header that a later label does not end, leaves no block to open at a later break'
+
+// expectRefused checks that the text is refused with the parser's generic error: the module's first error says what it
+// expected, not what the layout is.
+function expectRefused(label String, text String, expectedMessage String)
+	match parsedOneFile(text, recovers: false) 'parsed'
+		ok(_) then panic("{label}: the text parsed")
+		err(_, e) then table.assertEqStr((try e.get(0) otherwise panic("e: index out of range")).message, expected: expectedMessage, label: label)
+		recovered(_, _) then panic("{label}: a parse that does not recover recovered")
+	end 'parsed'
+end 'expectRefused'
+
+test 'a match inside brackets keeps the parser\'s generic error where it is written wrong'
+	expectRefused("an arm no deeper than the line the match opens on", text: inMain("\tf(match a 'm'\n\ttrue gives 1\n\tend 'm', 3)"), expectedMessage: "Expected 'end' but got 'true'")
+	expectRefused("an arm that is not on a line of its own", text: inMain("\tf(match a 'm' true gives 1\n\tend 'm', 3)"), expectedMessage: "Expected the end of the line but got 'true'")
+	expectRefused("an end that is deeper than the line the match opens on", text: inMain("\tf(match a 'm'\n\t\ttrue gives 1\n\t\tend 'm', 3)"), expectedMessage: "Expected a pattern but got 'end'")
+	expectRefused("a bracket that never closes", text: inMain("\tf(match a 'm'\n\t\ttrue gives 1\n\tend 'm'"), expectedMessage: "Expected ')' but got '\\n'")
+end 'a match inside brackets keeps the parser\'s generic error where it is written wrong'
+
+test 'a module writes the names of its code, and none that only a comment or the text of a string holds'
+	let m = parsedClean("// inComment is no name\nfunction main() returns ExitCode\n\tlet text = \"inString \{inInterpolation\}\"\n\treturn inCode\nend 'main'\n")
+	for written in ["main", "inInterpolation", "inCode", "text"] 'written'
+		if not m.tree.writes(written) then panic("the module's code writes {written}")
+	end 'written'
+	for unwritten in ["inComment", "inString", "comment", "inCod", "inCodes"] 'unwritten'
+		if m.tree.writes(unwritten) then panic("the module's code does not write {unwritten}")
+	end 'unwritten'
+end 'a module writes the names of its code, and none that only a comment or the text of a string holds'

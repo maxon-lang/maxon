@@ -640,6 +640,52 @@ end 'main'
 error E3102: specs/conditional-move-drops/error.a-string-moved-on-every-iteration-is-used-after-its-move.maxon:12:11: use of moved value 's': it was moved in an earlier iteration of this loop
 ```
 
+<!-- test: error.a-string-moved-in-a-while-condition-is-used-after-its-move-on-the-next-trip -->
+A `while` condition runs again at the top of every trip, a `continue`'s included, so a `String` it moves is read on the
+second run of the condition after the first moved it, as a move in the body would be.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+function keep(consumes s String) returns bool
+	return s.count() > 0
+end 'keep'
+
+function main() returns ExitCode
+	let s = "item".clone()
+	var i = 0 as Integer
+	while i < 3 and keep(s) 'trips'
+		i = i + 1
+		if i == 1 then continue 'trips'
+		print("{i}\n")
+	end 'trips'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: <fragment>:11:23: use of moved value 's': it was moved in an earlier iteration of this loop
+```
+
+<!-- test: a-string-moved-in-a-while-condition-whose-body-always-breaks-is-moved-once -->
+A `while` whose body leaves by `break` on every path never runs its condition a second time, so a `String` the
+condition moves is moved once.
+```maxon
+function keep(consumes s String) returns bool
+	return s.count() > 0
+end 'keep'
+
+function main() returns ExitCode
+	let s = "item".clone()
+	while keep(s) 'once'
+		print("ran\n")
+		break 'once'
+	end 'once'
+	return 0
+end 'main'
+```
+```stdout
+ran
+```
+
 <!-- test: a-binding-reassigned-before-its-move-on-every-trip-is-legal -->
 A binding reassigned before it is moved on every trip never meets a moved value; the value it held before the loop is released once.
 ```maxon

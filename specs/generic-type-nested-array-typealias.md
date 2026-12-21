@@ -239,7 +239,6 @@ the opaque element for every instantiation, so this is rejected uniformly (a typ
 carries no copy).
 
 <!-- test: double-move-is-use-after-move -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -251,7 +250,7 @@ type Container uses Element
 		return Self{items: ElementArray.create(0)}
 	end 'create'
 
-	function pushTwice(item Element)
+	function pushTwice(mutates self, consumes item Element)
 		self.items.push(item)
 		self.items.push(item)
 	end 'pushTwice'
@@ -266,7 +265,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:15:19: use of moved value 'item': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:14:19: use of moved value 'item': its ownership moved to parameter 'value'
 ```
 
 ### Conditionally-moved managed element is dropped, not leaked
@@ -838,8 +837,8 @@ for a trivial instantiation (a plain incref would fault) and a managed pointer f
 supplies the owned fallback that the following `get` merges. (The concrete-element `try items.get(0) otherwise
 Item.create(…)` is unaffected — its element type is known, so the incref-on-get already resolves it.)
 
-<!-- test: opaque-accessor-value-otherwise-rejected -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
+<!-- test: opaque-accessor-value-otherwise-is-accepted -->
+A `try` on an opaque type-parameter array accessor with a value `otherwise` joins the borrowed element with an owned fallback: `firstOrPopped` reads `get(0)` with the popped element as the fallback, pushes a copy of what it read, and the program runs, dropping each element once.
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -851,13 +850,14 @@ type Container uses Element
 		return Self{items: ElementArray.create(0)}
 	end 'create'
 
-	function push(item Element)
+	function push(mutates self, consumes item Element)
 		self.items.push(item)
 	end 'push'
 
-	function firstOrPopped()
+	function firstOrPopped(mutates self) where Element implements Copyable
 		let owned = try self.items.pop() otherwise return
 		let x = try self.items.get(0) otherwise owned
+		self.items.push(x.clone())
 	end 'firstOrPopped'
 end 'Container'
 
@@ -871,8 +871,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:19:11: Unsupported: a `try` on an opaque type-parameter array accessor (`get`/`first`/`last`/`pop`/`remove` on an `Array with <type parameter>` field) with a VALUE `otherwise <expr>` — reconciling the borrowed/moved-out element with the fallback at the `try` continuation needs an incref or a copy the shared body cannot pick statically (the element is a raw scalar for a trivial instantiation and a managed pointer for another). Use a DIVERGING `otherwise` (`otherwise return`/`throw`/`panic`) instead — the plain borrow (`get`/`first`/`last`) and move-out (`pop`/`remove`) are supported that way.
+```exitcode
+0
 ```
 
 ### Returning an OWNED moved-out opaque element transfers it to the caller
@@ -1373,8 +1373,7 @@ the opaque one. What the refusal is POSITIONED at is the user's own instantiatio
 line kept as a `note:`; `specs/array-conditional-conformance-withheld.md` explains that relocation and
 the blame edge once, for all four such cases.
 
-<!-- test: opaque-copy-uncopyable-instantiation-rejected -->
-<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
+<!-- test: cloning-an-array-of-an-element-not-known-to-be-copyable-is-refused-in-the-generic-body -->
 <!-- tier: stdlib -->
 ```maxon
 typealias ExitCode = int(0 to 125)
@@ -1382,7 +1381,7 @@ typealias ExitCode = int(0 to 125)
 type Handle
 	export var f as __ManagedFile
 
-	static function create(f __ManagedFile) returns Self
+	static function create(consumes f __ManagedFile) returns Self
 		return Self{f: f}
 	end 'create'
 end 'Handle'
@@ -1395,7 +1394,7 @@ type Container uses Element
 		return Self{items: ElementArray.create(0)}
 	end 'create'
 
-	function push(item Element)
+	function push(mutates self, consumes item Element)
 		self.items.push(item)
 	end 'push'
 
@@ -1413,8 +1412,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:30:11: Unsupported: `slice` COPIES each element of an `Array with <type parameter>` field, but this generic type is instantiated with a type whose managed element cannot be deep-cloned — a compiler-owned aggregate (`__ManagedFile`), a base-struct-less generic instance with no runtime copy of its own, an ELEMENT held at an interface type (an element slot is one machine word and a fat pointer is two), or a generic instance that owns one of those. String / struct / boxed-union / container (`Array with int`, `List with String`, `Array with (Array with String)`) / trivial instantiations, a record holding an interface-typed FIELD, and a declared generic's instance whose own substituted fields are all deep-cloneable (`Box with String`), ARE supported.
-note: stdlib/Array.maxon:83:32: raised inside the library, on behalf of the construct above
+error E3918: <fragment>:25:33: a value of 'Array with Element' cannot be copied: 'Array with Element' holds 'Element' as its elements; the type parameter 'Element' is not known to be Copyable; add the bound 'where Element implements Copyable', or move the value instead of copying it
 ```
 
 ### A DROP-only opaque struct element whose own field is not deep-cloneable compiles
@@ -1656,16 +1654,12 @@ end 'main'
 0
 ```
 
-### Pushing a POPPED opaque element back into the array frees it once
+### Pushing a POPPED opaque element back into the array is refused
 
-`self.items.push(self.items.pop())` moves the element OUT (the runtime nulls the vacated slot and the caller
-becomes its sole owner) and straight back IN (the array becomes its sole owner again). The moved-out value is an
-owned TEMPORARY, so the push must drain it from the statement's pending drops as well as poison a bare-local
-source — otherwise the statement drops it once and the array's element walk drops it again, a double free on a
-live record.
+`self.items.push(self.items.pop())` passes `self.items` twice to one call, as the receiver of `push` and as the receiver of
+the `pop` in its argument, and a value has one name in a call: it is refused (`E3102`).
 
-<!-- test: push-a-popped-opaque-element -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: a-push-of-the-arrays-own-pop-is-refused -->
 ```maxon
 typealias ExitCode = int(0 to 125)
 
@@ -1683,11 +1677,11 @@ type Container uses Element
 		return self.items.count()
 	end 'count'
 
-	function push(item Element)
+	function push(mutates self, consumes item Element)
 		self.items.push(item)
 	end 'push'
 
-	function rotate()
+	function rotate(mutates self)
 		self.items.push(try self.items.pop() otherwise panic("rotate on an empty container"))
 	end 'rotate'
 end 'Container'
@@ -1695,7 +1689,7 @@ end 'Container'
 typealias StringContainer = Container with String
 
 function main() returns ExitCode
-	let sc = StringContainer.create()
+	var sc = StringContainer.create()
 	sc.push("a string long enough to force a heap allocation")
 	sc.rotate()
 	let c = sc.count()
@@ -1705,8 +1699,8 @@ function main() returns ExitCode
 	return 1
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3102: specs/generic-type-nested-array-typealias/a-push-of-the-arrays-own-pop-is-refused.maxon:23:28: 'self.items' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once
 ```
 
 ### Pushing a BORROWED opaque element back into the SAME array
@@ -2959,8 +2953,7 @@ end 'main'
 ### A closure in a generic method calls a method that needs the layout descriptor through an untyped receiver
 
 <!-- test: a-closure-in-a-generic-method-calls-a-descriptor-reader-through-a-result -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The closure calls `self.make().stash(y)`; `make()` returns a typealias instance, so the receiver of `stash` is a call's result. `stash` stores a borrowed element and so reads the descriptor, which the closure takes from its environment and the method forwards from its own.
+The closure calls `self.make().stash(y)`; `make()` returns a copy of the typealias instance, so the receiver of `stash` is a call's result, which a call that changes its receiver would not accept. `stash` copies the held array, pushes a copy of the element into it and so reads the descriptor, which the closure takes from its environment and the method forwards from its own. Each call starts from the empty held array, so every count is 1.
 ```maxon
 type Inner uses T
 	export typealias Items = Array with T
@@ -2970,9 +2963,10 @@ type Inner uses T
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function stash(item T) returns Count
-		self.items.push(item)
-		return self.items.count()
+	function stash(item T) returns Count where T implements Copyable
+		var mine = self.items.clone()
+		mine.push(item.clone())
+		return mine.count()
 	end 'stash'
 end 'Inner'
 
@@ -2984,11 +2978,11 @@ type Outer uses T
 		return Self{held: Held.create()}
 	end 'create'
 
-	function make() returns Held
-		return held
+	function make() returns Held where T implements Copyable
+		return held.clone()
 	end 'make'
 
-	function run(x T) returns Count
+	function run(x T) returns Count where T implements Copyable
 		let f = function(y T) gives self.make().stash(y)
 		_ = f(x)
 		return f(x)
@@ -3001,9 +2995,9 @@ function main() returns ExitCode
 	let o = StrOuter.create()
 	let s = "closure payload number one is long enough to live on the heap"
 	let n = o.run(s)
-	if n == 2 'twice'
+	if n == 1 'once'
 		return 0
-	end 'twice'
+	end 'once'
 	return 1
 end 'main'
 ```
@@ -4179,14 +4173,13 @@ end 'main'
 ```
 
 <!-- test: a-closure-in-the-default-of-a-generic-function-instance-named-over-a-range-finds-its-host -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 The instance's name holds the `$` of its range-qualified type argument, and so does the name of the closure lifted out of its default helper.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 typealias Pred = function(Count) returns bool
 
-function accept(x T, f Pred = function(v Count) gives v > 1) uses T returns bool
+function accept(x T, f Pred = function(v Count) gives v > 1) uses T returns bool where T implements Equatable
 	return f(sizeof(T) + (0 if x == x else 1))
 end 'accept'
 

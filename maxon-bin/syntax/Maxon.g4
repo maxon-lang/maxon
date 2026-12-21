@@ -5,7 +5,8 @@
 // after editing it.
 //
 // Layout is not in the grammar's rules but in the lexer's: a newline ends a line of code unless a `(`, `[` or `{` is open
-// that closes later in the file, where it is whitespace, and `//` and `/* */` comments are whitespace wherever they stand.
+// that closes later in the file, where it is whitespace (the lines of a `match` or a block `otherwise` written inside
+// brackets are the exception, and keep their line ends), and `//` and `/* */` comments are whitespace wherever they stand.
 //
 // The notation is a subset of ANTLR 4. What each construct means here:
 //
@@ -210,7 +211,7 @@ extensionDecl
     ;
 
 extendedName builds TypeRef
-    : (qualifier+=Name '.')* name=Name
+    : (qualifier+=(Name | 'export') '.')* name=Name
     ;
 
 enumDecl

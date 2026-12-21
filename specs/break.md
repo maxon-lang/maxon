@@ -255,9 +255,8 @@ end 'main'
 12
 ```
 
-<!-- test: break.error-break-own-label -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-Error: break with the label of its own loop is redundant.
+<!-- test: break.break-with-its-own-label-leaves-the-loop -->
+A `break` that names the label of its own loop is accepted and leaves that loop, as a `break` without a label does.
 ```maxon
 function main() returns ExitCode
 	while true 'loop'
@@ -266,13 +265,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2048: specs/break/break.error-break-own-label.maxon:4:9: 'break' with label 'loop' targets its own loop; use 'break' without a label, or 'break' with the label of an outer loop
+```exitcode
+0
 ```
 
-<!-- test: break.error-continue-own-label -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-Error: continue with the label of its own loop is redundant.
+<!-- test: break.continue-with-its-own-label-continues-the-loop -->
+A `continue` that names the label of its own loop is accepted and continues that loop, as a `continue` without a label does.
 ```maxon
 function main() returns ExitCode
 	var x = 0 as ExitCode
@@ -283,8 +281,8 @@ function main() returns ExitCode
 	return x
 end 'main'
 ```
-```maxoncstderr
-error E2048: specs/break/break.error-continue-own-label.maxon:6:12: 'continue' with label 'loop' targets its own loop; use 'continue' without a label, or 'continue' with the label of an outer loop
+```exitcode
+10
 ```
 
 <!-- test: break.error-unreachable-after-break -->

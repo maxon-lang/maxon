@@ -1,21 +1,18 @@
 ---
 feature: deep-let-generic-instantiation
 status: experimental
-keywords: [generic, instantiation, let, immutable, Set, type parameter]
+keywords: [generic, instantiation, let, Set, type parameter]
 category: type-system
 ---
 
-# Immutable places and a generic body's type parameter
+# A generic body keeps and stores values of its type parameter
 
 ## Documentation
 
-A generic body is compiled once against its opaque type parameter, so the rules cannot see whether a value of
-that type may be written. They are decided where the program instantiates the body. A `let` field keeps any value
-of its type parameter, and a `Set`'s elements are `immutable` slots, so a body that inserts a value of its type
-parameter into a `Set` is refused at the call that instantiates it unless the argument is data nothing writes: a
-number, a `String`, a record whose fields are all `let` values, or frozen data. A call through an interface has no
-type argument to judge, so the instance is judged where it becomes an interface value: as an argument, a return,
-a field store or a message payload.
+A generic body is checked once against its opaque type parameter, so a value of that type is owned or borrowed as any other.
+A `let` field keeps any value of its type parameter that a factory takes by `consumes`, and the name the value had before is
+refused after the move (E3102). A `Set` owns its elements, so a body that inserts a borrowed value of its type parameter
+into a `Set` is refused in the body (E3900), whatever type argument instantiates it.
 
 ## Tests
 
@@ -80,10 +77,10 @@ end 'main'
 2
 ```
 
-<!-- test: error.a-generic-body-keeping-its-type-parameter-refuses-a-writable-record -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same type instantiated with a record that has a `var` field is refused at the call to `Registry.remember`: a `Set` keeps `immutable` elements, so `remember` needs `keys` frozen, and `counters` is mutable.
-
+<!-- test: error.a-generic-body-does-not-move-its-borrowed-key-into-a-set -->
+`remember` walks the `keys` it borrows and inserts each into a `Set`, which owns its elements. A generic body is checked once, so
+the refusal is at the `insert` in the body (E3900) and not at the call that instantiates it with a record that has a `var`
+field.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -99,7 +96,7 @@ type Counter implements Hashable, Equatable
 	end 'create'
 
 	function hash() returns HashValue
-		return self.n as HashValue
+		return try self.n as HashValue otherwise panic("a small hash")
 	end 'hash'
 
 	function equals(other Counter) returns bool
@@ -107,7 +104,7 @@ type Counter implements Hashable, Equatable
 	end 'equals'
 end 'Counter'
 
-type Registry uses Key where Key implements Hashable and Equatable
+type Registry uses Key where Key implements Hashable and Equatable and Droppable
 	typealias KeySet = Set with Key
 	typealias KeyArray = Array with Key
 	var seen as KeySet
@@ -116,7 +113,7 @@ type Registry uses Key where Key implements Hashable and Equatable
 		return Self{seen: KeySet.create()}
 	end 'create'
 
-	function remember(keys KeyArray)
+	function remember(mutates self, keys KeyArray)
 		for key in keys 'eachKey'
 			self.seen.insert(key)
 		end 'eachKey'
@@ -128,21 +125,20 @@ type Registry uses Key where Key implements Hashable and Equatable
 end 'Registry'
 
 function main() returns ExitCode
-	let counters = CounterArray.create(0)
+	var counters = CounterArray.create(0)
 	counters.push(Counter.create(1))
-	let registry = CounterRegistry.create()
+	var registry = CounterRegistry.create()
 	registry.remember(counters)
-	return registry.size() as ExitCode
+	return try registry.size() as ExitCode otherwise panic("a small size")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:47:20: 'remember' needs 'keys' frozen (it calls 'insert', which takes `immutable` 'element'); 'counters' is mutable. Freeze it first
+error E3900: <fragment>:35:21: 'key' is borrowed, not owned, so it cannot be moved into parameter 'element'; use 'key.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-set-of-writable-records-is-refused-for-an-element-another-array-still-holds -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A record read out of an array the program still holds is mutable, so it is not handed to a `Set`, whose elements are `immutable`; the refusal is at the `insert` in the program's own loop.
-
+<!-- test: error.a-set-does-not-take-a-record-another-array-still-holds -->
+A record read out of an array the program still holds is borrowed by the loop, so it is not moved into a `Set`, which owns its
+elements; the refusal is at the `insert` in the program's own loop.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -158,7 +154,7 @@ type Counter implements Hashable, Equatable
 	end 'create'
 
 	function hash() returns HashValue
-		return self.n as HashValue
+		return try self.n as HashValue otherwise panic("a small hash")
 	end 'hash'
 
 	function equals(other Counter) returns bool
@@ -173,11 +169,11 @@ function main() returns ExitCode
 	for counter in counters 'eachCounter'
 		members.insert(counter)
 	end 'eachCounter'
-	return members.count() as ExitCode
+	return try members.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:28:18: 'insert' takes `immutable` 'element'; 'counter' is mutable. Freeze it first
+error E3900: <fragment>:29:18: 'counter' is borrowed, not owned, so it cannot be moved into parameter 'element'; use 'counter.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-set-of-writable-records-takes-frozen-members -->
@@ -838,10 +834,8 @@ end 'main'
 2
 ```
 
-<!-- test: a-var-written-after-a-static-factory-keeps-it-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A write through the `var` after the call reaches the record the factory's `let` field holds, and `peek` reads the write.
-
+<!-- test: error.a-var-moved-into-a-factory-is-not-written-through-its-old-name -->
+A `consumes` factory keeps the record in a `let` field, so `counter` has moved into the box: the write through the `var` after the call is refused as a use of a moved value (E3102), and `peek` cannot read a write made through another name.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -857,7 +851,7 @@ end 'Counter'
 type Box
 	let kept as Counter
 
-	static function create(item Counter) returns Self
+	static function create(consumes item Counter) returns Self
 		return Self{kept: item}
 	end 'create'
 
@@ -867,20 +861,18 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let counter = Counter.create(1)
+	var counter = Counter.create(1)
 	let box = Box.create(counter)
 	counter.n = 2
-	return box.peek() as ExitCode
+	return try box.peek() as ExitCode otherwise panic("a small value")
 end 'main'
 ```
-```exitcode
-2
+```maxoncstderr
+error E3102: <fragment>:28:2: use of moved value 'counter': its ownership moved to parameter 'item'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-var-written-after-a-generic-factory-keeps-it-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The generic spelling accepts the same write, and `peek` reads it.
-
+<!-- test: error.a-var-moved-into-a-generic-factory-is-not-written-through-its-old-name -->
+The generic spelling refuses the same write after the move (E3102), and a `peek` that returns the borrowed field is refused at its own return (E3900).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -898,7 +890,7 @@ end 'Counter'
 type Box uses Item
 	let kept as Item
 
-	static function create(item Item) returns Self
+	static function create(consumes item Item) returns Self
 		return Self{kept: item}
 	end 'create'
 
@@ -908,20 +900,19 @@ type Box uses Item
 end 'Box'
 
 function main() returns ExitCode
-	let counter = Counter.create(1)
+	var counter = Counter.create(1)
 	let box = CounterBox.create(counter)
 	counter.n = 2
-	return box.peek().n as ExitCode
+	return try box.peek().n as ExitCode otherwise panic("a small value")
 end 'main'
 ```
-```exitcode
-2
+```maxoncstderr
+error E3900: <fragment>:23:15: 'self.kept' is borrowed, not owned, so it cannot be moved into the return value; use 'self.kept.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: <fragment>:30:2: use of moved value 'counter': its ownership moved to parameter 'item'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-let-view-of-a-vars-field-is-kept-by-a-let-field-keeper -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A `view` of the record a `var`'s field holds is kept by a `let` field, and the write to the `var`'s field is read through it.
-
+<!-- test: error.a-binding-of-a-vars-field-moves-with-the-record-into-the-keeper -->
+A `let` binding of the record a `var`'s field holds moves it out of the field, and the factory takes it from the binding: reading the binding and writing the field after the call are each refused as a use of a moved value (E3102).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -945,7 +936,7 @@ end 'Holder'
 type Box
 	let kept as Counter
 
-	static function create(item Counter) returns Self
+	static function create(consumes item Counter) returns Self
 		return Self{kept: item}
 	end 'create'
 
@@ -960,11 +951,12 @@ function main() returns ExitCode
 	let box = Box.create(view)
 	let seen = view.n
 	holder.field.n = 2
-	return (box.peek() + seen) as ExitCode
+	return try (try box.peek() + seen otherwise panic("a small sum")) as ExitCode otherwise panic("a small value")
 end 'main'
 ```
-```exitcode
-3
+```maxoncstderr
+error E3102: <fragment>:37:13: use of moved value 'view': its ownership moved to parameter 'item'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: <fragment>:38:2: 'holder.field.n' lies inside 'holder.field', which was moved into variable 'view' at line 35; assign 'holder.field' again first
 ```
 
 <!-- test: a-let-moved-from-a-var-is-sole-so-a-let-field-keeps-it -->

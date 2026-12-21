@@ -1,7 +1,7 @@
 ---
 feature: regions-byref-types
 status: experimental
-keywords: [by-reference, mutable, typealias, range, variable type, parameter type, E3005]
+keywords: [by-reference, mutates, typealias, range, variable type, parameter type, generics, E3005]
 category: semantics
 ---
 
@@ -9,12 +9,17 @@ category: semantics
 
 ## Documentation
 
-A variable handed to a `mutable` parameter is a flow in both directions: the callee reads the variable's value and may
+A variable handed to a `mutates` parameter is a flow in both directions: the callee reads the variable's value and may
 write any value of the parameter's type back. So the variable's declared type must be the parameter's type, alias
-identity included: a `Narrow` variable at a `mutable Wide` parameter is refused, because the callee can write a `Wide`
-value the variable cannot hold, and a `Wide` variable at a `mutable Narrow` parameter is refused too. Declare the
+identity included: a `Narrow` variable at a `mutates Wide` parameter is refused, because the callee can write a `Wide`
+value the variable cannot hold, and a `Wide` variable at a `mutates Narrow` parameter is refused too. Declare the
 variable at the parameter's type, or pass a local of that type. The rule holds for direct calls, method calls and
 coroutines alike.
+
+A generic body is checked once, where `T` is opaque: a `mutates T` parameter may be replaced, but handing it to a formal of
+a concrete alias is refused in the body. At a call, `T` is the type the arguments fix, so a variable at a `mutates T`
+formal whose instance is wider than the variable's own type is refused as well. A generic function is not a function
+value, and a function of another module is named through its module, and only when it is exported.
 
 ## Tests
 
@@ -148,9 +153,8 @@ end 'main'
 error E3005: specs/regions-byref-types/a-narrow-variable-at-a-wider-mutable-parameter-of-a-generic-async-callee-is-refused.maxon:14:16: argument type mismatch for 'n': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
-<!-- test: an-inline-range-at-a-mutable-parameter-is-refused-at-its-declaration -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-A `mutable` parameter has a named alias for its type, so no formal is an unnamed range the variable could be compared to.
+<!-- test: an-inline-range-at-a-mutates-parameter-is-a-syntax-error -->
+A parameter's type is a name, so an inline range there is a syntax error: no formal is an unnamed range the variable could be compared to.
 
 ```maxon
 typealias Narrow = int(0 to 10)
@@ -167,11 +171,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:4:26: Cannot use bare 'int' as a type. Define a typealias with range constraints, e.g., typealias MyInt = int(0 to 100)
+error E2010: <fragment>:4:29: Expected ')' but got '('
 ```
 
 <!-- test: a-variable-of-the-parameters-own-type-at-a-generic-async-callee-is-accepted -->
-The control: a `Wide` variable at the generic coroutine's `mutable Wide` parameter.
+The control: a `Wide` variable at the generic coroutine's `mutates Wide` parameter.
 
 ```maxon
 typealias Wide = int(0 to 100)
@@ -198,7 +202,7 @@ end 'main'
 ```
 
 <!-- test: a-variable-of-the-parameters-own-type-is-accepted -->
-The control: a `Wide` variable at a `mutable Wide` parameter.
+The control: a `Wide` variable at a `mutates Wide` parameter.
 
 ```maxon
 typealias Wide = int(0 to 100)
@@ -253,7 +257,7 @@ error E3005: specs/regions-byref-types/a-narrow-field-at-a-wider-mutable-paramet
 ```
 
 <!-- test: a-parameter-relayed-at-its-own-type-is-accepted -->
-A `mutable Wide` parameter handed on to another `mutable Wide` parameter has the right type.
+A `mutates Wide` parameter handed on to another `mutates Wide` parameter has the right type.
 
 ```maxon
 typealias Wide = int(0 to 100)
@@ -280,14 +284,13 @@ end 'main'
 0
 ```
 
-<!-- test: a-write-through-a-type-parameter-by-reference-is-refused-in-the-generic-body-async -->
-<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (docs/DIFFERENCES.md) -->
-A generic body cannot rebind a `mutable T` parameter, and the instance's own formal is `T` bound to its argument, so a variable handed there has exactly that type.
+<!-- test: a-write-through-a-type-parameter-by-reference-lands-in-the-variable-async -->
+A generic body may replace a `mutates T` parameter, and the instance's formal is `T` bound to its argument, so a variable handed there has exactly that type and holds the written value: `x` is 90 after the await.
 
 ```maxon
 typealias Wide = int(0 to 100)
 
-function setTo(mutates slot T, value T) uses T
+function setTo(mutates slot T, consumes value T) uses T where T implements Droppable
 	Scheduler.yield()
 	slot = value
 end 'setTo'
@@ -301,18 +304,20 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2013: <fragment>:6:2: 'slot' is a generic parameter and cannot be reassigned; return the new value
+```stdout
+90
+```
+```exitcode
+0
 ```
 
-<!-- test: a-write-through-a-type-parameter-by-reference-is-refused-in-the-generic-body-sync -->
-<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (docs/DIFFERENCES.md) -->
+<!-- test: a-write-through-a-type-parameter-by-reference-lands-in-the-variable-sync -->
 The direct call's twin of the coroutine above.
 
 ```maxon
 typealias Wide = int(0 to 100)
 
-function setTo(mutates slot T, value T) uses T
+function setTo(mutates slot T, consumes value T) uses T where T implements Droppable
 	slot = value
 end 'setTo'
 
@@ -324,8 +329,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2013: <fragment>:5:2: 'slot' is a generic parameter and cannot be reassigned; return the new value
+```stdout
+90
+```
+```exitcode
+0
 ```
 
 <!-- test: a-narrow-variable-at-a-type-parameter-by-reference-of-a-wider-instance-is-refused-async -->
@@ -490,9 +498,8 @@ end 'main'
 error E3005: specs/regions-byref-types/a-narrow-variable-in-a-generic-body-at-a-nested-generic-by-reference-is-refused-async.maxon:13:16: argument type mismatch for 'other': expected 'Narrow', got 'type parameter': a generic body is compiled ONCE, against the declaration view, so a type parameter is an opaque machine word here and nothing has fixed what it points at — this is refused even where every 'with' in the program binds it to that very type. Declare the place at the type parameter too, or make the call from a concrete instantiation, where the type argument is known
 ```
 
-<!-- test: a-mutable-type-parameter-handed-on-to-a-wider-formal-is-refused-at-the-caller-sync -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-`pass` hands its `slot` on to `widen`, whose formal is `mutable Wide`, so the instance `pass` with `T` as `Wide` may write any `Wide` through the `Narrow` variable.
+<!-- test: a-type-parameter-by-reference-handed-on-to-a-wider-formal-is-refused-in-the-body-and-at-the-caller-sync -->
+`pass` hands its `slot` on to `widen`, whose formal is `mutates Wide`. The body is checked once, where `T` is not `Wide`, so the hand-over is refused there; and the call that makes `T` `Wide` from a `Narrow` variable is refused as well.
 
 ```maxon
 typealias Wide = int(0 to 100)
@@ -516,11 +523,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:16:7: argument type mismatch for 'slot': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: <fragment>:11:2: argument type mismatch for 'n': expected 'Wide', got 'T'
+error E3005: <fragment>:17:2: argument type mismatch for 'slot': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
-<!-- test: a-mutable-type-parameter-handed-on-to-a-wider-formal-is-refused-at-the-caller-async -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
+<!-- test: a-type-parameter-by-reference-handed-on-to-a-wider-formal-is-refused-in-the-body-and-at-the-caller-async -->
 The coroutine twin of the relay above.
 
 ```maxon
@@ -547,12 +554,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:17:21: argument type mismatch for 'slot': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
+error E3005: <fragment>:12:2: argument type mismatch for 'n': expected 'Wide', got 'T'
+error E3005: <fragment>:18:16: argument type mismatch for 'slot': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
-<!-- test: a-generic-types-method-with-a-type-parameter-formal-writes-nothing-through-it -->
-<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (docs/DIFFERENCES.md) -->
-A method of a generic type has one body for every instance, where `T` is opaque: it cannot rebind `v`, cannot hand it to a function whose formal is a concrete alias, and a generic function cannot take an opaque `T`. A `Narrow` variable handed there is never overwritten.
+<!-- test: a-narrow-variable-at-a-generic-types-method-formal-of-a-wider-instance-is-refused -->
+A method of a generic type has one body for every instance, and a `mutates T` formal of the `Wide` instance may be overwritten with any `Wide`, so a `Narrow` variable handed there is refused.
 
 ```maxon
 typealias Wide = int(0 to 100)
@@ -562,12 +569,12 @@ typealias Narrow = int(0 to 10) implements Wide
 type Box uses T
 	var value as T
 
-	static function create(v T) returns Self
+	static function create(consumes v T) returns Self
 		return Self{value: v}
 	end 'create'
 
 	function fill(mutates v T)
-		self.value = v
+		print("fill\n")
 	end 'fill'
 end 'Box'
 
@@ -581,34 +588,24 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-3
-```
-```exitcode
-0
+```maxoncstderr
+error E3005: <fragment>:23:4: argument type mismatch for 'v': expected 'Wide', got 'Narrow': the callee may write any 'Wide' through a by-reference parameter, which a 'Narrow' variable cannot hold. Declare the variable or field it names as Wide, or pass a Wide local
 ```
 
-<!-- test: an-opaque-type-parameter-cannot-be-handed-to-a-generic-function-by-reference -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-The generic type's method cannot relay its `mutable T` formal to a generic function either.
+<!-- test: a-generic-types-method-relays-its-by-reference-formal-to-a-generic-function -->
+A generic type's method may hand its `mutates T` formal on to a generic function: the instance's `T` is `Wide`, the variable is a `Wide`, and the write lands in it: `x` is 2, the box's own value.
 
 ```maxon
 typealias Wide = int(0 to 100)
 
-typealias Narrow = int(0 to 10) implements Wide
-
-function widen(mutates n Wide)
-	n = 50
-end 'widen'
-
-function pass(mutates slot T, other T) uses T
-	widen(slot)
+function pass(mutates slot T, other T) uses T where T implements Copyable
+	slot = other.clone()
 end 'pass'
 
-type Box uses T
+type Box uses T where T implements Copyable
 	var value as T
 
-	static function create(v T) returns Self
+	static function create(consumes v T) returns Self
 		return Self{value: v}
 	end 'create'
 
@@ -620,15 +617,18 @@ end 'Box'
 typealias WideBox = Box with Wide
 
 function main() returns ExitCode
-	var b = WideBox.create(2)
-	var x = 3 as Narrow
+	let b = WideBox.create(2)
+	var x = 3 as Wide
 	b.fill(x)
 	print("{x}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3181: <fragment>:21:3: type parameter 'T' of 'pass' cannot be 'type parameter': a generic function's type parameter is inferred as a number (a ranged typealias included), `String`, `bool`, `Character`, a `type` declaration or an enum; a generic instance, whichever typealias names it, is none of these
+```stdout
+2
+```
+```exitcode
+0
 ```
 
 <!-- test: a-method-of-a-primitive-cannot-assign-its-receiver -->
@@ -720,8 +720,7 @@ error E3011: <fragment>:4:35: Unknown type 'T'
 ```
 
 <!-- test: a-generic-function-is-not-a-function-value -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body before the use of the function as a value (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-A generic function has no single formal for a function value to carry, so it cannot be passed where a `mutable Wide` function is expected.
+A generic function has no single formal for a function value to carry, so it cannot be passed where a `mutates Wide` function is expected.
 
 ```maxon
 typealias Wide = int(0 to 100)
@@ -730,12 +729,8 @@ typealias Narrow = int(0 to 10) implements Wide
 
 typealias Step = function(mutates Wide)
 
-function widen(mutates n Wide)
-	n = 50
-end 'widen'
-
 function relay(mutates n T) uses T
-	widen(n)
+	print("relay\n")
 end 'relay'
 
 function apply(step Step, mutates n Wide)
@@ -750,7 +745,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:20:8: Undefined variable 'relay'
+error E2004: <fragment>:18:8: Undefined variable 'relay': 'relay' is generic or built in, so it is not a value of one function type; pass a closure that calls it: 'function(x T) gives relay(x)'
 ```
 
 <!-- test: a-narrow-tuple-variable-at-a-wider-mutable-tuple-parameter-is-refused -->
@@ -808,20 +803,14 @@ error E3005: specs/regions-byref-types/a-narrow-variable-at-a-mutable-exitcode-i
 ```
 
 <!-- test: a-generic-and-a-non-generic-function-of-one-name-bind-in-their-own-directories -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 The two `bump`s have different parameter names and live in different directories, so each call binds the declaration its reader names and the label fills that declaration's parameter.
 
 ```maxon
 // --- file: a/a.maxon
 export typealias Wide = int(0 to 100)
 
-function widen(mutates n Wide)
-	n = 50
-end 'widen'
-
-export function bump(mutates slot T, other T) uses T
-	widen(slot)
-	print("{other}\n")
+export function bump(mutates slot T, other T) uses T where T implements Copyable
+	slot = other.clone()
 end 'bump'
 
 // --- file: a/call.maxon
@@ -832,24 +821,22 @@ export function callA() returns Wide
 end 'callA'
 
 // --- file: b/b.maxon
-export function bump(mutates n Wide, amount Wide)
+export function bump(mutates n a.Wide, amount a.Wide)
 	n = amount
 end 'bump'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	var y = 4 as Wide
+	var y = 4 as a.Wide
 	b.bump(y, amount: 7)
-	var z = 1 as Wide
+	var z = 1 as a.Wide
 	a.bump(z, other: 9)
-	print("{y} {callA()} {z}\n")
+	print("{y} {a.callA()} {z}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-9
-5
-7 50 50
+7 5 9
 ```
 ```exitcode
 0
@@ -881,8 +868,7 @@ error E3006: <fragment>:8:10: duplicate definition of 'bump' — already declare
 ```
 
 <!-- test: a-private-generic-function-of-another-file-is-refused-as-not-exported-before-its-instance-is-judged -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-The instance of `relay` is declared in `lib/lib.maxon` and the call names it from `app/main.maxon`, outside `lib/`, so the call is refused as naming a function that is not exported.
+`relay` is declared in `lib/lib.maxon` without `export`, and its body hands `slot` to `widen`, whose formal is a `Wide`. The call from `app/main.maxon`, outside `lib/`, is refused as naming a function that is not exported, and the instance body is not judged.
 
 ```maxon
 // --- file: lib/lib.maxon
@@ -903,14 +889,14 @@ end 'inside'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	var x = inside()
-	relay(x, other: 5)
+	var x = lib.inside()
+	lib.relay(x, other: 5)
 	print("{x}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3008: app/<fragment>:21:2: function 'relay' is not exported
+error E3008: app/<fragment>:21:6: 'relay' is not exported from module lib: mark it 'export' to use it from module app
 ```
 
 <!-- test: a-private-function-of-another-file-is-refused-as-not-exported-before-its-parameters-are-judged -->

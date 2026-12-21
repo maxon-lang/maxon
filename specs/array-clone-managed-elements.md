@@ -8,12 +8,10 @@ category: memory
 
 ## Documentation
 
-`Array.clone` on a MANAGED-element array (String / struct / boxed union) produces an INDEPENDENT copy by
-deep-cloning each element (`__managed_clone_managed` + the element's `__clone_<E>`), not a COW view. That is
-the CORPUS rule and not a compiler choice: `specs/memory-safety.md` says `.clone()` yields "a new, independent
-copy", and an element reached through `get` is a mutable heap record — so an element carried into the copy by
-INCREF makes a write through the copy a write to the original. When the source array is later freed,
-the clone's elements survive because they are separate allocations.
+`Array.clone` on an array of managed elements (a String, a struct, a boxed union, a container) produces an independent copy: it
+deep-clones each element, so a write to an element of the copy never reaches the source, and the copy's elements survive the
+source being freed. An array whose element cannot be copied, as a struct holding an open file cannot, has no `clone()`: it is
+refused where it is called.
 
 ## Tests
 
@@ -114,37 +112,15 @@ end 'main'
 7
 ```
 
-<!-- test: error.clone-of-a-struct-holding-a-compiler-owned-handle-is-refused -->
-<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
+<!-- test: error.clone-of-an-array-of-structs-holding-an-open-file-is-refused -->
 <!-- tier: stdlib -->
-⛔⛔ **THE DEEP-CLONE GATE AND THE CLONE STRATEGY MUST AGREE ABOUT THE COMPILER'S OWN AGGREGATES.**
-`CharacterSet`, `__ManagedFile` and `__ManagedDirectory` have a REGISTERED layout — they need
-a nominal identity — but they are declared in no FILE, so `installStructCloners` (which walks the project's
-own declarations) synthesizes no `__clone_<T>` for them. `managedNameDropCallee` tests the three names and
-routes each to its compiler-owned destructor; a clone strategy that tested none would fall through to the
-struct arm and hand back `__clone___ManagedFile`, and on exactly this program the front end would accept
-it and the backend PANIC:
-
-```
-panic at X64Backend.maxon:1892: resolveCallFixups: call to unknown function '__clone___ManagedFile'
-```
-
-⇒ The verdict is a REFUSAL and not a gap. An OS HANDLE cannot be deep-copied at all: duplicating one would
-hand two owners a
-descriptor whose `__mf_destruct` closes once. Both `typeSupportsDeepClone` and `managedNameCloneStrategy`
-ask one `compilerOwnedAggregateOf`, so the gate refuses exactly what the strategy cannot emit — which is what
-the gate's own header exists to say — and the front end reports a positioned E2015.
-
-⚠ **THE REFUSAL IS THE LIBRARY'S, AND BLAME GIVES IT THE USER'S SPAN** — `arr.clone()` is the library's
-own declaration, so this program is refused by the OPAQUE copy gate inside that body rather than by the concrete gate at the call, and the sentence printed is
-the opaque one. What the refusal is POSITIONED at is the user's own instantiation, with `stdlib/Array.maxon`'s
-line kept as a `note:`; `specs/array-conditional-conformance-withheld.md` explains that relocation and
-the blame edge once, for every case it applies to.
+An open file cannot be duplicated: two owners of one descriptor would close it twice. A struct that holds a `__ManagedFile` cannot be
+copied, and neither can an array of such structs: `clone()` of one is refused where it is called.
 ```maxon
 type Holder
 	export var f as __ManagedFile
 
-	static function create(f __ManagedFile) returns Self
+	static function create(consumes f __ManagedFile) returns Self
 		return Self{f: f}
 	end 'create'
 end 'Holder'
@@ -158,20 +134,18 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:8:11: Unsupported: `slice` COPIES each element of an `Array with <type parameter>` field, but this generic type is instantiated with a type whose managed element cannot be deep-cloned — a compiler-owned aggregate (`__ManagedFile`), a base-struct-less generic instance with no runtime copy of its own, an ELEMENT held at an interface type (an element slot is one machine word and a fat pointer is two), or a generic instance that owns one of those. String / struct / boxed-union / container (`Array with int`, `List with String`, `Array with (Array with String)`) / trivial instantiations, a record holding an interface-typed FIELD, and a declared generic's instance whose own substituted fields are all deep-cloneable (`Box with String`), ARE supported.
-note: stdlib/Array.maxon:83:32: raised inside the library, on behalf of the construct above
+error E3918: <fragment>:14:12: a value of 'Array with Holder' cannot be copied: 'Array with Holder' holds 'Holder' as its elements; 'Holder' holds '__ManagedFile' in its field 'f'; '__ManagedFile' has a destructor; a '__ManagedFile' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or move the value instead of copying it
 ```
 
 <!-- test: an-array-of-a-handle-holding-struct-compiles-when-nothing-copies-it -->
-<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
 <!-- tier: stdlib -->
-The refusal above answers for a COPY. The same element in an array that is only pushed to, walked and counted
-is legal.
+The refusal above answers for a COPY. The same element in an array that is only pushed to, walked and counted is legal, as long as
+each handle is closed and the array is empty when it ends. The file does not exist, so the program stops before it pushes anything.
 ```maxon
 type Holder
 	export var f as __ManagedFile
 
-	static function create(f __ManagedFile) returns Self
+	static function create(consumes f __ManagedFile) returns Self
 		return Self{f: f}
 	end 'create'
 end 'Holder'
@@ -179,13 +153,25 @@ end 'Holder'
 typealias Holders = Array with Holder
 
 function main() returns ExitCode
-	let a = Holders.create(0)
+	var a = Holders.create(0)
 	print("{a.count()}\n")
-	a.push(Holder.create(try __ManagedFile.openRead(b"no-such-file.bin".managed) otherwise return 3))
+	let f = try __ManagedFile.openRead(b"no-such-file.bin".managed) otherwise 'missing'
+		a.dropEmpty()
+		return 3
+	end 'missing'
+	a.push(Holder.create(f))
+
 	for _ in a 'each'
 		print("walked\n")
 	end 'each'
-	return a.count() as ExitCode
+
+	let h = a.pop()
+	try h.f.close() otherwise 'unclosed'
+		a.dropEmpty()
+		return 4
+	end 'unclosed'
+	a.dropEmpty()
+	return 0
 end 'main'
 ```
 ```stdout
@@ -565,7 +551,6 @@ appended inner string, long enough to allocate
 ```
 
 <!-- test: an-array-no-code-copies-may-hold-an-element-clone-cannot-copy -->
-<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
 <!-- tier: stdlib -->
 `b/`'s `Holders` holds a handle element no clone can copy, and nothing copies a `Holders`, so it compiles; `a/`'s clone of its own array still works.
 ```maxon
@@ -577,14 +562,14 @@ type Item
 	export var value as Integer
 
 	static function create(name String, value Integer) returns Self
-		return Self{name: name, value: value}
+		return Self{name: name.clone(), value: value}
 	end 'create'
 end 'Item'
 
 typealias ItemArray = Array with Item
 
 export function runA()
-	let src = ItemArray.create(0)
+	var src = ItemArray.create(0)
 	src.push(Item.create("first item long enough to heap allocate", value: 10))
 	let copy = src.clone()
 	print("a {copy.count()}\n")
@@ -594,7 +579,7 @@ end 'runA'
 type Holder
 	export var f as __ManagedFile
 
-	static function create(f __ManagedFile) returns Self
+	static function create(consumes f __ManagedFile) returns Self
 		return Self{f: f}
 	end 'create'
 end 'Holder'
@@ -602,14 +587,15 @@ end 'Holder'
 typealias Holders = Array with Holder
 
 export function runB()
-	let a = Holders.create(0)
+	var a = Holders.create(0)
 	print("b {a.count()}\n")
+	a.dropEmpty()
 end 'runB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	runA()
-	runB()
+	a.runA()
+	b.runB()
 	return 0
 end 'main'
 ```
@@ -649,9 +635,8 @@ end 'main'
 ```
 
 <!-- test: an-array-of-socket-handle-holders-is-dropped-on-every-lane -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
 <!-- tier: stdlib -->
-A lane with no socket substrate refuses every call that opens a socket, so an array of structs holding a `__ManagedSocket` is empty there and its drop closes nothing.
+No call opens a socket, so on every target an array of structs holding a `__ManagedSocket` is empty and `dropEmpty` ends it with nothing to close.
 ```maxon
 type Holder
 	export var s as __ManagedSocket
@@ -664,8 +649,9 @@ end 'Holder'
 typealias Holders = Array with Holder
 
 function main() returns ExitCode
-	let a = Holders.create(0)
+	var a = Holders.create(0)
 	print("{a.count()}\n")
+	a.dropEmpty()
 	return 0
 end 'main'
 ```
@@ -677,9 +663,8 @@ end 'main'
 ```
 
 <!-- test: a-write-through-a-cloned-arrays-record-element-leaves-the-source-alone -->
-<!-- skip: language difference: a value has one owner, so the copy of an element that the conversion binds to a var (var x = a.get(i).clone(), which fix writes) changes alone and the array's element keeps its value, where maxon's binding shares the element's record by a reference count and sees the write (docs/DIFFERENCES.md: A value has one owner) -->
 ### A write through an element of the clone does not reach the source
-The clone deep-copies each record element, so `e` is the copy's own record and the source's element still reads `1`.
+The clone deep-copies each record element, so a write to an element of the clone, lent by `for mutates`, changes the copy's own record: the clone reads `9` and the source's element still reads `1`.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -694,12 +679,13 @@ end 'Box'
 typealias Boxes = Array with Box
 
 function main() returns ExitCode
-	let a = Boxes.create(0)
+	var a = Boxes.create(0)
 	a.push(Box.create(1))
-	let b = a.clone()
-	let e = try b.get(0) otherwise return 91
-	e.n = 9
-	let first = try a.get(0) otherwise return 92
+	var b = a.clone()
+	for mutates e in b 'bump'
+		e.n = 9
+	end 'bump'
+	let first = a.get(0)
 	let second = try b.get(0) otherwise return 93
 	print("{first.n} {second.n}\n")
 	return 0

@@ -16,9 +16,8 @@ literal. This file pins the third position — `Self` as the **base of a dotted 
 The rule is that there is no rule of its own: **`Self.<member>` means exactly what the enclosing type's
 own NAME means there.** Inside `enum Toggle`, `Self.off` IS `Toggle.off`; inside `type Gate`,
 `Self.make(v)` IS `Gate.make(v)`. So the two spellings take the same arm, mangle the same callee, and
-report the same diagnostic on the same token — the parser resolves the keyword to the name it denotes at
-the ONE place a type-named form reads its base (`Parser.typeBaseTokenAt`), and no arm downstream knows
-the keyword exists.
+report the same diagnostic on the same token: `Self` resolves to the name it denotes where a type-named form reads
+its base, and no arm downstream knows the keyword exists.
 
 ⚠ **`Self` in an expression is not only `Self{…}`.** `Self.` is legal Maxon in a `type` body and in an
 `enum` body alike, and neither is a struct literal with its `{` missing.
@@ -437,11 +436,9 @@ error E2015: <fragment>:3:10: Unsupported: 'Self' outside a type declaration (`S
 ```
 
 <!-- test: error.Self-static-call-as-a-statement -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-### A static call through `Self` on a line of its own is refused
-The `Self` base is not a statement shape at all — the parser's static-call door reads a plain identifier
-base, so the chain falls to the member-expression refusal. The type-named spelling below differs: it IS
-a statement, and is refused for its unused RESULT instead.
+### A static call through `Self` on a line of its own is a statement whose RESULT nobody took
+Written `Self.make(1)`, the call is the same statement as `Gate.make(1)`, and it is refused for the same reason:
+`make` computes and returns without an effect, so its dropped result is E3064, anchored on the member the author wrote.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -459,11 +456,11 @@ type Gate
 end 'Gate'
 
 function main() returns ExitCode
-	return Gate.make(0).n
+	return try Gate.make(0).n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:12:3: Unsupported: Self statement
+error E3064: <fragment>:12:8: result of pure function 'Gate.make' must be used
 ```
 
 <!-- test: error.static-call-as-a-statement -->
@@ -497,7 +494,6 @@ error E3064: <fragment>:12:8: result of pure function 'Gate.make' must be used
 ```
 
 <!-- test: keyword-named-enum-case-through-Self -->
-<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ### A KEYWORD-named enum case through `Self`
 Where `Self.` meets a keyword-named declaration: a case may be spelled with a keyword, and `Self.while` has to read `while` as the
 member name while `Self` is itself a keyword being read as a type name. Two keyword rewrites in one
@@ -505,7 +501,6 @@ three-token expression.
 ```maxon
 enum Kw
 	while
-	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 
 	function pick() returns Kw
@@ -625,7 +620,7 @@ end 'main'
 ### A local named after the enclosing TYPE does not capture `Self.`
 The arm-order safety argument, and the only case that pins it: `Gate.` would resolve to the local
 binding (a value outranks a type name), and `Self.` must not — it cannot mean a local under any
-spelling. Resolving the base before the scope-based arms would send this to `parseMethodCall`.
+spelling. Resolving the base before the scope-based arms would send this to a method call on the local.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -782,7 +777,6 @@ error E2010: specs/self-type-member-expression/error.bare-Self-in-an-expression.
 ```
 
 <!-- test: error.Self-as-a-binding-name -->
-<!-- skip: 'Self' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ### `Self` cannot be bound by a `let`
 A `let`/`var`, a `for … in` variable, a struct FIELD and a top-level binding each read their name with
 the strict identifier reader, so none of them can be spelled `Self`.
@@ -790,36 +784,31 @@ the strict identifier reader, so none of them can be spelled `Self`.
 ⚠ **This is NOT what makes the arm order safe.** A function
 or closure PARAMETER *can* be named `Self` — a parameter's name may be spelled with a keyword — so a
 binding named `Self` genuinely can exist and the scope test genuinely can find it. What makes `Self.`
-safe is the base position REFUSING to consult the value namespace about it
-(`Parser.baseNamesAValueInScope`); the cases below pin that, and the ones above pin only the local
+safe is the base position REFUSING to consult the value namespace about it; the cases below pin that, and the ones
+above pin only the local
 named after the enclosing type, which is a different question.
 ```maxon
 function main() returns ExitCode
-	// TODO: 'Self' is a keyword in minimaxon and cannot be used as a name; rename it
 	let Self = 5
 	return Self
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:3:6: Expected identifier but got 'Self'
+error E2010: <fragment>:3:6: Expected a name but got 'Self'
 ```
 
 <!-- test: parameter-named-Self-does-not-capture-a-static-call -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ### A PARAMETER named `Self` does not capture `Self.` — and `Self{…}` agrees with it
 ⚠ **A parameter named `Self` — which the keyword-as-a-declared-name rule admits — is not consulted.**
-Were `Self` to reach `parseDottedPrimary`'s value-based arms as a raw token, the scope test would find the
+Were `Self` to reach the value-based arms as a raw token, the scope test would find the
 parameter and read `Self.make(41)` as a METHOD CALL on it: *"'int' has no method named 'make'"*. The same
-body's `Self{n: v}` means the TYPE, because `parsePrimary`'s `selfType` arm claims `{` ahead of any scope
+body's `Self{n: v}` means the TYPE, because the struct-literal form claims `{` ahead of any scope
 test — so that misread would have `Self` meaning two different things three lines apart. The compiler
-accepts `Gate{n: 1}.n` — a field access applied to a struct LITERAL — and reports
-`E3012 … unused variable: 'Self'`, exactly as on the two sibling cases below.
+accepts `Gate{n: 1}.n` — a field access applied to a struct LITERAL — and the program runs.
 
-⭐ **IT PINS `E3012`, AND THE MISREAD IS WHAT IT TESTS.** A parameter named `Self`
-is never read — reading one is refused outright (`error.bare-Self-read-under-a-Self-named-parameter`) — so
-the NAME is the subject and `_` would delete the case. An unread parameter is `E3012` (see
-`unused-parameters`), a SEMANTIC error: reaching it proves both `Self.make(41)` and `Self{n: v}` resolved
-to the TYPE, because the misread would be a refusal this program could never get past.
+⭐ **THE ANSWER IS WHAT IT TESTS.** A parameter named `Self` is never read — reading one is refused outright
+(`error.bare-Self-read-under-a-Self-named-parameter`) — so the NAME is the subject and `_` would delete the case.
+The exit code, `41 + 1`, can come only from `Self.make(41)` and `Self{n: 1}` resolving to the TYPE.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -831,31 +820,27 @@ type Gate
 	end 'make'
 
 	function twin(Self Num) returns Num
-		return Self.make(41).n + Self{n: 1}.n
+		return try Self.make(41).n + Self{n: 1}.n otherwise panic("out of range")
 	end 'twin'
 end 'Gate'
 
 function main() returns ExitCode
-	return Gate.make(0).twin(7)
+	return try Gate.make(0).twin(7) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3012: <fragment>:11:16: unused variable: 'Self'
+```exitcode
+42
 ```
 
 <!-- test: parameter-named-Self-does-not-capture-an-enum-case -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ### A parameter named `Self` does not capture `Self.<case>` either
 The enum-side face of the same rule, through a different arm: an enum case reference is not a call, so
 a misread would fall to the FIELD-ACCESS arm and report *"a field access on 'Self', which is declared
 'int' and not a struct type"* for a case that is right there in the enum.
 
-⭐ **IT PINS `E3012`, AND THE MISREAD IS WHAT IT TESTS.** A parameter named
-`Self` is never read — reading one is refused outright
-(`error.bare-Self-read-under-a-Self-named-parameter`) — so the NAME is the subject and `_` would delete the
-case. An unread parameter is `E3012` (see `unused-parameters`), a SEMANTIC error, so reaching it proves
-`Self.on` resolved to the enum case and not to the parameter: the misread would be a refusal this program
-could never get past.
+⭐ **THE ANSWER IS WHAT IT TESTS.** A parameter named `Self` is never read — reading one is refused outright
+(`error.bare-Self-read-under-a-Self-named-parameter`) — so the NAME is the subject and `_` would delete the case.
+The exit code, 42, can come only from `Self.on` resolving to the enum case and not to the parameter.
 ```maxon
 typealias Num = int(0 to 100)
 
@@ -876,20 +861,18 @@ function main() returns ExitCode
 	return 1
 end 'main'
 ```
-```maxoncstderr
-error E3012: <fragment>:8:16: unused variable: 'Self'
+```exitcode
+42
 ```
 
 <!-- test: closure-parameter-named-Self-does-not-capture-Self -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ### A CLOSURE parameter named `Self` does not capture `Self.`
 A third door onto the same scope test — the closure's own parameter scope rather than the method's — so a
 guard placed on the method path alone would leave this one misreading.
 
-⭐ **IT PINS `E3012` RATHER THAN THE EXIT CODE, for the reason its method-level twin above does**: `Self`
-alone is a TYPE in every expression position, so the parameter can be declared and never read, and an
-unread closure parameter is E3012. What SURVIVES is the resolution under the shadow — E3012 is semantic,
-so reaching it proves `Self.make(35)` bound the TYPE rather than the parameter.
+⭐ **THE ANSWER IS WHAT IT TESTS, for the reason its method-level twin above does**: `Self` alone is a TYPE in
+every expression position, so the parameter can be declared and never read. The exit code, `35 + 7`, can come only
+from `Self.make(35)` binding the TYPE rather than the parameter.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -901,31 +884,28 @@ type Gate
 	end 'make'
 
 	function twin() returns Num
-		let f = function(Self Num) gives Self.make(35).n + 7
+		let f = function(Self Num) gives try Self.make(35).n + 7 otherwise panic("out of range")
 		return f(7)
 	end 'twin'
 end 'Gate'
 
 function main() returns ExitCode
-	return Gate.make(0).twin()
+	return try Gate.make(0).twin() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3012: <fragment>:12:20: unused variable: 'Self'
+```exitcode
+42
 ```
 
 <!-- test: managed-payload-through-Self-under-a-Self-named-parameter -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ### A MANAGED payload through `Self` while a parameter shadows the name
 The refcount half: a misread base would build the box through a different arm, so the drop site has to
 be confirmed under the shadow too.
 
-⭐ **IT PINS `E3012` RATHER THAN AN EXIT CODE, and the refcount half is what that costs.** A parameter
-named `Self` is never read, so the name is the subject and `_` would delete the case; an unread parameter is
-`E3012` (see `unused-parameters`), and a program that does not compile cannot be run. What SURVIVES is the
-resolution under the shadow — E3012 is semantic, so reaching it proves `Self.text("hi")` bound the union
-case rather than the parameter. What it cannot give is the drop-site confirmation, which needs the
-program to run: the managed-payload refcount under a `Self`-named parameter is covered by no case at all.
+⭐ **THE ANSWER IS WHAT IT TESTS, and the program runs, so the drop site is confirmed too.** A parameter named
+`Self` is never read, so the name is the subject and `_` would delete the case. The exit code, the byte length of
+`hi`, can come only from `Self.text("hi")` binding the union case rather than the parameter, and an unbalanced
+refcount is exit 101 rather than a wrong number.
 ```maxon
 typealias Num = int(0 to 100)
 
@@ -942,22 +922,20 @@ function main() returns ExitCode
 	let m = Msg.silent
 	let n = m.shout(1)
 	return match n 'k'
-		text(s) gives s.byteLength() as ExitCode
+		text(s) gives try s.byteLength() as ExitCode otherwise panic("out of range")
 		silent gives 1
 	end 'k'
 end 'main'
 ```
-```maxoncstderr
-error E3012: <fragment>:8:17: unused variable: 'Self'
+```exitcode
+2
 ```
 
 <!-- test: managed-payload-through-Self-runs-without-a-Self-named-parameter -->
 ### A MANAGED payload through `Self` — the RUNTIME half, with no shadowing parameter
-⭐ **THIS CASE EXISTS BECAUSE THE ONE ABOVE DOES NOT RUN.** `managed-payload-through-Self-under-a-Self-named-parameter`
-pins `E3012` (its parameter named `Self` is unread by construction, which is the whole subject), and a
-program that does not compile cannot check a refcount. This is the program that reaches
-`Self.<case>(<managed payload>)` at run time. The construction and the drop site are identical; only the shadowing
-parameter is gone, so an unbalanced refcount here is still exit 101 rather than a wrong number.
+⭐ **THE SAME PROGRAM AS `managed-payload-through-Self-under-a-Self-named-parameter`, WITHOUT THE SHADOWING
+PARAMETER, and its payload is built by interpolation.** The construction and the drop site are identical, so an
+unbalanced refcount here is still exit 101 rather than a wrong number.
 ```maxon
 typealias Num = int(0 to 100)
 

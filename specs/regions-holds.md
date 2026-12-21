@@ -1,7 +1,7 @@
 ---
 feature: regions-holds
 status: experimental
-keywords: [hold, pending operand, constructor, union, send, spawn, async, match subject]
+keywords: [hold, pending operand, constructor, union, send, spawn, async, match subject, ternary]
 category: semantics
 ---
 
@@ -9,9 +9,11 @@ category: semantics
 
 ## Documentation
 
-A value already evaluated for one operand survives the operands after it: a field read used as a constructor,
-union-literal, send, `spawn` or `async` argument is held across every later operand that may run user code, and
-a `match` subject is held across arms that write back.
+A field read for one operand of a constructor, union literal, send, `spawn` or `async` call survives the operands after
+it when it is a clone, whatever those operands do to the field. An operand that is read before a later operand's `mutates`
+access begins is a value: a `mutates` argument that overlaps an operand read at the same time is `E3186`, and a ternary's
+condition, read first, never overlaps its arms. A `match` subject is held across the arms, so an arm that changes
+what it was read from is `E3186`, and a name that moved to another variable is read under that variable only (`E3102`).
 
 ## Tests
 
@@ -117,8 +119,7 @@ end 'main'
 ```
 
 <!-- test: a-field-read-send-argument-survives-a-later-operand-that-replaces-the-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`sink.take` reads `shelf.label` for its first argument and then runs `replace`, which gives the shelf a new label. The text the message carries is still alive when the service reads it.
+`sink.take` is given a clone of `shelf.label` for its first argument and then runs `replace`, which gives the shelf a new label. The text the message carries is still alive when the service reads it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -139,21 +140,22 @@ service Sink
 	end 'create'
 
 	export function take(label String, tag Tally) returns Tally
-		self.seen = self.seen + 1
-		return (label.count() as Tally) + tag
+		return try (label.count() as Tally) + tag otherwise panic("out of range")
 	end 'take'
 end 'Sink'
 
-function replace(shelf Shelf) returns Tally
+function replace(mutates shelf Shelf) returns Tally
 	shelf.label = "x"
 	return 1
 end 'replace'
 
 function main() returns ExitCode
-	let shelf = Shelf.create(1)
+	var shelf = Shelf.create(1)
 	let sink = spawn Sink.create()
-	let n = try await sink.take(shelf.label, tag: replace(shelf)) otherwise 0
+	let n = try await sink.take(shelf.label.clone(), tag: replace(shelf)) otherwise 0
 	print("{n}\n")
+	sink.handle.shutdown()
+	sink.wait()
 	return 0
 end 'main'
 ```
@@ -165,8 +167,7 @@ end 'main'
 ```
 
 <!-- test: a-field-read-spawn-argument-survives-a-later-operand-that-replaces-the-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`spawn Holder.create` reads `shelf.label` for the factory and then runs `replace`; the text the factory keeps is still alive.
+`spawn Holder.create` is given a clone of `shelf.label` for the factory and then runs `replace`; the text the factory keeps is still alive.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -183,25 +184,27 @@ service Holder
 	var label as String
 	var tag as Tally
 
-	static function create(label String, tag Tally) returns Self
+	static function create(consumes label String, tag Tally) returns Self
 		return Self{label: label, tag: tag}
 	end 'create'
 
 	export function total() returns Tally
-		return (self.label.count() as Tally) + self.tag
+		return try (self.label.count() as Tally) + self.tag otherwise panic("out of range")
 	end 'total'
 end 'Holder'
 
-function replace(shelf Shelf) returns Tally
+function replace(mutates shelf Shelf) returns Tally
 	shelf.label = "x"
 	return 1
 end 'replace'
 
 function main() returns ExitCode
-	let shelf = Shelf.create(1)
-	let holder = spawn Holder.create(shelf.label, tag: replace(shelf))
+	var shelf = Shelf.create(1)
+	let holder = spawn Holder.create(shelf.label.clone(), tag: replace(shelf))
 	let n = try await holder.total() otherwise 0
 	print("{n}\n")
+	holder.handle.shutdown()
+	holder.wait()
 	return 0
 end 'main'
 ```
@@ -213,8 +216,7 @@ end 'main'
 ```
 
 <!-- test: a-field-read-async-argument-survives-a-later-operand-that-replaces-the-field -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-`async total` reads `shelf.items` for its first argument and then runs `replace`; the array the coroutine receives is still alive.
+`async total` is given a clone of `shelf.items` for its first argument and then runs `replace`; the array the coroutine receives is still alive.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -225,15 +227,15 @@ type Shelf
 	export var items as TallyArray
 
 	static function create() returns Self
-		let items = TallyArray.create(0)
+		var items = TallyArray.create(0)
 		items.push(11)
 		items.push(22)
 		return Self{items: items}
 	end 'create'
 end 'Shelf'
 
-function replace(shelf Shelf) returns Tally
-	let fresh = TallyArray.create(0)
+function replace(mutates shelf Shelf) returns Tally
+	var fresh = TallyArray.create(0)
 	fresh.push(99)
 	shelf.items = fresh
 	return 1
@@ -241,12 +243,12 @@ end 'replace'
 
 function total(items TallyArray, tag Tally) returns Tally
 	sleep(1)
-	return (items.count() as Tally) + tag
+	return try (items.count() as Tally) + tag otherwise panic("out of range")
 end 'total'
 
 function main() returns ExitCode
-	let shelf = Shelf.create()
-	let later = async total(shelf.items, tag: replace(shelf))
+	var shelf = Shelf.create()
+	let later = async total(shelf.items.clone(), tag: replace(shelf))
 	let n = await later
 	print("{n}\n")
 	return 0
@@ -259,9 +261,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-match-subject-survives-an-arm-that-replaces-the-field-it-was-read-from -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-The arm writes `holder.slot` back while it still reads the payload it bound, so the subject is held for the whole match.
+<!-- test: a-match-subject-is-held-while-an-arm-hands-its-holder-to-a-mutates-parameter -->
+The arm binds `items` out of `holder.slot` and then hands `holder` to a `mutates` parameter that writes `holder.slot` while `items` is still read, so the subject is held for the whole match and the call is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -277,16 +278,16 @@ type Holder
 	export var slot as Slot
 
 	static function create() returns Self
-		let items = TallyArray.create(0)
+		var items = TallyArray.create(0)
 		items.push(11)
 		items.push(22)
 		return Self{slot: Slot.filled(items)}
 	end 'create'
 end 'Holder'
 
-function readAfterReplacing(holder Holder, items TallyArray)
+function readAfterReplacing(mutates holder Holder, items TallyArray)
 	holder.slot = Slot.empty
-	let other = TallyArray.create(0)
+	var other = TallyArray.create(0)
 	other.push(7)
 	other.push(8)
 	other.push(9)
@@ -294,7 +295,7 @@ function readAfterReplacing(holder Holder, items TallyArray)
 end 'readAfterReplacing'
 
 function main() returns ExitCode
-	let holder = Holder.create()
+	var holder = Holder.create()
 	match holder.slot 'slot'
 		empty then print("empty\n")
 		filled(items) then readAfterReplacing(holder, items: items)
@@ -302,15 +303,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-2 11
-```
-```exitcode
-0
+```maxoncstderr
+error E3186: <fragment>:35:41: 'holder' is borrowed by a binding of an enclosing match on 'holder.slot'; copy the payload out with '.clone()' before changing it, or change it after the match
 ```
 
 <!-- test: a-local-read-by-one-operand-and-written-by-a-reference-cell-in-the-same-statement-is-refused -->
-`label` is read for the first operand and passed to a `mutable` parameter for the second, so a hold could not protect it from the cell write.
+`label` is read for the first operand and passed to a `mutates` parameter for the second, so the call holds it and the write is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -364,9 +362,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-ternary-condition-reads-the-local-before-the-reference-cell-arm-writes-it -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
-The condition of `a if c else b` is evaluated before `a`, so `label` is read for `c` and then passed by reference in `a`, which a hold could not protect.
+<!-- test: a-ternary-condition-reads-the-local-before-the-arm-passing-it-mutates-writes-it -->
+The condition of `a if c else b` is evaluated before `a`, so `label` is read for `c` and then written by `put` in `a`: the condition saw the value before the write.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -387,12 +384,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:16:19: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+1 replaced
+```
+```exitcode
+0
 ```
 
 <!-- test: a-field-path-handed-by-reference-and-read-by-another-operand-is-refused -->
-`h.f` is read for the first operand and passed to a `mutable` parameter for the second, so a hold could not protect it from the cell write.
+`h.f` is read for the first operand and passed to a `mutates` parameter for the second, so the call holds it and the write is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -591,9 +591,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-let-alias-of-a-field-of-the-holder-is-not-another-name-for-its-cell -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`g` names the same record as `h.a`, and a field of a `let` is refused at a `mutable` parameter, so no second spelling of the cell reaches the statement.
+<!-- test: a-var-alias-of-a-field-of-the-holder-moves-the-field-so-no-operand-reads-it-under-two-names -->
+`var g = h.a` moves the record `h.a` into `g`, so `h.a.b` cannot be read under its own name for the first operand while `g.b` is written by the second: the read of `h.a.b` is a use after the move.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -624,24 +623,23 @@ type Pair
 	export var second as Tally
 
 	static function build(first String, second Tally) returns Self
-		return Self{first: first, second: second}
+		return Self{first: first.clone(), second: second}
 	end 'build'
 end 'Pair'
 
 function main() returns ExitCode
-	let h = Outer.create()
-	let g = h.a
+	var h = Outer.create()
+	var g = h.a
 	let pair = Pair.build(h.a.b, second: put(g.b))
 	print("{pair.first} {pair.second}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:38:39: 'g' is a let and cannot be passed to the `mutable` parameter 'text'; bind it to a `var`
+error E3102: <fragment>:37:28: 'h.a.b' overlaps 'h.a', which was moved into variable 'g' at line 36; assign 'h.a' again before using it
 ```
 
 <!-- test: a-ternary-condition-wrapping-a-group-that-holds-the-call-reads-the-local-first -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 `sum(put(label), b: 1) if label.byteLength() > 3 else 0` evaluates the condition first, so `label` is read before `put` writes it, whatever group the call sits in.
 
 ```maxon
@@ -653,7 +651,7 @@ function put(mutates text String) returns Tally
 end 'put'
 
 function sum(a Tally, b Tally) returns Tally
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'sum'
 
 function main() returns ExitCode
@@ -663,12 +661,14 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:16:23: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+2 replaced
+```
+```exitcode
+0
 ```
 
 <!-- test: a-ternary-condition-wrapping-two-groups-that-hold-the-call-reads-the-local-first -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 The ternary wraps the outer `sum`, two groups above `put(label)`, and its condition still reads `label` before the write.
 
 ```maxon
@@ -680,7 +680,7 @@ function put(mutates text String) returns Tally
 end 'put'
 
 function sum(a Tally, b Tally) returns Tally
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'sum'
 
 function main() returns ExitCode
@@ -690,12 +690,14 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:16:33: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+4 replaced
+```
+```exitcode
+0
 ```
 
 <!-- test: a-ternary-condition-wrapping-an-array-literal-that-holds-the-call-reads-the-local-first -->
-<!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 The ternary wraps the array literal that holds `put(label)`, and its condition reads `label` before the write.
 
 ```maxon
@@ -706,10 +708,6 @@ function put(mutates text String) returns Tally
 	return 1
 end 'put'
 
-function sum(a Tally, b Tally) returns Tally
-	return a + b
-end 'sum'
-
 function main() returns ExitCode
 	var label = "original"
 	let result = [put(label), 1 as Tally] if label.byteLength() > 3 else [0 as Tally, 1 as Tally]
@@ -717,8 +715,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3186: <fragment>:16:20: argument 'label' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'label' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```stdout
+2 replaced
+```
+```exitcode
+0
 ```
 
 <!-- test: a-ternary-that-is-a-later-operand-of-the-group-holding-the-call-reads-after-the-write -->

@@ -5,46 +5,36 @@ keywords: [variables, var, let, diagnostics, errors, mutability]
 category: diagnostics
 ---
 
-# Var Should Be Let Detection
+# `var` and `let` over one record
 
 ## Documentation
 
-Maxon requires that `var` declarations are actually mutated. If a variable is declared with `var` but never reassigned, it should be declared with `let` instead.
+A `var` that nothing reassigns is accepted. A `var` or a `let` that nothing reads is an unused local, **E3219**.
 
-### Example Error
+### A `let` is a read-only place, and a record has one owner
 
-```maxon
-function main() returns ExitCode
-	var x = 10
-	return x
-end 'main'
-```
-```maxoncstderr
-error E3077: specs/var-should-be-let/docs-example-1.maxon:3:6: variable 'x' is never reassigned; use 'let' instead of 'var'
-```
-
-### A `let` names a record it never rebinds (E3102)
-
-A `let` is only a name that is never reassigned, so the record it names is written like any other: a `var` bound
-from a value read out of the `let`, a parameter the callee writes, a field write and a mutating call such as
-`append` all reach it, and every name reads the same record. `var b = a` and `let b = a` MOVE the record local
-`a` (a later use of `a` is **E3102**); passing `a` to a call does not. A `String` a call hands back is copied when
-it is bound to a `var`. `clone()` gives the writer its own record. The data a module-level `let` holds is
-`immutable`: writing through it is **E3197**.
+A `let` is a place nothing writes through: a field write, a `mutates` call and a `mutates` argument on it are
+refused (**E2013**), and so is a loop that writes the elements of a `let` collection. A record has one owner, so
+no two names stand for it: `var b = a`, `b = a`, a store into a field, a push into a container and a hand-over to a
+`consumes` parameter MOVE the record local `a` into the new place, and a later use of `a` is **E3102**. A callee that
+holds a plain parameter borrowed cannot keep it, push it into a container or return it (**E3900**), and the element
+a `get` lends is no value of its own to return (**E3901**) or to write through a binding (**E2013**). `clone()` gives
+the writer its own record, which a later write leaves apart from the original, and `for mutates` over a `var`
+collection lends each element to change where it stands. The data a module-level `let` holds is `immutable`:
+writing through it is **E3197**.
 
 ## Tests
 
-<!-- test: var-never-reassigned -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: a-var-that-is-never-reassigned-is-accepted -->
+A `var` that nothing reassigns is accepted: the program compiles and runs, and `x` holds 10 to the end.
 ```maxon
-
 function main() returns ExitCode
 	var x = 10 as FullRangeInt
 	return x
 end 'main'
 ```
-```maxoncstderr
-error E3077: specs/var-should-be-let/var-never-reassigned.maxon:4:6: variable 'x' is never reassigned; use 'let' instead of 'var'
+```exitcode
+10
 ```
 
 <!-- test: var-reassigned -->
@@ -85,21 +75,6 @@ end 'main'
 ```
 ```exitcode
 42
-```
-
-<!-- test: multiple-vars-each-reported -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-
-function main() returns ExitCode
-	var x = 1 as FullRangeInt
-	var y = 2 as FullRangeInt
-	return x + y
-end 'main'
-```
-```maxoncstderr
-error E3077: <fragment>:4:6: variable 'x' is never reassigned; use 'let' instead of 'var'
-error E3077: <fragment>:5:6: variable 'y' is never reassigned; use 'let' instead of 'var'
 ```
 
 <!-- test: var-from-immutable-integer-ok -->
@@ -266,8 +241,8 @@ end 'main'
 30
 ```
 
-<!-- test: unused-takes-precedence -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: an-unused-var-is-reported-as-an-unused-local -->
+A `var` that nothing reads is an unused local (E3219), whether or not anything reassigns it.
 ```maxon
 
 function main() returns ExitCode
@@ -276,13 +251,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3012: specs/var-should-be-let/unused-takes-precedence.maxon:4:6: unused variable: 'x'
+error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or discard its value with '_ = '
 ```
 
-<!-- test: an-unused-let-silences-a-read-var-never-reassigned -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-A function that reports an unused variable reports no `var` that should be `let`: `x` is read and never
-reassigned, and only `unused` is reported.
+<!-- test: an-unused-let-is-reported-and-a-var-that-is-read-is-not -->
+`unused` is read by nothing and is the only name reported: `x` is a `var` that is read and never reassigned, and is accepted.
 ```maxon
 
 function main() returns ExitCode
@@ -292,11 +265,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3012: specs/var-should-be-let/an-unused-let-silences-a-read-var-never-reassigned.maxon:4:6: unused variable: 'unused'
+error E3219: <fragment>:4:6: unused local: 'unused' is bound and nothing reads it; delete it, or discard its value with '_ = '
 ```
 
-<!-- test: two-unused-vars-are-each-unused-not-should-be-let -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: two-unused-vars-are-each-reported-as-unused-locals -->
+Each `var` nothing reads is reported at its own name.
 ```maxon
 
 function main() returns ExitCode
@@ -306,8 +279,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3012: specs/var-should-be-let/two-unused-vars-are-each-unused-not-should-be-let.maxon:4:6: unused variable: 'x'
-error E3012: specs/var-should-be-let/two-unused-vars-are-each-unused-not-should-be-let.maxon:5:6: unused variable: 'y'
+error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:5:6: unused local: 'y' is bound and nothing reads it; delete it, or discard its value with '_ = '
 ```
 
 <!-- test: returned-alias-of-a-let-string-field -->
@@ -341,37 +314,6 @@ end 'main'
 ```
 ```stdout
 base more base
-```
-
-<!-- test: returned-alias-of-a-let-struct-is-written-through-the-var -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The same door for a struct box: `relay` hands back the record `a` names, and the write through `b` lands in `a`.
-
-```maxon
-
-typealias Integer = int(i64.min to i64.max)
-
-type Point
-	export var x as Integer
-
-	static function create(x Integer) returns Self
-		return Self{x: x}
-	end 'create'
-end 'Point'
-
-function relay(p Point) returns Point
-	return p
-end 'relay'
-
-function main() returns ExitCode
-	let a = Point.create(1)
-	let b = relay(a)
-	b.x = 99
-	return a.x
-end 'main'
-```
-```exitcode
-99
 ```
 
 <!-- test: returned-alias-of-a-let-receiver-field -->
@@ -514,135 +456,6 @@ end 'main'
 cap7 more cap7
 ```
 
-<!-- test: returned-alias-bound-by-if-let-over-a-let-source-is-written -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-An `if let` binding made from a `let`'s record names it: `relayT` hands `source` back, `b` is written, and `source` reads the write.
-
-```maxon
-
-typealias Integer = int(i64.min to i64.max)
-
-type Point
-	export var x as Integer
-
-	static function create(x Integer) returns Self
-		return Self{x: x}
-	end 'create'
-end 'Point'
-
-function relay(p Point) returns Point
-	return p
-end 'relay'
-
-enum PointError implements Error
-	negative
-end 'PointError'
-
-function relayT(p Point) returns Point throws PointError
-	if p.x < 0 'neg'
-		throw PointError.negative
-	end 'neg'
-	return p
-end 'relayT'
-
-function main() returns ExitCode
-	let source = Point.create(1)
-	if let a = try relayT(source) 'ok'
-		let b = relay(a)
-		b.x = 99
-		return source.x
-	end 'ok'
-	return 0
-end 'main'
-```
-```exitcode
-99
-```
-
-<!-- test: returned-alias-bound-by-if-let-over-a-fresh-value-is-writable -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-An `if let` binding follows its scrutinee, and a value `make` just built has no other holder, so `b` shares
-`a`'s record with nothing else that is read: the write through `b` is the write `a` reads back.
-```maxon
-
-typealias Integer = int(i64.min to i64.max)
-
-type Point
-	export var x as Integer
-
-	static function create(x Integer) returns Self
-		return Self{x: x}
-	end 'create'
-end 'Point'
-
-function relay(p Point) returns Point
-	return p
-end 'relay'
-
-function make(n Integer) returns Point throws PointError
-	if n < 0 'neg'
-		throw PointError.negative
-	end 'neg'
-	return Point.create(n)
-end 'make'
-
-enum PointError implements Error
-	negative
-end 'PointError'
-
-function main() returns ExitCode
-	if let a = try make(1) 'ok'
-		let b = relay(a)
-		b.x = 99
-		return a.x
-	end 'ok'
-	return 0
-end 'main'
-```
-```exitcode
-99
-```
-
-<!-- test: returned-alias-bound-by-if-var-is-written -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-An `if var` binding is a mutable name like any other `var`: `relayT` hands `a` back, and the write through `b` is read through `a`.
-
-```maxon
-
-typealias Integer = int(i64.min to i64.max)
-
-type Point
-	export var x as Integer
-
-	static function create(x Integer) returns Self
-		return Self{x: x}
-	end 'create'
-end 'Point'
-
-enum PointError implements Error
-	negative
-end 'PointError'
-
-function main() returns ExitCode
-	let a = Point.create(1)
-	if var b = try relayT(a) 'ok'
-		b.x = 99
-		return a.x
-	end 'ok'
-	return 0
-end 'main'
-
-function relayT(p Point) returns Point throws PointError
-	if p.x < 0 'neg'
-		throw PointError.negative
-	end 'neg'
-	return p
-end 'relayT'
-```
-```exitcode
-99
-```
-
 <!-- test: returned-alias-in-an-unreached-function -->
 The binding is compiled in every function, whether or not anything calls it: the append writes the copy `s`
 holds, and `fp` is read after it.
@@ -730,12 +543,10 @@ end 'main'
 lit7 long enough to be a real heap string value lit7 long enough to be a real heap string valuex
 ```
 
-<!-- test: let-record-laundered-through-a-container -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A callee that stores its parameter in a container and hands an element back returns that parameter's own record, and `a` is read after the write through the result.
-
+<!-- test: error.a-parameter-pushed-into-a-container-is-not-handed-back-as-an-element -->
+A callee that keeps its parameter in a container has to own it: `launder` holds `p` borrowed, so the push is refused,
+and the element `get` lends is no value of its own to hand back.
 ```maxon
-
 typealias Integer = int(i64.min to i64.max)
 
 type Point
@@ -749,76 +560,27 @@ end 'Point'
 typealias PointArray = Array with Point
 
 function launder(p Point) returns Point
-	let arr = PointArray.create(0)
+	var arr = PointArray.create(0)
 	arr.push(p)
 	return try arr.get(0) otherwise panic("an element was pushed")
 end 'launder'
 
 function main() returns ExitCode
 	let a = Point.create(1)
-	let b = launder(a)
+	var b = launder(a)
 	b.x = 99
-	return a.x
+	return try a.x as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-99
+```maxoncstderr
+error E3900: <fragment>:16:11: 'p' is borrowed, not owned, so it cannot be moved into parameter 'value'; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3901: <fragment>:17:17: 'get' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: let-record-laundered-through-a-setter -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The same through a declared method that stores its argument in a field and one that reads it back.
+<!-- test: error.a-parameter-in-an-array-literal-is-not-handed-back-as-an-element -->
+An array literal keeps its elements, so a borrowed parameter is not one of them, and the element `get` lends is no
+value of its own to hand back.
 ```maxon
-
-typealias Integer = int(i64.min to i64.max)
-
-type Point
-	export var x as Integer
-
-	static function create(x Integer) returns Self
-		return Self{x: x}
-	end 'create'
-end 'Point'
-
-type Box
-	export var item as Point
-
-	static function create(item Point) returns Self
-		return Self{item: item}
-	end 'create'
-
-	function set(p Point)
-		self.item = p
-	end 'set'
-
-	function get() returns Point
-		return self.item
-	end 'get'
-end 'Box'
-
-function launder(p Point) returns Point
-	let box = Box.create(Point.create(0))
-	box.set(p)
-	return box.get()
-end 'launder'
-
-function main() returns ExitCode
-	let a = Point.create(1)
-	let b = launder(a)
-	b.x = 99
-	return a.x
-end 'main'
-```
-```exitcode
-99
-```
-
-<!-- test: let-record-laundered-through-an-array-literal -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-An array literal stores its elements, so an element read back is the record that went in.
-
-```maxon
-
 typealias Integer = int(i64.min to i64.max)
 
 type Point
@@ -836,40 +598,44 @@ end 'launder'
 
 function main() returns ExitCode
 	let a = Point.create(1)
-	let b = launder(a)
+	var b = launder(a)
 	b.x = 99
-	return a.x
+	return try a.x as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-99
+```maxoncstderr
+error E3900: <fragment>:13:13: 'p' is borrowed, not owned, so it cannot be moved into an element of a literal; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3901: <fragment>:14:17: 'get' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: let-record-of-a-let-global-through-a-call -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-A `static let` never moves, and its record is image data, so a write through a value derived from it is refused.
-
+<!-- test: a-copy-of-a-static-lets-record-handed-back-by-a-call-is-written-and-the-constant-is-unchanged -->
+A `static let` record is data laid out in the image and never moves. `relay` hands back a copy of it, so the `var` made
+from the call writes a record of its own and `Point.origin` still holds 1.
 ```maxon
-
 typealias Integer = int(i64.min to i64.max)
 
 type Point
 	export var x as Integer
+
 	static let origin = Point{x: 1}
 end 'Point'
 
 function relay(p Point) returns Point
-	return p
+	return p.clone()
 end 'relay'
 
 function main() returns ExitCode
 	var b = relay(Point.origin)
 	b.x = 99
-	return Point.origin.x
+	print("{b.x} {Point.origin.x}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:17:2: cannot write 'x' through 'b', which is immutable
+```exitcode
+0
+```
+```stdout
+99 1
 ```
 
 <!-- test: let-record-alias-of-a-parameter-bound-through-a-call -->
@@ -932,44 +698,9 @@ end 'main'
 error E3102: specs/var-should-be-let/error.let-record-assigned-to-a-var-moves-it.maxon:18:13: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
 ```
 
-<!-- test: let-record-assigned-through-a-call -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The assignment door asks of a call's result what the binding door asks: `relay` hands `a` back, and the write through `b` is read through `a`.
-
+<!-- test: error.a-record-stored-into-a-field-is-not-read-through-its-old-name -->
+A store into a field moves the record `a` names into it, so a read of `a` after the store is refused.
 ```maxon
-
-typealias Integer = int(i64.min to i64.max)
-
-type Point
-	export var x as Integer
-
-	static function create(x Integer) returns Self
-		return Self{x: x}
-	end 'create'
-end 'Point'
-
-function main() returns ExitCode
-	let a = Point.create(1)
-	var b = Point.create(0)
-	b = relay(a)
-	b.x = 99
-	return a.x
-end 'main'
-
-function relay(p Point) returns Point
-	return p
-end 'relay'
-```
-```exitcode
-99
-```
-
-<!-- test: let-record-constructed-into-a-var -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A constructor stores its argument, so `box.item` shares `a`'s record: the write through `box.item` is read through `a`.
-
-```maxon
-
 typealias Integer = int(i64.min to i64.max)
 
 type Point
@@ -983,87 +714,21 @@ end 'Point'
 type Box
 	export var item as Point
 
-	static function create(item Point) returns Self
+	static function create(consumes item Point) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Box'
 
 function main() returns ExitCode
 	let a = Point.create(1)
-	let box = Box.create(a)
-	box.item.x = 99
-	return a.x
-end 'main'
-```
-```exitcode
-99
-```
-
-<!-- test: let-record-pushed-into-a-var-container -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A push stores `a`'s record in the container, so an element read back out is it: a `var` made from the element writes the record `a` names.
-
-```maxon
-
-typealias Integer = int(i64.min to i64.max)
-
-type Point
-	export var x as Integer
-
-	static function create(x Integer) returns Self
-		return Self{x: x}
-	end 'create'
-end 'Point'
-
-typealias PointArray = Array with Point
-
-function main() returns ExitCode
-	let a = Point.create(1)
-	let arr = PointArray.create(0)
-	arr.push(a)
-	let e = try arr.get(0) otherwise panic("an element was pushed")
-	e.x = 99
-	return a.x
-end 'main'
-```
-```exitcode
-99
-```
-
-<!-- test: let-record-stored-into-a-var-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A store into a field of a `var` co-owns `a`'s record, so a write through the field is read through `a`.
-
-```maxon
-
-typealias Integer = int(i64.min to i64.max)
-
-type Point
-	export var x as Integer
-
-	static function create(x Integer) returns Self
-		return Self{x: x}
-	end 'create'
-end 'Point'
-
-type Box
-	export var item as Point
-
-	static function create(item Point) returns Self
-		return Self{item: item}
-	end 'create'
-end 'Box'
-
-function main() returns ExitCode
-	let a = Point.create(1)
-	let box = Box.create(Point.create(0))
+	var box = Box.create(Point.create(0))
 	box.item = a
 	box.item.x = 99
-	return a.x
+	return try a.x as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-99
+```maxoncstderr
+error E3102: <fragment>:25:13: use of moved value 'a': its ownership moved to field 'item'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.let-record-bound-to-a-var-moves-it -->
@@ -1092,12 +757,10 @@ end 'main'
 error E3102: specs/var-should-be-let/error.let-record-bound-to-a-var-moves-it.maxon:17:13: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: let-record-pushed-and-popped-while-still-read -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`a` is read after the push, and popping the record back out gives the `var` the record `a` names: the write through it is read through `a`.
-
+<!-- test: error.a-record-pushed-into-a-container-is-not-read-through-its-old-name -->
+A push moves the record `a` names into the array, so a read of `a` after the push is refused, whatever is popped
+back out.
 ```maxon
-
 typealias Integer = int(i64.min to i64.max)
 
 type Point
@@ -1112,23 +775,21 @@ typealias PointArray = Array with Point
 
 function main() returns ExitCode
 	let a = Point.create(1)
-	let arr = PointArray.create(0)
+	var arr = PointArray.create(0)
 	arr.push(a)
-	let e = try arr.pop() otherwise panic("one element was pushed")
+	var e = try arr.pop() otherwise panic("one element was pushed")
 	e.x = 99
-	return a.x
+	return try a.x as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-99
+```maxoncstderr
+error E3102: <fragment>:20:13: use of moved value 'a': its ownership moved to parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-let-of-an-element-a-var-of-the-same-element-then-writes-reads-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-An element of a `var` container is a record that a `var` read out of the same container writes while `s` reads it: the `let` reads the write.
-
+<!-- test: error.an-element-get-lends-is-not-written-through-a-binding -->
+`e` names an element `get` lends, so a write through it is refused: the element changes through the array, or
+through a copy of its own.
 ```maxon
-
 typealias Integer = int(i64.min to i64.max)
 
 type Point
@@ -1142,24 +803,22 @@ end 'Point'
 typealias PointArray = Array with Point
 
 function main() returns ExitCode
-	let arr = PointArray.create(0)
+	var arr = PointArray.create(0)
 	arr.push(Point.create(1))
 	let s = try arr.get(0) otherwise panic("an element was pushed")
-	let e = try arr.get(0) otherwise panic("an element was pushed")
+	var e = try arr.get(0) otherwise panic("an element was pushed")
 	e.x = 9
-	return s.x
+	return try s.x as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-9
+```maxoncstderr
+error E2013: <fragment>:19:2: 'e' borrows part of what the call it is bound to lends from and cannot be changed; change the subject itself instead of a binding of it, or copy it into a var first: 'var x = e.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-let-of-a-field-of-a-var-written-through-the-var-reads-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A field of a `var` is a record the write through `box` reaches, and a `let` bound to it reads the write.
-
+<!-- test: error.a-field-moved-into-a-let-is-not-written-through-its-record -->
+`let p = box.item` moves the record out of `box.item`, so a write through `box.item.x` is refused until `box.item`
+is assigned again.
 ```maxon
-
 typealias Integer = int(i64.min to i64.max)
 
 type Point
@@ -1173,126 +832,20 @@ end 'Point'
 type Box
 	export var item as Point
 
-	static function create(item Point) returns Self
+	static function create(consumes item Point) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Box'
 
 function main() returns ExitCode
-	let box = Box.create(Point.create(1))
+	var box = Box.create(Point.create(1))
 	let p = box.item
 	box.item.x = 99
-	return p.x
+	return try p.x as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-99
-```
-
-<!-- test: let-record-written-through-an-interface-call -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A method called through an interface writes whichever conformer's record the value holds: `relay` hands `a` back at the interface type, `b.bump()` writes the record, and `a` reads the write.
-
-```maxon
-
-typealias Integer = int(i64.min to i64.max)
-
-interface Bumpable
-	function bump(mutates self)
-end 'Bumpable'
-
-type Point implements Bumpable
-	export var x as Integer
-
-	static function create(x Integer) returns Self
-		return Self{x: x}
-	end 'create'
-
-	function bump()
-		self.x = self.x + 1
-	end 'bump'
-end 'Point'
-
-function relay(p Bumpable) returns Bumpable
-	return p
-end 'relay'
-
-function main() returns ExitCode
-	let a = Point.create(1)
-	let b = relay(a)
-	b.bump()
-	return a.x
-end 'main'
-```
-```exitcode
-2
-```
-
-<!-- test: let-record-written-through-a-function-value -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A call through a function value writes an argument wherever a body it may land on writes that parameter: `f(b)` writes the record `a` names.
-
-```maxon
-
-typealias Integer = int(i64.min to i64.max)
-
-type Point
-	export var x as Integer
-
-	static function create(x Integer) returns Self
-		return Self{x: x}
-	end 'create'
-end 'Point'
-
-function relay(p Point) returns Point
-	return p
-end 'relay'
-
-function bumpIt(p Point)
-	p.x = p.x + 1
-end 'bumpIt'
-
-function main() returns ExitCode
-	let a = Point.create(1)
-	let b = relay(a)
-	let f = bumpIt
-	f(b)
-	return a.x
-end 'main'
-```
-```exitcode
-2
-```
-
-<!-- test: a-let-of-an-element-a-var-already-holds-reads-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The same two names in the other order: `s` names the element `e` already holds and writes.
-
-```maxon
-
-typealias Integer = int(i64.min to i64.max)
-
-type Point
-	export var x as Integer
-
-	static function create(x Integer) returns Self
-		return Self{x: x}
-	end 'create'
-end 'Point'
-
-typealias PointArray = Array with Point
-
-function main() returns ExitCode
-	let arr = PointArray.create(0)
-	arr.push(Point.create(1))
-	let e = try arr.get(0) otherwise panic("an element was pushed")
-	let s = try arr.get(0) otherwise panic("an element was pushed")
-	e.x = 9
-	return s.x
-end 'main'
-```
-```exitcode
-9
+```maxoncstderr
+error E3102: <fragment>:23:2: 'box.item.x' lies inside 'box.item', which was moved into variable 'p' at line 22; assign 'box.item' again first
 ```
 
 <!-- test: sibling-fields-do-not-alias -->
@@ -1373,13 +926,10 @@ end 'main'
 wrote 9
 ```
 
-<!-- test: one-record-handed-to-two-fields-aliases-them -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-Two fields are two places only when no record went into both: `pair` was built with `p` in each, so the
-`view` `l` and `pair.right` are one record and the write changes what `l` reads. `p` is written through that
-alias, so `E3077` does not report it.
+<!-- test: error.one-record-is-not-handed-to-two-fields -->
+A record handed to a consuming parameter moves into it: handing `p` to the second field's parameter of the same call
+is a use of a moved value.
 ```maxon
-
 typealias Integer = int(i64.min to i64.max)
 
 type Point
@@ -1394,28 +944,26 @@ type Pair
 	export var left as Point
 	export var right as Point
 
-	static function create(left Point, right Point) returns Self
+	static function create(consumes left Point, consumes right Point) returns Self
 		return Self{left: left, right: right}
 	end 'create'
 end 'Pair'
 
 function main() returns ExitCode
 	let p = Point.create(1)
-	let pair = Pair.create(p, right: p)
+	var pair = Pair.create(p, right: p)
 	let l = pair.left
 	pair.right.x = 9
-	return l.x
+	return try l.x as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-9
+```maxoncstderr
+error E3102: <fragment>:23:35: use of moved value 'p': its ownership moved to parameter 'left'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: one-record-stored-into-two-fields-aliases-them -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The same when the program stores the one record into both fields itself.
+<!-- test: error.one-record-is-not-stored-into-two-fields -->
+The same when the program stores the record into the first field itself and then into the second.
 ```maxon
-
 typealias Integer = int(i64.min to i64.max)
 
 type Point
@@ -1430,23 +978,23 @@ type Pair
 	export var left as Point
 	export var right as Point
 
-	static function create(left Point, right Point) returns Self
+	static function create(consumes left Point, consumes right Point) returns Self
 		return Self{left: left, right: right}
 	end 'create'
 end 'Pair'
 
 function main() returns ExitCode
 	let p = Point.create(1)
-	let pair = Pair.create(Point.create(0), right: Point.create(0))
+	var pair = Pair.create(Point.create(0), right: Point.create(0))
 	pair.left = p
 	pair.right = p
 	let l = pair.left
 	pair.right.x = 9
-	return l.x
+	return try l.x as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-9
+```maxoncstderr
+error E3102: <fragment>:25:15: use of moved value 'p': its ownership moved to field 'left'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-let-a-closure-captured-is-read-when-the-closure-is-called -->
@@ -1480,9 +1028,8 @@ error E3102: <fragment>:19:11: use of moved value 's': its ownership moved to th
 ```
 
 <!-- test: a-var-written-only-through-a-callee-argument-is-needed -->
-A `var` whose record is written only by a callee it hands a field of to a writing parameter is written
-through, so it is not E3077.
-
+A `var` whose record is written only by a callee it hands a field of to a `mutates` parameter is written through:
+`holder.bag` holds the pushed item.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1519,8 +1066,7 @@ end 'main'
 ```
 
 <!-- test: a-let-written-only-through-a-callee-argument-is-written -->
-The same program with `let` writes through the record the `let` names.
-
+A `mutates` parameter writes the record the `var` names where it stands, so the count read back through `holder` is 1.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1556,13 +1102,11 @@ end 'main'
 1
 ```
 
-<!-- test: a-var-written-only-through-a-for-element-is-needed -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-A `var` collection whose elements a loop hands to a writing parameter is written through, so it is not E3077.
-
+<!-- test: a-loop-over-a-var-collection-writes-each-element-through-a-writing-parameter -->
+A `for mutates` loop over a `var` collection lends each element to change, so `fill` writes every element where it
+stands: both bags hold one item and the total is 2.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-
 typealias IntArray = Array with Integer
 
 type Bag
@@ -1576,37 +1120,35 @@ end 'Bag'
 typealias BagArray = Array with Bag
 
 function makeBags() returns BagArray
-	let bags = BagArray.create(0)
+	var bags = BagArray.create(0)
 	bags.push(Bag.create())
 	bags.push(Bag.create())
 	return bags
 end 'makeBags'
 
-function fill(bag Bag)
+function fill(mutates bag Bag)
 	bag.items.push(1)
 end 'fill'
 
 function main() returns ExitCode
-	let bags = makeBags()
+	var bags = makeBags()
 	var total = 0 as Count
-	for bag in bags 'eachBag'
+	for mutates bag in bags 'eachBag'
 		fill(bag)
-		total = total + bag.items.count()
+		total = try total + bag.items.count() otherwise panic("out of range")
 	end 'eachBag'
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 2
 ```
 
-<!-- test: a-let-written-only-through-a-for-element-is-written -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The same program with `let` iterates the same elements, so the loop's write reaches them.
-
+<!-- test: error.a-loop-over-a-let-collection-does-not-write-its-elements -->
+A `let` collection is no place a loop may write: the element handed to the writing parameter is refused, and the
+message asks for a `var`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-
 typealias IntArray = Array with Integer
 
 type Bag
@@ -1620,13 +1162,13 @@ end 'Bag'
 typealias BagArray = Array with Bag
 
 function makeBags() returns BagArray
-	let bags = BagArray.create(0)
+	var bags = BagArray.create(0)
 	bags.push(Bag.create())
 	bags.push(Bag.create())
 	return bags
 end 'makeBags'
 
-function fill(bag Bag)
+function fill(mutates bag Bag)
 	bag.items.push(1)
 end 'fill'
 
@@ -1635,11 +1177,11 @@ function main() returns ExitCode
 	var total = 0 as Count
 	for bag in bags 'eachBag'
 		fill(bag)
-		total = total + bag.items.count()
+		total = try total + bag.items.count() otherwise panic("out of range")
 	end 'eachBag'
-	return total as ExitCode
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-2
+```maxoncstderr
+error E2013: <fragment>:30:8: 'bags.get(..)' cannot be changed because 'bags' is a let; declare it with 'var'
 ```

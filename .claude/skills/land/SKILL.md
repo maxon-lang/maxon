@@ -81,7 +81,7 @@ Run it in the worktree of the branch to land, with the work committed (a changed
       focused gate runs over that set alone, plus `generators` for a generator change. The generated files are written again
       (`gate generate`) and amended into your commit first when a tool resolved a conflict or a side changed a generator, and
       what the recheck writes again is amended in as in 1. A rebase conflict in a file a tool merges is resolved by it
-      (`specs/passed.txt` and `skips.tsv`: the union of the rows, none that a side deleted, the scopes of a row both sides hold
+      (`specs/passed.txt`: the union of the rows, none that a side deleted, the scopes of a row both sides hold
       united; the self compile times: the rows of both sides; a `*_gen.*` file: main's copy, written again);
    2. holds the tip to a gated one (1 above) and pushes, `git push origin HEAD:main`, fast-forward only. **The push is what
       decides which landing goes first**: origin refuses it unless main is still the commit that 2.1 rebased onto, so
@@ -118,7 +118,7 @@ of the build (`Timing the build of maxon-bin/ ...`), which can wait for the mach
 the landing from the lines before it.
 
 **The self compile time is recorded by the landing, not by you.** A landing whose commits change `maxon-bin/` or `runtime/` (not
-the skip table alone, specs, `stdlib/` or documents) builds `maxon-bin/` on the commit it has pushed with `gate selftime`
+specs, `stdlib/` or documents) builds `maxon-bin/` on the commit it has pushed with `gate selftime`
 (the median of five C2 builds and of five cached rebuilds after a touch, each after a wait of up to 30 s for the machine to settle, under the machine lock), adds a row to `docs/self-compile-times.md`
 and pushes it as a commit of its own that changes only that file (rounds of the landing's own kind: a fetch and a rebase, no check, and the push, which main refuses when it moved),
 and says so after `tier <x>` in the `Landed:` line. Never run `.\tools\gate.ps1 selftime` by hand after a task, never put a row in your
@@ -272,8 +272,8 @@ green: a Mac change to the Windows timed wait is the example.
   test; the gate's version checks order, counts and grid.
 - **A failure that does not reproduce is a finding, not a flake.** Report it with what the test was waiting on, and make
   the test say so itself next time (a watchdog that names the step, inside the runner's deadline).
-- **Never loosen a bound, mark a test unsupported, or edit `specs/passed.txt` to get green.** A status changes through
-  the conversion's rows.
+- **Never loosen a bound, mark a test unsupported, or edit `specs/passed.txt` to get green.** A status changes when the case
+  passes, which `gate specs --record` writes.
 - **Rows of `specs/passed.txt` may be scoped, and the gate writes the scopes, never you.** A row is `file.md: test` (every
   target holds it) or `file.md: test @x64-windows,x64-linux` (only those targets do; docs/COMPILER.md "Tests", scoped rows). Your gate's
   record step adds each new pass **scoped to your own host** (`x64-windows` on Windows, `arm64-macos` on the Mac, `x64-linux` in

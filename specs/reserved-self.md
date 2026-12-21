@@ -42,32 +42,28 @@ error E2051: specs/reserved-self/function-param-named-self.maxon:2:20: identifie
 ```
 
 <!-- test: let-named-self -->
-<!-- skip: 'self' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ### `let self = ...` is rejected
 `let` requires a strict identifier, so `self` is rejected at the token level.
 ```maxon
 function main() returns ExitCode
-	// TODO: 'self' is a keyword in minimaxon and cannot be used as a name; rename it
 	let self = 42
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2010: specs/reserved-self/let-named-self.maxon:3:6: Expected identifier but got 'self'
+error E2010: <fragment>:3:6: Expected a name but got 'self'
 ```
 
 <!-- test: var-named-self -->
-<!-- skip: 'self' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ### `var self = ...` is rejected
 ```maxon
 function main() returns ExitCode
-	// TODO: 'self' is a keyword in minimaxon and cannot be used as a name; rename it
 	var self = 0
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2010: specs/reserved-self/var-named-self.maxon:3:6: Expected identifier but got 'self'
+error E2010: <fragment>:3:6: Expected a name but got 'self'
 ```
 
 <!-- test: for-in-named-self -->

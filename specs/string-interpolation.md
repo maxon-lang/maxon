@@ -959,8 +959,8 @@ Priorities: 1 and 3
 
 ### Float-Backed Enum Interpolation
 
-A float-backed enum's tag IS the f64's IEEE-754 bit pattern (`Project.EnumLayout`), so the hole must
-DECODE it rather than hand the integer renderer an encoding. Read as an integer it would print
+A float-backed enum's value is a float, so the hole must render it as a float rather than hand the integer renderer
+its bits. Read as an integer it would print
 `4612811918334230528` — the bits of 2.5 read as a decimal integer — instead of `2.5`.
 
 <!-- test: float-enum-interpolation -->
@@ -1527,11 +1527,10 @@ end 'main'
 [42]
 ```
 
-### Unsigned Decimal via toString
+### Unsigned Decimal
 
-`x.toString()` on a builtin-typed receiver IS the interpolation path — one `materializeInterpExpr`
-chooses the converter for both spellings — so a second selection site would show up here and nowhere
-else. This is what pins that there is only one.
+An unsigned value past `i64.max` interpolates as the unsigned decimal it is, never as a negative number: `u64.max` and `1 shl 63`
+show their 20- and 19-digit values.
 
 <!-- test: unsigned-decimal-tostring -->
 ```maxon
@@ -1990,13 +1989,14 @@ end 'main'
 42 -7 true
 ```
 
-### Quoting Format Specifier - Resolved per instantiation
+### Quoting Format Specifier - A generic body needs a bound
 
-⭐ **A GENERIC BODY CHOOSES BY THE TYPE IT IS INSTANTIATED AT.** `{value:q}` in `quoted` quotes where `T` is `String` or
-`Character` and renders plainly where `T` is an integer.
+⭐ **A GENERIC BODY IS CHECKED ONCE.** `{value:q}` in `quoted` has a `T` that no bound gives a `toString`, so the body is refused where it
+interpolates, and the type it would be instantiated at never gets to choose.
 
-<!-- test: quote-format-in-a-generic-body-is-resolved-per-instantiation -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
+<!-- test: error.a-format-in-a-generic-body-needs-a-bound-that-gives-it-a-tostring -->
+A generic body is checked once against its bounds, so a value of a bare type parameter has no `toString` for `{value:q}`
+to call: the body is refused where it interpolates, whatever the type it is later instantiated at.
 ```maxon
 function quoted(value T) uses T returns String
 	return "{value:q}"
@@ -2011,11 +2011,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-"say \"hi\"" 42 'x'
+```maxoncstderr
+error E3016: <fragment>:3:11: Type 'T' used in string interpolation must have a toString method
 ```
 
 ### Quoting Format Specifier - No other letter quotes
@@ -2044,8 +2041,7 @@ currently lands in, not the string's original entry block. A fragment whose
 expression opens blocks (a `try ... otherwise` here) leaves control in its
 merge block; the next fragment and the trailing literal parts must chain off
 that merge block. Resetting to the entry block per fragment would orphan the first
-fragment's `try` merge block — leaving it without a terminator, which trips
-`assertAllBlocksTerminated` (a parser-internal panic) before any user
+fragment's `try` merge block — leaving it without a terminator, a malformed function that the compiler would stop on before any user
 diagnostic could be reported.
 
 <!-- test: multiple-try-fragments -->
@@ -2197,10 +2193,9 @@ twice 77
 A float that reaches `"{x}"` through a ranged ALIAS — as a parameter, as a field, as a return —
 interpolates as a float.
 
-The question is not idle: `tagIsIntegral` answers `true` for a `named` tag on purpose, so a float
-still carrying one would be claimed by the integer arm of the interpolation lowering and printed as
-its IEEE bit pattern in decimal. Nothing reaches that arm, because a ranged float alias is resolved
-to a `float` tag before the lowering sees it. This pins the three positions where an alias survives
+The question is not idle: a float still carrying its ranged alias could be read as an integer by the interpolation and printed as
+its IEEE bit pattern in decimal. Nothing reaches that, because a ranged float alias is resolved
+to a `float` before the interpolation is lowered. This pins the three positions where an alias survives
 longest, so the day one of them stops resolving it is a failing case rather than a wrong number.
 ```maxon
 typealias Percent = float(0.0 to 100.0)

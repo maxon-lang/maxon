@@ -13,8 +13,8 @@ A parameter default is compiled as a synthesized nullary function, and a call si
 argument emits a call to it. Everything therefore hangs off ONE thing: a name the call site can look the
 declaration up by. Three declaration forms cannot supply one, and each is refused rather than mis-served.
 
-- A CLOSURE literal is called indirectly, through a function value; the call site has no callee name.
-  It is refused where the `=` is written.
+- A CLOSURE literal is called indirectly, through a function value; the call site has no callee name, so
+  its parameter list has no `=` at all: where one is written it is a syntax error (E2010), as any stray word is.
 - An INTERFACE requirement is in no signature registry; a witness dispatch slots against the interface's
   formals. It is refused where the `=` is written.
 - A SECOND declaration of a name. The name's defaults are published from its first declaration, so the
@@ -26,7 +26,6 @@ These cases exist because a refusal nothing runs is a claim, not a door.
 ## Tests
 
 <!-- test: error-default-on-closure-parameter -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -38,7 +37,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:5:29: Unsupported: a default value on closure parameter 'n' — a closure is called INDIRECTLY, through a function value, so no call site has a callee name to look the default up by. Give the closure's caller the value explicitly
+error E2010: <fragment>:5:29: Expected ')' but got '='
 ```
 
 <!-- test: error-default-on-interface-requirement -->

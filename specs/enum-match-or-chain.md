@@ -22,7 +22,7 @@ end 'dispatch'
 
 A bare alternative binds nothing. Cases with associated values may appear as bare alternatives, but their payloads are inaccessible in that arm.
 
-Every alternative counts toward exhaustiveness. Each case must be covered by exactly one arm; covering one twice is E2027. A RANGE of cases is E3146.
+Every alternative counts toward exhaustiveness. Each case must be covered by exactly one arm; covering one twice is E3006. A RANGE of cases is E3146.
 
 ## Tests
 
@@ -254,7 +254,6 @@ end 'main'
 ```
 
 <!-- test: error.or-chain.overlap -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -277,7 +276,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2027: specs/enum-match-or-chain/error.or-chain.overlap.maxon:16:3: overlapping pattern in match: 'sub' is already covered
+error E3006: <fragment>:16:3: case 'sub' is matched twice
 ```
 
 <!-- test: error.or-chain.not-exhaustive -->

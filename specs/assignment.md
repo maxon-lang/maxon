@@ -20,12 +20,9 @@ reassigned any number of times; each write rebinds the variable's current value,
 so a later reference sees the new value (`x = x + 2` reads the old `x`, then
 rebinds it to the sum). A `let` binding is immutable — assigning to it is E2013.
 
-Lowering: the value model is **on-the-fly SSA**. A reassignment is a rebinding of
-the variable's current ValueId (no stack slot, no store op), so straight-line code
+Lowering: a `var` has no stack slot. A reassignment makes a new value that later reads take, so straight-line code
 needs no phis. Where a `var` is reassigned across a control-flow merge — the header
-and exit of a `while` loop — the parser inserts block-arg **phis**, which the
-Std-tier phi-elimination pass resolves into coalesced values plus register moves
-before the backend (see `specs/while-loops.md`).
+and exit of a `while` loop — the merge block takes it as a block parameter (see `specs/while-loops.md`).
 
 ## Tests
 
@@ -88,11 +85,9 @@ error E2013: <fragment>:4:2: 'x' is a let and cannot be reassigned
 ```
 
 <!-- test: error.retype-struct-to-other-struct-errors -->
-Two different structs are two different types, even though both are "a struct". A kind alone cannot
-tell them apart, so a bare `structRef == structRef` tag check passes this retype and the overwritten
-box is later dropped under the binding's declared destructor — a wrong answer, and
-a memory-safety hole once the field is managed. Struct identity is
-the interned name, exact. (The compiler's `assignTypeMismatch` wording.)
+Two different structs are two different types, even though both are "a struct". Accepted, the overwritten
+box would later be dropped under the binding's declared destructor — a wrong answer, and
+a memory-safety hole once the field is managed. A struct's identity is its name, exact.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -158,11 +153,9 @@ error E3005: specs/assignment/error.reassign-wrong-struct.maxon:22:2: cannot ass
 ```
 
 <!-- test: error.reassign-union-as-scalar -->
-Reassigning a scalar-typed var to a boxed union: the var declares Integer (a scalar) but the
-value is a boxed Holder union. The tag check accepts named-vs-named (the ValueTypeTag.named overload is
-a boxed union value AND a ranged-int alias), so the union box would be dropped under the scalar var's
-absent destructor at scope exit, a leak. The aggregate-name check runs after the tag check and rejects
-a real aggregate assigned where a scalar is declared.
+Reassigning a scalar-typed var to a boxed union: the var declares Integer (a scalar) but the value is a boxed Holder union.
+Accepted, the union box would be dropped under the scalar var's absent destructor at scope exit, a leak, so a real aggregate
+assigned where a scalar is declared is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -189,11 +182,9 @@ error E3005: specs/assignment/error.reassign-union-as-scalar.maxon:18:2: cannot 
 ```
 
 <!-- test: error.wrong-enum-into-an-enum-field -->
-The SCALAR field store is one of the eight coercion doors, and it asks `aggregatesConflict` like the
-others, so a field declared `Color` refuses a `Shade`. Accepted, this program would print `stored`, and
-`h.c.ordinal` would then read `Shade.light`'s tag under `Color`'s name. It is `error.retype-enum-to-other-enum-errors` one slot over, which is exactly the pairing
-`error.retype-enum-field-errors` below states. The diagnostic is the compiler's `assignTypeMismatch`
-wording.
+A field store is checked against the field's declared type, so a field declared `Color` refuses a `Shade`. Accepted, this program
+would print `stored`, and `h.c.ordinal` would then read `Shade.light`'s tag under `Color`'s name. It is
+`error.retype-enum-to-other-enum-errors` one slot over, which is exactly the pairing `error.retype-enum-field-errors` below states.
 ```maxon
 
 enum Color
@@ -225,9 +216,8 @@ error E3005: specs/assignment/error.wrong-enum-into-an-enum-field.maxon:23:4: ca
 ```
 
 <!-- test: error.wrong-enum-in-a-struct-literal-field -->
-The STRUCT-LITERAL door reaches the same slot under the same declared type through `requireFieldType`, so
-it is refused by the same check rather than by a second copy of it; accepted, it would store a `Shade` in
-a `Color` slot with no diagnostic. It is the literal twin of the case above.
+A struct literal's field is checked against the field's declared type as a field store is, so the `Shade` is refused where it is written;
+accepted, it would store a `Shade` in a `Color` slot with no diagnostic. It is the literal twin of the case above.
 ```maxon
 
 enum Color
@@ -383,9 +373,9 @@ error E3005: specs/assignment/error.retype-struct-field-errors.maxon:15:4: canno
 A literal into a ranged typealias — the most common assignment there is. The declared type is the
 alias; a literal in range is the same type, not a retype.
 
-⭐ **A REBIND IS A RANGE-CHECK DOOR.** `s = s + 20` stores a computed value into a narrowly ranged
-`var`, and the store checks it against `Score`. The result stays in range here, so the check passes;
-`a-rebind-out-of-range-panics-at-the-rebind` below is the case where it does not.
+⭐ **A REBIND OF A RANGED `var` IS CHECKED.** `s = s + 20` stores a computed value into a narrowly ranged
+`var`, and the range analysis proves the sum inside `Score`, so it needs no `try`;
+`a-rebind-out-of-range-panics-at-the-rebind` below is the case where the sum is not proven and its `try` fails.
 ```maxon
 
 typealias Score = int(0 to 100)
@@ -402,8 +392,7 @@ end 'main'
 ```
 
 <!-- test: a-rebind-out-of-range-panics-at-the-rebind -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-⭐ The value leaves `Score` at the rebind inside `bump`, and the check fires there: the panic names
+⭐ The sum leaves `Score` at the rebind inside `bump`, and the `try` covering it fails there: the panic names
 line 7, the print after it never runs, and the `return` door is never reached. A `var` never holds a
 value outside its own range.
 ```maxon
@@ -412,7 +401,7 @@ typealias Score = int(0 to 100)
 
 function bump(start Score) returns Score
 	var s = start
-	s = s + 200
+	s = try s + 200 otherwise panic("out of range")
 	print("s={s}\n")
 	return s
 end 'bump'
@@ -429,7 +418,7 @@ end 'main'
 2
 ```
 ```stderr
-panic at a-rebind-out-of-range-panics-at-the-rebind.test:7: Range check failed: value outside typealias 'Score'
+panic at a-rebind-out-of-range-panics-at-the-rebind.test:7: out of range
 Stack trace:
   in bump
   in main
@@ -437,9 +426,8 @@ Stack trace:
 ```
 
 <!-- test: a-rebind-of-a-ranged-var-is-checked -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-A rebind of a ranged `var` is a range door: a value the compiler cannot prove inside the alias is checked
-where it is stored, so the panic lands on the rebind line and the print after it never runs.
+A rebind of a ranged `var` whose sum the compiler cannot prove inside the alias fails at the rebind
+under its `try`, so the panic lands on the rebind line and the print after it never runs.
 ```maxon
 
 typealias Bits = int(0 to 63)
@@ -450,7 +438,7 @@ end 'opaque'
 
 function main() returns ExitCode
 	var w = 50 as Bits
-	w = w + opaque(50)
+	w = try w + opaque(50) otherwise panic("out of range")
 	print("unreachable w={w}\n")
 	return 0
 end 'main'
@@ -459,7 +447,7 @@ end 'main'
 2
 ```
 ```stderr
-panic at a-rebind-of-a-ranged-var-is-checked.test:11: Range check failed: value outside typealias 'Bits'
+panic at a-rebind-of-a-ranged-var-is-checked.test:11: out of range
 Stack trace:
   in main
   in mrt_start

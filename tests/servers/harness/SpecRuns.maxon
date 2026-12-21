@@ -181,6 +181,9 @@ public type StagedSpecs
 	end 'discard'
 end 'StagedSpecs'
 
+// DeadlineMsFlag gives every case of a run the deadline its value names, in milliseconds, in place of the one its link calls for.
+public let DeadlineMsFlag = "--deadline-ms="
+
 // ranSpecTest runs `spec-test` over the staged specs with the arguments, under the environment, which names the hash pair
 // a failure line ends with unless a case needs to name more, with the standard input of the run itself.
 public function ranSpecTest(staged StagedSpecs, arguments StringArray, environment Environment = pinnedHashEnvironment(), standardInput InputSource = InputSource.none, binary FilePath = testedCompilerPath()) returns MxCollectedOutput
@@ -214,13 +217,13 @@ public function laneRunnerProblem() returns Option with String
 end 'laneRunnerProblem'
 
 // laneRunEnds stages the spec files, runs `spec-test` over them for LaneWithRunner and holds the run to passing every one of its
-// cases, or, where the host's runner for the lane runs no program, to spec-test's refusal of a lane with no runner, which names
-// why; then it removes what it staged.
-public function laneRunEnds(staged StagedSpecs, cases Count, refusedExitCode Count)
+// cases, and ending with hostStarts (hostProcessStarts, or nothing), or, where the host's runner for the lane runs no program, to
+// spec-test's refusal of a lane with no runner, which names why; then it removes what it staged.
+public function laneRunEnds(staged StagedSpecs, cases Count, hostStarts String, refusedExitCode Count)
 	let ran = ranSpecTest(staged, arguments: ["--target={LaneWithRunner}"])
 	let problem = laneRunnerProblem()
 	var exitCode = 0 as Count
-	var stdout = passedSummary(cases)
+	var stdout = "{passedSummary(cases)}{hostStarts}"
 	var stderr = ""
 	if problem.isSome() 'refused'
 		exitCode = refusedExitCode
@@ -331,6 +334,46 @@ end 'summaryText'
 public function passedSummary(passed Count) returns String
 	return summaryText(passed, failed: 0, skipped: 0, reasons: StringArray.create(0))
 end 'passedSummary'
+
+// The line a run ends with of the runs of its passing cases that start a process of the host, in their order (toolRunsPrefix in
+// maxon-bin/driver/spec.maxon): each run is its case's key and its time, which normalizedOutput spells as RunTimePlaceholder.
+public let HostProcessStartsPrefix = "Host process starts: "
+
+public let RunTimePlaceholder = "<MS>"
+
+let RunTimeUnit = " ms"
+
+let RunSeparator = "; "
+
+// hostProcessStarts is the line, as normalizedOutput gives it, of the runs of the named cases of a spec file.
+public function hostProcessStarts(specName String, testNames StringArray) returns String
+	var runs = StringArray.create(0)
+	for testName in testNames 'eachTest'
+		runs.push("{specName}{SpecFileExtension}: {testName} {RunTimePlaceholder}{RunTimeUnit}")
+	end 'eachTest'
+	return "{HostProcessStartsPrefix}{joined(runs, separator: RunSeparator)}\n"
+end 'hostProcessStarts'
+
+// withoutRunTimes is a line of host process starts with each run's time spelled as RunTimePlaceholder, and any other line as it is.
+function withoutRunTimes(line String) returns String
+	if not line.startsWith(HostProcessStartsPrefix) then return line.clone()
+	var runs = StringArray.create(0)
+	for run in line.sliceBytes(HostProcessStartsPrefix.byteLength(), endPos: line.byteLength()).split(RunSeparator) 'eachRun'
+		runs.push("{keyOfRun(run)} {RunTimePlaceholder}{RunTimeUnit}")
+	end 'eachRun'
+	return "{HostProcessStartsPrefix}{joined(runs, separator: RunSeparator)}"
+end 'withoutRunTimes'
+
+// keyOfRun is the key of a run of a line of host process starts, `<key> <time> ms`: what comes before the time's space.
+function keyOfRun(run String) returns String
+	if not run.endsWith(RunTimeUnit) then panic("a run of the line of host process starts ends in no time: {run}")
+	var at = try run.byteLength() - RunTimeUnit.byteLength() otherwise panic("a run of the line of host process starts is shorter than its unit: {run}")
+	while at > 0 'back'
+		at = at - 1
+		if run.byteAt(at) == ' ' then return run.sliceBytes(0, endPos: at).clone()
+	end 'back'
+	panic("a run of the line of host process starts names no case: {run}")
+end 'keyOfRun'
 
 public function skippedByReason(count Count, reason String) returns String
 	return "{count}{ReasonCountGap}{reason}"

@@ -79,9 +79,9 @@ not decided here:
   `parameter-labels.md`, `functions.md`, `where-clauses.md`, `union-managed-payload.md` and
   `enum-full.md`.
 - **The too-many-arguments case keeps `E3036`** and differs only in wording, and in counting the
-  receiver as an argument — which is what the same call shape already reports in
-  `implicit-self-methods.md` (`'Maker.bump' expects 1 argument(s) but 0 were provided`, for a `bump()`
-  that declares none) and in `where-clauses.md`.
+  arguments the author writes between the brackets, with no count for the receiver (`'Counter.increment' expects 0
+  argument(s) but 1 were provided`, for an `increment()` that declares none) unless it is written there, as
+  `Counter.increment(c, 5)` writes it (`expects 1 argument(s) but 2 were provided`).
 - **The unknown-method case is `E4006`, not `E3004`.** A method call on a receiver whose type does not declare
   the method is refused under E4006, the code the registry defines for a method miss; `E3004`
   `callUnknownFunction` is the code for a free or qualified function name that does not exist.
@@ -431,7 +431,111 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: specs/method-calls/error-instance-method-too-many-args.maxon:19:4: 'Counter.increment' expects 1 argument(s) but 2 were provided
+error E3036: specs/method-calls/error-instance-method-too-many-args.maxon:19:4: 'Counter.increment' expects 0 argument(s) but 1 were provided
+```
+
+### An instance method named on its type
+
+`Box.add(b, a: 1)` is `b.add(a: 1)`: the first argument is the receiver. The receiver is judged first: a call
+with none is `E3193` and a first argument of another type `E3005` for `'self'`. A call that gives one is counted as the
+author writes it, the receiver among the arguments between the brackets.
+
+<!-- test: error.an-instance-method-named-on-its-type-counts-the-receiver-written-between-the-brackets -->
+```maxon
+typealias Num = int(0 to 100)
+
+type Box
+	var n as Num
+
+	static function make(n Num) returns Box
+		return Box{n: n}
+	end 'make'
+
+	function add(a Num, b Num = 2) returns Num
+		return n
+	end 'add'
+end 'Box'
+
+function main() returns ExitCode
+	let b = Box.make(1)
+	let y = Box.add(b, a: 1, b: 2, c: 3)
+	print("{y}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3036: specs/method-calls/error.an-instance-method-named-on-its-type-counts-the-receiver-written-between-the-brackets.maxon:18:14: 'Box.add' expects 2 to 3 argument(s) but 4 were provided
+```
+
+<!-- test: error.an-instance-method-named-on-its-type-counts-a-missing-argument-with-the-receiver -->
+```maxon
+typealias Num = int(0 to 100)
+
+type Box
+	var n as Num
+
+	static function make(n Num) returns Box
+		return Box{n: n}
+	end 'make'
+
+	function add(a Num, b Num = 2) returns Num
+		return n
+	end 'add'
+end 'Box'
+
+function main() returns ExitCode
+	let b = Box.make(1)
+	let y = Box.add(b)
+	print("{y}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3036: specs/method-calls/error.an-instance-method-named-on-its-type-counts-a-missing-argument-with-the-receiver.maxon:18:14: 'Box.add' expects 2 to 3 argument(s) but 1 were provided
+```
+
+<!-- test: error.an-instance-method-named-on-its-type-with-a-first-argument-of-another-type-is-a-receiver-mismatch -->
+```maxon
+typealias Num = int(0 to 100)
+
+type Box
+	var n as Num
+
+	function add(a Num, b Num = 2) returns Num
+		return n
+	end 'add'
+end 'Box'
+
+function main() returns ExitCode
+	let y = Box.add(1)
+	print("{y}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/method-calls/error.an-instance-method-named-on-its-type-with-a-first-argument-of-another-type-is-a-receiver-mismatch.maxon:13:14: argument type mismatch for 'self': expected 'Box', got 'int'
+```
+
+<!-- test: error.an-instance-method-named-on-its-type-with-no-argument-has-no-receiver -->
+```maxon
+typealias Num = int(0 to 100)
+
+type Box
+	var n as Num
+
+	function add(a Num, b Num = 2) returns Num
+		return n
+	end 'add'
+end 'Box'
+
+function main() returns ExitCode
+	let y = Box.add()
+	print("{y}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3193: specs/method-calls/error.an-instance-method-named-on-its-type-with-no-argument-has-no-receiver.maxon:13:14: 'add' is an instance method of 'Box' and needs a receiver: call it on a value, such as 'value.add(...)', or make it `static`
 ```
 
 ### Calling a method that does not exist

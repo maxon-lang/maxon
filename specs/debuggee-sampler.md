@@ -1,7 +1,7 @@
 ---
 feature: debuggee-sampler
 status: experimental
-keywords: [debuggee, DebugPort, ProcessTrace, RegisterBlock, Sampler, SampledProcess, SampleTimer, HeapStats, SlabCensus, bounds]
+keywords: [debuggee, DebugPort, ProcessTrace, RegisterBlock, Sampler, SampledProcess, SampleTimer, bounds]
 category: system
 ---
 
@@ -22,8 +22,8 @@ word-aligned byte offset:
   `outOfBounds`;
 - a transfer through `ProcessTrace`'s `readMemory` or `writeCode` moves at most 512 bytes, and a longer one
   throws `unreadable` or `unwritable` before the target is touched; a `DebugPort` moves one of any length;
-- an index typed `Win64GprIndex` or `HeapBucketIndex` is range-checked where the value is made, so one past the last
-  is a panic at the cast.
+- an index typed `Win64GprIndex` is range-checked where the value is made, so a cast of one past the last is refused
+  there: `try ... otherwise panic` panics.
 
 A program that names these types compiles whether or not it reaches every method.
 
@@ -168,25 +168,24 @@ end 'main'
 ```
 
 <!-- test: a-gpr-index-past-the-last-register-panics-at-the-cast -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 <!-- tier: stdlib -->
 `Win64GprIndex` is `int(0 to 15)`, so an index one past the last register never reaches `gpr`: the cast that makes it
-panics.
+is refused there, and the `otherwise panic` handler runs.
 
 ```maxon
 function main() returns ExitCode
-	let pages = ScratchPages.reserve(0x1000)
+	var pages = ScratchPages.reserve(0x1000)
 	let block = RegisterBlock.readFrom(pages, at: 0, length: 0x4D0)
 	pages.release()
-	let past = b"0123456789abcdef".count() as Win64GprIndex
-	return (try block.gpr(past) otherwise 7) as ExitCode
+	let past = try b"0123456789abcdef".count() as Win64GprIndex otherwise panic("out of range")
+	return try (try block.gpr(past) otherwise 7) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 2
 ```
 ```stderr
-panic at a-gpr-index-past-the-last-register-panics-at-the-cast.test:6: Range check failed: value outside typealias 'Win64GprIndex'
+panic at a-gpr-index-past-the-last-register-panics-at-the-cast.test:6: out of range
 Stack trace:
   in main
   in mrt_start
@@ -332,32 +331,6 @@ timed out
 ```
 ```exitcode
 0
-```
-
-<!-- test: a-census-bucket-past-the-last-panics-at-the-cast -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
-`HeapBucketIndex` is `int(0 to 2047)`. The last bucket reads, and an index one past it panics where it is made.
-
-```maxon
-function main() returns ExitCode
-	let census = HeapStats.census(HeapCensusMode.bySizeClass)
-	let last = (b"x".count() + 2046) as HeapBucketIndex
-	print("last {census.bucketCount(last) >= 0}\n")
-	let past = (b"x".count() + 2047) as HeapBucketIndex
-	return (census.bucketCount(past) mod 2) as ExitCode
-end 'main'
-```
-```stdout
-last true
-```
-```exitcode
-2
-```
-```stderr
-panic at a-census-bucket-past-the-last-panics-at-the-cast.test:6: Range check failed: value outside typealias 'HeapBucketIndex'
-Stack trace:
-  in main
-  in mrt_start
 ```
 
 <!-- test: a-sampled-process-that-does-not-exist-throws-no-such-process -->
@@ -882,7 +855,6 @@ ownProcess
 ```
 
 <!-- test: a-dropped-seized-set-detaches-the-threads-it-holds -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, arm64-macos -->
 <!-- process: own -->
@@ -948,7 +920,6 @@ pin depth after the drop 0
 ```
 
 <!-- test: a-dropped-seized-set-kills-the-process-whose-thread-it-cannot-detach -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, arm64-macos -->
 <!-- process: own -->
@@ -1004,12 +975,9 @@ ended 137
 0
 ```
 
-<!-- test: a-dropped-machine-pin-unpins-its-green-thread -->
-<!-- skip: language difference: a MachinePin has a destructor, release, so it has no drop: a pin left to the end of its scope is E3919, where maxon's drop unpins the green thread (docs/DIFFERENCES.md: MachinePin) -->
+<!-- test: error.a-machine-pin-left-to-the-end-of-its-scope-is-refused -->
 <!-- tier: stdlib -->
-A `MachinePin` that is never released is dropped like any record, and the drop unpins the green thread that took
-it: the pin depth is one while the pin lives and zero after.
-
+A `MachinePin` has a destructor, `release`, and no drop: a pin that is never released is refused where its scope ends, rather than dropped.
 ```maxon
 function main() returns ExitCode
 	pinAndDrop()
@@ -1022,12 +990,8 @@ function pinAndDrop()
 	print("held {pin.held()} depth {Scheduler.pinDepth()}\n")
 end 'pinAndDrop'
 ```
-```stdout
-held true depth 1
-depth after the drop 0
-```
-```exitcode
-0
+```maxoncstderr
+error E3919: <fragment>:9:2: 'pin' still holds its value when its scope ends, which drops it, but 'MachinePin' cannot be dropped ('MachinePin' has a destructor); a 'MachinePin' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: a-process-cannot-hold-its-own-threads -->
@@ -1991,36 +1955,30 @@ dropped false
 0
 ```
 
-<!-- test: error.a-debug-port-cannot-be-a-registry-value -->
-<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-A `DebugPort` owns an OS reservation that exactly one holder releases, so the share walk refuses it: every thread
-would read a registry value at once, and a close on one would unmap the pages under another.
+<!-- test: error.a-debug-port-cannot-be-frozen -->
+A `DebugPort` owns an OS reservation that exactly one holder releases, so it cannot be frozen: every thread
+would read a frozen value at once, and a close on one would unmap the pages under another.
 
 ```maxon
-// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)
-default DebugPort = DebugPort.create()
-
 function main() returns ExitCode
-	print("{DebugPort.current().isReady()}\n")
+	let shared = freeze(DebugPort.create())
+	print("{shared.isReady()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3171: <fragment>:2:9: `DebugPort` cannot be a registry value or a `SharedValue`: it is a `DebugPort` whose graph reaches an OS handle — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches
+error E3171: <fragment>:3:32: 'DebugPort' cannot be frozen: its graph reaches the OS handle '__ManagedPages', which cannot cross to another green thread; a frozen value is read by every thread at once, so it may hold only what crosses between threads. Hold that part in a service, or freeze a value without it
 ```
 
-<!-- test: error.a-process-trace-cannot-be-shared-between-threads -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-A `ProcessTrace` is refused as a `SharedValue` payload for the same reason.
+<!-- test: error.a-process-trace-cannot-be-frozen -->
+A `ProcessTrace` cannot be frozen, for the same reason.
 
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias SharedTrace = SharedValue with ProcessTrace
-
 function main() returns ExitCode
+	_ = freeze(ProcessTrace.create())
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3171: <fragment>:2:25: `ProcessTrace` cannot be a registry value or a `SharedValue`: it is a `ProcessTrace` whose graph reaches an OS handle — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches
+error E3171: <fragment>:3:26: 'ProcessTrace' cannot be frozen: its graph reaches the OS handle '__ManagedPages', which cannot cross to another green thread; a frozen value is read by every thread at once, so it may hold only what crosses between threads. Hold that part in a service, or freeze a value without it
 ```

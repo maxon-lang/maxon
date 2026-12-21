@@ -174,22 +174,25 @@ end 'main'
 ```
 
 <!-- test: character-hash-is-the-hasher-fold-of-its-utf8 -->
-<!-- skip: language difference: a String of 1 to 15 bytes hashes as its two words under the software hash tier, which the test runners pin, not as the fold of its bytes that Hasher.combineBytes gives (docs/DIFFERENCES.md: A short String hashes as its two words) -->
-### A Character hashes as its UTF-8 bytes
+<!-- env: MAXON_HASH_TIER=aes -->
+### A Character hashes as the String of its UTF-8 bytes
 
-`c.hash()` is the `finalize()` of a `Hasher.create()` that folds its UTF-8 bytes with `combineBytes`, the hash a
-`String` of the same bytes answers: one hash for text, whether it is held as a `String` or a `Character`. A
-1-, 2-, 3- and 4-byte character, and a grapheme cluster of several codepoints.
+`c.hash()` is the hash a `String` of the same bytes answers: one hash for text, whether it is held as a `String` or a
+`Character`. A 1-, 2-, 3- and 4-byte character, and a grapheme cluster of several codepoints, each is also the `finalize()`
+of a `Hasher.create()` that folds its UTF-8 bytes with `combineBytes`. The case pins the AES hash tier, on which a hash
+of fewer than 16 bytes is that fold as well.
 
 ```maxon
 function folded(c Character) returns HashValue
-	let hasher = Hasher.create()
+	var hasher = Hasher.create()
 	hasher.combineBytes("{c}".toByteArray())
 	return hasher.finalize()
 end 'folded'
 
 function report(c Character)
-	print("{c.byteLength()} bytes: {c.hash() == folded(c)} as its string: {c.hash() == c.toString().hash()}\n")
+	let text = "{c}"
+	print("{c.byteLength()} bytes: as its string: {c.hash() == text.hash()}\n")
+	print("{c.byteLength()} bytes: as the fold of its bytes: {c.hash() == folded(c)}\n")
 end 'report'
 
 function main() returns ExitCode
@@ -205,11 +208,16 @@ end 'main'
 0
 ```
 ```stdout
-1 bytes: true as its string: true
-2 bytes: true as its string: true
-3 bytes: true as its string: true
-4 bytes: true as its string: true
-25 bytes: true as its string: true
+1 bytes: as its string: true
+1 bytes: as the fold of its bytes: true
+2 bytes: as its string: true
+2 bytes: as the fold of its bytes: true
+3 bytes: as its string: true
+3 bytes: as the fold of its bytes: true
+4 bytes: as its string: true
+4 bytes: as the fold of its bytes: true
+25 bytes: as its string: true
+25 bytes: as the fold of its bytes: true
 ```
 
 <!-- test: character-to-string -->
@@ -421,21 +429,22 @@ lt
 ```
 
 <!-- test: character-ordering-of-loop-elements -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
-### Ordering the OWNED Characters a String Loop Yields
+### Ordering the OWNED Characters Made From a String Loop
 
-Each `c` is a freshly minted, owned `Character` (`__char_at`), while the pivot is an immortal `.rdata`
-literal. Ordering BORROWS both, so the loop's temporaries are dropped exactly once and the leak gate is
-live for the whole run — the one shape a compare that retained an operand would fail on.
+A loop over a `String` gives each grapheme cluster as a `String` view, and `Character.fromString` makes an owned
+`Character` of it, while the pivot is an immortal `.rdata` literal. Ordering BORROWS both, so the loop's temporaries
+are dropped exactly once and the leak gate is live for the whole run — the one shape a compare that retained an
+operand would fail on.
 
 ```maxon
 function main() returns ExitCode
 	let s = "caféüñ"
 	let pivot = 'ü'
 	var below = 0 as Count
-	for c in s 'each'
+	for cluster in s 'each'
+		let c = try Character.fromString(cluster) otherwise panic("a cluster is a character")
 		if c < pivot 'lt'
-			below = below + 1
+			below = try below + 1 otherwise panic("out of range")
 		end 'lt'
 	end 'each'
 	print("{below}\n")
@@ -482,9 +491,9 @@ end 'main'
 <!-- test: character-comparable-witness -->
 ### A `Character` Satisfies a `where T is Comparable` Constraint
 
-`stdlib/Character.maxon:19` declares `Comparable`, so a `Character` type argument resolves the witness slot
-and `self.a < self.b` inside the generic body dispatches `Character.compare` — the SAME graph `<` calls
-directly through `__char_cmp`, which is what keeps the two doors from ordering Characters differently.
+`Character` declares `Comparable`, so a `Character` type argument resolves the witness slot
+and `self.a < self.b` inside the generic body dispatches `Character.compare` — which orders Characters
+exactly as the `<` written directly on two Characters does, so the two doors cannot disagree.
 
 ⚠ This case pins the ANSWER: the witness path must agree with the DIRECT `'ü' < 'é'`, with
 `'ü'.compare('é')`, and with the identical generic over `Integer`.
@@ -780,30 +789,39 @@ end 'main'
 0
 ```
 
-<!-- test: error.declare-character-error-enum -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-### `CharacterError` is a declaration the compiler owns
-The two cases above rest on `asciiValue()` throwing `CharacterError.notAscii`, and the ordinal that reaches
-the failure edge is the COMPILER's: `Runtime/GraphemeRuntime.buildCharAscii` returns `notAscii`'s position as
-`__char_ascii`'s error flag, while `stdlib/Character.maxon:15-17` declares the position it encodes. The compiler has
-no namespace, so a user `enum CharacterError` would land in the same registry bucket, and the runtime's
-ordinal 0 would route into whichever case the user happened to write first, with no diagnostic anywhere.
-It is refused, exactly as `ArrayError`, `StringError`, `MapError` and `IterationError` are; a REFERENCE to the name in a
-`throws` clause stays legal, which is the whole reason the name is bare.
+<!-- test: a-programs-own-character-error-enum-leaves-the-librarys-untouched -->
+### A program's `enum CharacterError` is its own
+`asciiValue()` throws the library's `CharacterError.notAscii`. A program's module is its own namespace, so an
+`enum CharacterError` of the program is a different type: its first case is not the failure `asciiValue()`
+reports, and the failure of `'é'.asciiValue()` still takes the `otherwise` of its `try`, while `'x'.asciiValue()` is
+120.
 ```maxon
 enum CharacterError
 	somethingElse
 	another
 end 'CharacterError'
 
+function describe(e CharacterError) returns String
+	return match e 'which'
+		somethingElse gives "somethingElse"
+		another gives "another"
+	end 'which'
+end 'describe'
+
 function main() returns ExitCode
 	let c = 'x'
+	let wide = 'é'
 	let val = try c.asciiValue() otherwise 0
-	return val
+	let failed = try wide.asciiValue() otherwise 7
+	print("{describe(CharacterError.another)} {val} {failed}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:2:6: Unsupported: a declaration of the type name 'CharacterError', which the compiler owns — its one meaning comes from the compiler itself or from the stdlib module that declares it, and the compiler has no namespace to tell a user declaration of the name apart from that one
+```exitcode
+0
+```
+```stdout
+another 120 7
 ```
 
 <!-- test: error.otherwise-out-of-range -->

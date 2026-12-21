@@ -8,10 +8,10 @@ category: system
 
 ## Documentation
 
-TCP client networking with automatic resource cleanup via the managed memory system.
+TCP client networking over a socket that exactly one owner closes.
 
 **Types:**
-- `TcpClient` — TCP client connection that auto-closes when it goes out of scope
+- `TcpClient` — TCP client connection, a linear value that only its `close()` ends
 - `NetworkError` — Error enum for network operations
 - `NetworkPort` — Typed range for port numbers (0 to 65535; `0` is what `TcpListener.bind` asks for when it wants an ephemeral port)
 
@@ -25,7 +25,7 @@ TCP client networking with automatic resource cleanup via the managed memory sys
 
 ```text
 // Connect to a TCP server
-let client = try TcpClient.connect("hostname", port: 4242)
+var client = try TcpClient.connect("hostname", port: 4242)
 
 // Send a string
 let bytesSent = try client.send("Hello\n")
@@ -33,12 +33,11 @@ let bytesSent = try client.send("Hello\n")
 // Receive up to 1024 bytes; an empty answer is the end of the connection
 let response = String.from(try client.readSome(1024))
 
-// Explicit close (also happens automatically on scope exit)
-client.close()
+// Close it: every path ends the connection once
+try client.close() otherwise ignore
 ```
 
-**Automatic cleanup:** `TcpClient` wraps a `__ManagedSocket` builtin type. When the last
-reference goes out of scope, the socket is automatically closed via the destructor mechanism.
+**Closing:** `TcpClient` wraps a `__ManagedSocket` builtin type, a linear value with no copy and no drop: nothing closes it but `close()`, which throws `NetworkError` where the system's close reports an error, and a path that leaves it open is refused at compile time (E3919).
 
 ## Tests
 
@@ -74,13 +73,13 @@ Hello Maxon
 ```
 
 <!-- test: tcp-client.connect-error -->
-<!-- skip: language difference: minimaxon has no TEST-NET-1 short-circuit: a connect to 192.0.2.1 dials as Go's does and the OS's timeout applies, where maxon's runtime refuses the address without dialling (docs/DIFFERENCES.md) -->
-⚠ The `default` arm says *unreachable*, and in a function declaring no `throws` it has to say so with
-`panic` rather than `throws`: `main` has no error channel, so a `default throws` here is silently discarded —
-and with a payload-carrying error it leaks the box (`exit 101`). E3059 refuses it.
+A connect to a port nothing listens on is `connectFailed`. The dial is to port 1 of the loopback address, which is refused
+without a live host: a port a listener let go is free to any program running beside the case, which may answer the dial, but
+port 1 is below the range of ports every system hands out. The `default` arm says *unreachable*, and in a function declaring
+no `throws` it says so with `panic`, since `main` has no error channel.
 ```maxon
 function main() returns ExitCode
-	if let client = try TcpClient.connect("192.0.2.1", port: 1) 'ok'
+	if let client = try TcpClient.connect("127.0.0.1", port: 1) 'ok'
 		try client.close() otherwise ignore
 		return 1
 	end 'ok' else (e) 'err'

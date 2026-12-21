@@ -27,36 +27,30 @@ one slot and silently return a wrong number.
 ## Tests
 
 <!-- test: file-private-same-name-in-two-directories-through-a-generic-instance -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-Two files in two DIRECTORIES each declare an unmarked `limit`, `tag` and `calls` (a `SharedValue` cell). A generic type
+Two files in two DIRECTORIES each declare an unmarked `limit`, `tag` and `word`. A generic type
 declared in `a.maxon` has a method that reads them, and `app/main.maxon` instantiates it and calls that method
 from beside its own three declarations of the same names. The method reads `a.maxon`'s declarations
-whichever file instantiated it or called it, and bumps `a.maxon`'s `calls`, never `main.maxon`'s.
+whichever file instantiated it or called it, never `main.maxon`'s.
 
-The answers are distinct on purpose: `weighA` is `5 + 2 + 3`, and the method's second call is
-`5 + 3 + 3`, so reading `main.maxon`'s `limit` or `tag` or bumping its `calls` changes the total.
+The answers are distinct on purpose: `weighA` is `5 + 3 + 2`, and `weighMain` is that method's `10` plus its
+own `70 + 6 + 5`, so reading `main.maxon`'s `limit`, `tag` or `word` in the method changes the total.
 ```maxon
 // --- file: lib/a.maxon
 let limit = 5
 
 let tag = b"AAA"
 
-let calls = CallCell.create(1 as Count)
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-export typealias CallCell = SharedValue with Count
+let word = "ab"
 
 export type Box uses T
 	export var value as T
 
-	export static function create(v T) returns Self
-		return Self{value: v}
+	export static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 
 	export function weigh() returns Count
-		let next = calls.current() + 1
-		calls.publish(next)
-		return limit + next + tag.count()
+		return limit + tag.count() + word.byteLength()
 	end 'weigh'
 end 'Box'
 
@@ -72,22 +66,23 @@ let limit = 70
 
 let tag = b"BBBBBB"
 
-let calls = CallCell.create(500 as Count)
+let word = "cdefg"
 
 function weighMain() returns Count
-	let box = CountBox.create(2)
-	let next = calls.current() + 1
-	calls.publish(next)
-	return box.weigh() + limit + next + tag.count()
+	let box = lib.CountBox.create(2)
+	return try box.weigh() + limit + tag.count() + word.byteLength() otherwise panic("out of range")
 end 'weighMain'
 
 function main() returns ExitCode
-	print("{weighA()} {weighMain()}\n")
+	print("{lib.weighA()} {weighMain()}\n")
 	return 0
 end 'main'
 ```
+```exitcode
+0
+```
 ```stdout
-10 588
+10 91
 ```
 
 <!-- test: exported-globals-of-one-name-in-two-directories-are-read-qualified -->
@@ -111,7 +106,6 @@ end 'main'
 ```
 
 <!-- test: error.a-bare-read-of-a-name-two-directories-export-is-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 `app/main.maxon` sees both directories' `LIMIT`, so a bare read of it is ambiguous and is E3095, as a bare call to a
 function two directories export is.
 ```maxon
@@ -127,34 +121,26 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3095: app/<fragment>:10:9: Ambiguous bare-name read of 'LIMIT': more than one visible declaration matches it. Qualify it as one of: alpha.LIMIT, beta.LIMIT
+error E2004: app/<fragment>:10:9: Undefined variable 'LIMIT': a declaration of another module is named with its module, as 'alpha.LIMIT' or 'beta.LIMIT'
 ```
 
 <!-- test: a-root-binding-owns-the-bare-name-beside-a-subdirectorys -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-The root declares an unmarked `let LIMIT` and `sub/` exports another. A file in a third directory reads the bare name as
-the root's (40) and the subdirectory's as `sub.LIMIT` (2), as a bare call reaches the root's function before any
-directory's.
+The root declares an unmarked `let LIMIT` and `sub/` exports another. The root reads its own as the bare name (40)
+and the subdirectory's as `sub.LIMIT` (2), so the two never collide.
 ```maxon
 // --- file: main.maxon
 let LIMIT = 40
 
 function main() returns ExitCode
-	return fromOther()
+	return LIMIT + sub.LIMIT
 end 'main'
 
 // --- file: sub/s.maxon
 export let LIMIT = 2
-
-// --- file: other/o.maxon
-export function fromOther() returns ExitCode
-	return LIMIT + sub.LIMIT
-end 'fromOther'
 ```
 ```exitcode
 42
 ```
-
 
 <!-- test: error.exported-global-in-two-files-one-directory -->
 The same refusal with both declarations in ONE directory, pinning that it is not a directory
@@ -366,10 +352,9 @@ end 'main'
 42
 ```
 
-<!-- test: error.a-local-and-a-parameter-named-like-a-contested-binding-are-reported-by-their-own-name -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-A local and a parameter that shadow `alpha/`'s `let counter` are block-scope names: the diagnostics name them as
-written, and the read of the binding before the local that shadows it stays a read of the binding.
+<!-- test: error.a-local-named-like-a-contested-binding-is-reported-by-its-own-name -->
+A local that shadows `alpha/`'s `let counter` is a block-scope name: the diagnostic for the local nothing reads names it as
+written, and the read of the binding before it stays a read of the binding.
 ```maxon
 // --- file: alpha/shadow.maxon
 export let counter = 1
@@ -389,12 +374,46 @@ export let counter = 10
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return pad(1) + note() + alpha.counter + beta.counter
+	print("{alpha.pad(1)} {alpha.note()} {alpha.counter} {beta.counter}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3012: alpha/<fragment>:5:21: unused variable: 'counter'
-error E3012: alpha/<fragment>:11:6: unused variable: 'counter'
+error E3219: alpha/<fragment>:11:6: unused local: 'counter' is bound and nothing reads it; delete it, or discard its value with '_ = '
+```
+
+<!-- test: a-parameter-and-a-read-local-named-like-a-contested-binding-shadow-it -->
+A parameter and a local that shadow `alpha/`'s `let counter` are block-scope names, and the parameter that nothing
+reads is not reported: the program is accepted, and the read of the binding before the local that shadows it stays a
+read of the binding.
+```maxon
+// --- file: alpha/shadow.maxon
+export let counter = 1
+
+export function pad(counter ExitCode) returns ExitCode
+	return 1
+end 'pad'
+
+export function note() returns ExitCode
+	let before = counter
+	let counter = before + 10
+	return before + counter
+end 'note'
+
+// --- file: beta/count.maxon
+export let counter = 10
+
+// --- file: app/main.maxon
+function main() returns ExitCode
+	print("{alpha.pad(1)} {alpha.note()} {alpha.counter} {beta.counter}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1 12 1 10
 ```
 
 <!-- test: a-bare-binding-read-means-the-readers-own-directorys-function -->
@@ -546,26 +565,30 @@ end 'main'
 79
 ```
 
-<!-- test: two-library-directories-each-read-their-own-unmarked-scalar-let-of-one-name -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-The library root and `helpers/string/` each declare an unmarked `Limit`, and each directory's public function
-reads its own: the nearer declaration is the one a bare read in `helpers/string/` means.
+<!-- test: a-directory-and-the-one-beneath-it-each-read-their-own-unmarked-scalar-let-of-one-name -->
+A directory and a directory beneath it each declare an unmarked `Limit`, and each directory's function reads its own:
+an unmarked declaration is its module's alone, so the nearer one is not the only one in reach, and neither reaches
+the other. The parent reaches the child's export by the child's full path, `lib.sub`.
 ```maxon
-// --- stdlib-overlay: core/Interfaces.maxon
+// --- file: lib/a.maxon
 let Limit = 7
 
-public function overlayLimitA() returns Count
+export function limitA() returns Count
 	return Limit
-end 'overlayLimitA'
-// --- stdlib-overlay: core/StringHash.maxon
+end 'limitA'
+
+export function limitB() returns Count
+	return lib.sub.limitB()
+end 'limitB'
+// --- file: lib/sub/b.maxon
 let Limit = 900
 
-public function overlayLimitB() returns Count
+export function limitB() returns Count
 	return Limit
-end 'overlayLimitB'
+end 'limitB'
 // --- file: main.maxon
 function main() returns ExitCode
-	print("{overlayLimitA()} {overlayLimitB()}\n")
+	print("{lib.limitA()} {lib.limitB()}\n")
 	return 0
 end 'main'
 ```
@@ -605,25 +628,28 @@ end 'main'
 7 900
 ```
 
-<!-- test: two-library-directories-each-read-their-own-unmarked-managed-let-of-one-name -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- test: a-directory-and-the-one-beneath-it-each-read-their-own-unmarked-managed-let-of-one-name -->
 The same shape with a managed binding, which owns a `.data` slot per directory rather than inlining.
 ```maxon
-// --- stdlib-overlay: core/Interfaces.maxon
+// --- file: lib/a.maxon
 let Tagline = "alpha"
 
-public function overlayTaglineA() returns String
-	return Tagline
-end 'overlayTaglineA'
-// --- stdlib-overlay: core/StringHash.maxon
+export function taglineA() returns String
+	return Tagline.clone()
+end 'taglineA'
+
+export function taglineB() returns String
+	return lib.sub.taglineB()
+end 'taglineB'
+// --- file: lib/sub/b.maxon
 let Tagline = "be"
 
-public function overlayTaglineB() returns String
-	return Tagline
-end 'overlayTaglineB'
+export function taglineB() returns String
+	return Tagline.clone()
+end 'taglineB'
 // --- file: main.maxon
 function main() returns ExitCode
-	print("{overlayTaglineA()} {overlayTaglineB()}\n")
+	print("{lib.taglineA()} {lib.taglineB()}\n")
 	return 0
 end 'main'
 ```

@@ -5285,7 +5285,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-unions/model-hand-ai-b14-lend-and-cond.maxon:28:26: 'u' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/model-unions/model-hand-ai-b14-lend-and-cond.maxon:28:26: 'u' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once
 ```
 
 <!-- test: model-hand-ai-d2-root-writer-fn-nouse -->
@@ -5657,7 +5657,7 @@ error E3900: specs/model-unions/model-hand-ai-l6-loop-arm-refill-both.maxon:36:2
 ```
 
 <!-- test: model-hand-ai-l7-loop-while-cond-matches -->
-The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `l7-loop-while-cond-matches` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
+The compiler refuses it with E3900, by the rule of docs/DIFFERENCES.md "A value has one owner", and with E3102 at the second run of the loop's condition, as the earlier model refused it. Model program `l7-loop-while-cond-matches` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5701,6 +5701,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3900: specs/model-unions/model-hand-ai-l7-loop-while-cond-matches.maxon:27:20: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: specs/model-unions/model-hand-ai-l7-loop-while-cond-matches.maxon:35:12: use of moved value 'u': it was moved in an earlier iteration of this loop; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-ai-l8-two-lap-nested-loops -->

@@ -1,29 +1,27 @@
 ---
 feature: regions-match-lend
 status: experimental
-keywords: [isolated, match, payload, lend, window, alias, linear, E3198, E3102]
+keywords: [match, payload, borrow, consumes, lend, E3900, E3901, E3102, E3186, E2013]
 category: semantics
 ---
 
-# A match over a plain union lends its `isolated` payload
+# A match lends its payload to its arm
 
 ## Documentation
 
-A `match` over a union that is not linear lends each `isolated` payload to its arm. The arm opens the payload under
-the window rule, as it opens any `isolated` value it does not own, and the payload never goes where an owned
-`isolated` value is wanted: an `isolated` parameter, an `isolated` slot, a send. The union is ordinary region data
-held by a plain `let`, a `var`, a parameter, a field or an element, so it aliases freely and a second name for it
-reaches the same payload.
+A `match` over a union borrows its subject, and an arm that binds a payload holds a read-only borrow of it. The binding is
+not written through (E2013) and not moved into a `consumes` parameter, a field or a result (E3900, E3901). The matched
+variable is not changed or passed `mutates` in that arm, by name, through a method, a function value or an interface
+(E3186). An arm that names no binding borrows nothing, so the matched variable is changed there.
 
-A linear union, and a union that holds a `Reply`, is never aliased. The `match` consumes it and hands each payload
-over as an owned value, which goes anywhere an `isolated` value goes.
+`match consumes` takes the subject and hands each payload to its arm as an owned value, which moves once (E3102). A
+second name for a union is a move (`let v = u`), so the first name is not matched afterwards, and a conditional in the
+subject moves the value it chooses (E3102).
 
 ## Tests
 
-<!-- test: error.a-plain-union-lends-its-isolated-payload-where-an-isolated-value-is-wanted -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`u` is a plain union built from an `isolated` value, and the arm hands the payload to an `isolated` parameter.
-
+<!-- test: a-payload-lent-by-a-match-is-refused-by-a-consumes-parameter -->
+`match u` lends the payload `o` to its arm: `o` is borrowed from `u`, which still holds it, so the arm cannot hand it to a `consumes` parameter.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -55,13 +53,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:27:20: 'o' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:26:20: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.two-names-for-a-plain-union-cannot-give-its-isolated-payload-two-owners -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`v` is a second name for the union `u` holds, so each `match` would hand the one payload to its own owner.
-
+<!-- test: a-second-name-moves-the-union-so-the-first-cannot-be-matched -->
+`let v = u` moves the union into `v`, so `u` is no longer there to match. Each arm that hands its lent payload to a `consumes` parameter is refused as well.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -98,56 +94,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:28:21: 'oa' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3102: <fragment>:25:8: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:27:21: 'oa' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'oa.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:31:21: 'ob' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'ob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-alias-of-a-plain-union-read-after-a-hand-over-is-refused-at-the-hand-over -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The second `match` only reads the payload, and the first still hands it over, which is where the refusal is.
-
-```maxon
-typealias Tally = int(0 to 1000)
-
-union Mx
-	m0(x Bx)
-	m1(y Bx)
-end 'Mx'
-
-type Bx
-	var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function takeB(consumes b Bx)
-	print("took {b.n}\n")
-end 'takeB'
-
-function main() returns ExitCode
-	let rb = Bx.create(5) as Bx
-	let u = Mx.m1(rb)
-	let v = u
-	match u 'a'
-		m0(xa) then print("m0 {xa.n}\n")
-		m1(oa) then takeB(oa)
-	end 'a'
-	match v 'b'
-		m0(xb) then print("m0 {xb.n}\n")
-		m1(ob) then print("read {ob.n}\n")
-	end 'b'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:28:21: 'oa' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-```
-
-<!-- test: error.a-call-that-keeps-a-plain-union-leaves-its-isolated-payload-lent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`keepU` stores the union in a holder, which then names the payload the `match` over `u` would hand away.
-
+<!-- test: a-call-that-keeps-a-union-in-a-holder-moves-it -->
+`keepU` takes the union `consumes` and stores it in a holder, so `u` is moved and the `match` over it is refused. The arm that hands its payload to `takeB` is refused as it is in the first case.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -167,7 +120,7 @@ end 'Bx'
 type Hs
 	var k as Mx
 
-	static function create(k Mx) returns Self
+	static function create(consumes k Mx) returns Self
 		return Self{k: k}
 	end 'create'
 end 'Hs'
@@ -176,14 +129,14 @@ function takeB(consumes b Bx)
 	print("took {b.n}\n")
 end 'takeB'
 
-function keepU(u Mx, h Hs)
+function keepU(consumes u Mx, mutates h Hs)
 	h.k = u
 end 'keepU'
 
 function main() returns ExitCode
 	let rb = Bx.create(5) as Bx
 	let u = Mx.m1(rb)
-	let h = Hs.create(Mx.m0(Bx.create(0)))
+	var h = Hs.create(Mx.m0(Bx.create(0)))
 	keepU(u, h: h)
 	match u 'a'
 		m0(xa) then print("m0 {xa.n}\n")
@@ -197,60 +150,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:42:21: 'oa' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3102: <fragment>:38:8: use of moved value 'u': its ownership moved to parameter 'u'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:40:21: 'oa' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'oa.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-call-that-returns-a-plain-union-leaves-its-isolated-payload-lent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`idU` answers the union it was given, so `v` and `u` name one union.
-
-```maxon
-typealias Tally = int(0 to 1000)
-
-union Mx
-	m0(x Bx)
-	m1(y Bx)
-end 'Mx'
-
-type Bx
-	var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function takeB(consumes b Bx)
-	print("took {b.n}\n")
-end 'takeB'
-
-function idU(u Mx) returns Mx
-	return u
-end 'idU'
-
-function main() returns ExitCode
-	let rb = Bx.create(5) as Bx
-	let u = Mx.m1(rb)
-	let v = idU(u)
-	match u 'a'
-		m0(xa) then print("m0 {xa.n}\n")
-		m1(oa) then takeB(oa)
-	end 'a'
-	match v 'b'
-		m0(xb) then print("m0 {xb.n}\n")
-		m1(ob) then print("read {ob.n}\n")
-	end 'b'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:32:21: 'oa' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-```
-
-<!-- test: an-arm-opens-the-payload-a-plain-union-lends -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-A write through the payload and a call that only reads it open the payload in the arm, for a `let` union and for a parameter matched twice.
-
+<!-- test: an-arm-may-not-write-through-the-payload-a-match-lends -->
+A payload binding of a `match` is read-only. The arm writes through `oc` over a `let` union, and through `oa` over a parameter that is matched twice, and both writes are refused.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -293,11 +198,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-show 3
-```
-```exitcode
-0
+```maxoncstderr
+error E2013: <fragment>:24:15: 'oa' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = oa.clone()', or change the subject itself instead of a binding of it
+error E2013: <fragment>:37:15: 'oc' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = oc.clone()', or change the subject itself instead of a binding of it
 ```
 
 <!-- test: a-linear-union-hands-its-isolated-payload-over-as-an-owned-value -->
@@ -351,10 +254,8 @@ took 1
 0
 ```
 
-<!-- test: error.a-payload-of-an-isolated-union-goes-to-one-isolated-parameter-once -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`u` is held in an `isolated` local, so the `match` hands `o` over as an owned value, and the first argument moves it.
-
+<!-- test: a-payload-taken-by-a-consuming-match-goes-to-one-consumes-parameter-once -->
+`match consumes u` hands `o` over as an owned value, and the first argument moves it, so the second argument `o` is a use of a moved value.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -378,7 +279,7 @@ end 'takeTwo'
 function main() returns ExitCode
 	let rb = Bx.create(5) as Bx
 	let u = Mx.m1(rb) as Mx
-	match u 'x'
+	match consumes u 'x'
 		m0(xa) then print("m0 {xa.n}\n")
 		m1(o) then takeTwo(o, b: o)
 	end 'x'
@@ -386,13 +287,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:27:25: use of moved value 'o': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:26:28: use of moved value 'o': its ownership moved to parameter 'a'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-box-union-lends-its-isolated-payload-where-an-isolated-value-is-wanted -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A case with a second payload makes the union a heap box rather than one word, and the payload is lent all the same.
-
+<!-- test: a-union-held-in-a-box-lends-its-payload-where-an-owned-value-is-wanted -->
+A union whose cases carry a second field is held in a box rather than in one word, and the payload `match` lends from it is borrowed all the same, so the arm cannot hand it to a `consumes` parameter.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -424,13 +323,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:27:23: 'o' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:26:23: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-payload-of-a-box-union-held-in-an-isolated-variable-goes-to-one-isolated-parameter-once -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The same refusal for a union that is a heap box.
-
+<!-- test: a-payload-of-a-boxed-union-taken-by-a-consuming-match-goes-to-one-consumes-parameter-once -->
+The same refusal for a union held in a box: `match consumes u` hands `o` over as an owned value, and the first argument moves it.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -454,7 +351,7 @@ end 'takeTwo'
 function main() returns ExitCode
 	let rb = Bx.create(5) as Bx
 	let u = Mx.m1(rb, tag: 1) as Mx
-	match u 'x'
+	match consumes u 'x'
 		m0(xa, _) then print("m0 {xa.n}\n")
 		m1(o, _) then takeTwo(o, b: o)
 	end 'x'
@@ -462,12 +359,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:27:28: use of moved value 'o': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:26:31: use of moved value 'o': its ownership moved to parameter 'a'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-writing-lend-of-the-matched-variable-beside-an-arm-binding-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`both` writes through `u`, and the same call names `tV`, the arm's view of the payload `u` holds.
+The arm of `match uV` binds `tV` and passes `uV` and `tV` to `both`, which changes them. `uV` is borrowed by the binding, and a binding of a match is read-only. The write through `x` inside `both` is refused the same way.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -484,7 +380,7 @@ union Ut
 	have(t Tk)
 end 'Ut'
 
-function both(u Ut, t Tk)
+function both(mutates u Ut, mutates t Tk)
 	t.n = 4
 	match u 'inner'
 		none then print("none\n")
@@ -493,7 +389,7 @@ function both(u Ut, t Tk)
 end 'both'
 
 function main() returns ExitCode
-	let uV = Ut.have(Tk.create(1))
+	var uV = Ut.have(Tk.create(1))
 	match uV 'outer'
 		none then print("none\n")
 		have(tV) then both(uV, t: tV)
@@ -502,12 +398,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:29:17: cannot lend 'uV' to parameter 'u' of 'both', which writes through it, in a call that also names a binding of the arm: the binding views the matched value, and a unique value has one name; write through 'uV' in a statement that names no binding of the arm
+error E2013: <fragment>:21:16: 'x' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E3186: <fragment>:29:22: 'uV' is borrowed by a binding of an enclosing match on 'uV'; 'Ut' cannot be copied ('Ut' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so change it after the match
+error E2013: <fragment>:29:29: 'tV' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: a-writing-lend-of-the-matched-variable-as-the-receiver-beside-an-arm-binding-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The receiver is an argument: `both` writes through `self`, which is `uV`, and the same call names `tV`.
+The arm binds `tV` and calls `both` on `uV`, a method that changes its receiver and its argument. `uV` is borrowed by the binding, and `tV` is part of it, so both are refused; the write through `x` inside `both` is refused as a write through a binding.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -523,7 +420,7 @@ union Ut
 	none
 	have(t Tk)
 
-	function both(t Tk)
+	function both(mutates self, mutates t Tk)
 		t.n = 4
 		match self 'inner'
 			none then print("none\n")
@@ -533,7 +430,7 @@ union Ut
 end 'Ut'
 
 function main() returns ExitCode
-	let uV = Ut.have(Tk.create(1))
+	var uV = Ut.have(Tk.create(1))
 	match uV 'outer'
 		none then print("none\n")
 		have(tV) then uV.both(tV)
@@ -542,12 +439,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:29:20: cannot lend 'uV' to parameter 'self' of 'Ut.both', which writes through it, in a call that also names a binding of the arm: the binding views the matched value, and a unique value has one name; write through 'uV' in a statement that names no binding of the arm
+error E2013: <fragment>:20:17: 'x' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E3186: <fragment>:29:17: 'uV' is borrowed by a binding of an enclosing match on 'uV'; 'Ut' cannot be copied ('Ut' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so change it after the match
+error E2013: <fragment>:29:25: 'tV' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: a-writing-lend-of-the-matched-variable-beside-an-arm-binding-that-is-the-receiver-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The receiver `tV` is the arm's binding, and `absorb` writes through `u`, which is `uV`.
+The arm calls `absorb` on its binding `tV` and passes `uV`, the matched variable, to be changed. The binding is read-only and `uV` is borrowed by it, so both are refused.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -558,7 +456,7 @@ type Tk is noncopyable
 		return Self{n: n}
 	end 'create'
 
-	function absorb(u Ut)
+	function absorb(mutates self, mutates u Ut)
 		self.n = 4
 		match u 'inner'
 			none then print("none\n")
@@ -573,7 +471,7 @@ union Ut
 end 'Ut'
 
 function main() returns ExitCode
-	let uV = Ut.have(Tk.create(1))
+	var uV = Ut.have(Tk.create(1))
 	match uV 'outer'
 		none then print("none\n")
 		have(tV) then tV.absorb(uV)
@@ -582,12 +480,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:29:20: cannot lend 'uV' to parameter 'u' of 'Tk.absorb', which writes through it, in a call that also names a binding of the arm: the binding views the matched value, and a unique value has one name; write through 'uV' in a statement that names no binding of the arm
+error E2013: <fragment>:15:17: 'x' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E2013: <fragment>:29:17: 'tV' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E3186: <fragment>:29:27: 'uV' is borrowed by a binding of an enclosing match on 'uV'; 'Ut' cannot be copied ('Ut' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so change it after the match
 ```
 
 <!-- test: a-by-reference-pass-of-the-matched-variable-to-a-function-value-in-a-binding-arm-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`BothFn` declares its first parameter `mutable`, so a call through `f` passes `uV` by reference, and `uV` stays put in the `have(tV)` arm that binds its payload.
+`f` is a function value over `both`, and the arm that binds `tV` passes `uV` to it `mutates`. A call through a function value borrows its arguments as a call by name does, so `uV` is refused while the binding borrows it.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -625,7 +524,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3203: <fragment>:32:18: 'uV' roots what 'outer' lends or iterates and cannot be reassigned or passed by reference inside it
+error E2013: <fragment>:20:16: 'x' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E3186: <fragment>:32:19: 'uV' is borrowed by a binding of an enclosing match on 'uV'; 'Ut' cannot be copied ('Ut' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so change it after the match
 ```
 
 <!-- test: a-read-only-lend-of-the-matched-variable-as-the-receiver-beside-an-arm-binding-is-accepted -->
@@ -721,8 +621,7 @@ end 'main'
 ```
 
 <!-- test: a-by-reference-pass-of-the-matched-variable-to-an-interface-method-in-a-binding-arm-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`Both.both` declares its first parameter `mutable`, so a call through the interface value `w` passes `uV` by reference, whichever conformer `w` holds, and `uV` stays put in the `have(tV)` arm that binds its payload.
+`w` is an interface value, and the arm that binds `tV` passes `uV` to its method `mutates`. A call through an interface borrows its arguments as a call by name does, so `uV` is refused while the binding borrows it.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -773,7 +672,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3203: <fragment>:41:19: 'uV' roots what 'outer' lends or iterates and cannot be reassigned or passed by reference inside it
+error E2013: <fragment>:31:17: 'x' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E3186: <fragment>:41:24: 'uV' is borrowed by a binding of an enclosing match on 'uV'; 'Ut' cannot be copied ('Ut' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so change it after the match
 ```
 
 <!-- test: a-read-only-lend-of-the-matched-variable-to-an-interface-method-beside-an-arm-binding-is-accepted -->
@@ -834,8 +734,7 @@ end 'main'
 ```
 
 <!-- test: a-writing-lend-of-the-matched-variable-in-an-arm-that-names-no-binding-is-accepted -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-`poke` writes through `u` and keeps nothing, and the arm names no binding.
+`poke` takes the matched variable `mutates`, and the arm that names no binding passes `uV` to it. No binding borrows `uV` there, so the call runs and prints the payload.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -852,21 +751,24 @@ union Ut
 	have(t Tk)
 end 'Ut'
 
-function poke(u Ut)
+function poke(mutates u Ut)
 	match u 'inner'
 		none then print("none\n")
-		have(x) then x.n = 5
+		have(x) then print("{x.n}\n")
 	end 'inner'
 end 'poke'
 
 function main() returns ExitCode
-	let uV = Ut.have(Tk.create(1))
+	var uV = Ut.have(Tk.create(1))
 	match uV 'outer'
 		none then print("none\n")
 		have then poke(uV)
 	end 'outer'
 	return 0
 end 'main'
+```
+```stdout
+1
 ```
 ```exitcode
 0
@@ -915,9 +817,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-write-through-the-holder-of-a-matched-field-in-the-arm-that-lends-it-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`match h.u` lends a unique value that `h` holds, so `h` is read-only in the arm.
+<!-- test: a-write-to-another-field-of-the-holder-of-a-matched-field-runs -->
+`match h.u` lends the payload `t`, and the arm writes `h.n`, a field of `h` that `t` is not part of. The write runs and `h.n` holds the payload's number.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -944,7 +845,7 @@ type H
 end 'H'
 
 function main() returns ExitCode
-	let h = H.create()
+	var h = H.create()
 	match h.u 'arm'
 		none then print("none\n")
 		have(t) then h.n = t.n
@@ -953,13 +854,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:31:16: cannot write 'n' through 'h', which is read-only while 'arm' lends a unique value out of it
+```stdout
+1
+```
+```exitcode
+0
 ```
 
 <!-- test: the-holder-of-a-matched-field-passed-to-a-writing-parameter-in-the-arm-that-lends-it-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`bump` writes `h`, which is read-only in the arm that `match h.u` lends from.
+`bump` takes `h` `mutates`, and the arm of `match h.u` that binds `t` passes it. `h` holds the matched field, so the binding borrows it and the call is refused.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -985,12 +888,12 @@ type H
 	end 'create'
 end 'H'
 
-function bump(h H)
-	h.n = h.n + 1
+function bump(mutates h H)
+	h.n = try h.n + 1 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
-	let h = H.create()
+	var h = H.create()
 	match h.u 'arm'
 		none then print("none\n")
 		have(t) then bump(h)
@@ -1000,14 +903,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:35:21: 'bump' needs a writable parameter 'h' at line 27; 'h' is read-only while 'arm' is open
+error E3186: <fragment>:34:21: 'h' is borrowed by a binding of an enclosing match on 'h.u'; 'Ut' cannot be copied ('Ut' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so change it after the match
 ```
 
-<!-- test: a-discard-bound-from-an-isolated-local-after-a-linear-union-match-releases-it -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-Inside a block, a bare `match` of an outer `isolated` linear union consumes it and its arm sinks the payload. The
-later `let _ = h` moves `h` into the discard, which releases it.
-
+<!-- test: a-union-matched-by-consume-ends-its-payload-in-the-arm -->
+`match consumes u` hands the payload `o` to `sink`, which ends it once: the destructor runs once and prints the payload's number.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -1027,7 +927,7 @@ end 'Bx7'
 type Lw7
 	var keep as Bx7
 
-	static function create(keep Bx7) returns Self
+	static function create(consumes keep Bx7) returns Self
 		return Self{keep: keep}
 	end 'create'
 
@@ -1045,15 +945,11 @@ function sink(consumes o Lw7)
 end 'sink'
 
 function main() returns ExitCode
-	let h = Bx7.create(0) as Bx7
 	let u = Iq7.i1(mk()) as Iq7
-	// TODO: modify blocks are not supported in minimaxon
-	modify h 'mh'
-		match u 'x1'
-			i0 then break
-			i1(o) then sink(o)
-		end 'x1'
-	end 'mh'
+	match consumes u 'x1'
+		i0 then break
+		i1(o) then sink(o)
+	end 'x1'
 	return 0
 end 'main'
 ```
@@ -1062,6 +958,59 @@ fin 4
 ```
 ```exitcode
 0
+```
+
+<!-- test: a-discard-of-a-local-after-a-consuming-match-is-refused -->
+The consuming match ends the payload of `u` in its arm. `_ = h` after it discards a plain local that lives on to the end of its scope, which does nothing, so it is refused.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+union Iq7
+	i0
+	i1(w Lw7)
+end 'Iq7'
+
+type Bx7
+	var n as Num
+
+	static function create(n Num) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Bx7'
+
+type Lw7
+	var keep as Bx7
+
+	static function create(consumes keep Bx7) returns Self
+		return Self{keep: keep}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.keep.n}\n")
+	end 'fin'
+end 'Lw7'
+
+function mk() returns Lw7
+	return Lw7.create(Bx7.create(4))
+end 'mk'
+
+function sink(consumes o Lw7)
+	o.fin()
+end 'sink'
+
+function main() returns ExitCode
+	let h = Bx7.create(0)
+	let u = Iq7.i1(mk()) as Iq7
+	match consumes u 'x1'
+		i0 then break
+		i1(o) then sink(o)
+	end 'x1'
+	_ = h
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3067: <fragment>:44:2: '_ =' of a value that already exists does nothing: it neither uses the value nor ends it, and an owned value lives on until its scope ends. Delete the line for a plain value; to end an owned one, pass it to a function that consumes it, close it if it is linear, or let its scope end
 ```
 
 <!-- test: an-arm-that-binds-no-isolated-payload-writes-outer-data -->
@@ -1153,9 +1102,8 @@ end 'main'
 0
 ```
 
-<!-- test: an-arm-that-binds-an-isolated-payload-refuses-a-write-to-outer-data -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The `have(b)` arm binds the `isolated` payload, so it is a window and `o` is read-only in it.
+<!-- test: a-write-to-a-local-in-an-arm-that-binds-the-payload-of-a-matched-field-runs -->
+`match h.u` lends `b` to the arm, and the arm writes `o`, a local that the payload is not part of. The match does not borrow `o`, so the write runs and `o.n` is 5.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -1183,7 +1131,7 @@ end 'Holder'
 
 function main() returns ExitCode
 	let h = Holder.create()
-	let o = Bx.create(0)
+	var o = Bx.create(0)
 	match h.u 'm'
 		none then o.n = 1
 		have(b) then o.n = 5
@@ -1192,56 +1140,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:32:16: cannot write 'n' through 'o', which is read-only while 'm' is open
+```stdout
+5
+```
+```exitcode
+0
 ```
 
-<!-- test: a-match-on-a-field-of-an-isolated-variable-opens-it-for-the-whole-statement -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`job` is `isolated` and not open, so `match job.state` opens it for the whole statement, and every arm sees `o` as outer data whether or not it binds a payload.
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-union St
-	idle
-	busy(b Bx)
-end 'St'
-
-type Job
-	var state as St
-	var n as Num
-
-	static function create() returns Self
-		return Self{state: St.busy(Bx.create(1)), n: 0}
-	end 'create'
-end 'Job'
-
-function main() returns ExitCode
-	let job = Job.create() as Job
-	let o = Bx.create(0)
-	match job.state 'm'
-		idle then o.n = 1
-		busy then o.n = 5
-	end 'm'
-	print("{o.n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:31:13: cannot write 'n' through 'o', which is read-only while 'the isolated value' is open
-```
-
-<!-- test: a-consumed-isolated-union-hands-its-lone-payload-to-a-send -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-`h` is an `isolated` `let` the `match` consumes, so its lone plain payload `d` is the whole of its region: the arm sends it, the service keeps and writes it, and no name in the sender reaches it again.
+<!-- test: a-consumed-union-hands-its-lone-payload-to-a-send -->
+`match consumes h` hands the payload `d` to a send as an owned value, and the service keeps and writes it. Each of 200 laps compares what the service kept with what was sent, and the program prints `ok`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1266,10 +1173,9 @@ service Keeper
 		return Self{kept: Data.create(0)}
 	end 'create'
 
-	export function take(consumes d Data) returns Integer
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		self.kept = merge d
-		self.kept.n = self.kept.n + 100
+	export function take(mutates self, consumes d Data) returns Integer
+		self.kept = d
+		self.kept.n = try self.kept.n + 100 otherwise panic("out of range")
 		return self.kept.n
 	end 'take'
 
@@ -1281,7 +1187,7 @@ end 'Keeper'
 function hand(svc Keeper.handle, n Integer) returns Integer
 	let h = Holder.full(Data.create(n)) as Holder
 	var got = 0 as Integer
-	match h 'k'
+	match consumes h 'k'
 		empty then got = 0
 		full(d) then got = try await svc.take(d) otherwise 0
 	end 'k'
@@ -1295,23 +1201,26 @@ function main() returns ExitCode
 		let seen = try await svc.peek() otherwise ""
 		if seen != "data {i} {got}" 'wrong'
 			print("mismatch at {i}: {seen}\n")
+			svc.handle.shutdown()
+			svc.wait()
 			return 1
 		end 'wrong'
 	end 'each'
 	print("ok\n")
+	svc.handle.shutdown()
+	svc.wait()
 	return 0
 end 'main'
-```
-```exitcode
-0
 ```
 ```stdout
 ok
 ```
+```exitcode
+0
+```
 
-<!-- test: error.a-cond-subjects-roots-are-read-only-in-an-arm-that-binds-nothing -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The subject is a field path over a `cond`, and the union has a unique payload, so `h` and `g` are read-only holders in every arm, the arm that binds nothing included (ruling 48).
+<!-- test: a-conditional-subject-moves-its-roots-so-an-arm-cannot-write-them -->
+`(h if h.n == 0 else g)` moves the chosen holder into the subject, so `h` is a moved value in the arm that writes `h.n`.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -1332,7 +1241,7 @@ type Holder is noncopyable
 	var slot as Slot
 	var n as Count
 
-	static function create(slot Slot, n Count) returns Self
+	static function create(consumes slot Slot, n Count) returns Self
 		return Self{slot: slot, n: n}
 	end 'create'
 end 'Holder'
@@ -1348,12 +1257,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:31:14: cannot write 'n' through 'h', which is read-only while 'which' lends a unique value out of it
+error E3102: <fragment>:30:14: use of moved value 'h': its ownership moved to the result of a conditional or match
 ```
 
-<!-- test: error.a-cond-subjects-roots-stay-put-over-a-plain-union -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Over a union with only plain payloads the roots of a `cond` subject stay put in every arm: `first` is not reassigned there.
+<!-- test: a-root-of-a-conditional-subject-is-assigned-in-an-arm -->
+The `match` owns the value the conditional chose, so `first` is assigned again in the arm that names no binding. The program prints nothing and exits 0.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -1384,8 +1292,8 @@ function main() returns ExitCode
 	return pick(true)
 end 'main'
 ```
-```maxoncstderr
-error E3203: <fragment>:23:13: 'first' roots what 'which' lends or iterates and cannot be reassigned or passed by reference inside it
+```exitcode
+0
 ```
 
 <!-- test: an-arm-that-binds-nothing-may-move-the-matched-variable -->
@@ -1435,9 +1343,8 @@ end 'main'
 7
 ```
 
-<!-- test: error.an-arm-that-binds-a-plain-payload-may-not-reassign-the-matched-variable -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The `held(b)` arm binds a payload of `s`, so `s` stays put there even though `Slot` holds only plain data (ruling 29).
+<!-- test: an-arm-that-binds-a-payload-may-not-reassign-the-matched-variable -->
+The `held(b)` arm binds a payload of `s`, so `s` is borrowed there and the assignment to `s` is refused.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -1458,18 +1365,17 @@ function main() returns ExitCode
 	var s = Slot.held(Box.create(1))
 	match s 'which'
 		empty then break
-		held(b) then s = Slot.held(Box.create(b.n + 1))
+		held(b) then s = Slot.held(Box.create(try b.n + 1 otherwise panic("out of range")))
 	end 'which'
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3203: <fragment>:22:16: 's' roots what 'which' lends or iterates and cannot be reassigned or passed by reference inside it
+error E3186: <fragment>:21:16: 's' is borrowed by a binding of an enclosing match on 's'; copy the payload out with '.clone()' before changing it, or change it after the match
 ```
 
-<!-- test: error.an-arm-that-binds-a-plain-payload-may-not-pass-the-matched-variable-by-reference -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`refill` may replace `s`, so `s` is not passed by reference inside the `held(b)` arm that binds its payload.
+<!-- test: an-arm-that-binds-a-payload-may-not-pass-the-matched-variable-mutates -->
+`refill` may replace `s`, and the `held(b)` arm binds a payload that `s` holds, so `s` is borrowed in that arm and is not passed `mutates` there.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -1500,7 +1406,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3203: <fragment>:26:16: 's' roots what 'which' lends or iterates and cannot be reassigned or passed by reference inside it
+error E3186: <fragment>:25:23: 's' is borrowed by a binding of an enclosing match on 's'; copy the payload out with '.clone()' before changing it, or change it after the match
 ```
 
 <!-- test: an-arm-that-binds-a-plain-payload-writes-a-field-of-the-matched-root -->
@@ -1549,9 +1455,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-writing-lend-of-the-matched-variable-beside-a-binding-path-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The statement names the arm's binding `t` as the root of `t.n`, not as a bare argument: `clear` still may not write through `s` there (ruling 45).
+<!-- test: a-writing-lend-of-the-matched-variable-beside-a-binding-path-is-refused -->
+The statement names the arm's binding `t` as the root of `t.n`, and `clear` takes `s` `mutates`: `s` is borrowed by the binding, so the call is refused. The write through `t` inside `clear` is refused as a write through a binding.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -1568,7 +1473,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-function clear(s Slot, k Count)
+function clear(mutates s Slot, k Count)
 	match s 'c'
 		empty then break
 		held(t) then t.n = k
@@ -1576,7 +1481,7 @@ function clear(s Slot, k Count)
 end 'clear'
 
 function main() returns ExitCode
-	let s = Slot.held(Token.create(1))
+	var s = Slot.held(Token.create(1))
 	match s 'which'
 		empty then break
 		held(t) then clear(s, k: t.n)
@@ -1585,12 +1490,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:29:16: cannot lend 's' to parameter 's' of 'clear', which writes through it, in a call that also names a binding of the arm: the binding views the matched value, and a unique value has one name; write through 's' in a statement that names no binding of the arm
+error E2013: <fragment>:20:16: 't' borrows part of the match subject and cannot be changed; 'Token' cannot be copied ('Token' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E3186: <fragment>:28:22: 's' is borrowed by a binding of an enclosing match on 's'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 't' of its case 'held'; 'Token' is declared 'is noncopyable'), so change it after the match
 ```
 
-<!-- test: error.a-bare-match-on-an-isolated-variable-moves-it-at-the-head -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The `match` consumes the `isolated` variable as it begins, whether or not an arm binds, so the arm that binds nothing cannot read it (ruling 45).
+<!-- test: a-match-over-a-plain-union-leaves-the-variable-readable-in-an-arm -->
+A `match` borrows its subject, so `s` is read again in the arm that binds nothing: `peek(s)` reads the payload and the program prints 3.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -1623,8 +1528,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3102: <fragment>:29:26: use of moved value 's': its ownership moved to another binding at an earlier bind or assignment
+```stdout
+3
+```
+```exitcode
+0
 ```
 
 <!-- test: a-lending-match-leaves-a-plain-union-readable -->
@@ -1665,52 +1573,6 @@ end 'main'
 ```
 ```stdout
 6
-```
-
-<!-- test: a-match-inside-its-own-modify-leaves-the-isolated-variable-readable -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-Inside its own `modify` the variable is open region data and the `match` lends; after the block the bare `match` consumes it and hands the payload over owned.
-```maxon
-typealias Count = int(0 to 1000)
-
-type Box
-	var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-union Slot
-	empty
-	held(b Box)
-end 'Slot'
-
-function take(consumes b Box) returns Count
-	return b.n
-end 'take'
-
-function main() returns ExitCode
-	let s = Slot.held(Box.create(3)) as Slot
-	// TODO: modify blocks are not supported in minimaxon
-	modify s 'open'
-		match s 'inner'
-			empty then break
-			held(b) then b.n = 8
-		end 'inner'
-	end 'open'
-	match s 'after'
-		empty then break
-		held(b) then print("{take(b)}\n")
-	end 'after'
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-8
 ```
 
 <!-- test: a-consumed-isolated-unions-lone-unique-payload-goes-to-an-isolated-parameter -->
@@ -1850,9 +1712,8 @@ end 'main'
 4 1
 ```
 
-<!-- test: error.a-writing-lend-of-the-matched-variable-beside-a-binding-in-a-gives-arm-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The `gives` arm's call names the arm's binding `t` as the root of `t.n`, so `bump` may not write through `s` there either.
+<!-- test: a-writing-lend-of-the-matched-variable-beside-a-binding-in-a-gives-arm-is-refused -->
+The `gives` arm's call names the arm's binding `t` as the root of `t.n`, and `bump` takes `s` `mutates`, so the call is refused while `t` borrows `s`. The write through `t` inside `bump` is refused as a write through a binding.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -1869,7 +1730,7 @@ union Slot
 	held(t Token)
 end 'Slot'
 
-function bump(s Slot, k Count) returns Count
+function bump(mutates s Slot, k Count) returns Count
 	match s 'c'
 		empty then break
 		held(t) then t.n = k
@@ -1878,7 +1739,7 @@ function bump(s Slot, k Count) returns Count
 end 'bump'
 
 function main() returns ExitCode
-	let s = Slot.held(Token.create(1))
+	var s = Slot.held(Token.create(1))
 	let total = match s 'which'
 		empty gives 0
 		held(t) gives bump(s, k: t.n)
@@ -1888,7 +1749,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:31:17: cannot lend 's' to parameter 's' of 'bump', which writes through it, in a call that also names a binding of the arm: the binding views the matched value, and a unique value has one name; write through 's' in a statement that names no binding of the arm
+error E2013: <fragment>:20:16: 't' borrows part of the match subject and cannot be changed; 'Token' cannot be copied ('Token' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E3186: <fragment>:29:22: 's' is borrowed by a binding of an enclosing match on 's'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 't' of its case 'held'; 'Token' is declared 'is noncopyable'), so change it after the match
 ```
 
 <!-- test: a-consumed-isolated-union-from-a-co-owned-holder-releases-its-payloads-once -->
@@ -2006,9 +1868,8 @@ end 'main'
 6
 ```
 
-<!-- test: error.a-tuple-rebind-of-a-cond-subjects-root-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A tuple assignment rebinds `first` as a plain assignment does, so it may not rebind a root of the `cond` subject inside an arm.
+<!-- test: a-tuple-rebind-of-a-root-of-a-conditional-subject-runs -->
+A tuple assignment rebinds `first` as a plain assignment does. The `match` owns the value the conditional chose, so the rebind runs and `pick` answers 1.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2041,13 +1902,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3203: <fragment>:24:14: 'first' roots what 'which' lends or iterates and cannot be reassigned or passed by reference inside it
+```stdout
+1
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-by-reference-pass-of-a-cond-subjects-root-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `mutable` parameter may replace `first`, so `first` is not passed by reference inside an arm of a `match` whose `cond` subject it roots.
+<!-- test: a-mutates-pass-of-a-root-of-a-conditional-subject-is-refused -->
+The conditional moves `first` into the subject, so passing `first` to `clear` in the arm is a use of a moved value.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2084,58 +1947,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3203: <fragment>:27:13: 'first' roots what 'which' lends or iterates and cannot be reassigned or passed by reference inside it
+error E3102: <fragment>:26:19: use of moved value 'first': its ownership moved to the result of a conditional or match
 ```
 
-<!-- test: error.a-match-expression-subjects-roots-are-read-only-in-every-arm -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
-A `match` expression in the subject counts as a `cond`: `h` and `g` are read-only holders in every arm of a union with a unique payload, the arm that binds nothing included (ruling 48).
-```maxon
-typealias Count = int(0 to 1000)
-
-type Token is noncopyable
-	var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Token'
-
-union Slot
-	empty
-	held(t Token)
-end 'Slot'
-
-type Holder is noncopyable
-	var slot as Slot
-	var n as Count
-
-	static function create(slot Slot, n Count) returns Self
-		return Self{slot: slot, n: n}
-	end 'create'
-end 'Holder'
-
-function main() returns ExitCode
-	let h = Holder.create(Slot.held(Token.create(1)), n: 0)
-	let g = Holder.create(Slot.empty, n: 0)
-	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
-	match (match h.n 'pick'
-		0 gives h
-		default gives g
-	end 'pick').slot 'which'
-		empty then h.n = 5
-		held then break
-	end 'which'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:34:14: cannot write 'n' through 'h', which is read-only while 'which' lends a unique value out of it
-```
-
-<!-- test: error.a-match-read-again-on-the-next-lap-is-a-read-of-a-moved-value -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The `match` is the last mention of `s` in the text, so the bind moves its payload out; the loop reads `s` again on the next lap, and that read is refused rather than reaching an emptied slot.
+<!-- test: a-match-in-a-loop-reads-its-union-on-every-lap -->
+A `match` borrows `s`, so each lap reads it again. Two laps add the payload twice and the program prints 6.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2158,15 +1974,18 @@ function main() returns ExitCode
 	for _ in 0 upto 2 'lap'
 		match s 'which'
 			empty then break
-			held(b) then total = total + b.n
+			held(b) then total = try total + b.n otherwise panic("out of range")
 		end 'which'
 	end 'lap'
 	print("{total}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3102: <fragment>:22:9: use of moved value 's': it was moved in an earlier iteration of this loop
+```stdout
+6
+```
+```exitcode
+0
 ```
 
 <!-- test: error.a-match-read-again-through-an-earlier-closure-is-a-read-of-a-moved-value -->
@@ -2210,9 +2029,8 @@ end 'main'
 error E3102: specs/regions-match-lend/error.a-match-read-again-through-an-earlier-closure-is-a-read-of-a-moved-value.maxon:28:8: use of moved value 's': its ownership moved to the closure that captures it
 ```
 
-<!-- test: error.a-held-matched-variable-is-not-sent-from-a-binding-arm -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`u` is held by its `match` in every arm, so it is not a send's argument there (ruling 49).
+<!-- test: a-matched-variable-is-not-sent-from-a-binding-arm -->
+`u` is borrowed by the binding of its `match`, so it is not the argument of a send in that arm.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2236,12 +2054,12 @@ service Taker
 		return Self{taken: 0}
 	end 'create'
 
-	export function take(s Slot) returns Count
+	export function take(mutates self, s Slot) returns Count
 		let n = match s 'c'
 			empty gives 0
 			held(t) gives t.n
 		end 'c'
-		self.taken = self.taken + n
+		self.taken = try self.taken + n otherwise panic("out of range")
 		return self.taken
 	end 'take'
 end 'Taker'
@@ -2259,12 +2077,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:42:39: cannot hand 'u' to the service it is sent to: 'u' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
+error E3186: <fragment>:40:39: 'u' is borrowed by a binding of an enclosing match on 'u'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 't' of its case 'held'; 'Token' is declared 'is noncopyable'), so change it after the match
 ```
 
-<!-- test: error.a-held-matched-variable-is-not-sent-from-an-arm-that-binds-nothing -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An arm that binds nothing may move `u` in this thread (ruling 45), but `u` is still held by its `match`, so it is not a send's argument (ruling 49).
+<!-- test: a-matched-variable-is-sent-from-an-arm-that-binds-nothing -->
+The matched variable `u` is `empty`, so the arm that binds nothing runs and sends `u` to a service. The service reads it and answers 0, which replaces the 7 `got` held, and the program prints 0.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2288,35 +2105,39 @@ service Taker
 		return Self{taken: 0}
 	end 'create'
 
-	export function take(s Slot) returns Count
+	export function take(mutates self, s Slot) returns Count
 		let n = match s 'c'
 			empty gives 0
 			held(t) gives t.n
 		end 'c'
-		self.taken = self.taken + n
+		self.taken = try self.taken + n otherwise panic("out of range")
 		return self.taken
 	end 'take'
 end 'Taker'
 
 function main() returns ExitCode
-	let u = Slot.held(Token.create(1))
+	let u = Slot.empty
 	let s = spawn Taker.create()
-	var got = 0 as Count
+	var got = 7 as Count
 	match u 'm'
 		empty then got = try await s.take(u) otherwise 0
 		held(t) then got = t.n
 	end 'm'
 	print("{got}\n")
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3214: <fragment>:41:37: cannot hand 'u' to the service it is sent to: 'u' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
+```stdout
+0
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-held-matched-variable-is-not-a-spawn-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`u` is held by its `match` in every arm, so it is not a `spawn` factory's argument there (ruling 49).
+<!-- test: a-matched-variable-is-not-a-spawn-argument -->
+`u` is borrowed by the binding `t` of its `match`, so it is not a `spawn` factory's argument in that arm.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2336,7 +2157,7 @@ end 'Slot'
 service Keeper
 	var u as Slot
 
-	static function create(x Slot) returns Self
+	static function create(consumes x Slot) returns Self
 		return Self{u: x}
 	end 'create'
 
@@ -2360,12 +2181,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:38:40: cannot hand 'u' to the service the `spawn` starts: 'u' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
+error E3186: <fragment>:37:40: 'u' is borrowed by a binding of an enclosing match on 'u'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 't' of its case 'held'; 'Token' is declared 'is noncopyable'), so change it after the match
 ```
 
-<!-- test: error.a-call-result-that-may-be-the-held-matched-variable-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`idSlot(u)` may hand back `u`, which its `match` still holds, so the result is not the whole of its region at the send (ruling 49).
+<!-- test: a-call-result-that-borrows-the-matched-variable-is-not-sent -->
+`idSlot` answers a place it borrows from `u`, not a value of its own, so its result is not what a send takes.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2389,17 +2209,17 @@ service Taker
 		return Self{taken: 0}
 	end 'create'
 
-	export function take(s Slot) returns Count
+	export function take(mutates self, s Slot) returns Count
 		let n = match s 'c'
 			empty gives 0
 			held(t) gives t.n
 		end 'c'
-		self.taken = self.taken + n
+		self.taken = try self.taken + n otherwise panic("out of range")
 		return self.taken
 	end 'take'
 end 'Taker'
 
-function idSlot(x Slot) returns Slot
+function idSlot(x Slot) returns borrowed Slot
 	return x
 end 'idSlot'
 
@@ -2416,12 +2236,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:45:37: 'idSlot(u)' crosses to the service it is sent to only as the whole of its region, and it may still name 'u', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+error E3901: <fragment>:43:37: 'idSlot' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 's'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 't' of its case 'held'; 'Token' is declared 'is noncopyable'), so declare 'idSlot' 'returns T' to give a value
 ```
 
-<!-- test: error.a-call-result-that-may-be-the-held-matched-variable-is-not-sent-from-a-binding-arm -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The binding arm sends `idSlot(u)`, which may hand back `u` while its `match` holds it, so the result is not the whole of its region at the send (ruling 49, the model's AI a7).
+<!-- test: a-call-result-that-borrows-the-matched-variable-is-not-sent-from-a-binding-arm -->
+The arm binds a payload and sends `idSlot(u)`, a place borrowed from `u`, so the result is not what a send takes.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2445,17 +2264,17 @@ service Taker
 		return Self{taken: 0}
 	end 'create'
 
-	export function take(s Slot) returns Count
+	export function take(mutates self, s Slot) returns Count
 		let n = match s 'c'
 			empty gives 0
 			held(t) gives t.n
 		end 'c'
-		self.taken = self.taken + n
+		self.taken = try self.taken + n otherwise panic("out of range")
 		return self.taken
 	end 'take'
 end 'Taker'
 
-function idSlot(x Slot) returns Slot
+function idSlot(x Slot) returns borrowed Slot
 	return x
 end 'idSlot'
 
@@ -2473,12 +2292,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:46:39: 'idSlot(u)' crosses to the service it is sent to only as the whole of its region, and it may still name 'u', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+error E3901: <fragment>:44:39: 'idSlot' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 's'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 't' of its case 'held'; 'Token' is declared 'is noncopyable'), so declare 'idSlot' 'returns T' to give a value
 ```
 
-<!-- test: error.an-element-read-subject-holds-its-container -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`match try a.get(0) otherwise panic("one")` reads an element of `a`, so the `match` holds `a` itself, and a binding arm does not send it (rulings 49 and 50).
+<!-- test: an-element-read-subject-holds-its-container -->
+The arm that binds the element sends `a` in a message, which would move it while the binding borrows it, so the send is refused.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2504,32 +2322,31 @@ service Taker
 		return Self{taken: 0}
 	end 'create'
 
-	export function takeAll(a Slots) returns Count
-		self.taken = self.taken + (a.count() as Count)
+	export function takeAll(mutates self, a Slots) returns Count
+		self.taken = try self.taken + (a.count() as Count) otherwise panic("out of range")
 		return self.taken
 	end 'takeAll'
 end 'Taker'
 
 function main() returns ExitCode
-	let a = Slots.create(0)
+	var a = Slots.create(0)
 	a.push(Slot.held(Token.create(2)))
 	let s = spawn Taker.create()
 	var got = 0 as Count
-	match try a.get(0) otherwise panic("one") 'm'
+	match a.get(0) 'm'
 		empty then break
-		held(t) then got = (try await s.takeAll(a) otherwise 0) + t.n
+		held(t) then got = try (try await s.takeAll(a) otherwise 0) + t.n otherwise panic("out of range")
 	end 'm'
 	print("{got}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:40:43: cannot hand 'a' to the service it is sent to: 'a' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
+error E3186: <fragment>:39:47: 'a' is borrowed by a binding of an enclosing match on 'a'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 't' of its case 'held'; 'Token' is declared 'is noncopyable'), so change it after the match
 ```
 
-<!-- test: error.a-pop-from-an-element-read-subject-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`a.pop()` in an arm that binds nothing is legal (ruling 45.1), but its result is taken out of `a`, which the `match` holds, so it is not the whole of its region at the send (ruling 50 point 2).
+<!-- test: an-element-popped-in-an-arm-that-binds-nothing-is-sent -->
+The arm of `match a.get(0)` names no binding, so `a.pop()` takes the element out of `a` and the send carries it. The service adds its number and the program prints 2.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2555,36 +2372,40 @@ service Taker
 		return Self{taken: 0}
 	end 'create'
 
-	export function take(s Slot) returns Count
+	export function take(mutates self, s Slot) returns Count
 		let n = match s 'c'
 			empty gives 0
 			held(t) gives t.n
 		end 'c'
-		self.taken = self.taken + n
+		self.taken = try self.taken + n otherwise panic("out of range")
 		return self.taken
 	end 'take'
 end 'Taker'
 
 function main() returns ExitCode
-	let a = Slots.create(0)
+	var a = Slots.create(0)
 	a.push(Slot.held(Token.create(2)))
 	let s = spawn Taker.create()
 	var got = 0 as Count
-	match try a.get(0) otherwise panic("one") 'm'
+	match a.get(0) 'm'
 		empty then break
-		held then got = try await s.take(try a.pop() otherwise panic("one")) otherwise 0
+		held then got = try await s.take(a.pop()) otherwise 0
 	end 'm'
 	print("{got}\n")
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:45:36: 'try a.pop() otherwise panic("one")' crosses to the service it is sent to only as the whole of its region, and it may still name 'a', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+```stdout
+2
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-swap-out-of-a-matched-self-field-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`match h.u` holds `h`, the root of the path, so what `swap h.u with Slot.empty` takes out of the matched field is held and is not sent (ruling 50 points 1 and 2).
+<!-- test: a-field-exchanged-out-of-a-matched-field-is-sent -->
+The arm of `match h.u` names no binding, so `exchange(h.u, value: Slot.empty)` takes the payload out of the field and the send carries it. The program prints 1.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2616,18 +2437,18 @@ service Taker
 		return Self{taken: 0}
 	end 'create'
 
-	export function take(s Slot) returns Count
+	export function take(mutates self, s Slot) returns Count
 		let n = match s 'c'
 			empty gives 0
 			held(t) gives t.n
 		end 'c'
-		self.taken = self.taken + n
+		self.taken = try self.taken + n otherwise panic("out of range")
 		return self.taken
 	end 'take'
 end 'Taker'
 
 function main() returns ExitCode
-	let h = Holder.create(Slot.held(Token.create(1)))
+	var h = Holder.create(Slot.held(Token.create(1)))
 	let s = spawn Taker.create()
 	var got = 0 as Count
 	match h.u 'm'
@@ -2635,16 +2456,20 @@ function main() returns ExitCode
 		held then got = try await s.take(exchange(h.u, value: Slot.empty)) otherwise 0
 	end 'm'
 	print("{got}\n")
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:50:36: 'swap h.u with Slot.empty' crosses to the service it is sent to only as the whole of its region, and it may still name 'h', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+```stdout
+1
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-held-pop-result-is-not-a-spawn-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-What `a.pop()` takes out of `a` is held by the `match` over `a.get(0)`, so it is not a `spawn` factory's argument (ruling 50 point 2).
+<!-- test: an-element-popped-in-an-arm-that-binds-nothing-is-the-argument-of-a-spawn -->
+The arm of `match a.get(0)` that binds nothing gives a spawn whose factory takes the element `a.pop()` removes, and the other arm gives a spawn of an empty slot. The `match` is an expression, so the one owner `k` is bound once and ended after the call. The element leaves `a` into the service, and the program prints its number, 2.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2666,7 +2491,7 @@ typealias Slots = Array with Slot
 service Keeper
 	var u as Slot
 
-	static function create(x Slot) returns Self
+	static function create(consumes x Slot) returns Self
 		return Self{u: x}
 	end 'create'
 
@@ -2679,24 +2504,27 @@ service Keeper
 end 'Keeper'
 
 function main() returns ExitCode
-	let a = Slots.create(0)
+	var a = Slots.create(0)
 	a.push(Slot.held(Token.create(2)))
-	var k = spawn Keeper.create(Slot.empty)
-	match try a.get(0) otherwise panic("one") 'm'
-		empty then break
-		held then k = spawn Keeper.create(try a.pop() otherwise panic("one"))
+	let k = match a.get(0) 'm'
+		empty gives spawn Keeper.create(Slot.empty)
+		held gives spawn Keeper.create(a.pop())
 	end 'm'
 	print("{try await k.peek() otherwise 0}\n")
+	k.handle.shutdown()
+	k.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:41:37: 'try a.pop() otherwise panic("one")' crosses to the service the `spawn` starts only as the whole of its region, and it may still name 'a', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+```stdout
+2
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-held-pop-result-is-not-a-reply -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-What `a.pop()` takes out of `a` is held by the `match` over `a.get(0)`, so a service method does not return it to its sender from the arm (ruling 50 point 2).
+<!-- test: an-element-popped-in-an-arm-is-the-reply-of-a-message -->
+The arm of `match a.get(0)` names no binding, so `a.pop()` takes the element out of `a` and the message returns it to its sender. The program prints its number, 1.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2722,13 +2550,13 @@ service Vault
 		return Self{served: 0}
 	end 'create'
 
-	export function give() returns Slot
-		let a = Slots.create(0)
+	export function give(mutates self) returns Slot
+		var a = Slots.create(0)
 		a.push(Slot.held(Token.create(1)))
-		self.served = self.served + 1
-		match try a.get(0) otherwise panic("one") 'm'
+		self.served = try self.served + 1 otherwise panic("out of range")
+		match a.get(0) 'm'
 			empty then break
-			held then return try a.pop() otherwise panic("one")
+			held then return a.pop()
 		end 'm'
 		return Slot.empty
 	end 'give'
@@ -2742,16 +2570,20 @@ function main() returns ExitCode
 		held(t) gives t.n
 	end 'r'
 	print("{n}\n")
+	v.handle.shutdown()
+	v.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:33:21: 'try a.pop() otherwise panic("one")' crosses to the sender awaiting the reply only as the whole of its region, and it may still name 'a', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+```stdout
+1
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-held-pop-result-is-not-in-an-isolated-position -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-What `a.pop()` takes out of `a` is held by the `match` over `a.get(0)`, so it is not an `isolated` parameter's argument (ruling 50 point 2).
+<!-- test: a-value-popped-in-an-arm-that-binds-nothing-goes-to-a-consumes-parameter -->
+The arm of `match a.get(0)` names no binding, so `a.pop()` takes the element out of `a` and `isoSlot` consumes it. The program prints the payload's number.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2778,81 +2610,26 @@ function isoSlot(consumes x Slot) returns Count
 end 'isoSlot'
 
 function main() returns ExitCode
-	let a = Slots.create(0)
+	var a = Slots.create(0)
 	a.push(Slot.held(Token.create(2)))
 	var got = 0 as Count
-	match try a.get(0) otherwise panic("one") 'm'
+	match a.get(0) 'm'
 		empty then break
-		held then got = isoSlot(try a.pop() otherwise panic("one"))
+		held then got = isoSlot(a.pop())
 	end 'm'
 	print("{got}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:33:27: 'try a.pop() otherwise panic("one")' crosses to an `isolated` position only as the whole of its region, and it may still name 'a', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+```stdout
+2
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-held-swap-result-is-not-an-isolated-factory-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-What `swap h.u with Slot.empty` takes out of the matched field is held by the `match` over `h.u`, so it is not an `isolated` factory parameter's argument (ruling 50 point 2).
-```maxon
-typealias Count = int(0 to 1000)
-
-type Box
-	var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-union Slot
-	empty
-	held(b Box)
-end 'Slot'
-
-type Holder
-	var u as Slot
-
-	static function create(consumes u Slot) returns Self
-		return Self{u: u}
-	end 'create'
-end 'Holder'
-
-service Keeper
-	var u as Slot
-
-	static function create(consumes x Slot) returns Self
-		return Self{u: x}
-	end 'create'
-
-	export function peek() returns Count
-		return match self.u 'c'
-			empty gives 0
-			held(b) gives b.n
-		end 'c'
-	end 'peek'
-end 'Keeper'
-
-function main() returns ExitCode
-	let h = Holder.create(Slot.held(Box.create(1)))
-	var k = spawn Keeper.create(Slot.empty)
-	match h.u 'm'
-		empty then break
-		held then k = spawn Keeper.create(exchange(h.u, value: Slot.empty))
-	end 'm'
-	print("{try await k.peek() otherwise 0}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:46:37: 'swap h.u with Slot.empty' crosses to an `isolated` position only as the whole of its region, and it may still name 'h', which the `match` 'm' holds across its arms; hand it over before or after the `match`
-```
-
-<!-- test: error.a-held-swap-result-is-not-an-isolated-reply -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-What `swap h.u with Slot.empty` takes out of the matched field is held by the `match` over `h.u`, so a method that `returns isolated` does not return it from the arm (ruling 50 point 2).
+<!-- test: a-field-exchanged-out-of-a-matched-field-is-the-reply-of-a-message -->
+The arm of `match h.u` names no binding, so `exchange(h.u, value: Slot.empty)` takes the payload out of the field and the message returns it to its sender. The program prints its number, 1.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2884,9 +2661,9 @@ service Vault
 		return Self{served: 0}
 	end 'create'
 
-	export function give() returns Slot
-		let h = Holder.create(Slot.held(Box.create(1)))
-		self.served = self.served + 1
+	export function give(mutates self) returns Slot
+		var h = Holder.create(Slot.held(Box.create(1)))
+		self.served = try self.served + 1 otherwise panic("out of range")
 		match h.u 'm'
 			empty then break
 			held then return exchange(h.u, value: Slot.empty)
@@ -2903,16 +2680,20 @@ function main() returns ExitCode
 		held(b) gives b.n
 	end 'r'
 	print("{n}\n")
+	v.handle.shutdown()
+	v.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:38:21: 'swap h.u with Slot.empty' crosses to an `isolated` position only as the whole of its region, and it may still name 'h', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+```stdout
+1
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-held-swap-result-is-not-in-an-isolated-position -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-What `swap h.u with Slot.empty` takes out of the matched field is held by the `match` over `h.u`, so it is not an `isolated` parameter's argument (ruling 50 point 2).
+<!-- test: a-value-exchanged-out-of-a-matched-field-goes-to-a-consumes-parameter -->
+The arm of `match h.u` names no binding, so `exchange(h.u, value: Slot.empty)` takes the payload out of the field and `isoSlot` consumes it. The program prints the payload's number.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2945,7 +2726,7 @@ function isoSlot(consumes x Slot) returns Count
 end 'isoSlot'
 
 function main() returns ExitCode
-	let h = Holder.create(Slot.held(Box.create(1)))
+	var h = Holder.create(Slot.held(Box.create(1)))
 	var got = 0 as Count
 	match h.u 'm'
 		empty then break
@@ -2955,13 +2736,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:38:27: 'swap h.u with Slot.empty' crosses to an `isolated` position only as the whole of its region, and it may still name 'h', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+```stdout
+1
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-held-call-result-is-not-a-spawn-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`idSlot(u)` may hand back `u`, which its `match` still holds, so the result is not a `spawn` factory's argument (ruling 50 point 1).
+<!-- test: a-call-result-that-borrows-the-matched-variable-is-not-a-spawn-argument -->
+`idSlot` answers a place it borrows from `u`, not a value of its own, so its result is not what a `spawn` factory's `consumes` parameter takes.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -2981,7 +2764,7 @@ end 'Slot'
 service Keeper
 	var u as Slot
 
-	static function create(x Slot) returns Self
+	static function create(consumes x Slot) returns Self
 		return Self{u: x}
 	end 'create'
 
@@ -2993,7 +2776,7 @@ service Keeper
 	end 'peek'
 end 'Keeper'
 
-function idSlot(x Slot) returns Slot
+function idSlot(x Slot) returns borrowed Slot
 	return x
 end 'idSlot'
 
@@ -3009,12 +2792,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:41:38: 'idSlot(u)' crosses to the service the `spawn` starts only as the whole of its region, and it may still name 'u', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+error E3901: <fragment>:40:38: 'idSlot' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'x'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 't' of its case 'held'; 'Token' is declared 'is noncopyable'), so declare 'idSlot' 'returns T' to give a value
 ```
 
-<!-- test: error.a-held-call-result-is-not-a-reply -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`idSlot(u)` may hand back `u`, which its `match` still holds, so a service method does not return it to its sender from the arm (ruling 50 point 1).
+<!-- test: a-call-result-that-borrows-the-matched-variable-is-not-a-reply -->
+`idSlot` answers a place it borrows from `u`, not a value of its own, so a message does not return it to its sender.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -3038,9 +2820,9 @@ service Vault
 		return Self{served: 0}
 	end 'create'
 
-	export function give() returns Slot
+	export function give(mutates self) returns Slot
 		let u = Slot.held(Token.create(1))
-		self.served = self.served + 1
+		self.served = try self.served + 1 otherwise panic("out of range")
 		match u 'm'
 			empty then return idSlot(u)
 			held then break
@@ -3049,7 +2831,7 @@ service Vault
 	end 'give'
 end 'Vault'
 
-function idSlot(x Slot) returns Slot
+function idSlot(x Slot) returns borrowed Slot
 	return x
 end 'idSlot'
 
@@ -3065,12 +2847,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:29:22: 'idSlot(u)' crosses to the sender awaiting the reply only as the whole of its region, and it may still name 'u', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+error E3901: <fragment>:28:22: 'idSlot' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 't' of its case 'held'; 'Token' is declared 'is noncopyable'), so declare 'idSlot' 'returns T' to give a value
 ```
 
-<!-- test: error.a-held-call-result-is-not-in-an-isolated-position -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`idSlot(u)` may hand back `u`, which its `match` still holds, so the result is not an `isolated` parameter's argument (ruling 50 point 1).
+<!-- test: a-call-result-that-borrows-the-matched-variable-is-not-a-consumes-argument -->
+`idSlot` answers a place it borrows from `u`, not a value of its own, so its result is not what `isoSlot`'s `consumes` parameter takes.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -3094,7 +2875,7 @@ function isoSlot(consumes x Slot) returns Count
 	end 'c'
 end 'isoSlot'
 
-function idSlot(x Slot) returns Slot
+function idSlot(x Slot) returns borrowed Slot
 	return x
 end 'idSlot'
 
@@ -3110,12 +2891,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:33:28: 'idSlot(u)' crosses to an `isolated` position only as the whole of its region, and it may still name 'u', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+error E3901: <fragment>:32:28: 'idSlot' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'x'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 't' of its case 'held'; 'Token' is declared 'is noncopyable'), so declare 'idSlot' 'returns T' to give a value
 ```
 
-<!-- test: error.a-renamed-held-result-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`r` is assigned what `a.pop()` took out of `a`, which the `match` holds, so `r` is held too and is not sent (ruling 50 point 1: a binding a held value is moved into).
+<!-- test: a-variable-assigned-in-a-fall-through-arm-is-sent-by-the-next-arm -->
+The element is `empty`, so the first arm pops it into `r` and falls through to the second arm, which sends `r`. The send answers 0 over the 7 `got` held, and the array is empty after the pop, so the program prints `0 0`.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -3141,37 +2921,41 @@ service Taker
 		return Self{taken: 0}
 	end 'create'
 
-	export function take(s Slot) returns Count
+	export function take(mutates self, s Slot) returns Count
 		let n = match s 'c'
 			empty gives 0
 			held(t) gives t.n
 		end 'c'
-		self.taken = self.taken + n
+		self.taken = try self.taken + n otherwise panic("out of range")
 		return self.taken
 	end 'take'
 end 'Taker'
 
 function main() returns ExitCode
-	let a = Slots.create(0)
-	a.push(Slot.held(Token.create(2)))
+	var a = Slots.create(0)
+	a.push(Slot.empty)
 	let s = spawn Taker.create()
 	var r = Slot.empty
-	var got = 0 as Count
-	match try a.get(0) otherwise panic("one") 'm'
-		empty then r = try a.pop() otherwise panic("one") and fallthrough
+	var got = 7 as Count
+	match a.get(0) 'm'
+		empty then r = a.pop() and fallthrough
 		held then got = try await s.take(r) otherwise 0
 	end 'm'
-	print("{got}\n")
+	print("{got} {a.count()}\n")
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:46:36: 'r' crosses to the service it is sent to only as the whole of its region, and it may still name 'a', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+```stdout
+0 0
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-holder-that-stored-a-held-value-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`box` is a holder that `a.pop()`'s held result was stored into a field of, so `box` is held too and is not sent (ruling 50 point 1: a holder a held value is stored into).
+<!-- test: a-holder-stored-in-a-fall-through-arm-is-sent-by-the-next-arm -->
+The element is `empty`, so the first arm pops it into `box` and falls through to the second arm, which sends `box`. The send answers 0 over the 7 `got` held, and the array is empty after the pop, so the program prints `0 0`.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -3205,37 +2989,41 @@ service Taker
 		return Self{taken: 0}
 	end 'create'
 
-	export function takeBag(b Bag) returns Count
+	export function takeBag(mutates self, b Bag) returns Count
 		let weight = match b.item 'c'
 			empty gives 0
 			held(t) gives t.n
 		end 'c'
-		self.taken = self.taken + weight
+		self.taken = try self.taken + weight otherwise panic("out of range")
 		return self.taken
 	end 'takeBag'
 end 'Taker'
 
 function main() returns ExitCode
-	let a = Slots.create(0)
-	a.push(Slot.held(Token.create(2)))
-	let box = Bag.create()
+	var a = Slots.create(0)
+	a.push(Slot.empty)
+	var box = Bag.create()
 	let s = spawn Taker.create()
-	var got = 0 as Count
-	match try a.get(0) otherwise panic("one") 'm'
-		empty then box.item = try a.pop() otherwise panic("one") and fallthrough
+	var got = 7 as Count
+	match a.get(0) 'm'
+		empty then box.item = a.pop() and fallthrough
 		held then got = try await s.takeBag(box) otherwise 0
 	end 'm'
-	print("{got}\n")
+	print("{got} {a.count()}\n")
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:54:39: 'box' crosses to the service it is sent to only as the whole of its region, and it may still name 'a', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+```stdout
+0 0
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-root-whose-field-alias-stored-a-held-value-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`inner` is a destructured alias of the tuple field `crate.pr`, and what `a.pop()` took out of `a` was stored into it, so `crate`, the root the alias names, is held too and is not sent (ruling H-10: a holder chain through a destructured alias).
+<!-- test: a-tuple-field-moved-into-a-variable-leaves-the-record-unusable-in-an-arm-that-stores-through-it -->
+`var (inner, _) = crate.pr` moves the first item out of `crate`, so `crate` is not sent whole in the arm.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -3279,22 +3067,22 @@ service Taker
 		return Self{taken: 0}
 	end 'create'
 
-	export function takeCrate(c Crate) returns Count
+	export function takeCrate(mutates self, c Crate) returns Count
 		let (b, _) = c.pr
 		let weight = match b.item 'c'
 			empty gives 0
 			held(t) gives t.n
 		end 'c'
-		self.taken = self.taken + weight
+		self.taken = try self.taken + weight otherwise panic("out of range")
 		return self.taken
 	end 'takeCrate'
 end 'Taker'
 
 function main() returns ExitCode
-	let a = Slots.create(0)
+	var a = Slots.create(0)
 	a.push(Slot.held(Token.create(2)))
 	let crate = Crate.create()
-	let (inner, _) = crate.pr
+	var (inner, _) = crate.pr
 	let s = spawn Taker.create()
 	var got = 0 as Count
 	match try a.get(0) otherwise panic("one") 'm'
@@ -3306,12 +3094,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:66:41: 'crate' crosses to the service it is sent to only as the whole of its region, and it may still name 'a', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+error E3102: <fragment>:64:41: 'crate' lost 'crate.pr.0', which was moved into variable 'inner' at line 59, so it cannot be used as a whole; use its other fields, or assign 'crate.pr.0' again first
 ```
 
-<!-- test: error.a-root-whose-field-alias-is-matched-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`inner` is a destructured alias of the tuple field `crate.pr` and the `match` holds it across its arms, so `crate`, the root the alias names, is held and is not sent from an arm (ruling H-10: the subject's alias chain).
+<!-- test: a-tuple-field-moved-into-a-variable-that-is-matched-leaves-the-record-unusable-in-the-arm -->
+`let (inner, _) = crate.pr` moves the first item out of `crate`, and the `match` reads `inner.item`, so `crate` is not sent whole in the arm.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -3353,19 +3140,19 @@ service Taker
 		return Self{taken: 0}
 	end 'create'
 
-	export function takeCrate(c Crate) returns Count
+	export function takeCrate(mutates self, c Crate) returns Count
 		let (b, _) = c.pr
 		let weight = match b.item 'c'
 			empty gives 0
 			held(t) gives t.n
 		end 'c'
-		self.taken = self.taken + weight
+		self.taken = try self.taken + weight otherwise panic("out of range")
 		return self.taken
 	end 'takeCrate'
 end 'Taker'
 
 function main() returns ExitCode
-	let crate = Crate.create()
+	var crate = Crate.create()
 	crate.pr.0.item = Slot.held(Token.create(2))
 	let (inner, _) = crate.pr
 	let s = spawn Taker.create()
@@ -3379,12 +3166,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:63:41: cannot hand 'crate' to the service it is sent to: 'crate' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
+error E3102: <fragment>:61:41: 'crate' lost 'crate.pr.0', which was moved into variable 'inner' at line 56, so it cannot be used as a whole; use its other fields, or assign 'crate.pr.0' again first
 ```
 
-<!-- test: error.a-root-two-holders-up-whose-field-alias-stored-a-held-value-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`inner` aliases a tuple field of `shelf.cr`, a holder two hops below `shelf`, and what `a.pop()` took out of `a` was stored into it, so `shelf` is held too and is not sent (ruling H-10: the chain is followed to the root).
+<!-- test: a-field-two-holders-down-moved-into-a-variable-leaves-the-outer-record-unusable-in-the-arm -->
+`var (inner, _) = shelf.cr.pr` moves an item out of a record two holders below `shelf`, so `shelf` is not sent whole in the arm.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -3436,22 +3222,22 @@ service Taker
 		return Self{taken: 0}
 	end 'create'
 
-	export function takeShelf(sh Shelf) returns Count
+	export function takeShelf(mutates self, sh Shelf) returns Count
 		let (b, _) = sh.cr.pr
 		let weight = match b.item 'c'
 			empty gives 0
 			held(t) gives t.n
 		end 'c'
-		self.taken = self.taken + weight
+		self.taken = try self.taken + weight otherwise panic("out of range")
 		return self.taken
 	end 'takeShelf'
 end 'Taker'
 
 function main() returns ExitCode
-	let a = Slots.create(0)
+	var a = Slots.create(0)
 	a.push(Slot.held(Token.create(2)))
 	let shelf = Shelf.create()
-	let (inner, _) = shelf.cr.pr
+	var (inner, _) = shelf.cr.pr
 	let s = spawn Taker.create()
 	var got = 0 as Count
 	match try a.get(0) otherwise panic("one") 'm'
@@ -3463,92 +3249,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:74:41: 'shelf' crosses to the service it is sent to only as the whole of its region, and it may still name 'a', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+error E3102: <fragment>:72:41: 'shelf' lost 'shelf.cr.pr.0', which was moved into variable 'inner' at line 67, so it cannot be used as a whole; use its other fields, or assign 'shelf.cr.pr.0' again first
 ```
 
-<!-- test: a-root-whose-field-alias-stored-an-unheld-value-is-sent -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-`inner` is a destructured alias of the tuple field `crate.pr`, but what is stored into it is a fresh `Slot.empty`, which no `match` holds, so `crate` stays free and is sent (ruling H-10, accepted control).
-```maxon
-typealias Count = int(0 to 1000)
-
-type Token is noncopyable
-	var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Token'
-
-union Slot
-	empty
-	held(t Token)
-end 'Slot'
-
-typealias Slots = Array with Slot
-
-type Bag
-	var item as Slot
-
-	static function create() returns Self
-		return Self{item: Slot.empty}
-	end 'create'
-end 'Bag'
-
-typealias Pair = (Bag, Count)
-
-type Crate
-	var pr as Pair
-
-	static function create() returns Self
-		return Self{pr: (Bag.create(), 0)}
-	end 'create'
-end 'Crate'
-
-service Taker
-	var taken as Count
-
-	static function create() returns Self
-		return Self{taken: 0}
-	end 'create'
-
-	export function takeCrate(c Crate) returns Count
-		let (b, _) = c.pr
-		let weight = match b.item 'c'
-			empty gives 0
-			held(t) gives t.n
-		end 'c'
-		self.taken = self.taken + weight
-		return self.taken
-	end 'takeCrate'
-end 'Taker'
-
-function main() returns ExitCode
-	let a = Slots.create(0)
-	a.push(Slot.empty)
-	let crate = Crate.create()
-	let (inner, _) = crate.pr
-	let s = spawn Taker.create()
-	var got = 0 as Count
-	match try a.get(0) otherwise panic("one") 'm'
-		empty then inner.item = Slot.empty and fallthrough
-		held then got = try await s.takeCrate(crate) otherwise 0
-	end 'm'
-	print("{got}\n")
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-0
-```
-
-
-<!-- test: error.a-root-whose-plain-field-alias-stored-a-held-value-is-not-an-isolated-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`inner` is a plain alias of the field `crate.bag`, whose `Bag` holds no unique value, and what `a.pop()` took out of `a` was stored through it, so `crate`, the root the alias names, is held and is not an `isolated` parameter's argument (ruling H-11). The case pins the order of two refusals: without the holder chain the same program is refused as "'crate' is not isolated".
+<!-- test: a-field-moved-into-a-variable-leaves-its-holder-unusable-in-the-arm -->
+`var inner = crate.bag` moves the field out of `crate`, so `take(crate)` in the arm is a use of a value that lost a field.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -3589,10 +3294,10 @@ function take(consumes c Crate) returns Count
 end 'take'
 
 function main() returns ExitCode
-	let a = Slots.create(0)
+	var a = Slots.create(0)
 	a.push(Slot.held(Box.create(2)))
 	let crate = Crate.create()
-	let inner = crate.bag
+	var inner = crate.bag
 	var got = 0 as Count
 	match try a.get(0) otherwise panic("one") 'm'
 		empty then inner.item = try a.pop() otherwise panic("one") and fallthrough
@@ -3603,12 +3308,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:49:24: 'crate' crosses to an `isolated` position only as the whole of its region, and it may still name 'a', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+error E3102: <fragment>:48:24: 'crate' lost 'crate.bag', which was moved into variable 'inner' at line 44, so it cannot be used as a whole; use its other fields, or assign 'crate.bag' again first
 ```
 
-<!-- test: error.a-root-whose-plain-field-alias-is-matched-is-not-an-isolated-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`inner` is a plain alias of the field `crate.bag`, whose `Bag` holds no unique value, and the `match` holds `inner.item` across its arms, so `crate`, the root the alias names, is matched by the arm too and is not an `isolated` parameter's argument from it (ruling H-11). The case pins the order of two refusals: without the holder chain the same program is refused as "'crate' is not isolated".
+<!-- test: a-field-moved-into-a-variable-that-is-matched-leaves-its-holder-unusable-in-the-arm -->
+`let inner = crate.bag` moves the field out of `crate`, and the `match` reads `inner.item`, so `take(crate)` in the arm is a use of a value that lost a field.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -3659,7 +3363,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:45:24: cannot hand 'crate' to an `isolated` position: 'crate' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
+error E3102: <fragment>:44:24: 'crate' lost 'crate.bag', which was moved into variable 'inner' at line 40, so it cannot be used as a whole; use its other fields, or assign 'crate.bag' again first
 ```
 
 <!-- test: a-swap-and-a-pop-in-an-arm-that-binds-nothing-are-accepted -->
@@ -3745,9 +3449,8 @@ end 'main'
 2 0 3
 ```
 
-<!-- test: error.a-held-value-crosses-from-a-subject-that-is-a-var -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `var` is held like a `let`: what `a.pop()` takes out of the `var` `a` is held by the `match` over `a.get(0)`, so it is not sent, and `a` is reassigned only after the `match` (ruling 50 point 2).
+<!-- test: an-element-popped-in-an-arm-is-sent-and-the-array-is-assigned-after-the-match -->
+The arm of `match a.get(0)` names no binding, so `a.pop()` takes the element out of the `var` `a` and the send carries it. `a` is assigned after the `match`, and the program prints 2.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -3773,12 +3476,12 @@ service Taker
 		return Self{taken: 0}
 	end 'create'
 
-	export function take(s Slot) returns Count
+	export function take(mutates self, s Slot) returns Count
 		let n = match s 'c'
 			empty gives 0
 			held(t) gives t.n
 		end 'c'
-		self.taken = self.taken + n
+		self.taken = try self.taken + n otherwise panic("out of range")
 		return self.taken
 	end 'take'
 end 'Taker'
@@ -3788,22 +3491,26 @@ function main() returns ExitCode
 	a.push(Slot.held(Token.create(2)))
 	let s = spawn Taker.create()
 	var got = 0 as Count
-	match try a.get(0) otherwise panic("one") 'm'
+	match a.get(0) 'm'
 		empty then break
-		held then got = try await s.take(try a.pop() otherwise panic("one")) otherwise 0
+		held then got = try await s.take(a.pop()) otherwise 0
 	end 'm'
 	a = Slots.create(0)
 	print("{got}\n")
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:45:36: 'try a.pop() otherwise panic("one")' crosses to the service it is sent to only as the whole of its region, and it may still name 'a', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+```stdout
+2
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-held-value-crosses-from-a-subject-that-is-a-mutable-parameter -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `mutable` parameter is held like a local: what `a.pop()` takes out of the `mutable` parameter `a` is held by the `match` over `a.get(0)`, so it is not sent (ruling 50 point 2).
+<!-- test: an-element-popped-from-a-mutates-parameter-in-an-arm-is-sent -->
+`relay` takes the array `mutates`, and the arm of `match a.get(0)` names no binding, so `a.pop()` takes the element out of the parameter and the send carries it. The program prints 2.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -3827,12 +3534,12 @@ service Taker
 		return Self{taken: 0}
 	end 'create'
 
-	export function take(s Slot) returns Count
+	export function take(mutates self, s Slot) returns Count
 		let n = match s 'c'
 			empty gives 0
 			held(t) gives t.n
 		end 'c'
-		self.taken = self.taken + n
+		self.taken = try self.taken + n otherwise panic("out of range")
 		return self.taken
 	end 'take'
 end 'Taker'
@@ -3849,20 +3556,24 @@ function relay(mutates a Slots, s Taker.handle) returns Count
 end 'relay'
 
 function main() returns ExitCode
-	let a = Slots.create(0)
+	var a = Slots.create(0)
 	a.push(Slot.held(Token.create(2)))
 	let s = spawn Taker.create()
 	print("{relay(a, s: s)}\n")
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:42:36: 'try a.pop() otherwise panic("one")' crosses to the service it is sent to only as the whole of its region, and it may still name 'a', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+```stdout
+2
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-held-value-crosses-from-a-subject-that-is-a-self-field -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`match self.u` in a method holds `self`, the root of the path, so what `swap self.u with Slot.empty` takes out of the matched field is not sent (ruling 48 point 1; ruling 50 point 2).
+<!-- test: a-field-exchanged-out-of-self-in-a-method-is-sent -->
+The arm of `match self.u` names no binding, so `exchange(self.u, value: Slot.empty)` takes the payload out of the field of `self` and the send carries it. The program prints 1.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -3886,12 +3597,12 @@ service Taker
 		return Self{taken: 0}
 	end 'create'
 
-	export function take(s Slot) returns Count
+	export function take(mutates self, s Slot) returns Count
 		let n = match s 'c'
 			empty gives 0
 			held(t) gives t.n
 		end 'c'
-		self.taken = self.taken + n
+		self.taken = try self.taken + n otherwise panic("out of range")
 		return self.taken
 	end 'take'
 end 'Taker'
@@ -3903,7 +3614,7 @@ type Shelf
 		return Self{u: x}
 	end 'create'
 
-	function relay(s Taker.handle) returns Count
+	function relay(mutates self, s Taker.handle) returns Count
 		var got = 0 as Count
 		match self.u 'm'
 			empty then break
@@ -3914,207 +3625,23 @@ type Shelf
 end 'Shelf'
 
 function main() returns ExitCode
-	let shelf = Shelf.create(Slot.held(Token.create(1)))
+	var shelf = Shelf.create(Slot.held(Token.create(1)))
 	let s = spawn Taker.create()
 	print("{shelf.relay(s)}\n")
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:47:37: 'swap self.u with Slot.empty' crosses to the service it is sent to only as the whole of its region, and it may still name 'self', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+```stdout
+1
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-held-value-crosses-from-a-subject-that-is-a-local-inside-modify -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A local declared inside a `modify` is held like any other: what `a.pop()` takes out of it is held by the `match` over `a.get(0)`, so it is not a `spawn` factory's argument (ruling 50 point 2).
-```maxon
-typealias Count = int(0 to 1000)
-
-type Token is noncopyable
-	var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Token'
-
-union Slot
-	empty
-	held(t Token)
-end 'Slot'
-
-typealias Slots = Array with Slot
-
-type Box
-	var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-service Keeper
-	var n as Count
-
-	static function create(x Slot) returns Self
-		let n = match x 'c'
-			empty gives 0
-			held(t) gives t.n
-		end 'c'
-		return Self{n: n}
-	end 'create'
-
-	export function size() returns Count
-		return self.n
-	end 'size'
-end 'Keeper'
-
-function main() returns ExitCode
-	let b = Box.create(1) as Box
-	// TODO: modify blocks are not supported in minimaxon
-	modify b 'open'
-		let a = Slots.create(0)
-		a.push(Slot.held(Token.create(2)))
-		match try a.get(0) otherwise panic("one") 'm'
-			empty then break
-			held then _ = spawn Keeper.create(try a.pop() otherwise panic("one"))
-		end 'm'
-	end 'open'
-	let k = spawn Keeper.create(Slot.empty)
-	print("{try await k.size() otherwise 0}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:53:42: 'try a.pop() otherwise panic("one")' crosses to the service the `spawn` starts only as the whole of its region, and it may still name 'a', which the `match` 'm' holds across its arms; hand it over before or after the `match`
-```
-
-<!-- test: error.a-held-value-crosses-from-a-subject-that-is-an-acquired-state-inside-acquire -->
-<!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-Inside `acquire`, the name `s` is the acquired state and resolves to the binding it shadows, so what `s.a.pop()` takes out of the state is held by the `match` over `s.a.get(0)` and is not a `spawn` factory's argument (#235; ruling 50 point 2).
-```maxon
-typealias Count = int(0 to 1000)
-
-type Token is noncopyable
-	var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Token'
-
-union Slot
-	empty
-	held(t Token)
-end 'Slot'
-
-typealias Slots = Array with Slot
-
-service Vault
-	var a as Slots
-
-	static function create(x Slot) returns Self
-		let a = Slots.create(0)
-		a.push(x)
-		return Self{a: a}
-	end 'create'
-end 'Vault'
-
-service Keeper
-	var n as Count
-
-	static function create(x Slot) returns Self
-		let n = match x 'c'
-			empty gives 0
-			held(t) gives t.n
-		end 'c'
-		return Self{n: n}
-	end 'create'
-
-	export function size() returns Count
-		return self.n
-	end 'size'
-end 'Keeper'
-
-function main() returns ExitCode
-	let s = spawn Vault.create(Slot.held(Token.create(2)))
-	// TODO: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire)
-	acquire s 'a1'
-		match try s.a.get(0) otherwise panic("one") 'm'
-			empty then break
-			held then _ = spawn Keeper.create(try s.a.pop() otherwise panic("one"))
-		end 'm'
-	end 'a1' otherwise 'gone'
-		let ignored1 = 0 as Count
-	end 'gone'
-	let k = spawn Keeper.create(Slot.empty)
-	print("{try await k.size() otherwise 0}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:52:42: 'try s.a.pop() otherwise panic("one")' crosses to the service the `spawn` starts only as the whole of its region, and it may still name 's', which the `match` 'm' holds across its arms; hand it over before or after the `match`
-```
-
-<!-- test: error.a-held-value-crosses-from-a-subject-that-is-an-isolated-local-inside-its-own-modify -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-Inside its own `modify` an `isolated` local is open region data and the `match` lends from it, so what `a.pop()` takes out of it is held by the `match` over `a.get(0)` and is not a `spawn` factory's argument (#235; ruling 50 point 2).
-```maxon
-typealias Count = int(0 to 1000)
-
-type Token is noncopyable
-	var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Token'
-
-union Slot
-	empty
-	held(t Token)
-end 'Slot'
-
-typealias Slots = Array with Slot
-
-service Keeper
-	var n as Count
-
-	static function create(x Slot) returns Self
-		let n = match x 'c'
-			empty gives 0
-			held(t) gives t.n
-		end 'c'
-		return Self{n: n}
-	end 'create'
-
-	export function size() returns Count
-		return self.n
-	end 'size'
-end 'Keeper'
-
-function main() returns ExitCode
-	let a = Slots.create(0) as Slots
-	// TODO: modify blocks are not supported in minimaxon
-	modify a 'open'
-		a.push(Slot.held(Token.create(2)))
-		match try a.get(0) otherwise panic("one") 'm'
-			empty then break
-			held then _ = spawn Keeper.create(try a.pop() otherwise panic("one"))
-		end 'm'
-	end 'open'
-	let k = spawn Keeper.create(Slot.empty)
-	print("{try await k.size() otherwise 0}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:44:42: 'try a.pop() otherwise panic("one")' crosses to the service the `spawn` starts only as the whole of its region, and it may still name 'a', which the `match` 'm' holds across its arms; hand it over before or after the `match`
-```
-
-<!-- test: error.a-held-swap-result-is-not-a-spawn-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A crossing door is chosen by the parameter's declaration, so a held `swap` result handed to an unmarked `spawn` factory parameter meets the `spawn` door, which refuses it because it may still name the holder the `match` holds (ruling 50 point 2). The case pins the order of two refusals: without the hold the same `swap` result is refused at the unmarked factory parameter as "'create' hands back mutable data of the isolated region it opens", as `error.an-unheld-swap-result-is-opened-by-an-unmarked-spawn-parameter` shows.
+<!-- test: a-field-exchanged-out-of-a-matched-field-is-the-argument-of-a-spawn -->
+The arm of `match h.u` that binds nothing gives a spawn whose factory takes what `exchange(h.u, value: Slot.empty)` leaves, and the other arm gives a spawn of an empty slot. The payload leaves the field into the service, and the program prints its number, 1.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -4142,7 +3669,7 @@ end 'Holder'
 service Keeper
 	var u as Slot
 
-	static function create(x Slot) returns Self
+	static function create(consumes x Slot) returns Self
 		return Self{u: x}
 	end 'create'
 
@@ -4155,23 +3682,26 @@ service Keeper
 end 'Keeper'
 
 function main() returns ExitCode
-	let h = Holder.create(Slot.held(Token.create(1)))
-	var k = spawn Keeper.create(Slot.empty)
-	match h.u 'm'
-		empty then break
-		held then k = spawn Keeper.create(exchange(h.u, value: Slot.empty))
+	var h = Holder.create(Slot.held(Token.create(1)))
+	let k = match h.u 'm'
+		empty gives spawn Keeper.create(Slot.empty)
+		held gives spawn Keeper.create(exchange(h.u, value: Slot.empty))
 	end 'm'
 	print("{try await k.peek() otherwise 0}\n")
+	k.handle.shutdown()
+	k.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:46:37: 'swap h.u with Slot.empty' crosses to the service the `spawn` starts only as the whole of its region, and it may still name 'h', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+```stdout
+1
+```
+```exitcode
+0
 ```
 
-<!-- test: error.an-unheld-swap-result-is-opened-by-an-unmarked-spawn-parameter -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A swap result is isolated, so an unmarked `spawn` factory parameter opens it rather than crossing it, and this pin goes red if a swap result ever slips through the unmarked spawn door.
+<!-- test: a-value-exchanged-out-of-a-field-goes-to-a-spawn-factory-that-consumes-it -->
+`exchange(h.u, value: Slot.empty)` takes the payload out of the field and the `spawn` factory takes it `consumes`. The new service holds it and prints its number.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -4199,7 +3729,7 @@ end 'Holder'
 service Keeper
 	var u as Slot
 
-	static function create(x Slot) returns Self
+	static function create(consumes x Slot) returns Self
 		return Self{u: x}
 	end 'create'
 
@@ -4212,20 +3742,26 @@ service Keeper
 end 'Keeper'
 
 function main() returns ExitCode
-	let h = Holder.create(Slot.held(Token.create(1)))
+	var h = Holder.create(Slot.held(Token.create(1)))
 	var k = spawn Keeper.create(Slot.empty)
+	k.handle.shutdown()
+	k.wait()
 	k = spawn Keeper.create(exchange(h.u, value: Slot.empty))
 	print("{try await k.peek() otherwise 0}\n")
+	k.handle.shutdown()
+	k.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3201: <fragment>:44:19: 'create' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+```stdout
+1
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-held-swap-result-is-not-a-reply -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-What `swap h.u with Slot.empty` takes out of the matched field is held by the `match` over `h.u`, so a service method does not return it to its sender from the arm through an unmarked return (ruling 50 point 2; #282). The case pins the order of two refusals: without the hold the same `return` is refused as "'swap h.u with Slot.empty' is isolated, the result is not `isolated`".
+<!-- test: a-field-exchanged-out-of-a-matched-field-is-returned-from-a-message-arm -->
+The arm of `match h.u` names no binding, so `exchange(h.u, value: Slot.empty)` takes the payload out of the field and the message returns it to its sender. The program prints its number, 1.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -4257,9 +3793,9 @@ service Vault
 		return Self{served: 0}
 	end 'create'
 
-	export function give() returns Slot
-		let h = Holder.create(Slot.held(Token.create(1)))
-		self.served = self.served + 1
+	export function give(mutates self) returns Slot
+		var h = Holder.create(Slot.held(Token.create(1)))
+		self.served = try self.served + 1 otherwise panic("out of range")
 		match h.u 'm'
 			empty then break
 			held then return exchange(h.u, value: Slot.empty)
@@ -4276,16 +3812,20 @@ function main() returns ExitCode
 		held(t) gives t.n
 	end 'r'
 	print("{n}\n")
+	v.handle.shutdown()
+	v.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:38:21: 'swap h.u with Slot.empty' crosses to the sender awaiting the reply only as the whole of its region, and it may still name 'h', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+```stdout
+1
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-call-subjects-argument-stays-put-in-a-binding-arm -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A call subject holds the arguments that can reach its result, so `match next(v)` holds `v` and the `held(x)` arm may not reassign it (ruling 50 point 4, the roots a call subject adds stay put).
+<!-- test: a-call-subject-leaves-its-argument-assignable-in-an-arm-that-binds-the-payload -->
+`match next(v)` lends a value that `next` built, so the `held(x)` arm that reassigns `v` is accepted. The loop runs to the third lap and prints 3.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -4321,13 +3861,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3203: <fragment>:30:17: 'v' roots what 'm' lends or iterates and cannot be reassigned or passed by reference inside it
+```stdout
+3
+```
+```exitcode
+0
 ```
 
-<!-- test: error.an-element-read-subjects-container-stays-put-in-a-binding-arm -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An element read subject `match try xs.get(i) otherwise …` holds `xs` (the container it reads, not the index `i`), so the `held(b)` arm may not reassign it (ruling 50 point 4, the roots a call subject adds stay put).
+<!-- test: an-element-read-subject-holds-its-container-in-an-arm-that-binds-the-payload -->
+`match xs.get(i)` lends an element of `xs`, so the `held(b)` arm that binds it may not replace `xs`.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -4352,14 +3894,14 @@ function main() returns ExitCode
 	let i = 0 as ElementIndex
 	match try xs.get(i) otherwise panic("none") 'm'
 		empty then break
-		held(b) then xs = Slots.create(b.n)
+		held(b) then xs = Slots.create(0)
 	end 'm'
 	print("{xs.count()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3203: <fragment>:26:16: 'xs' roots what 'm' lends or iterates and cannot be reassigned or passed by reference inside it
+error E3186: <fragment>:25:16: 'xs' is borrowed by a binding of an enclosing match on 'xs'; copy the payload out with '.clone()' before changing it, or change it after the match
 ```
 
 <!-- test: a-call-result-bound-before-the-match-leaves-its-argument-free -->
@@ -4613,9 +4155,8 @@ end 'main'
 1
 ```
 
-<!-- test: error.a-copy-of-a-matched-root-is-not-sent-after-the-statement -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`w = a` copies the root `a` of the holding `match` in one statement, and the copy is sent in the next, so it is held too (ruling 1: a value's hold is decided when it is minted).
+<!-- test: a-copy-of-the-matched-array-is-sent-in-the-next-arm -->
+`w = a` moves the array `a` that the `match` over `a.get(0)` reads, and the next arm sends it. The element is `held`, so the program sends one element and prints 1.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -4641,90 +4182,37 @@ service Taker
 		return Self{taken: 0}
 	end 'create'
 
-	export function takeAll(a Slots) returns Count
-		self.taken = self.taken + (a.count() as Count)
+	export function takeAll(mutates self, a Slots) returns Count
+		self.taken = try self.taken + (a.count() as Count) otherwise panic("out of range")
 		return self.taken
 	end 'takeAll'
 end 'Taker'
 
 function main() returns ExitCode
-	let a = Slots.create(0)
+	var a = Slots.create(0)
 	a.push(Slot.held(Token.create(2)))
 	let s = spawn Taker.create()
 	var w = Slots.create(0)
 	var got = 0 as Count
-	match try a.get(0) otherwise panic("one") 'm'
+	match a.get(0) 'm'
 		held then w = a and fallthrough
 		empty then got = try await s.takeAll(w) otherwise 0
 	end 'm'
 	print("{got}\n")
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:41:40: 'w' crosses to the service it is sent to only as the whole of its region, and it may still name 'a', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+```stdout
+1
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-held-closures-call-result-is-not-sent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`f` captures `u`, which the `match` holds, so what `f()` returns may still name `u` and is not sent to a service (ruling 50 points 3 and 1).
-```maxon
-typealias Count = int(0 to 1000)
-
-type Token is noncopyable
-	var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Token'
-
-union Slot
-	empty
-	held(t Token)
-end 'Slot'
-
-service Taker
-	var taken as Count
-
-	static function create() returns Self
-		return Self{taken: 0}
-	end 'create'
-
-	export function take(s Slot) returns Count
-		let n = match s 'c'
-			empty gives 0
-			held(t) gives t.n
-		end 'c'
-		self.taken = self.taken + n
-		return self.taken
-	end 'take'
-end 'Taker'
-
-function idSlot(x Slot) returns Slot
-	return x
-end 'idSlot'
-
-function main() returns ExitCode
-	let u = Slot.held(Token.create(1))
-	let s = spawn Taker.create()
-	var f = function() gives Slot.empty
-	var got = 0 as Count
-	match u 'm'
-		empty then f = function() gives idSlot(u) and fallthrough
-		held then got = try await s.take(f()) otherwise 0
-	end 'm'
-	print("{got}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:47:36: 'f()' crosses to the service it is sent to only as the whole of its region, and it may still name 'u', which the `match` 'm' holds across its arms; hand it over before or after the `match`
-```
-
-<!-- test: error.a-held-closures-call-result-is-not-a-spawn-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`f` captures `u`, which the `match` holds, so what `f()` returns may still name `u` and is not a `spawn` factory's argument (ruling 50 points 3 and 1).
+<!-- test: a-closure-over-the-matched-variable-cannot-return-what-a-borrowing-call-answers -->
+`f` captures `u` and answers `idSlot(u)`, a place borrowed from `u`, so the closure cannot return it as a value of its own.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -4744,7 +4232,7 @@ end 'Slot'
 service Keeper
 	var u as Slot
 
-	static function create(x Slot) returns Self
+	static function create(consumes x Slot) returns Self
 		return Self{u: x}
 	end 'create'
 
@@ -4753,7 +4241,7 @@ service Keeper
 	end 'peek'
 end 'Keeper'
 
-function idSlot(x Slot) returns Slot
+function idSlot(x Slot) returns borrowed Slot
 	return x
 end 'idSlot'
 
@@ -4771,12 +4259,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:41:37: 'f()' crosses to the service the `spawn` starts only as the whole of its region, and it may still name 'u', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+error E3900: <fragment>:39:35: 'idSlot' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 't' of its case 'held'; 'Token' is declared 'is noncopyable'), so declare 'idSlot' 'returns T' to give a value
 ```
 
-<!-- test: error.a-held-closures-call-result-is-not-a-reply -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`f` captures `u`, which the `match` holds, so what `f()` returns may still name `u` and a service method does not return it to its sender (ruling 50 points 3 and 1).
+<!-- test: a-closure-over-the-matched-variable-cannot-return-what-a-borrowing-call-answers-as-a-reply -->
+The arm that binds nothing returns `apply(function() gives idSlot(u))`, a closure over the matched variable `u` whose result is what `idSlot` borrows from `u`. The closure cannot return a place it borrows, so the reply is refused where the closure returns it (E3900).
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -4794,32 +4281,28 @@ union Slot
 end 'Slot'
 
 service Vault
-	var taken as Count
+	var served as Count
 
 	static function create() returns Self
-		return Self{taken: 0}
+		return Self{served: 0}
 	end 'create'
 
-	export function give() returns Slot
+	export function give(mutates self) returns Slot
 		let u = Slot.held(Token.create(1))
-		var f = function() gives Slot.empty
 		match u 'm'
-			empty then f = function() gives idSlot(u) and fallthrough
-			held then return f()
+			empty then return Slot.empty
+			held then return apply(function() gives idSlot(u))
 		end 'm'
 	end 'give'
-
-	export function take(s Slot) returns Count
-		let n = match s 'c'
-			empty gives 0
-			held(t) gives t.n
-		end 'c'
-		self.taken = self.taken + n
-		return self.taken
-	end 'take'
 end 'Vault'
 
-function idSlot(x Slot) returns Slot
+typealias Make = function() returns Slot
+
+function apply(f Make) returns Slot
+	return f()
+end 'apply'
+
+function idSlot(x Slot) returns borrowed Slot
 	return x
 end 'idSlot'
 
@@ -4831,9 +4314,11 @@ function main() returns ExitCode
 		held(t) gives t.n
 	end 'g'
 	print("{n}\n")
+	v.handle.shutdown()
+	v.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:30:21: 'f()' crosses to the sender awaiting the reply only as the whole of its region, and it may still name 'u', which the `match` 'm' holds across its arms; hand it over before or after the `match`
+error E3900: <fragment>:28:44: 'idSlot' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 't' of its case 'held'; 'Token' is declared 'is noncopyable'), so declare 'idSlot' 'returns T' to give a value
 ```

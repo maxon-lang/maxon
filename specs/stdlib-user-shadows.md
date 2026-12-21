@@ -850,10 +850,9 @@ end 'main'
 0
 ```
 
-<!-- test: stdlib-user-shadows.error.an-unthrown-clause-names-the-library-type-as-written -->
-<!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (docs/DIFFERENCES.md: Errors) -->
+<!-- test: stdlib-user-shadows.error.a-throw-mismatch-names-the-library-type-as-written -->
 A diagnostic names a moved library type as the author writes it, `stdlib.ParseError`, never by the
-`__ParseError` the shadow moved it to.
+`__ParseError` the shadow moved it to: `parse` throws the program's own `ParseError` where it declares the library's.
 ```maxon
 
 enum ParseError implements Error
@@ -861,7 +860,7 @@ enum ParseError implements Error
 end 'ParseError'
 
 function parse() returns ExitCode throws stdlib.ParseError
-	return 0
+	throw ParseError.bad
 end 'parse'
 
 function check() throws ParseError
@@ -874,7 +873,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3168: <fragment>:7:10: 'throws stdlib.ParseError' is declared but nothing in the body throws — no 'throw', no bare 'try' and no 'otherwise throw' reaches a caller. Remove the clause
+error E3059: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-throw-mismatch-names-the-library-type-as-written.maxon:8:2: type mismatch: 'throw of 'ParseError' but the enclosing function throws 'stdlib.ParseError' — the caller decodes the error flag against 'stdlib.ParseError', so one enum's ordinals would be read as another's tags, and a payload-carrying union arriving where a scalar is expected leaks its box; throw a 'stdlib.ParseError' case, or declare 'throws ParseError''
 ```
 
 <!-- test: stdlib-user-shadows.error.an-argument-at-the-moved-library-type-is-named-as-written -->
@@ -903,7 +902,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/stdlib-user-shadows/stdlib-user-shadows.error.an-argument-at-the-moved-library-type-is-named-as-written.maxon:18:9: argument type mismatch for 'info': expected 'FileInfo (built in)', got 'FileInfo (declared in specs/stdlib-user-shadows/stdlib-user-shadows.error.an-argument-at-the-moved-library-type-is-named-as-written.maxon)'
+error E3005: specs/stdlib-user-shadows/stdlib-user-shadows.error.an-argument-at-the-moved-library-type-is-named-as-written.maxon:18:9: argument type mismatch for 'info': expected 'stdlib.FileInfo', got 'FileInfo'
 ```
 
 <!-- test: stdlib-user-shadows.a-member-typealias-after-a-method-stays-a-member -->
@@ -942,7 +941,6 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.a-moved-library-frame-is-named-as-written-in-a-backtrace -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A backtrace through a method of a library type the program shadows names the frame as the author would write
 it, `stdlib.Range.map`, on every lane.
 ```maxon
@@ -962,15 +960,15 @@ typealias Small = int(0 to 100)
 
 function main() returns ExitCode
 	let bound = stdlib.Range.create(1, finish: 4)
-	let doubled = bound.map(function(x) gives (x * 1000) as Small)
-	return Range.make().value() + (doubled.count() as ExitCode)
+	let doubled = bound.map(function(x) gives try (x * 1000) as Small otherwise panic("does not fit"))
+	return try Range.make().value() + doubled.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 2
 ```
 ```stderr
-panic at stdlib-user-shadows.a-moved-library-frame-is-named-as-written-in-a-backtrace.test:18: Range check failed: value outside typealias 'Small'
+panic at stdlib-user-shadows.a-moved-library-frame-is-named-as-written-in-a-backtrace.test:18: does not fit
 Stack trace:
   in main$closure_0
   in stdlib.Range.map
@@ -1232,7 +1230,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:41: operator '+' requires both operands to be the same type: 'FullRangeFloat (built in)' and 'FullRangeFloat (declared in <fragment>)' are different typealiases — cast one side with 'as'
+error E3005: <fragment>:6:41: operator '+' requires both operands to be the same type: 'stdlib.FullRangeFloat' and 'FullRangeFloat' are different typealiases — cast one side with 'as'
 ```
 
 <!-- test: stdlib-user-shadows.a-librarys-count-and-the-programs-own-count-do-not-mix -->
@@ -1249,7 +1247,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/stdlib-user-shadows/stdlib-user-shadows.a-librarys-count-and-the-programs-own-count-do-not-mix.maxon:7:25: operator '+' requires both operands to be the same type: 'Count (built in)' and 'Count (declared in specs/stdlib-user-shadows/stdlib-user-shadows.a-librarys-count-and-the-programs-own-count-do-not-mix.maxon)' are different typealiases — cast one side with 'as'
+error E3005: specs/stdlib-user-shadows/stdlib-user-shadows.a-librarys-count-and-the-programs-own-count-do-not-mix.maxon:7:25: operator '+' requires both operands to be the same type: 'stdlib.Count' and 'Count' are different typealiases — cast one side with 'as'
 ```
 
 <!-- test: stdlib-user-shadows.an-async-spawn-reaches-a-shadowed-library-type-by-its-qualified-name -->
@@ -1276,50 +1274,22 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.a-spawn-reaches-a-shadowed-library-type-by-its-qualified-name -->
-<!-- skip: language difference: a String is built by interpolation, so there is no StringBuilder (docs/DIFFERENCES.md: A String is built by interpolation) -->
-A program that declares its own `StringBuilder` spawns the library's `StringBuilder` as a service by writing
-`stdlib.StringBuilder`, the spelling a direct call and an `async` spawn accept.
+A program that declares its own `RunEnd` spawns the library's `RunEnd` as a service by writing
+`stdlib.RunEnd`, the spelling a direct call and an `async` spawn accept.
 ```maxon
-service StringBuilder
+public service RunEnd
 	export var y as Count
-end 'StringBuilder'
+end 'RunEnd'
 
 function main() returns ExitCode
-	_ = spawn stdlib.StringBuilder.create()
+	let h = spawn stdlib.RunEnd.create()
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
 ```exitcode
 0
-```
-
-<!-- test: stdlib-user-shadows.a-default-spawn-reaches-a-shadowed-library-type-by-its-qualified-name -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
-<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-A program that declares its own `TextLogHandler` makes the library's `TextLogHandler` the default
-`LogHandler` by writing `stdlib.TextLogHandler`, and the record sent to it is written.
-```maxon
-service TextLogHandler
-	export var y as Count
-end 'TextLogHandler'
-
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
-// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)
-default LogHandler = spawn stdlib.TextLogHandler.create(LogHandlerOptions.create(LogStream.standardOutput, addTime: false, addSource: false))
-
-function main() returns ExitCode
-	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
-	let record = freeze(LogRecord.create(0, level: LogLevel.info.clone(), message: "up", attrs: LogFieldArray.create(0), file: "main.maxon", line: 1))
-	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
-	let written = try await LogHandler.current().handle(record) otherwise false
-	return 0 if written else 1
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-level=INFO msg=up
 ```
 
 <!-- test: stdlib-user-shadows.error.a-missing-method-on-a-shadowed-library-type-is-named-as-written -->
@@ -1372,18 +1342,17 @@ error E4006: <fragment>:7:35: Type 'stdlib.Range' has no method named 'nosuch'
 ```
 
 <!-- test: stdlib-user-shadows.a-library-file-names-a-library-type-by-its-qualified-name -->
-<!-- skip: language difference: maxon's library root is one module of several files, which here are files of the core and of other modules, and the root holds no file, so a declaration of one is named qualified from another and stdlib.X names the root's own declaration, which it has none of (docs/DIFFERENCES.md: The standard library's modules sit in group directories) -->
 A library file reaches another library type through `stdlib.Range`, the spelling an author file writes, and
 the call resolves to the library's `Range` exactly as the bare name would.
 ```maxon
-// --- stdlib-overlay: core/Interfaces.maxon
+// --- stdlib-overlay: text/json/utf8.maxon
 public function overlayProbe() returns Count
 	let bound = stdlib.Range.create(1, finish: 4)
-	return bound.map(function(x) gives x * 2).count()
+	return bound.map(function(x) gives try x * 2 otherwise panic("out of range")).count()
 end 'overlayProbe'
 // --- file: main.maxon
 function main() returns ExitCode
-	return overlayProbe() as ExitCode
+	return try overlayProbe() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1450,7 +1419,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-result-declared-as-the-librarys-count-does-not-land-in-the-programs-own-count.maxon:11:2: cannot assign a value of type 'Count (built in)' to variable 'mine', which holds 'Count (declared in specs/stdlib-user-shadows/stdlib-user-shadows.error.a-result-declared-as-the-librarys-count-does-not-land-in-the-programs-own-count.maxon)'
+error E3005: specs/stdlib-user-shadows/stdlib-user-shadows.error.a-result-declared-as-the-librarys-count-does-not-land-in-the-programs-own-count.maxon:11:2: cannot assign a value of type 'stdlib.Count' to variable 'mine', which holds 'Count'
 ```
 
 <!-- test: stdlib-user-shadows.a-generic-function-binds-the-librarys-byte-in-a-file-declaring-its-own -->
@@ -1484,10 +1453,9 @@ true 50000
 ```
 
 <!-- test: stdlib-user-shadows.a-field-declared-as-the-librarys-byte-keeps-the-librarys-range -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A field declared `stdlib.Byte` in a file whose own `Byte` is wider holds the library's `Byte`: the field of the
-file's own `Byte` takes a value past 255, and a value past 255 stored into the other panics, naming
-`stdlib.Byte`.
+file's own `Byte` takes a value past 255, and a value past 255 stored into the other does not fit, so
+the guarded store takes its `otherwise`.
 ```maxon
 typealias Byte = int(0 to 60000)
 
@@ -1505,21 +1473,23 @@ end 'Cell'
 function main() returns ExitCode
 	let bytes = "AB".toByteArray()
 	let first = try bytes.get(0) otherwise 0
-	let cell = Cell.create(first, mine: 9)
-	cell.mine = cell.mine + 300
-	cell.tiny = (cell.tiny as Tally + 130) as stdlib.Byte
-	cell.tiny = cell.tiny + 100
-	return (cell.tiny as Tally + cell.mine as Tally) as ExitCode
+	var cell = Cell.create(first, mine: 9)
+	cell.mine = try cell.mine + 300 otherwise panic("does not fit Byte")
+	cell.tiny = try (cell.tiny as Tally + 130) as stdlib.Byte otherwise panic("does not fit stdlib.Byte")
+	print("{cell.mine}\n")
+	cell.tiny = try cell.tiny + 100 otherwise 'wide'
+		print("does not fit stdlib.Byte\n")
+		return 0
+	end 'wide'
+	return 1
 end 'main'
 ```
 ```exitcode
-2
+0
 ```
-```stderr
-panic at stdlib-user-shadows.a-field-declared-as-the-librarys-byte-keeps-the-librarys-range.test:20: Range check failed: value outside typealias 'stdlib.Byte'
-Stack trace:
-  in main
-  in mrt_start
+```stdout
+309
+does not fit stdlib.Byte
 ```
 
 <!-- test: stdlib-user-shadows.a-library-method-calls-the-librarys-function-past-an-authors-extension-method-of-that-name -->
@@ -1745,15 +1715,11 @@ end 'main'
 5 7
 ```
 
-<!-- test: stdlib-user-shadows.an-interface-extension-leaves-a-library-conformer-the-members-the-compiler-supplies -->
-<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (docs/DIFFERENCES.md: maxon's Cloneable) -->
-An interface extension's member is a default, and a conformer the compiler supplies the member to keeps the compiler's, in
-whatever layer the conformer is declared. The program's `extension Iterable` declares `clone`, which the compiler
-supplies to the library type `ByteView` and to the program's own `Bag`, so the extension is not refused and neither
-conformer takes it, through the direct call or through a generic body that holds the value as an `Iterable`.
+<!-- test: stdlib-user-shadows.error.an-interface-extension-may-not-declare-the-clone-the-compiler-supplies -->
+`clone` is built in for every type, so the program's `extension Iterable` may not declare one: the compiler
+supplies it to the library type `ByteView` and to the program's own `Bag` alike, and the extension is refused where it
+declares the member.
 ```maxon
-typealias Total = int(0 to 1000)
-
 type Bag implements Iterable with (RangeBound, RangeIterator)
 	let finish as RangeBound
 
@@ -1768,41 +1734,17 @@ end 'Bag'
 
 extension Iterable
 	function clone() returns Self
-		print("extension clone\n")
 		return self
 	end 'clone'
 end 'Iterable'
 
-function copyThroughIterable(value T) uses T returns T where T implements Iterable
-	return value.clone()
-end 'copyThroughIterable'
-
 function main() returns ExitCode
-	let view = "abc".bytes()
-	let viewCopy = view.clone()
-	let viewGeneric = copyThroughIterable(view)
-	var viewLength = 0 as Total
-	var genericLength = 0 as Total
-	for _ in viewCopy 'bytes'
-		viewLength = viewLength + 1
-	end 'bytes'
-	for _ in viewGeneric 'genericBytes'
-		genericLength = genericLength + 1
-	end 'genericBytes'
-	let bagCopy = Bag.create(3).clone()
-	var bagSum = 0 as RangeBound
-	for n in bagCopy 'bag'
-		bagSum = bagSum + n
-	end 'bag'
-	print("{viewLength} {genericLength} {bagSum}\n")
+	_ = Bag.create(3).clone()
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-3 3 6
+```maxoncstderr
+error E3006: <fragment>:15:11: 'clone' is built in for every type; name the method something else
 ```
 
 <!-- test: stdlib-user-shadows.error.an-enums-own-mismatched-hash-is-e3130 -->

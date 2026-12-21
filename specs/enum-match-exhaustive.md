@@ -465,7 +465,6 @@ error E2026: specs/enum-match-exhaustive/error.enum-gap-in-ranges.maxon:15:2: ma
 ```
 
 <!-- test: error.enum-overlapping-ranges -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 enum Priority
 	low
@@ -487,11 +486,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2027: specs/enum-match-exhaustive/error.enum-overlapping-ranges.maxon:15:3: overlapping pattern in match: 'medium' is already covered
+error E3006: <fragment>:15:3: case 'medium' is matched twice
+error E3006: <fragment>:16:3: case 'high' is matched twice
 ```
 
 <!-- test: error.enum-explicit-overlaps-range -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 enum Color
 	red
@@ -510,7 +509,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2027: specs/enum-match-exhaustive/error.enum-explicit-overlaps-range.maxon:14:3: overlapping pattern in match: 'green' is already covered
+error E3006: <fragment>:14:3: case 'green' is matched twice
 ```
 
 <!-- test: enum-exhaustive.bare-case-names -->
@@ -717,7 +716,7 @@ end 'main'
 7
 ```
 
-### Cross-file range arm where a misrouted enum would falsely report E2027
+### Cross-file range arm that must not report a false overlap
 
 The sharpest form of the shadowing hazard: the small union (`NarrowOp`) covers a
 bare case plus a range arm that do NOT overlap in `NarrowOp`'s OWN ordinals, but
@@ -726,9 +725,8 @@ DIFFERENT ordering in which the bare case falls INSIDE the range. Here `ret` is
 ordinal 0 in `NarrowOp` (outside `call`..`param`), but ordinal 1 in `WideOp`
 (between `call` and `param`). If the parser expanded the range `call to param`
 against `WideOp` (the misroute), it would see `ret` as covered and emit a
-spurious E2027 against the prior `ret` arm. Overlap detection is deferred to
-TypeResolution, which expands the range against `NarrowOp`'s real ordinals, so
-this exhaustive non-overlapping match compiles cleanly.
+spurious overlap against the prior `ret` arm. The range is expanded against
+`NarrowOp`'s real ordinals, so this exhaustive non-overlapping match compiles cleanly.
 
 <!-- test: cross-file-range-no-false-overlap -->
 ```maxon
@@ -779,15 +777,13 @@ end 'main'
 2
 ```
 
-### Cross-file range arm with a GENUINE overlap still reports E2027
+### Cross-file range arm with a genuine overlap is still refused
 
-The deferral must not suppress real overlaps. Here the range `call to param`
-genuinely covers `ret` (ordinal 1) in the scrutinee's OWN union, so the trailing
-bare `ret` arm is a real overlap. TypeResolution detects it against the resolved
-enum and reports E2027 at the offending arm's line/column.
+A real overlap is refused wherever the enum is declared. Here the range `call to param`
+genuinely covers `ret` (ordinal 1) in the scrutinee's own union, so the trailing
+bare `ret` arm is a real overlap, refused at the offending arm.
 
 <!-- test: error.cross-file-range-genuine-overlap -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 // --- file: ops.maxon
 export union WideOp
@@ -813,5 +809,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2027: specs/enum-match-exhaustive/error.cross-file-range-genuine-overlap.maxon:17:3: overlapping pattern in match: 'ret' is already covered
+error E3006: <fragment>:17:3: case 'ret' is matched twice
 ```

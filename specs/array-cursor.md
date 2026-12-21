@@ -11,7 +11,7 @@ category: collections
 
 `Array.cursor()` creates an `ArrayCursor` over the array's elements. Navigation never moves it to an invalid position — navigation methods (`advance`, `retreat`, `advanceBy`, `retreatBy`, `seek`) throw `IterationError` on invalid moves — and `current()` reads the element at the current position. `advanceBy` and `retreatBy` come from the `Iterator` and `BidirectionalIterator` extensions and default to calling `advance`/`retreat` n times.
 
-A cursor holds its own reference to the array, and the array stays writable while the cursor is live. The cursor reads the array's live length on every access: an element pushed after the cursor was made is reachable through it, and a `current()` whose position a `clear` (or any other shortening) has left past the end panics with an index out of range. `current()` and `peek` hand back their own reference to the element they read.
+A cursor borrows the array it was made from until its scope ends, so the array is not changed while the cursor lives (`E3186`, at the change): no element is pushed under a cursor, and none is shortened away from under its position.
 
 ## Tests
 
@@ -426,14 +426,14 @@ end 'main'
 48 120 70 70 255
 ```
 
-<!-- test: a-cursor-sees-a-push-to-its-source -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-A push under a live cursor may reallocate the buffer; the cursor still reads the element it
-names, and can seek onto the element the push added.
+<!-- test: error.an-array-is-not-changed-while-a-cursor-over-it-lives -->
+A cursor borrows the array it was made from until its scope ends, so a change to the array under it is refused where it is written:
+a `push` may reallocate the buffer, and a `clear` leaves the cursor's position past the end. The cursor never reads an array that
+changed under it.
 ```maxon
 function main() returns ExitCode
-	let a = ["x {40 + 2} long enough heap string", "y {40 + 2} long enough heap string", "z {40 + 2} long enough heap string", "w {40 + 2} long enough heap string"]
-	let c = try a.cursor() otherwise panic("cursor")
+	var a = ["x {40 + 2} long enough heap string", "y {40 + 2} long enough heap string", "z {40 + 2} long enough heap string", "w {40 + 2} long enough heap string"]
+	var c = try a.cursor() otherwise panic("cursor")
 	try c.seek(1) otherwise panic("seek")
 	a.push("v {40 + 2} long enough heap string")
 	print("{c.current()}\n")
@@ -442,40 +442,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-y 42 long enough heap string
-v 42 long enough heap string
-```
-
-<!-- test: current-past-the-end-after-the-source-is-cleared-panics -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-`clear` shortens the array to nothing under a cursor parked at index 3. `current()` finds its position
-past the live length and panics with an index out of range rather than reading the released slot.
-```maxon
-function main() returns ExitCode
-	let a = ["x {40 + 2} long enough heap string", "y {40 + 2} long enough heap string", "z {40 + 2} long enough heap string", "w {40 + 2} long enough heap string"]
-	let c = try a.cursor() otherwise panic("cursor")
-	try c.seek(3) otherwise panic("seek")
-	a.clear()
-	print("{c.current()}\n")
-	return 0
-end 'main'
-```
-```exitcode
-2
-```
-```stdout
-```
-```stderr
-panic: index out of range: the cursor's position is past the end of its array
-Stack trace:
-  in __managed_cursor_current
-  in ArrayIterator.current
-  in main
-  in mrt_start
+```maxoncstderr
+error E3186: <fragment>:6:2: 'a' is borrowed by 'c', which holds a borrow of it until its scope ends, so 'a' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own
 ```
 
 ### A step COUNT is unsigned, so a negative step is a MISTAKE and not a direction

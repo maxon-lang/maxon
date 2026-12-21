@@ -14,12 +14,12 @@ A free function or a `static` method may declare type parameters with `uses`, an
 declaration line, after `returns` and `throws`:
 
 ```text
-function larger(a T, b T) uses T returns T where T is Comparable
+function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
 
-	return b
+	return b.clone()
 end 'larger'
 ```
 
@@ -36,19 +36,18 @@ A call never names `T`: it is inferred from the arguments whose parameters are d
   declaration or an enum; an argument of any other kind, a generic instance whichever typealias names it
   among them, is **E3181**.
 
-Each distinct inferred type compiles its own copy of the function, in the declaring file, so the body is
-checked against the concrete type: `a > b` is an integer comparison for `int`, and `"{a}"` interpolates
-whatever the instantiation can print. Every integer and float type, every alias of one, `String`, `bool`
-and `Character` are `Equatable`; the numeric types, `String` and `Character` are also `Comparable`. A
-record that implements `Comparable` is ordered by `<`, `>`, `<=` and `>=` through its `compare`.
+The body of a generic function is checked once, against its bounds: it may call the requirements of the interfaces
+its `where` clause names and the methods of an `extension` of them, and use what they give (`a > b` for a `Comparable`,
+`"{a}"` for a `Stringable`), and nothing else of `T`. A method that is no requirement, a field, or a `match` on a value of
+`T` is refused in the body, whatever the visibility of the caller's type; a value of `T` is returned with `.clone()`, so
+the bound includes `Copyable`. Every integer and float type, every alias of one, `String`, `bool` and `Character` are
+`Equatable`; the numeric types, `String` and `Character` are also `Comparable`. A record that implements `Comparable` is
+ordered by `<`, `>`, `<=` and `>=` through its `compare`.
 
-A copy may call its argument type's `where` requirements — `compare`, `equals`, any method of the
-constraining interface — and the methods of an `extension` of that interface, whatever the type's
-visibility: the caller that passed the type granted the conformance. Any other member of the type — a
-method that is no requirement, or a field, even one named like a requirement — needs the type to be
-visible from the declaring file, because a type hidden from a file hides its members there (**E3008**). A generic
-function follows the visibility rules of any function, so an unmarked one called from another directory is
-**E3008**.
+Because the body is checked against the bounds and not against the caller's type, a generic of one module calls the
+requirements of a type the caller keeps unexported: the caller that passed the type granted the conformance. A generic
+function follows the visibility rules of any function, so one called from another module is `export`ed and named with its
+module, and a bare name that two modules export is refused.
 
 A generic function and a non-generic one of the same name in one directory are two declarations of one name
 (**E3006**), and so are two generic ones.
@@ -266,7 +265,7 @@ end 'main'
 ```maxoncstderr
 error E3167: a/specs/generic-functions/error.two-files-same-range-limits-give-no-one-type.maxon:6:18: exported field 'a.Ha.v' names unexported typealias 'Limit' in its type
 error E3167: b/specs/generic-functions/error.two-files-same-range-limits-give-no-one-type.maxon:17:18: exported field 'b.Hb.v' names unexported typealias 'Limit' in its type
-error E3180: specs/generic-functions/error.two-files-same-range-limits-give-no-one-type.maxon:42:11: the arguments of 'larger' give type parameter 'T' no one type: 'Limit' and 'Limit' share no alias they both implement
+error E3180: specs/generic-functions/error.two-files-same-range-limits-give-no-one-type.maxon:42:11: the arguments of 'larger' give type parameter 'T' no one type: 'a.Limit' and 'b.Limit' share no alias they both implement
 ```
 
 <!-- test: error.a-record-that-is-not-equatable -->
@@ -352,7 +351,6 @@ end 'main'
 ```
 
 <!-- test: a-generic-instance-method -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 An instance method of a type with no `uses` list may declare type parameters of its own.
 ```maxon
 typealias Score = int(0 to 100)
@@ -364,7 +362,7 @@ type Tally
 		return Self{total: 0}
 	end 'create'
 
-	function describe(v T) uses T returns String
+	function describe(v T) uses T returns String where T implements Stringable
 		return "{self.total}:{v}"
 	end 'describe'
 end 'Tally'
@@ -474,10 +472,9 @@ true false true true
 ```
 
 <!-- test: two-instantiations-in-one-program -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
-function twice(a T) uses T returns T
-	return a + a
+function twice(a T) uses T returns String where T implements Stringable
+	return "{a}{a}"
 end 'twice'
 
 function main() returns ExitCode
@@ -486,7 +483,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-42 2.5
+2121 1.251.25
 ```
 
 <!-- test: an-exported-generic-function-is-called-from-another-file -->
@@ -636,10 +633,10 @@ end 'main'
 3
 ```
 
-<!-- test: error.an-instance-cannot-reach-a-private-method-that-is-no-requirement -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
+<!-- test: error.a-generic-body-cannot-call-a-method-that-is-no-requirement -->
+A generic body is checked once, against its bounds: `weigh` calls `heavy`, a method of the caller's `Point` that the constraining interface does not declare, and the call is refused in the body, whatever the visibility of `Point`.
 ```maxon
-// --- file: lib.maxon
+// --- file: lib/lib.maxon
 export function weigh(a T, b T) uses T returns bool where T implements Comparable
 	if a < b 'first'
 		return a.heavy()
@@ -647,7 +644,7 @@ export function weigh(a T, b T) uses T returns bool where T implements Comparabl
 	return b.heavy()
 end 'weigh'
 
-// --- file: app/main.maxon
+// --- file: main.maxon
 typealias Rank = int(0 to 100)
 
 type Point implements Comparable
@@ -670,28 +667,26 @@ type Point implements Comparable
 end 'Point'
 
 function main() returns ExitCode
-	print("{weigh(Point.create(9), b: Point.create(3))}\n")
+	print("{lib.weigh(Point.create(9), b: Point.create(3))}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:5:12: type 'Point' is not exported
+error E2015: lib/<fragment>:5:12: Unsupported: no requirement named 'heavy' is provided by the constraints on type parameter 'T' — a method call on a value whose type is an interface, or on a constrained type parameter, dispatches through a witness table, so the method has to be one that interface declares
 ```
 
-<!-- test: an-instance-calls-a-requirement-of-a-type-its-file-may-not-name -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-A requirement the `where` clause names is the constraining interface's surface, so a copy calls it by name even
-where the type that satisfies it is hidden.
+<!-- test: a-generic-in-another-module-calls-a-requirement-of-a-type-it-cannot-name -->
+A requirement the `where` clause names is the constraining interface's surface, so the generic calls it by name even where the type that satisfies it, the caller's unexported `Point`, is hidden from the generic's module.
 ```maxon
-// --- file: lib.maxon
-function smaller(a T, b T) uses T returns T where T implements Comparable
+// --- file: lib/lib.maxon
+export function smaller(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a.compare(b) == Ordering.lessThan 'first'
-		return a
+		return a.clone()
 	end 'first'
-	return b
+	return b.clone()
 end 'smaller'
 
-// --- file: app/main.maxon
+// --- file: main.maxon
 typealias Rank = int(0 to 100)
 
 type Point implements Comparable
@@ -713,7 +708,7 @@ type Point implements Comparable
 end 'Point'
 
 function main() returns ExitCode
-	let p = smaller(Point.create(9), b: Point.create(3))
+	let p = lib.smaller(Point.create(9), b: Point.create(3))
 	print("{p.rank}\n")
 	return 0
 end 'main'
@@ -722,20 +717,19 @@ end 'main'
 3
 ```
 
-<!-- test: a-closure-in-an-instance-calls-a-requirement-of-a-type-its-file-may-not-name -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-A closure written in a generic function belongs to the copy it is written in, so it calls the requirement too.
+<!-- test: a-closure-in-a-generic-of-another-module-calls-a-requirement-of-a-type-it-cannot-name -->
+A closure written in a generic function reaches the same surface the generic does, so it calls the requirement too.
 ```maxon
-// --- file: lib.maxon
-function smallerVia(a T, b T) uses T returns T where T implements Comparable
+// --- file: lib/lib.maxon
+export function smallerVia(a T, b T) uses T returns T where T implements Comparable and Copyable
 	let firstIsSmaller = function() gives a.compare(b) == Ordering.lessThan
 	if firstIsSmaller() 'first'
-		return a
+		return a.clone()
 	end 'first'
-	return b
+	return b.clone()
 end 'smallerVia'
 
-// --- file: app/main.maxon
+// --- file: main.maxon
 typealias Rank = int(0 to 100)
 
 type Point implements Comparable
@@ -757,7 +751,7 @@ type Point implements Comparable
 end 'Point'
 
 function main() returns ExitCode
-	let p = smallerVia(Point.make(9), b: Point.make(3))
+	let p = lib.smallerVia(Point.make(9), b: Point.make(3))
 	print("{p.rank}\n")
 	return 0
 end 'main'
@@ -766,43 +760,41 @@ end 'main'
 3
 ```
 
-<!-- test: an-instance-calls-an-extension-method-of-its-constraint-on-a-type-its-file-may-not-name -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-An `extension` of the constraining interface is that interface's surface too, so a copy calls its methods on a
-type it may not name.
+<!-- test: a-generic-in-another-module-calls-an-extension-method-of-its-constraint-on-a-type-it-cannot-name -->
+An `extension` of the constraining interface is that interface's surface too, so the generic calls its methods on a type it cannot name.
 ```maxon
-// --- file: lib.maxon
-typealias Score = int(i64.min to i64.max)
+// --- file: lib/lib.maxon
+export typealias Score = int(i64.min to i64.max)
 
-interface Ranked
+export interface Ranked
 	function rank() returns Score
 end 'Ranked'
 
 extension Ranked
 	function doubledRank() returns Score
-		return self.rank() * 2
+		return try self.rank() * 2 otherwise panic("out of range")
 	end 'doubledRank'
 end 'Ranked'
 
-function doubled(a T) uses T returns Score where T implements Ranked
+export function doubled(a T) uses T returns Score where T implements Ranked
 	return a.doubledRank()
 end 'doubled'
 
-// --- file: app/main.maxon
-type Point implements Ranked
-	var value as Score
+// --- file: main.maxon
+type Point implements lib.Ranked
+	var value as lib.Score
 
-	static function make(value Score) returns Self
+	static function make(value lib.Score) returns Self
 		return Self{value: value}
 	end 'make'
 
-	function rank() returns Score
+	function rank() returns lib.Score
 		return self.value
 	end 'rank'
 end 'Point'
 
 function main() returns ExitCode
-	print("{doubled(Point.make(21))}\n")
+	print("{lib.doubled(Point.make(21))}\n")
 	return 0
 end 'main'
 ```
@@ -810,33 +802,31 @@ end 'main'
 42
 ```
 
-<!-- test: an-extension-method-calls-an-unmarked-requirement-of-a-conformer-in-a-subdirectory -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-An `extension` body calls a requirement through the interface's surface, so the conformer's implementation may be
-unmarked in a directory the extension cannot see.
+<!-- test: an-extension-method-calls-an-unmarked-requirement-of-a-conformer-in-another-module -->
+An `extension` body calls a requirement through the interface's surface, so the conformer's implementation may be unmarked in a module the extension cannot see. The extension's method is exported, so the caller reaches it.
 ```maxon
-// --- file: lib.maxon
-typealias Score = int(i64.min to i64.max)
+// --- file: lib/lib.maxon
+export typealias Score = int(i64.min to i64.max)
 
-interface Ranked
+export interface Ranked
 	function rank() returns Score
 end 'Ranked'
 
 extension Ranked
-	function doubledRank() returns Score
-		return self.rank() * 2
+	export function doubledRank() returns Score
+		return try self.rank() * 2 otherwise panic("out of range")
 	end 'doubledRank'
 end 'Ranked'
 
-// --- file: app/main.maxon
-type Point implements Ranked
-	var value as Score
+// --- file: main.maxon
+type Point implements lib.Ranked
+	var value as lib.Score
 
-	static function make(value Score) returns Self
+	static function make(value lib.Score) returns Self
 		return Self{value: value}
 	end 'make'
 
-	function rank() returns Score
+	function rank() returns lib.Score
 		return self.value
 	end 'rank'
 end 'Point'
@@ -850,11 +840,10 @@ end 'main'
 42
 ```
 
-<!-- test: error.an-instance-cannot-read-a-field-named-like-a-method-of-its-constraint -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-What a constraint grants is its methods. A field of the same name is a member of the type, and is hidden with it.
+<!-- test: error.a-generic-body-cannot-read-a-field-named-like-a-method-of-its-constraint -->
+What a constraint grants is its methods. A field of the same name is a member of the caller's type, and a generic body, checked once against its bounds, has no field of `T` to read.
 ```maxon
-// --- file: lib.maxon
+// --- file: lib/lib.maxon
 export typealias Score = int(i64.min to i64.max)
 
 export interface Ranked
@@ -871,26 +860,26 @@ export function tallyOf(a T) uses T returns Score where T implements Ranked
 	return a.tally
 end 'tallyOf'
 
-// --- file: app/main.maxon
-type Point implements Ranked
-	export var tally as Score
+// --- file: main.maxon
+type Point implements lib.Ranked
+	export var tally as lib.Score
 
-	static function make(tally Score) returns Self
+	static function make(tally lib.Score) returns Self
 		return Self{tally: tally}
 	end 'make'
 
-	function rank() returns Score
+	function rank() returns lib.Score
 		return self.tally
 	end 'rank'
 end 'Point'
 
 function main() returns ExitCode
-	print("{tallyOf(Point.make(7))}\n")
+	print("{lib.tallyOf(Point.make(7))}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3008: specs/generic-functions/error.an-instance-cannot-read-a-field-named-like-a-method-of-its-constraint.maxon:16:11: type 'Point' is not exported
+error E3018: lib/<fragment>:16:11: type 'T' has no field named 'tally'
 ```
 
 <!-- test: an-enum-argument-is-its-callers-own-type -->
@@ -1172,24 +1161,23 @@ end 'main'
 ```
 
 
-<!-- test: error.a-bare-call-to-a-generic-two-directories-export-is-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-Two directories export a generic `larger` and a third file calls it bare, which is the ambiguity two exported non-generic functions of one name make.
+<!-- test: error.a-bare-call-to-a-generic-two-modules-export-is-refused -->
+Two modules export a generic `larger` and the root calls it bare: another module's names are named with the module, so the bare name is refused, and the refusal names the two qualified spellings.
 ```maxon
 // --- file: alpha/a.maxon
-export function larger(a T, b T) uses T returns T where T implements Comparable
+export function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return a
+		return a.clone()
 	end 'first'
-	return b
+	return b.clone()
 end 'larger'
 
 // --- file: beta/b.maxon
-export function larger(a T, b T) uses T returns T where T implements Comparable
+export function larger(a T, b T) uses T returns T where T implements Comparable and Copyable
 	if a > b 'first'
-		return b
+		return b.clone()
 	end 'first'
-	return a
+	return a.clone()
 end 'larger'
 
 // --- file: main.maxon
@@ -1199,7 +1187,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3095: <fragment>:22:10: Ambiguous bare-name call to 'larger': more than one visible declaration matches it. Qualify it as one of: alpha.larger, beta.larger
+error E3004: <fragment>:20:10: call to undefined function 'larger': a declaration of another module is named with its module, as 'alpha.larger' or 'beta.larger'
 ```
 
 
@@ -1428,8 +1416,7 @@ end 'main'
 ```
 
 <!-- test: error.a-generic-instance-method-called-bare-in-a-static-function-needs-a-receiver -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-`describe` is a generic instance method, so the bare call in a static function binds an instance of it, and is refused as an instance method without a receiver.
+`describe` is a generic instance method, so the bare call in a static function is refused as an instance method without a receiver.
 
 ```maxon
 typealias Score = int(0 to 100)
@@ -1441,7 +1428,7 @@ type Tally
 		return Self{total: 0}
 	end 'create'
 
-	function describe(v T) uses T returns String
+	function describe(v T) uses T returns String where T implements Stringable
 		return "{self.total}:{v}"
 	end 'describe'
 
@@ -1459,15 +1446,19 @@ end 'main'
 error E3193: <fragment>:16:10: 'describe' is an instance method of 'Tally' and needs a receiver: call it on a value, such as 'value.describe(...)', or make it `static`
 ```
 
-<!-- test: a-generic-in-another-file-compares-and-quotes-the-callers-file-private-enum -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-`Expect.equal` is declared in `stdlib/` and renders both values with `:q`. Rendering an enum value is a
-conversion the language makes, not a name the generic's author wrote, so the caller's unmarked
-`Shade` is no visibility question.
+<!-- test: a-generic-in-another-module-compares-and-quotes-the-callers-private-enum -->
+`Expect.equal` is declared in `stdlib/` and renders both values with `:q`, which asks the type to be `Stringable`. The caller's `Shade` declares it, so the unexported enum is rendered with no visibility question.
 ```maxon
-enum Shade
+enum Shade implements Stringable
 	light
 	dark
+
+	function toString() returns String
+		return match self 'which'
+			light gives "light"
+			dark gives "dark"
+		end 'which'
+	end 'toString'
 end 'Shade'
 
 function main() returns ExitCode
@@ -1479,22 +1470,29 @@ end 'main'
 7
 ```
 
-<!-- test: a-generic-in-another-file-interpolates-the-callers-file-private-enum -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- test: a-generic-in-another-module-interpolates-the-callers-private-enum -->
+A generic of another module interpolates the caller's unexported enum through the `Stringable` bound.
 ```maxon
-// --- file: l.maxon
-function describe(a T) uses T returns String
+// --- file: lib/l.maxon
+export function describe(a T) uses T returns String where T implements Stringable
 	return "{a}"
 end 'describe'
 
-// --- file: app/main.maxon
-enum Shade
+// --- file: main.maxon
+enum Shade implements Stringable
 	light
 	dark
+
+	function toString() returns String
+		return match self 'which'
+			light gives "light"
+			dark gives "dark"
+		end 'which'
+	end 'toString'
 end 'Shade'
 
 function main() returns ExitCode
-	print("{describe(Shade.dark)}\n")
+	print("{lib.describe(Shade.dark)}\n")
 	return 0
 end 'main'
 ```
@@ -1505,15 +1503,15 @@ end 'main'
 dark
 ```
 
-<!-- test: a-generic-in-another-file-quotes-the-callers-file-private-stringable-type -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- test: a-generic-in-another-module-quotes-the-callers-private-stringable-type -->
+A generic of another module quotes the caller's unexported `Stringable` type with `:q`.
 ```maxon
-// --- file: l.maxon
-function describe(a T) uses T returns String
+// --- file: lib/l.maxon
+export function describe(a T) uses T returns String where T implements Stringable
 	return "{a:q}"
 end 'describe'
 
-// --- file: app/main.maxon
+// --- file: main.maxon
 typealias Code = int(0 to 100)
 
 type Tag implements Stringable
@@ -1529,7 +1527,7 @@ type Tag implements Stringable
 end 'Tag'
 
 function main() returns ExitCode
-	print("{describe(Tag.create(7))}\n")
+	print("{lib.describe(Tag.create(7))}\n")
 	return 0
 end 'main'
 ```
@@ -1540,31 +1538,29 @@ end 'main'
 tag7
 ```
 
-<!-- test: error.a-generic-in-another-file-matching-the-callers-file-private-enum-cases-is-refused -->
-<!-- skip: language difference: a generic body is checked once against its bounds, so the refusal of what the call gives it is at the call, where maxon refuses at the generic's own case names (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-The case names in `code`'s `match` are written by the generic's author, in `l.maxon`, outside the directory
-`Shade` is visible in: they are names crossing the directory boundary, and they stay refused.
+<!-- test: error.a-generic-in-another-module-matching-the-callers-private-enum-cases-is-refused -->
+The case names in `code`'s `match` are written by the generic's author, in the generic's module, where `Shade` cannot be named: a generic body is checked once, against its bounds, so a `match` on a value of `T` is refused.
 ```maxon
-// --- file: l.maxon
-function code(a T) uses T returns ExitCode
+// --- file: lib/l.maxon
+export function code(a T) uses T returns ExitCode
 	return match a 'which'
 		light gives 1
 		dark gives 2
 	end 'which'
 end 'code'
 
-// --- file: app/main.maxon
+// --- file: main.maxon
 enum Shade
 	light
 	dark
 end 'Shade'
 
 function main() returns ExitCode
-	return code(Shade.dark)
+	return lib.code(Shade.dark)
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:4:9: type 'Shade' is not exported
+error E3005: lib/<fragment>:4:15: cannot match on a value of T
 ```
 
 <!-- test: error.a-template-refusing-in-every-instance-names-the-same-instance-in-any-declaration-order -->

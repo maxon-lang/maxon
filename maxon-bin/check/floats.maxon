@@ -33,7 +33,7 @@ end 'truncatedInteger'
 function callTrunc(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, specs ast.ParamSpecList, consumes info ast.CallInfo, mutates errs diag.ErrorList) returns ast.TypeID
 	var ordered as ast.NodeIDList
 	let names = ParamNames.declared(info.fn)
-	if not orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, receivers: 0, ordered: ordered, errs: errs) then return ast.noType
+	if not orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, ordered: ordered, errs: errs) then return ast.noType
 	if checkExpecting(c, p: p, ms: ms, e: try ordered.get(0) otherwise panic("ordered: index out of range"), want: ast.noType, errs: errs) == ast.noType then return ast.noType
 	var typed = info
 	let integer = truncatedInteger(c, p: p, ms: ms, arg: try ordered.get(0) otherwise panic("ordered: index out of range"))
@@ -43,7 +43,7 @@ function callTrunc(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		c.typing.calls.insert(call as Count, value: typed)
 		return integer
 	end 'identity'
-	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: typed, names: names, receivers: 0, argsChecked: true, sends: false, errs: errs) then return ast.noType
+	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: typed, names: names, argsChecked: true, sends: false, errs: errs) then return ast.noType
 	return p.builtins.fullRangeIntTy
 end 'callTrunc'
 
@@ -54,7 +54,7 @@ end 'callTrunc'
 function callPick(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, specs ast.ParamSpecList, consumes info ast.CallInfo, mutates errs diag.ErrorList) returns ast.TypeID
 	var ordered as ast.NodeIDList
 	let names = ParamNames.declared(info.fn)
-	if not orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, receivers: 0, ordered: ordered, errs: errs) then return ast.noType
+	if not orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, ordered: ordered, errs: errs) then return ast.noType
 	let left = try ordered.first() otherwise panic("check: min and max take two arguments")
 	let right = try ordered.last() otherwise panic("check: min and max take two arguments")
 	let l = checkExpecting(c, p: p, ms: ms, e: left, want: ast.noType, errs: errs)
@@ -73,7 +73,7 @@ function callPick(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		c.typing.calls.insert(call as Count, value: typed)
 		return picked
 	end 'integers'
-	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: typed, names: names, receivers: 0, argsChecked: true, sends: false, errs: errs) then return ast.noType
+	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: typed, names: names, argsChecked: true, sends: false, errs: errs) then return ast.noType
 	return p.builtins.anonFloatTy
 end 'callPick'
 
@@ -163,17 +163,15 @@ function checkFloatOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	if not isNumberType(p, ms: ms, t: l) or not isNumberType(p, ms: ms, t: r) 'nonNumeric'
 		// maxon reads both operands as numbers first (checkBinOpOperands), so a float beside what is no number is E2004.
-		checkFail(c.modID, off: off, code: diag.errExpressionError, msg: diag.nonNumericOperands(operandName(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l), right: operandName(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e), t: r)), errs: errs)
+		let names = operandClash(c, p: p, ms: ms, e: e, l: l, r: r)
+		checkFail(c.modID, off: off, code: diag.errExpressionError, msg: diag.nonNumericOperands(names.first, right: names.second), errs: errs)
 		return ast.noType
 	end 'nonNumeric'
 	if op != "+" and op != "-" and op != "*" and op != "/" 'notArithmetic'
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "'{op}' needs integers, found {operandName(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l)} and {operandName(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e), t: r)}; a float has + - * / and no '{op}'", errs: errs)
+		let names = operandClash(c, p: p, ms: ms, e: e, l: l, r: r)
+		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "'{op}' needs integers, found {names.first} and {names.second}; a float has + - * / and no '{op}'", errs: errs)
 		return ast.noType
 	end 'notArithmetic'
-	if not isNumberType(p, ms: ms, t: l) or not isNumberType(p, ms: ms, t: r) 'notNumbers'
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "'{op}' needs numbers, found {operandName(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l)} and {operandName(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e), t: r)}", errs: errs)
-		return ast.noType
-	end 'notNumbers'
 	if not requireFloatOperands(c, p: p, ms: ms, e: e, off: off, op: op, l: l, r: r, errs: errs) then return ast.noType
 	let lConst = isConstFloat(p, ms: ms, t: l) or isConstInt(p, ms: ms, t: l)
 	let rConst = isConstFloat(p, ms: ms, t: r) or isConstInt(p, ms: ms, t: r)
@@ -197,7 +195,8 @@ end 'foldFloat'
 function checkFloatComparison(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, op String, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	if not isNumberType(p, ms: ms, t: l) or not isNumberType(p, ms: ms, t: r) 'notNumbers'
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.comparisonTypeMismatch(operandName(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l), right: operandName(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e), t: r)), errs: errs)
+		let names = operandClash(c, p: p, ms: ms, e: e, l: l, r: r)
+		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.comparisonTypeMismatch(names.first, right: names.second), errs: errs)
 		return ast.noType
 	end 'notNumbers'
 	if not requireFloatOperands(c, p: p, ms: ms, e: e, off: off, op: op, l: l, r: r, errs: errs) then return ast.noType

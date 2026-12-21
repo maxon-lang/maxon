@@ -28,8 +28,8 @@ extension Suite
 end 'Suite'
 ```
 
-An extension adds behaviour and never storage, and an enum or union body has no `static function`, so an
-extension of one refuses `static` as the body does. A name that is not a declared type, enum, union,
+An extension adds behaviour and never storage: an enum or a union may declare a `static function` in its body and in an
+extension, as any type may, and a `var` in an extension is refused. A name that is not a declared type, enum, union,
 interface or primitive is not an extension target.
 
 ## Tests
@@ -344,15 +344,14 @@ end 'main'
 ```
 
 <!-- test: error.a-private-enum-extension-method-is-not-callable-from-another-file -->
-<!-- skip: language difference: extensions and the conformances they declare are scoped as Hylo scopes them, so what an extension adds is judged where it is seen (E4006 for a method of an extension the call does not see, E3941 for a second conformance seen at one place), where maxon sees every extension of the program and refuses by the member (E3008, E3006) (docs/DIFFERENCES.md: extension) -->
 An unmarked extension method is visible only in its declaring directory and its subdirectories, as a type's is.
 ```maxon
-// --- file: suite.maxon
+// --- file: sub/suite.maxon
 export enum Suite
 	a
 end 'Suite'
 
-// --- file: widths/widths.maxon
+// --- file: sub/widths.maxon
 extension Suite
 	function width() returns ExitCode
 		return 3
@@ -361,11 +360,13 @@ end 'Suite'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return Suite.a.width()
+	let s = sub.Suite.a
+
+	return s.width()
 end 'main'
 ```
 ```maxoncstderr
-error E3008: <fragment>:16:17: function 'Suite.width' is not exported
+error E3008: <fragment>:18:11: 'Suite.width' is not exported from module sub: mark it 'export' to use it from the project root
 ```
 
 <!-- test: an-enum-extension-declares-a-conformance-dispatched-through-an-interface -->
@@ -510,9 +511,8 @@ error E3016: <fragment>:10:11: Partial interface implementation: type 'Suite' is
   - describe() returns ExitCode
 ```
 
-<!-- test: error.static-function-in-an-enum-extension -->
-<!-- skip: language difference: an enum and a union take static members as Swift's do, in their body and in an extension (docs/DIFFERENCES.md: Static members follow Swift's rule) -->
-An enum has no `static function`, and an extension of one refuses it with the sentence the body gives.
+<!-- test: a-static-function-in-an-enum-extension-is-called-through-the-type -->
+An extension of an enum may declare a static function, called through the type: the program returns what it returns.
 ```maxon
 enum Color
 	red
@@ -525,32 +525,32 @@ extension Color
 end 'Color'
 
 function main() returns ExitCode
-	return 0
+	return Color.best()
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:7:2: Unsupported: a `static function` on `enum Color` (an INSTANCE method is supported — a static one has no receiver to name the enum through, and no `enum`/`union` in the corpus declares one)
+```exitcode
+1
 ```
 
-<!-- test: error.static-function-in-a-union-extension -->
-<!-- skip: language difference: an enum and a union take static members as Swift's do, in their body and in an extension (docs/DIFFERENCES.md: Static members follow Swift's rule) -->
+<!-- test: a-static-function-in-a-union-extension-is-called-through-the-type -->
+An extension of a union may declare a static function, called through the type: the program returns what it returns.
 ```maxon
 union Shape
 	circle(radius ExitCode)
 end 'Shape'
 
 extension Shape
-	export static function unit() returns ExitCode
+	static function unit() returns ExitCode
 		return 1
 	end 'unit'
 end 'Shape'
 
 function main() returns ExitCode
-	return 0
+	return Shape.unit()
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:7:9: Unsupported: a `static function` on `union Shape` (an INSTANCE method is supported — a static one has no receiver to name the enum through, and no `enum`/`union` in the corpus declares one)
+```exitcode
+1
 ```
 
 <!-- test: error.a-field-read-through-self-in-an-enum-extension -->
@@ -625,7 +625,6 @@ error E3006: <fragment>:13:11: Duplicate method 'code' in type 'Direction'
 ```
 
 <!-- test: error.an-enum-extension-may-not-declare-storage -->
-<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2015 for a var or let declared in an extension body is the parser's E2010 here (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 enum Color
 	red
@@ -640,7 +639,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:7:2: Unsupported: a `var` declaration in an `extension` body — an extension adds methods to types other declarations named and declares no storage of its own, so there is no type for this binding to belong to; declare it as a field of the `type` body
+error E2010: <fragment>:7:2: Expected '@', 'export', 'function', 'public', 'static' or 'typealias' but got 'var'
 ```
 
 <!-- test: error.an-enum-extension-takes-no-where-clause -->
@@ -776,9 +775,7 @@ end 'main'
 ```
 
 <!-- test: an-enum-extension-may-declare-the-error-conformance -->
-<!-- skip: language difference: the library's Parsable has fromString throw its own ParseError, where maxon's throws Error, and a throws of an interface is E3113, so a type of the program implements it by throwing the library's ParseError (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
-`extension Failure implements Error` is the enum's `Error` conformance, so an implementation of an abstract
-`throws Error` requirement may narrow to it, and the error is thrown and caught.
+`extension Failure implements Error` is the enum's `Error` conformance, so the enum is thrown by a function that declares `throws Failure` and caught by the caller, whose handler calls a method the extension adds.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -792,22 +789,18 @@ extension Failure implements Error
 	end 'code'
 end 'Failure'
 
-type Value implements Parsable
-	export var n as Integer
-
-	static function fromString(input String) returns Self throws Failure
-		if input.byteLength() == 0 'check'
-			throw Failure.empty
-		end 'check'
-		return Value{n: input.byteLength() as Integer}
-	end 'fromString'
-end 'Value'
+function parse(input String) returns Integer throws Failure
+	if input.byteLength() == 0 'check'
+		throw Failure.empty
+	end 'check'
+	return input.byteLength() as Integer
+end 'parse'
 
 function main() returns ExitCode
-	let v = try Value.fromString("") otherwise 'err'
-		return Failure.empty.code() as ExitCode
+	let v = try parse("") otherwise 'err'
+		return try Failure.empty.code() as ExitCode otherwise panic("out of range")
 	end 'err'
-	return v.n as ExitCode
+	return try v as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -921,7 +914,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: <fragment>:21:11: 'Slot.take' writes its parameter 'item', but 'Taker.take' does not declare it `mutable`
+error E3210: specs/extension-over-enum/error.an-enum-conformer-through-an-extension-writing-an-unmarked-parameter-is-refused.maxon:21:11: 'Slot.take' writes its parameter 'item', but 'Taker.take' does not declare it `mutates`
 ```
 
 <!-- test: an-enum-extension-conformance-satisfies-a-conditional-type-extension -->

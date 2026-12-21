@@ -91,9 +91,9 @@ Both names are reserved words, so no program can declare or shadow them.
 
 ## Tests
 
-<!-- test: error.caller-location-at-module-scope -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Site.here`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: caller-location-at-module-scope -->
+A module-level initializer calls `Site.here`, a literal factory whose defaults are the caller's location: the global
+holds the file and the line of the initializer itself.
 ```maxon
 // --- file: main.maxon
 type Site
@@ -101,7 +101,7 @@ type Site
 	export let file as String
 
 	static function here(at SourceLineNumber = __line__, from String = __file__) returns Site
-		return Self{line: at, file: from}
+		return Self{line: at, file: from.clone()}
 	end 'here'
 end 'Site'
 
@@ -112,8 +112,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:12:12: the initializer of 'site' calls 'Site.here': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```exitcode
+0
+```
+```stdout
+main.maxon@10
 ```
 
 <!-- test: caller-line -->

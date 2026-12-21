@@ -125,7 +125,6 @@ error E3005: specs/type-checking/stdlib-function-call-wrong-type.maxon:3:2: argu
 ```
 
 <!-- test: implicit-method-call-wrong-type -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -135,7 +134,7 @@ type Container
 	var items as IntArray
 
 	function addWrong(s String)
-	items.push(s)
+		items.push(s)
 	end 'addWrong'
 end 'Container'
 
@@ -144,7 +143,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/type-checking/implicit-method-call-wrong-type.maxon:9:8: argument type mismatch for 'value': expected 'Int', got 'String'
+error E3005: <fragment>:10:9: argument type mismatch for 'value': expected 'Int', got 'String'
 ```
 
 <!-- test: array-of-different-element-types -->

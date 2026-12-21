@@ -9,15 +9,14 @@ category: collections
 
 ## Documentation
 
-A `Set` is a collection of unique elements backed by an open-addressing hash table. It provides the
-hash-table CORE for INT scalar keys: `insert`, `contains`, `remove`, `count`, and automatic growth
-(double + rehash) at a 75% load factor. The key's `hash()` / `equals()` are dispatched through the key
-type's `Hashable` / `Equatable` witness tables (dictionary-passing), so the runtime is key-type-agnostic.
+A `Set` is a collection of unique elements backed by an open-addressing hash table. It provides `insert`, `contains`,
+`remove`, `count`, and automatic growth (double and rehash) at a 75% load factor. The element's `hash()` and `equals()`
+come from its `Hashable` and `Equatable` conformances, so one set implementation serves every key type.
 
-A set is constructed with `Set from [1, 2, 3]` — an array literal whose element type is inferred from its
-first member — with `Set from values` over any `Array`, or with `IntSet.create()` for an empty typed set. The witness tables ride the funcAbs64
-relocation, which every target fills: a `.text` VA on the fixed-base x64 and arm64 writers, a funcref-table index on wasm, and a dyld
-chained-fixup REBASE on the always-PIE arm64-macOS. So these tests carry no target marker.
+A set is constructed with `Set from [1, 2, 3]`, an array literal whose element type is inferred from its first member,
+or with `IntSet.create()` for an empty typed set. `Set from` takes the literal itself: an `Array` value after `from`
+is refused (`E3005`), and a set is filled from one by inserting each element. A `Set` held in a `var` field
+is inserted into and counted through its bare field name.
 
 ## Tests
 
@@ -67,7 +66,6 @@ end 'main'
 ```
 
 <!-- test: basic.contains-false -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
 	let s = Set from [10, 20, 30]
@@ -82,12 +80,11 @@ end 'main'
 ```
 
 <!-- test: insert.new-element -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
-	let s = Set from [1, 2, 3]
+	var s = Set from [1, 2, 3]
 	s.insert(4)
-	return s.count()
+	return try s.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -107,10 +104,9 @@ end 'main'
 ```
 
 <!-- test: insert.then-contains -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
-	let s = Set from [1, 2, 3]
+	var s = Set from [1, 2, 3]
 	s.insert(5)
 	if s.contains(5) 'check'
 		return 1
@@ -138,10 +134,9 @@ end 'main'
 ```
 
 <!-- test: remove.nonexistent -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
-	let s = Set from [1, 2, 3]
+	var s = Set from [1, 2, 3]
 	let removed = s.remove(99)
 	if removed 'check'
 		return 1
@@ -265,11 +260,7 @@ end 'main'
 ```
 
 <!-- test: insert.alias-typed-key -->
-A key whose static type is a ranged ALIAS is an int key. It carries the `named` tag until TypeResolution
-collapses it — which is every parameter and every field read of `typealias Int = int(…)` — so a key check
-spelled `== integer` rather than "is integral" rejected it as *"`Set with int` requires an int key — got a
-'int' value"*, a sentence that argues against itself.
-
+A key whose static type is a ranged ALIAS (`typealias Int = int(...)`) is an int key: it is inserted, found and counted like a bare `int`, as a parameter and as a field read.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -292,10 +283,7 @@ end 'main'
 ```
 
 <!-- test: insert.self-field-set -->
-A `Set` held in a `var` FIELD, inserted into and counted through the bare field name. The alias holds no
-SSA value (`boundValue` is 0, and 0 is `self`'s own id), so the receiver has to be materialized before the
-dispatch — taking it directly handed `__set_count` the enclosing struct's box.
-
+A `Set` held in a `var` FIELD, inserted into and counted through the bare field name inside a method of the holder.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -387,9 +375,8 @@ end 'main'
 error E3008: specs/set/error.a-set-from-head-another-file-keeps-private-is-refused.maxon:13:10: 'Counts' is not exported from module probe: mark it 'export' to use it from the project root
 ```
 
-<!-- test: from-an-array-variable -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-An alias head takes any array of its element type as the source of `from`, not only a literal.
+<!-- test: from-an-array-variable-is-refused-for-an-alias-head -->
+An alias head takes an array literal as the source of `from`; an array held in a variable is refused (`E3005`).
 ```maxon
 typealias Code = int(0 to 100)
 
@@ -398,71 +385,52 @@ typealias Codes = Array with Code
 typealias CodeSet = Set with Code
 
 function main() returns ExitCode
-	let codes = Codes.create(0)
+	var codes = Codes.create(0)
 	codes.push(3)
 	codes.push(7)
 	codes.push(11)
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = CodeSet from codes
 	print("{s.count()} {s.contains(7)} {s.contains(8)}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-3 true false
+```maxoncstderr
+error E3005: <fragment>:13:23: 'Set with Code from' takes an array literal: 'Set with Code from [a, b]'
 ```
 
-<!-- test: from-a-call-result-infers-the-element -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-A bare `Set` head takes its element type from the array a call returns.
+<!-- test: from-a-call-result-is-refused-for-a-bare-head -->
+A bare `Set` head takes its element type from an array literal; the array a call returns is refused (`E3005`).
 ```maxon
 typealias Code = int(0 to 100)
 
 typealias Codes = Array with Code
 
 function makeCodes() returns Codes
-	let codes = Codes.create(0)
+	var codes = Codes.create(0)
 	codes.push(40)
 	codes.push(2)
 	return codes
 end 'makeCodes'
 
 function main() returns ExitCode
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = Set from makeCodes()
 	print("{s.count()} {s.contains(40)} {s.contains(2)}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-2 true true
+```maxoncstderr
+error E3005: <fragment>:14:19: 'Set from' takes an array literal: 'Set from [a, b]'
 ```
 
-<!-- test: from-an-array-collapses-duplicates -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-A source array holding an element twice yields a set holding it once.
+<!-- test: from-an-array-literal-collapses-duplicates -->
+A literal holding an element twice yields a set holding it once.
 ```maxon
 typealias Code = int(0 to 100)
-
-typealias Codes = Array with Code
 
 typealias CodeSet = Set with Code
 
 function main() returns ExitCode
-	let codes = Codes.create(0)
-	codes.push(5)
-	codes.push(9)
-	codes.push(5)
-	codes.push(9)
-	codes.push(5)
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
-	let s = CodeSet from codes
+	let s = CodeSet from [5, 9, 5, 9, 5]
 	print("{s.count()}\n")
 	return 0
 end 'main'
@@ -474,9 +442,8 @@ end 'main'
 2
 ```
 
-<!-- test: from-an-empty-array-is-empty -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-An empty array VALUE is a valid source, though an empty literal `[]` is not.
+<!-- test: a-set-filled-from-an-empty-array-is-empty -->
+Inserting each element of an empty array into a set leaves the set empty: an empty literal `[]` has no element type to take, so a set is built from an empty array by inserting its elements.
 ```maxon
 typealias Code = int(0 to 100)
 
@@ -486,8 +453,10 @@ typealias CodeSet = Set with Code
 
 function main() returns ExitCode
 	let codes = Codes.create(0)
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
-	let s = CodeSet from codes
+	var s = CodeSet.create()
+	for code in codes 'each'
+		s.insert(code)
+	end 'each'
 	print("{s.count()} {s.contains(0)}\n")
 	return 0
 end 'main'
@@ -499,27 +468,24 @@ end 'main'
 0 false
 ```
 
-<!-- test: error.from-a-source-that-is-not-an-array-is-a-type-mismatch -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-The source of `from` must be an array; any other value is a type mismatch naming the array the head expects.
+<!-- test: error.from-a-value-that-is-not-an-array-literal-is-refused -->
+The source of `from` must be an array literal; any other value, here a number, is refused with the same message as an array value (`E3005`).
 ```maxon
 typealias Code = int(0 to 100)
 
 typealias CodeSet = Set with Code
 
 function main() returns ExitCode
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = CodeSet from 5
 	return s.count()
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:23: argument type mismatch for 'source': expected 'Array with Code', got 'int'
+error E3005: <fragment>:7:23: 'Set with Code from' takes an array literal: 'Set with Code from [a, b]'
 ```
 
-<!-- test: error.from-an-array-of-another-element-is-a-type-mismatch -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-An alias head takes only an array of its own element type.
+<!-- test: error.from-an-array-of-another-element-is-refused -->
+An alias head takes an array literal of its own element type; an array variable of another element type is refused the same way as any array value (`E3005`).
 ```maxon
 typealias Code = int(0 to 100)
 
@@ -530,48 +496,41 @@ typealias Names = Set with String
 function main() returns ExitCode
 	var codes = Codes.create(0)
 	codes.push(1)
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = Names from codes
 	return s.count()
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:9:21: argument type mismatch for 'source': expected 'Array with String', got 'Codes'
+error E3005: <fragment>:11:21: 'Set with String from' takes an array literal: 'Set with String from [a, b]'
 ```
 
-<!-- test: from-a-function-declared-later -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-A source call to a function declared further down the file is a valid source.
+<!-- test: from-a-call-to-a-function-declared-later-is-refused -->
+A bare `Set` head over a call to a function declared further down the file is refused (`E3005`) like any call result.
 ```maxon
 typealias Code = int(0 to 100)
 
 typealias Codes = Array with Code
 
 function main() returns ExitCode
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let s = Set from laterCodes()
 	print("{s.count()} {s.contains(6)}\n")
 	return 0
 end 'main'
 
 function laterCodes() returns Codes
-	let codes = Codes.create(0)
+	var codes = Codes.create(0)
 	codes.push(6)
 	codes.push(6)
 	codes.push(1)
 	return codes
 end 'laterCodes'
 ```
-```exitcode
-0
-```
-```stdout
-2 true
+```maxoncstderr
+error E3005: <fragment>:7:19: 'Set from' takes an array literal: 'Set from [a, b]'
 ```
 
-<!-- test: from-a-struct-array-infers-the-key -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-A bare `Set` head over an array of a user `Hashable` struct builds a set of that struct.
+<!-- test: a-set-filled-from-a-struct-array-keys-by-the-struct -->
+A set of a user `Hashable` struct, filled by inserting a copy of each element of an array, holds each distinct struct once and leaves the array whole.
 ```maxon
 typealias Coord = int(0 to 1000)
 
@@ -594,14 +553,18 @@ end 'Point'
 
 typealias Points = Array with Point
 
+typealias PointSet = Set with Point
+
 function main() returns ExitCode
-	let points = Points.create(0)
+	var points = Points.create(0)
 	points.push(Point.create(1, y: 2))
 	points.push(Point.create(3, y: 4))
 	points.push(Point.create(1, y: 2))
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
-	let s = Set from points
-	print("{s.count()} {s.contains(Point.create(3, y: 4))}\n")
+	var s = PointSet.create()
+	for point in points 'each'
+		s.insert(point.clone())
+	end 'each'
+	print("{s.count()} {s.contains(Point.create(3, y: 4))} {points.count()}\n")
 	return 0
 end 'main'
 ```
@@ -609,12 +572,11 @@ end 'main'
 0
 ```
 ```stdout
-2 true
+2 true 3
 ```
 
-<!-- test: error.from-an-array-of-an-unhashable-element -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-A bare `Set` head over an array whose element is not `Hashable` and `Equatable` is refused by `Set`'s `where` clause, at the head.
+<!-- test: error.a-bare-head-literal-of-an-unhashable-element-is-refused -->
+A bare `Set` head over a literal whose element is not `Hashable` and `Equatable` is refused by `Set`'s `where` clause, at the head.
 ```maxon
 typealias Coord = int(0 to 1000)
 
@@ -626,45 +588,29 @@ type Spot
 	end 'create'
 end 'Spot'
 
-typealias Spots = Array with Spot
-
 function main() returns ExitCode
-	var spots = Spots.create(0)
-	spots.push(Spot.create(1))
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
-	let s = Set from spots
+	let s = Set from [Spot.create(1)]
 	return s.count()
 end 'main'
 ```
 ```maxoncstderr
-error E3017: <fragment>:17:10: Type 'Spot' does not satisfy constraint 'Hashable' required by type parameter 'Element' of 'Set'
-error E3017: <fragment>:17:10: Type 'Spot' does not satisfy constraint 'Equatable' required by type parameter 'Element' of 'Set'
+error E3017: <fragment>:13:14: 'Spot' must be Equatable for 'Element': declare 'type Spot implements stdlib.core.Equatable' and add the method(s) equals
+error E3017: <fragment>:13:14: 'Spot' must be Hashable for 'Element': declare 'type Spot implements stdlib.core.Hashable' and add the method(s) hash
 ```
 
 <!-- test: two-files-each-build-the-same-inferred-instance -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-Two files that each build a bare `Set from` over the same element mint one instance between them.
+Two files that each build a bare `Set from` over a literal of the same element type mint one instance between them.
 ```maxon
 // --- file: a.maxon
-function countA(codes Codes) returns Count
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
-	let s = Set from codes
+function countA() returns Count
+	let s = Set from [2, 2, 9]
 	return s.count()
 end 'countA'
 
 // --- file: main.maxon
-typealias Code = int(0 to 100)
-
-typealias Codes = Array with Code
-
 function main() returns ExitCode
-	let codes = Codes.create(0)
-	codes.push(2)
-	codes.push(2)
-	codes.push(9)
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
-	let s = Set from codes
-	print("{s.count()} {countA(codes)}\n")
+	let s = Set from [2, 2, 9]
+	print("{s.count()} {countA()}\n")
 	return 0
 end 'main'
 ```
@@ -675,23 +621,14 @@ end 'main'
 2 2
 ```
 
-<!-- test: from-a-character-array-under-an-alias-or-a-bare-head -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-A `Character` array is a source like any other: an alias head of `Set with Character` and a bare `Set` head both take one.
+<!-- test: a-character-literal-is-a-source-under-an-alias-head-and-a-bare-head -->
+A literal of `Character` members is a source for an alias head of `Set with Character` and for a bare `Set` head alike.
 ```maxon
-typealias Chars = Array with Character
-
 typealias CharSet = Set with Character
 
 function main() returns ExitCode
-	let chars = Chars.create(0)
-	chars.push('a')
-	chars.push('b')
-	chars.push('a')
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
-	let named = CharSet from chars
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
-	let bare = Set from chars
+	let named = CharSet from ['a', 'b', 'a']
+	let bare = Set from ['a', 'b', 'a']
 	print("{named.count()} {named.contains('b')} {bare.count()} {bare.contains('c')}\n")
 	return 0
 end 'main'
@@ -703,9 +640,8 @@ end 'main'
 2 true 2 false
 ```
 
-<!-- test: from-a-struct-array-under-an-alias -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-An alias head over a user `Hashable` struct takes an array of that struct.
+<!-- test: an-alias-head-literal-of-user-structs-builds-the-alias-instance -->
+An alias head over a user `Hashable` struct takes a literal of that struct.
 ```maxon
 typealias Coord = int(0 to 1000)
 
@@ -725,17 +661,10 @@ type Cell implements Hashable, Equatable
 	end 'equals'
 end 'Cell'
 
-typealias Cells = Array with Cell
-
 typealias CellSet = Set with Cell
 
 function main() returns ExitCode
-	let cells = Cells.create(0)
-	cells.push(Cell.create(4))
-	cells.push(Cell.create(4))
-	cells.push(Cell.create(5))
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
-	let s = CellSet from cells
+	let s = CellSet from [Cell.create(4), Cell.create(4), Cell.create(5)]
 	print("{s.count()} {s.contains(Cell.create(5))}\n")
 	return 0
 end 'main'
@@ -748,12 +677,9 @@ end 'main'
 ```
 
 <!-- test: an-alias-head-literal-builds-the-alias-instance -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-An alias head states the set's key type for a literal source as it does for an array value, so both build a value of the alias's type.
+An alias head states the set's key type for a literal source, so each literal builds a value of the alias's type.
 ```maxon
 typealias Code = int(0 to 100)
-
-typealias Codes = Array with Code
 
 typealias CodeSet = Set with Code
 
@@ -762,10 +688,7 @@ function total(s CodeSet) returns Count
 end 'total'
 
 function main() returns ExitCode
-	let codes = Codes.create(0)
-	codes.push(4)
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
-	print("{total(CodeSet from [1, 2])} {total(CodeSet from codes)}\n")
+	print("{total(CodeSet from [1, 2])} {total(CodeSet from [4])}\n")
 	return 0
 end 'main'
 ```

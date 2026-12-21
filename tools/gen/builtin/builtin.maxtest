@@ -239,7 +239,7 @@ test 'the runtime entries are read with their functions in the order of the entr
 end 'the runtime entries are read with their functions in the order of the entries'
 
 test 'a runtime entry or function the table cannot hold is refused'
-	expectEntriesProblem("unit\tRuntime", new: "units\tRuntime", want: "{entriesPath}:1: \"units\" is none of its column's words: write unit, entry, function, readable, reason, family, parameter or interp")
+	expectEntriesProblem("unit\tRuntime", new: "units\tRuntime", want: "{entriesPath}:1: \"units\" is none of its column's words: write unit, entry, function, readable, starts, reason, family, parameter or interp")
 	expectEntriesProblem("\t(handle, byte)", new: "", want: "{entriesPath}:3: an entry row has 11 tab-separated columns, found 10")
 	expectEntriesProblem("rt.alloc\tRuntime", new: "rt.alloc\tRuntimes", want: "entry Alloc is in unit Runtimes, which the table does not have")
 	expectEntriesProblem("\tcall\t", new: "\tcalled\t", want: "entry Write has the role \"called\"")
@@ -260,6 +260,11 @@ test 'a readable row names a global entry'
 	expectEntriesProblem("function\tAlloc", new: "readable\tTable\ta word\nreadable\tWrite\ta call\nfunction\tAlloc", want: "the readable row names Write, which is no global entry: a debugger reads only a global's word")
 	expectEntriesProblem("function\tAlloc", new: "readable\tTables\tno entry\nfunction\tAlloc", want: "the readable row names Tables, which is no global entry: a debugger reads only a global's word")
 end 'a readable row names a global entry'
+
+test 'a starts row names an entry of code'
+	expectEntriesProblem("function\tAlloc", new: "starts\tWrite\ta call\nstarts\tTable\ta word\nfunction\tAlloc", want: "the starts row names Table, which is no entry of code: a process of the host is started by a function's call")
+	expectEntriesProblem("function\tAlloc", new: "starts\tTables\tno entry\nfunction\tAlloc", want: "the starts row names Tables, which is no entry of code: a process of the host is started by a function's call")
+end 'a starts row names an entry of code'
 
 // writeProven is the place of the proven column of Write in smallEntries, which provenOf fills.
 let writeProven = "\tpure\t-\t-\t-\t(handle"
@@ -476,6 +481,7 @@ type Tables
 	var types as Types
 	var runtime as RuntimeTable
 	var rows as Functions
+	var unprovided as Unprovideds
 	var families as Families
 	var systems as StringArray
 
@@ -484,19 +490,19 @@ type Tables
 		let runtime = try readEntries(repositoryRoot) otherwise panic("the table of the entries")
 		let tables = try readFunctions(repositoryRoot) otherwise panic("the tables of the functions")
 		let systems = try systemNames(repositoryRoot) otherwise panic("the target table")
-		return Tables{types: types, runtime: runtime, rows: tables.rows, families: tables.families, systems: systems}
+		return Tables{types: types, runtime: runtime, rows: tables.rows, unprovided: tables.unprovided, families: tables.families, systems: systems}
 	end 'read'
 
 	// problem is the refusal of the tables, which a test expects refused.
 	function problem() returns String
-		_ = try loadAll(types, rows: rows, families: families, runtime: runtime, systems: systems) otherwise (error) 'refused'
+		_ = try loadAll(types, rows: rows, unprovided: unprovided, families: families, runtime: runtime, systems: systems) otherwise (error) 'refused'
 			return error.text()
 		end 'refused'
 		panic("the tables was accepted, where a test expects a refusal")
 	end 'problem'
 
 	function loaded() returns Built
-		return try loadAll(types, rows: rows, families: families, runtime: runtime, systems: systems) otherwise (error) 'refused'
+		return try loadAll(types, rows: rows, unprovided: unprovided, families: families, runtime: runtime, systems: systems) otherwise (error) 'refused'
 			panic("{error.text()}")
 		end 'refused'
 	end 'loaded'
@@ -647,15 +653,23 @@ test 'a refusal of a free function names it as one'
 end 'a refusal of a free function names it as one'
 
 // expectParseRefused fails unless each refusal's table text, its first word, is refused with its second word.
+// parsedTable is the rows of one table's text, read alone.
+function parsedTable(src String) returns FunctionTables throws FunctionError
+	var fs = Functions.create(0)
+	var unprovided = Unprovideds.create(0)
+	var families = Families.create(0)
+	try parseFunctions(fs, unprovided: unprovided, families: families, src: src, path: "t.tsv")
+	return FunctionTables.make(fs, unprovided: unprovided, families: families)
+end 'parsedTable'
+
 function expectParseRefused(refusals Array with StringArray)
 	for r in refusals 'refusals'
-		var rows = Functions.create(0)
-		var declared = Families.create(0)
-		try parseFunctions(rows, families: declared, src: try r.get(0) otherwise panic("a refusal"), path: "t.tsv") otherwise (error) 'refused'
+		let src = try r.get(0) otherwise panic("a refusal")
+		let table = try parsedTable(src) otherwise (error) 'refused'
 			if error.text() != (try r.get(1) otherwise panic("a refusal")) then panic("{error.text()}")
 			continue 'refusals'
 		end 'refused'
-		panic("{try r.get(0) otherwise panic("a refusal")} was not refused")
+		panic("{src} was not refused: it read {table.rows.count()} function rows")
 	end 'refusals'
 end 'expectParseRefused'
 
@@ -699,12 +713,10 @@ test 'a row of a family is lowered by the handler of the family, given the words
 	changed("String", name: "readWord64", column: "family", value: "{read} access=proven").expectRefused("StringReadWord64: access=proven names a row that is no twin; the twin of a row that can fail (its Proven) is access=proven, and every other row access=checked")
 	changed("Array", name: "count", column: "family", value: "bytes=8").expectRefused("Array.count: bytes=8 is no fact of a row, and no parameter of a family, since the row names none (Lower)")
 	changed("Array", name: "count", column: "family", value: "checked=yes").expectRefused("Array.count: checked=yes is no fact of a row, and no parameter of a family, since the row names none (Lower)")
-	var fs = Functions.create(0)
-	var families = Families.create(0)
-	try parseFunctions(fs, families: families, src: "family\tSwap\nparameter\tbytes\tCount\t2=2 8=8\nfunction\tWord64\tbyteSwapped\t-\t-\tWord64\t-\tWord64ByteSwapped\tlower=Swap bytes=8\t-\n", path: "t.tsv") otherwise (error) 'refused'
+	let table = try parsedTable("family\tSwap\nparameter\tbytes\tCount\t2=2 8=8\nfunction\tWord64\tbyteSwapped\t-\t-\tWord64\t-\tWord64ByteSwapped\tlower=Swap bytes=8\t-\n") otherwise (error) 'refused'
 		panic("{error.text()}")
 	end 'refused'
-	if not fs.first().lower.holds("Swap") or fs.first().familyFacts != ["bytes=8"] or families.first().name != "Swap" or families.first().params.first().expressions != ["2", "8"] then panic("the family rows")
+	if not table.rows.first().lower.holds("Swap") or table.rows.first().familyFacts != ["bytes=8"] or table.families.first().name != "Swap" or table.families.first().params.first().expressions != ["2", "8"] then panic("the family rows")
 	let refusals = [["parameter\tbytes\tCount\t2=2\n", "t.tsv:1: a parameter row with no family row above it"], ["family\tF\nfamily\tF\n", "t.tsv:2: the family F is declared twice"], ["family\tF\nparameter\tb\tCount\t2=2\nparameter\tb\tCount\t4=4\n", "t.tsv:3: the family above has the parameter b twice"], ["family\tF\nparameter\twidth\tCount\t2=2\n", "t.tsv:2: the parameter width is named as a fact of a row is, which a row could not say apart"], ["family\tF\nparameter\tb\tCount\t2\n", "t.tsv:2: \"2\" is no word=expression of a word of its own"], ["family\tF\nparameter\tb\tCount\t-\n", "t.tsv:2: \"-\" is no word=expression of a word of its own"]]
 	expectParseRefused(refusals)
 end 'a row of a family is lowered by the handler of the family, given the words of its parameters'
@@ -749,15 +761,13 @@ test 'a row whose let arrays take a view names a span entry that takes them'
 end 'a row whose let arrays take a view names a span entry that takes them'
 
 test 'a function row is read with its facts and its raw row'
-	var fs = Functions.create(0)
-	var families = Families.create(0)
-	try parseFunctions(fs, families: families, src: "function\tArray\tget\t-\tindex ElementIndex, to: Table with (K, T)\tElement\tArrayError\tArrayGet\tlends requires=indexBelow bound=T:Copyable width=8 whole=0 whole=2\t-\nraw\tthe raw get\tuse get\thidden\n", path: "t.tsv") otherwise (error) 'refused'
+	let table = try parsedTable("function\tArray\tget\t-\tindex ElementIndex, to: Table with (K, T)\tElement\tArrayError\tArrayGet\tlends requires=indexBelow bound=T:Copyable width=8 whole=0 whole=2\t-\nraw\tthe raw get\tuse get\thidden\n") otherwise (error) 'refused'
 		panic("{error.text()}")
 	end 'refused'
-	let f = fs.first()
+	let f = table.rows.first()
 	if f.params != ["index ElementIndex", "to: Table with (K, T)"] or not f.lends or not f.requirement.holds("indexBelow") or f.bounds != ["T Copyable"] or not f.width.isSome() or f.width.clone().unwrap() != 8 or f.whole.count() != 2 then panic("the function row")
 	if not f.raw or not f.rawHidden or not f.rawSurface.isSome() or f.rawSurface.clone().unwrap().instead != "use get" then panic("the raw row")
-	let refusals = [["raw\tx\ty\t-\n", "t.tsv:1: a raw row with no function row above it"], ["function\tA\tb\tstatics\t-\t-\t-\tX\t-\t-\n", "t.tsv:1: \"statics\" is none of its column's words: write static, mutates, consumes or -"], ["function\tA\tb\t-\t-\t-\t-\tX\tshiny\t-\n", "t.tsv:1: \"shiny\" is no fact of a function row"], ["function\tA\tb\t-\t-\t-\t-\tX\twidth=eight\t-\n", "t.tsv:1: \"eight\" is no number"], ["function\tA\tb\t-\t-\t-\t-\tX\t-\t-\nraw\tx\ty\tshown\n", "t.tsv:2: \"shown\" is none of its column's words: write hidden or -"], ["function\tA\n", "t.tsv:1: a function row has 10 tab-separated columns, found 2"], ["function\tA\tb\t-\t-\t-\t-\tX\t-\t-\nfunctions\tA\n", "t.tsv:2: \"functions\" is none of its column's words: write function, raw, family or parameter"]]
+	let refusals = [["raw\tx\ty\t-\n", "t.tsv:1: a raw row with no function row above it"], ["function\tA\tb\tstatics\t-\t-\t-\tX\t-\t-\n", "t.tsv:1: \"statics\" is none of its column's words: write static, mutates, consumes or -"], ["function\tA\tb\t-\t-\t-\t-\tX\tshiny\t-\n", "t.tsv:1: \"shiny\" is no fact of a function row"], ["function\tA\tb\t-\t-\t-\t-\tX\twidth=eight\t-\n", "t.tsv:1: \"eight\" is no number"], ["function\tA\tb\t-\t-\t-\t-\tX\t-\t-\nraw\tx\ty\tshown\n", "t.tsv:2: \"shown\" is none of its column's words: write hidden or -"], ["function\tA\n", "t.tsv:1: a function row has 10 tab-separated columns, found 2"], ["function\tA\tb\t-\t-\t-\t-\tX\t-\t-\nfunctions\tA\n", "t.tsv:2: \"functions\" is none of its column's words: write function, raw, unprovided, family or parameter"]]
 	expectParseRefused(refusals)
 	expectParseRefused([["function\tA\tb\t-\t-\t-\t-\tX\tfield\t-\n", "t.tsv:1: \"field\" is no fact of a function row"]])
 end 'a function row is read with its facts and its raw row'
@@ -775,13 +785,44 @@ test 'a constant operand of a row is a Count parameter of it, and the checker di
 	expectParseRefused([["function\tRaw\tx\tstatic\tvalue Count\tCount\t-\tX\tconstant=0:3..1\t-\n", "t.tsv:1: \"constant=0:3..1\" is no fact of a function row"], ["function\tRaw\tx\tstatic\tvalue Count\tCount\t-\tX\tconstant=0\t-\n", "t.tsv:1: \"constant=0\" is no fact of a function row"]])
 end 'a constant operand of a row is a Count parameter of it, and the checker dispatches the call to the bounds'
 
-test 'the systems a row lowers on are read, held to the target table, and become the predicate of the ast and the reach call of the checker'
-	var fs = Functions.create(0)
-	var families = Families.create(0)
-	try parseFunctions(fs, families: families, src: "function\tRaw\tx\tstatic\t-\t-\t-\tX\truntimeOnly on=windows,macos\t-\n", path: "t.tsv") otherwise (error) 'refused'
+// unprovidedRowOf is the row of a member that this compiler does not provide, parsed from the text of its table.
+function unprovidedRowOf(owner String, name String, why String = "it does what it does", instead String = "write it another way") returns UnprovidedRow
+	let table = try parsedTable("unprovided\t{owner}\t{name}\t{why}\t{instead}\n") otherwise (error) 'refused'
 		panic("{error.text()}")
 	end 'refused'
-	if not fs.first().on.isSome() or fs.first().on.clone().unwrap() != ["windows", "macos"] or fs.first().familyFacts.count() != 0 then panic("the systems of a row")
+	return (try table.unprovided.first() otherwise panic("a row parsed from one line of text")).clone()
+end 'unprovidedRowOf'
+
+test 'a member that maxon provides and this compiler does not is a row of its owner, whose words the refusal says'
+	var tables = Tables.read()
+	let b = tables.loaded()
+	var wholly = false
+	var partly = false
+	for u in b.unprovided 'rows'
+		if u.owner == "ManagedMemory" and u.name == "setByte" then wholly = not b.isProvided(u.owner, name: u.name)
+		if u.owner == "ManagedMemory" and u.name == "byteAt" then partly = b.isProvided(u.owner, name: u.name)
+	end 'rows'
+	if not wholly or not partly then panic("setByte is provided by no row of the buffer, and byteAt by one of them")
+	let declared = try declareText(tables.types, built: b, runtime: tables.runtime) otherwise (error) 'declare'
+		panic("{error.text()}")
+	end 'declare'
+	if not declared.contains("function unprovidedMember(b Builtins, owner TypeID, name String) returns Option with Unprovided") then panic("the table of the members that are not provided")
+	tables.unprovided.push(unprovidedRowOf("Nothing", name: "x"))
+	tables.expectRefused("unprovided row 1: x is a member of Nothing, which the table does not declare")
+	var twice = Tables.read()
+	twice.unprovided.push(unprovidedRowOf("String", name: "append"))
+	twice.expectRefused("String.append is declared unprovided twice")
+	var bare = Tables.read()
+	bare.unprovided.push(unprovidedRowOf("String", name: "prepend", why: ""))
+	bare.expectRefused("String.prepend is unprovided without saying why and what to write instead")
+	expectParseRefused([["unprovided\tString\tx\t-\n", "t.tsv:1: an unprovided row has 5 tab-separated columns, found 4"]])
+end 'a member that maxon provides and this compiler does not is a row of its owner, whose words the refusal says'
+
+test 'the systems a row lowers on are read, held to the target table, and become the predicate of the ast and the reach call of the checker'
+	let table = try parsedTable("function\tRaw\tx\tstatic\t-\t-\t-\tX\truntimeOnly on=windows,macos\t-\n") otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+	if not table.rows.first().on.isSome() or table.rows.first().on.clone().unwrap() != ["windows", "macos"] or table.rows.first().familyFacts.count() != 0 then panic("the systems of a row")
 	expectParseRefused([["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=\t-\n", "t.tsv:1: \"on=\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=windows,,macos\t-\n", "t.tsv:1: \"on=windows,,macos\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=,linux\t-\n", "t.tsv:1: \"on=,linux\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=linux,\t-\n", "t.tsv:1: \"on=linux,\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=linux,linux\t-\n", "t.tsv:1: \"on=linux,linux\" is no fact of a function row"]])
 	let tables = Tables.read()
 	let b = tables.loaded()

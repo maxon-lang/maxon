@@ -1,9 +1,13 @@
-// The conversion's rules on small programs and spec files.
+// The conversion's rules on small programs.
 
-function specConverted(src String) returns FileResult
-	var run = Run.create()
-	return convertSpec(run, file: "demo.md", src: src)
-end 'specConverted'
+// programOf is the text of the first maxon block of a markdown document.
+function programOf(document String) returns String
+	let opened = document.split("```maxon\n")
+	if opened.count() < 2 then panic("the document holds no maxon block")
+	let body = opened.get(1).split("```")
+	if body.count() < 1 then panic("the maxon block is not closed")
+	return body.get(0).clone()
+end 'programOf'
 
 function programConverted(src String) returns ConvertResult
 	var run = Run.create()
@@ -18,98 +22,40 @@ function expectHolds(got String, part String, what String)
 	if not got.contains(part) then panic("{what}: no {part} in\n{got}")
 end 'expectHolds'
 
-test 'a spec converts each test block and marks the ones that warned'
-	let src = "---\r\nfeature: demo\r\n---\r\n\r\n## Documentation\r\n\r\n```maxon\r\nlet docs = 1.5\r\n```\r\n\r\n## Tests\r\n\r\n<!-- test: clean -->\r\nWhat the test shows.\r\n```maxon\r\nfunction main() returns ExitCode\r\n\t\tlet x = 3\r\n\r\n\t\treturn x\r\nend 'main'\r\n```\r\n```exitcode\r\n3\r\n```\r\n\r\n<!-- test: unsupported -->\r\n<!-- Args: 1 -->\r\n```maxon\r\nfunction main() returns ExitCode\r\n\tlet p = Name from x\r\n\treturn 0\r\nend 'main'\r\n```\r\n```exitcode\r\n0\r\n```\r\n\r\n<!-- test: two-files -->\r\n```maxon\r\n// --- file: lib/a.maxon\r\nexport function a() returns ExitCode\r\n\t\treturn 1\r\nend 'a'\r\n\r\n// --- file: main.maxon\r\nfunction main() returns ExitCode\r\n\treturn a()\r\nend 'main'\r\n```\r\n```exitcode\r\n1\r\n```\r\n\r\n<!-- test: syntax-error -->\r\n```maxon\r\nfunction main() returns ExitCode\r\n\treturn (\r\nend 'main'\r\n```\r\n```maxoncstderr\r\nerror E2001: <fragment>:3:1: oops\r\n```\r\n\r\n<!-- test: quoted -->\r\n```text\r\n<!-- test: not a test -->\r\n```\r\n"
-	let res = specConverted(src)
-	if res.tests.count() != 5 then panic("{res.tests.count()} tests, not 5")
-	for t in res.tests 'tests'
-		let skips = 1 as Count if t.name == "unsupported" else 0
-		if t.skips.count() != skips then panic("test {t.name} has {t.skips.count()} skips")
-	end 'tests'
-	let want = "---\nfeature: demo\n---\n\n## Documentation\n\n```maxon\nlet docs = 1.5\n```\n\n## Tests\n\n<!-- test: clean -->\nWhat the test shows.\n```maxon\nfunction main() returns ExitCode\n\tlet x = 3\n\treturn x\nend 'main'\n```\n```exitcode\n3\n```\n\n<!-- test: unsupported -->\n<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->\n<!-- Args: 1 -->\n```maxon\nfunction main() returns ExitCode\n\t// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value\n\tlet p = Name from x\n\treturn 0\nend 'main'\n```\n```exitcode\n0\n```\n\n<!-- test: two-files -->\n```maxon\n// --- file: lib/a.maxon\nexport function a() returns ExitCode\n\treturn 1\nend 'a'\n\n// --- file: main.maxon\nfunction main() returns ExitCode\n\treturn a()\nend 'main'\n```\n```exitcode\n1\n```\n\n<!-- test: syntax-error -->\n```maxon\nfunction main() returns ExitCode\n\treturn (\nend 'main'\n```\n```maxoncstderr\nerror E2001: <fragment>:3:1: oops\n```\n\n<!-- test: quoted -->\n```text\n<!-- test: not a test -->\n```\n"
-	expectText(res.text, want: want, what: "the converted spec")
-	if res.warnings.count() != 1 or res.warnings.get(0).line != 30 then panic("{res.warnings.count()} warnings, the first not on line 30")
-end 'a spec converts each test block and marks the ones that warned'
-
-test 'a test that names SharedValue and the Log library is skipped with the reason of the Log library'
+test 'a program that names SharedValue or the Log library is warned of each'
 	let cell = "typealias Flag = SharedValue with bool\n"
 	let log = "function main() returns ExitCode\n\tLog.info(\"a\")\n\treturn 0\nend 'main'\n"
-	let res = specConverted("## Tests\n\n<!-- test: cell -->\n```maxon\n{cell}```\n\n<!-- test: both -->\n```maxon\n{cell}\n{log}```\n")
-	for t in res.tests 'tests'
-		let want = sharedValueWarning if t.name == "cell" else logWarning
-		if t.skips.count() != 1 or t.skips.get(0) != want then panic("test {t.name} has the wrong skips")
-	end 'tests'
-end 'a test that names SharedValue and the Log library is skipped with the reason of the Log library'
+	let shared = programConverted(cell)
+	if shared.warnings.count() != 1 or shared.warnings.get(0).message != sharedValueWarning then panic("the program that names SharedValue has the wrong warnings")
+	let both = programConverted("{cell}\n{log}")
+	if both.warnings.count() != 2 then panic("{both.warnings.count()} warnings, not one for SharedValue and one for the Log library")
+	if both.warnings.get(1).message != logWarning then panic("the program that names the Log library has the wrong warning")
+end 'a program that names SharedValue or the Log library is warned of each'
 
-test 'a test of TraceCapture is left out whole'
-	let trace = "function f() returns ExitCode\n\tTraceCapture.startCapture()\n\treturn 0\nend 'f'\n"
-	let kept = "<!-- test: kept -->\n```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n"
-	let res = specConverted("## Tests\n\n{kept}\n<!-- test: trace -->\nIt traces.\n```maxon\n{trace}```\n\n{kept}")
-	expectText(res.text, want: "## Tests\n\n{kept}\n{kept}", what: "the spec without its TraceCapture test")
-	if res.tests.count() != 2 or res.warnings.count() != 0 then panic("{res.tests.count()} tests and {res.warnings.count()} warnings")
-end 'a test of TraceCapture is left out whole'
-
-function targetsCase(name String, targets String) returns String
-	let line = "" if targets == "" else "<!-- unsupported-targets: {targets} -->\n"
-	return "<!-- test: {name} -->\n{line}```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n```exitcode\n0\n```\n"
-end 'targetsCase'
-
-test 'a line that names wasm32-wasi is kept as written'
-	let wasmAlone = "## Tests\n\n{targetsCase("alone", targets: "wasm32-wasi")}"
-	expectText(specConverted(wasmAlone).text, want: wasmAlone, what: "the case that excludes wasm32-wasi alone")
-	let wasmLists = "## Tests\n\n{targetsCase("listed", targets: "x64-windows, wasm32-wasi")}\n{targetsCase("amid", targets: "x64-linux, wasm32-wasi, arm64-macos")}"
-	expectText(specConverted(wasmLists).text, want: wasmLists, what: "the cases whose lists name wasm32-wasi")
-	let kept = "## Tests\n\n{targetsCase("native", targets: "x64-windows")}\n{targetsCase("bare", targets: "")}"
-	expectText(specConverted(kept).text, want: kept, what: "the cases that name no wasm32-wasi")
-	let everyNativeAndWasm = "## Tests\n\n{targetsCase("all", targets: "x64-windows, x64-linux, arm64-linux, arm64-macos, wasm32-wasi")}"
-	expectText(specConverted(everyNativeAndWasm).text, want: everyNativeAndWasm, what: "the case whose list names every target")
-end 'a line that names wasm32-wasi is kept as written'
-
-test 'a list of every native target is the line of a case that only wasm32-wasi runs, in one order'
-	let wasmOnly = targetsCase("wasm", targets: "x64-windows, x64-linux, arm64-linux, arm64-macos")
-	let res = specConverted("## Tests\n\n{targetsCase("wasm", targets: "x64-windows, x64-linux, arm64-macos, arm64-linux")}")
-	expectText(res.text, want: "## Tests\n\n{wasmOnly}", what: "the case that only wasm32-wasi runs")
-	expectText(specConverted(res.text).text, want: res.text, what: "the conversion of that case again")
-	let skipped = "<!-- test: old -->\n<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->\n```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n"
-	if specConverted("## Tests\n\n{skipped}").text.contains("runs on wasm32-wasi alone") then panic("the old skip of a wasm-only case was kept")
-end 'a list of every native target is the line of a case that only wasm32-wasi runs, in one order'
-
-test 'a file without tests is not a spec'
-	if specConverted("Work here is compiler work.\n").tests.count() != 0 then panic("a file without tests has tests")
-end 'a file without tests is not a spec'
-
-test 'an error test whose block moved is marked with nothing, and the conversion reads its own output'
-	let kept = "<!-- test: kept -->\n```maxon\nfunction main() returns ExitCode\n\treturn 1\nend 'main'\n```\n```maxoncstderr\nerror E3005: <fragment>:3:9: oops\n```\n\n"
-	let moved = "<!-- test: moved -->\n```maxon\nfunction main() returns ExitCode\n\t\tlet x = 1\n\n\t\treturn x\nend 'main'\n```\n```maxoncstderr\nerror E3005: <fragment>:5:10: oops\n```\n\n"
-	let runs = "<!-- test: runs -->\n```maxon\nfunction main() returns ExitCode\n\t\tlet x = 1\n\n\t\treturn x\nend 'main'\n```\n```exitcode\n1\n```\n"
-	let res = specConverted("## Tests\n\n{kept}{moved}{runs}")
-	if res.text.contains("positions") then panic("a positions mark was written:\n{res.text}")
-	expectText(specConverted(res.text).text, want: res.text, what: "the converted spec converted again")
-end 'an error test whose block moved is marked with nothing, and the conversion reads its own output'
-
-test 'a discard that an expected error names binds the value'
-	let moved = "<!-- test: moved -->\n```maxon\nfunction main() returns ExitCode\n\tlet t = Tk.create(1)\n\tlet _ = t.n\n\tf(t)\n\tlet _ = t.n\n\treturn 0\nend 'main'\n```\n```maxoncstderr\nerror E3102: <fragment>:6:10: use of moved value 't'\n```\n"
-	expectHolds(specConverted("## Tests\n\n{moved}").text, part: "\tlet t = Tk.create(1)\n\tf(t)\n\tlet ignored1 = t.n\n", what: "the named discard")
-end 'a discard that an expected error names binds the value'
+test 'the maxon Slot is Cell unless the program declares its own'
+	expectText(programConverted("typealias Held = Slot with int\n").text, want: "typealias Held = Cell with int\n", what: "the library's Slot")
+	let declared = programConverted("typealias Slot = int(0 to 9)\n\nfunction f(s Slot) returns Slot\n\treturn s\nend 'f'\n").text.clone()
+	if declared.contains("Cell") then panic("a program that declares Slot had it renamed:\n{declared}")
+end 'the maxon Slot is Cell unless the program declares its own'
 
 test 'a stream the program discards is closed'
 	let src = "---\nfeature: demo\n---\n\n## Tests\n\n<!-- test: tls -->\n```maxon\nfunction main() returns ExitCode\n\t_ = try TlsClient.connect(\"127.0.0.1\", port: 443) otherwise return 2\n\treturn 0\nend 'main'\n```\n```exitcode\n0\n```\n"
-	expectHolds(specConverted(src).text, part: "try discardedSocket.close() otherwise ignore", what: "the discarded stream")
+	expectHolds(programConverted(programOf(src)).text, part: "try discardedSocket.close() otherwise ignore", what: "the discarded stream")
 end 'a stream the program discards is closed'
 
 test 'a socket whose try no one takes is closed after its handler, and its port is labelled'
 	let src = "---\nfeature: demo\n---\n\n## Tests\n\n<!-- test: raw -->\n<!-- tier: stdlib -->\n```maxon\nfunction main() returns ExitCode\n\ttry __ManagedSocket.tcpConnect(b\"h\".managed, 80) otherwise (e) 'failed'\n\t\treturn 42\n\tend 'failed'\n\treturn 0\nend 'main'\n```\n```exitcode\n42\n```\n"
-	expectHolds(specConverted(src).text, part: "\tvar discardedSocket = try __ManagedSocket.tcpConnect(b\"h\".managed, port: 80) otherwise (e) 'failed'\n\t\treturn 42\n\tend 'failed'\n\ttry discardedSocket.close() otherwise ignore\n", what: "the closed socket")
+	expectHolds(programConverted(programOf(src)).text, part: "\tvar discardedSocket = try __ManagedSocket.tcpConnect(b\"h\".managed, port: 80) otherwise (e) 'failed'\n\t\treturn 42\n\tend 'failed'\n\ttry discardedSocket.close() otherwise ignore\n", what: "the closed socket")
 end 'a socket whose try no one takes is closed after its handler, and its port is labelled'
 
 test 'a socket whose try no one takes and whose handler runs off its end is left to the fixes'
 	let src = "---\nfeature: demo\n---\n\n## Tests\n\n<!-- test: raw -->\n```maxon\nfunction main() returns ExitCode\n\tvar refused = false\n\ttry TcpListener.bind(\"127.0.0.1\", port: 80) otherwise (e) 'again'\n\t\trefused = true\n\tend 'again'\n\treturn 0\nend 'main'\n```\n```exitcode\n0\n```\n"
-	if specConverted(src).text.contains("discardedSocket") then panic("a try whose handler runs off its end was bound:\n{specConverted(src).text}")
+	if programConverted(programOf(src)).text.contains("discardedSocket") then panic("a try whose handler runs off its end was bound:\n{programConverted(programOf(src)).text}")
 end 'a socket whose try no one takes and whose handler runs off its end is left to the fixes'
 
 test 'a socket open at a try that passes its failure on is closed before the failure goes on'
 	let src = "---\nfeature: demo\n---\n\n## Tests\n\n<!-- test: echo -->\n```maxon\nfunction echo(port NetworkPort) returns ExitCode throws NetworkError\n\tlet client = try TcpClient.connect(\"127.0.0.1\", port: port)\n\t_ = try client.send(\"hi\")\n\tclient.close()\n\treturn 0\nend 'echo'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n```exitcode\n0\n```\n"
-	expectHolds(specConverted(src).text, part: "\t_ = try client.send(\"hi\") otherwise (socketFailure) 'failedExit1'\n\t\ttry client.close() otherwise ignore\n\t\tthrow socketFailure\n\tend 'failedExit1'\n", what: "the close before the failure")
+	expectHolds(programConverted(programOf(src)).text, part: "\t_ = try client.send(\"hi\") otherwise (socketFailure) 'failedExit1'\n\t\ttry client.close() otherwise ignore\n\t\tthrow socketFailure\n\tend 'failedExit1'\n", what: "the close before the failure")
 end 'a socket open at a try that passes its failure on is closed before the failure goes on'
 
 test 'the maxon suites are pinned where a program reads the suite'
@@ -159,11 +105,6 @@ test 'a spawned type is declared a service'
 		expectHolds(res.text, part: part, what: "the services")
 	end 'parts'
 end 'a spawned type is declared a service'
-
-test 'the maxon Slot is Cell unless the program declares its own'
-	let src = "## Tests\n\n<!-- test: library -->\n```maxon\ntypealias Held = Slot with int\n```\n\n<!-- test: own-in-another-file -->\n```maxon\n// --- file: lib/a.maxon\ntypealias Slot = int(0 to 9)\n\n// --- file: main.maxon\nfunction f(s Slot) returns Slot\n\treturn s\nend 'f'\n```\n\n<!-- test: own-parameter -->\n```maxon\ntype Box uses Slot\n\tlet item as Slot\nend 'Box'\n```\n"
-	expectText(specConverted(src).text, want: src.replace("typealias Held = Slot with int", with: "typealias Held = Cell with int"), what: "the spec tests")
-end 'the maxon Slot is Cell unless the program declares its own'
 
 test 'a type of the library beside the built-ins is renamed in the braces of a string as in code'
 	let own = StringArray.create(0)
@@ -238,22 +179,6 @@ function testDirectory(prefix String) returns String
 	return ownEntryAfterSweep(temporary, prefix: prefix, problems: swept).path.clone()
 end 'testDirectory'
 
-test 'a conversion from specs of other content than the pin is refused before the converted files are deleted'
-	let dir = testDirectory("convert-pin-")
-	let specs = FilePath.joinedSpelling(dir, name: "specs")
-	let source = FilePath.joinedSpelling(dir, name: "maxon-specs")
-	writeTestFile(FilePath.joinedSpelling(specs, name: "kept.md"), text: "## Tests\n")
-	writeTestFile(FilePath.joinedSpelling(source, name: "new.md"), text: "## Tests\n")
-	writeTestFile(FilePath.joinedSpelling(specs, name: pinFileName), text: "tree 0000000000000000000000000000000000000000 commit ba3b9618af1ee04753ad46b726d900e7038f8c77\n")
-	var args = StringArray.create(0)
-	args.append(["--specs", "--out={specs}", source.clone()])
-	let code = runMain(args)
-	let kept = File.exists(try FilePath.from(FilePath.joinedSpelling(specs, name: "kept.md")) otherwise panic("not a path"))
-	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("not a path"))
-	if code != exitUsage then panic("the conversion ended {code}, not refused")
-	if not kept then panic("a refused conversion deleted a converted file")
-end 'a conversion from specs of other content than the pin is refused before the converted files are deleted'
-
 test 'a layout cache that is no path is refused naming its text before any conversion'
 	let dir = testDirectory("convert-cache-")
 	let source = FilePath.joinedSpelling(dir, name: "a.maxon")
@@ -304,15 +229,6 @@ end 'a for loop is refused only over a split of a string'
 
 // A receiver capability on a line that the test expects maxon's parser to refuse is what the test is about: the line keeps
 // maxon's spelling and the test is not skipped.
-test 'a receiver capability that an expected syntax error names keeps its spelling and skips nothing'
-	let program = "type Scale\n\tvar reading as Count\n\n\tstatic function create(immutable self) returns Self\n\t\treturn Self\{reading: 1\}\n\tend 'create'\nend 'Scale'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
-	let refused = specConverted("## Tests\n\n<!-- test: refused -->\n```maxon\n{program}```\n```maxoncstderr\nerror E2010: <fragment>:5:25: Expected 'a type' but got 'immutable'\n```\n")
-	if refused.tests.count() != 1 or refused.tests.get(0).skips.count() != 0 then panic("the test that expects the refusal is skipped:\n{refused.text}")
-	expectHolds(refused.text, part: "\tstatic function create(immutable self) returns Self\n", what: "the refused receiver")
-	let runs = specConverted("## Tests\n\n<!-- test: runs -->\n```maxon\n{program}```\n```exitcode\n0\n```\n")
-	if runs.tests.count() != 1 or runs.tests.get(0).skips.count() != 1 then panic("a test that runs a receiver capability is not skipped")
-end 'a receiver capability that an expected syntax error names keeps its spelling and skips nothing'
-
 function sourceConverted(src String) returns ConvertResult
 	var run = Run.create()
 	var one = StringArray.create(0)
@@ -534,18 +450,6 @@ test 'rewriteSubprocessDeadline ignores deadline fields inside braces and writes
 	expectText(renderCodeTokens(rewriteSubprocessDeadline(unbounded.code)), want: "Subprocess.run(Executable.name(\"p\"))", what: "run with no deadline")
 end 'rewriteSubprocessDeadline ignores deadline fields inside braces and writes the milliseconds of a top-level deadline argument alone'
 
-test 'programParameters does not split on commas inside brackets or braces'
-	let lines = splitLines("function f(a Map[String, Int], b Box\{1, 2\}, consumes s TcpClient) returns ExitCode\n\treturn 0\nend 'f'\n")
-	let params = programParameters(lines)
-	let list = try params.get("f") otherwise panic("missing parameters for f")
-	if list.count() != 3 then panic("expected 3 parameters, got {list.count()}")
-	expectText(list.get(0).name, want: "a", what: "first parameter")
-	expectText(list.get(1).name, want: "b", what: "second parameter")
-	let third = list.get(2)
-	expectText(third.name, want: "s", what: "third parameter")
-	if not third.consumed then panic("expected third parameter to be consumes")
-end 'programParameters does not split on commas inside brackets or braces'
-
 test 'directoryOf gives dot for a single-name path and the parent directory for a nested path'
 	expectText(FilePath.toSlash(directoryOf("Math.maxon")), want: ".", what: "single-name path directory")
 	expectText(FilePath.toSlash(directoryOf("helpers/tls/foo.maxon")), want: "helpers/tls", what: "nested path directory")
@@ -614,21 +518,45 @@ end 'a backslash is a separator of a path only where the system says so'
 	end 'a file whose name holds a backslash is walked and named whole'
 #endif
 
-function holdingCase(lead String) returns String
-	return "## Tests\n\n<!-- test: held -->\n{lead}```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n```exitcode\n0\n```\n"
-end 'holdingCase'
+test 'a match and a block handler inside brackets stay where they are, with no warning'
+	let res = programConverted("function main() returns ExitCode\n\tprint(match n 'm'\n\t\t1 gives \"one\"\n\t\tdefault gives \"many\"\n\tend 'm')\n\tlet r = pair(try f() otherwise 'h'\n\t\treturn 1\n\tend 'h', 2)\n\treturn 0\nend 'main'\n")
+	if res.warnings.count() != 0 then panic("{res.warnings.count()} warnings, the first: {res.warnings.get(0).message}")
+	expectHolds(res.text, part: "\tprint(match n 'm'\n\t\t1 gives \"one\"\n\t\tdefault gives \"many\"\n\tend 'm')\n", what: "the match")
+	expectHolds(res.text, part: "\tlet r = pair(try f() otherwise 'h'\n\t\treturn 1\n\tend 'h', 2)\n", what: "the handler")
+end 'a match and a block handler inside brackets stay where they are, with no warning'
 
-function expectOneHeldCase(lead String, what String)
-	let src = holdingCase(lead)
-	let res = specConverted(src)
-	if res.tests.count() != 1 or res.tests.get(0).name != "held" then panic("{what}: {res.tests.count()} tests, not the one case")
-	expectText(res.text, want: src, what: what)
-end 'expectOneHeldCase'
+test 'a match inside brackets is laid out one level below its statement, whatever maxon indented it to'
+	let res = programConverted("function main() returns ExitCode\n\tlet n = 2\n\tprint(match n 'pick'\n\t\t\t1 gives \"one\\n\"\n\t\t\tdefault gives \"many\\n\"\n\t\tend 'pick')\n\tlet r = pair(try f() otherwise 'h'\n\t\t\tif n > 0 'some'\n\t\t\t\tprint(\"some\\n\")\n\t\t\tend 'some' else 'none'\n\t\t\t\tprint(\"none\\n\")\n\t\t\tend 'none'\n\t\t\treturn 1\n\t\t\tend 'h', 2)\n\treturn 0\nend 'main'\n")
+	if res.warnings.count() != 0 then panic("{res.warnings.count()} warnings, the first: {res.warnings.get(0).message}")
+	expectHolds(res.text, part: "\tprint(match n 'pick'\n\t\t1 gives \"one\\n\"\n\t\tdefault gives \"many\\n\"\n\tend 'pick')\n", what: "the match")
+	expectHolds(res.text, part: "\tlet r = pair(try f() otherwise 'h'\n\t\tif n > 0 'some'\n\t\t\tprint(\"some\\n\")\n\t\tend 'some' else 'none'\n\t\t\tprint(\"none\\n\")\n\t\tend 'none'\n\t\treturn 1\n\tend 'h', 2)\n", what: "the handler")
+end 'a match inside brackets is laid out one level below its statement, whatever maxon indented it to'
 
-test 'a fence indented as a list item holds the marker inside it'
-	expectOneHeldCase("  ```text\n<!-- test: inside -->\n  ```\n", what: "the spec with an indented fence")
-end 'a fence indented as a list item holds the marker inside it'
+test 'a value handler, or a character that ends a line, inside brackets opens no block'
+	let res = programConverted("function main() returns ExitCode\n\tlet x = pair(try f() otherwise 7, b: 'a'\n\t\t)\n\tlet cs = [\n\t\ttry g() otherwise 'z',\n\t\t'b'\n\t]\n\treturn 0\nend 'main'\n")
+	if res.warnings.count() != 0 then panic("{res.warnings.count()} warnings, the first: {res.warnings.get(0).message}")
+	expectHolds(res.text, part: "\tlet x = pair(try f() otherwise 7, b: 'a')\n", what: "the argument")
+	expectHolds(res.text, part: "\tlet cs = [try g() otherwise 'z', 'b']\n", what: "the elements")
+end 'a value handler, or a character that ends a line, inside brackets opens no block'
 
-test 'a line of backticks with text after them does not close a block'
-	expectOneHeldCase("```text\n``` and then text\n<!-- test: inside -->\n```\n", what: "the spec with a line that does not close")
-end 'a line of backticks with text after them does not close a block'
+test 'a member or an argument named match or otherwise opens no block'
+	let res = programConverted("function main() returns ExitCode\n\tlet a = pair(g.match 'a'\n\t\t, 2)\n\tlet b = pair(match: 'a'\n\t\t, 2)\n\tlet c = pair(otherwise: 'a'\n\t\t, 2)\n\tlet d = pair(g.otherwise 'a'\n\t\t, 2)\n\treturn 0\nend 'main'\n")
+	expectHolds(res.text, part: "\tlet a = pair(g.match 'a', 2)\n", what: "a member named match")
+	expectHolds(res.text, part: "\tlet b = pair(match: 'a', 2)\n", what: "an argument named match")
+	expectHolds(res.text, part: "\tlet c = pair(otherwise: 'a', 2)\n", what: "an argument named otherwise")
+	expectHolds(res.text, part: "\tlet d = pair(g.otherwise 'a', 2)\n", what: "a member named otherwise")
+end 'a member or an argument named match or otherwise opens no block'
+
+test 'a line of a block inside brackets that ends in a character opens no block, and one that ends in a header does'
+	let res = programConverted("function main() returns ExitCode\n\tprint(match n 'o'\n\t\t\t1 gives 'a'\n\t\t\t2 gives g(match b 'i'\n\t\t\t\t\tdefault gives 'c'\n\t\t\t\tend 'i')\n\t\t\tdefault gives 'd'\n\t\tend 'o')\n\tlet r = pair(try f() otherwise 'h'\n\t\t\tfor x in xs 'w'\n\t\t\t\tif x == 'a' then break 'w'\n\t\t\tend 'w'\n\t\t\treturn 'b'\n\t\tend 'h', 2)\n\treturn 0\nend 'main'\n")
+	if res.warnings.count() != 0 then panic("{res.warnings.count()} warnings, the first: {res.warnings.get(0).message}")
+	expectHolds(res.text, part: "\tprint(match n 'o'\n\t\t1 gives 'a'\n\t\t2 gives g(match b 'i'\n\t\t\tdefault gives 'c'\n\t\tend 'i')\n\t\tdefault gives 'd'\n\tend 'o')\n", what: "the match")
+	expectHolds(res.text, part: "\tlet r = pair(try f() otherwise 'h'\n\t\tfor x in xs 'w'\n\t\t\tif x == 'a' then break 'w'\n\t\tend 'w'\n\t\treturn 'b'\n\tend 'h', 2)\n", what: "the handler")
+end 'a line of a block inside brackets that ends in a character opens no block, and one that ends in a header does'
+
+test 'the break that opens a block inside brackets is the first at the depth of its match or handler'
+	let res = programConverted("function main() returns ExitCode\n\tprint(match g('a'\n\t) 'm'\n\t\t1 gives 2\n\t\tdefault gives 3\n\tend 'm')\n\tprint(match try g() otherwise 'z' 'm'\n\t\t1 gives 2\n\t\tdefault gives 3\n\tend 'm', 'b'\n\t)\n\treturn 0\nend 'main'\n")
+	if res.warnings.count() != 0 then panic("{res.warnings.count()} warnings, the first: {res.warnings.get(0).message}")
+	expectHolds(res.text, part: "\tprint(match g('a') 'm'\n\t\t1 gives 2\n\t\tdefault gives 3\n\tend 'm')\n", what: "a character inside the subject's brackets")
+	expectHolds(res.text, part: "\tprint(match try g() otherwise 'z' 'm'\n\t\t1 gives 2\n\t\tdefault gives 3\n\tend 'm', 'b')\n", what: "a value handler in the subject")
+end 'the break that opens a block inside brackets is the first at the depth of its match or handler'

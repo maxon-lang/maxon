@@ -865,12 +865,13 @@ error E3092: pkg/<fragment>:5:17: exported function 'pkg.subtreeOnly' is never r
 ```
 
 <!-- test: subtree-only-is-not-a-finding-when-an-outside-file-reaches-a-member -->
-<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (docs/DIFFERENCES.md: Modules do not depend on each other in a cycle) -->
 ⭐⭐ **THE SUBTREE RULE HAS THE SAME HOLE, AND IT IS CLOSED BY THE SAME REFERENCE.** `pkg/sub/user.maxon` is the
-only file that NAMES `Item` and it is strictly nested, so a subtree rule counting names would fire — while
-`main.maxon`, which is outside the subtree entirely, reaches INTO an `Item` through `h.items`. Narrowing
-`Item` to unmarked on that advice makes E4006 refuse the access, so the advice would be wrong in exactly
-the way E3092's would.
+only file besides its declaring file that NAMES `Item` and it is strictly nested, so a subtree rule counting names
+would fire — while `main.maxon`, which is outside the subtree entirely, holds a `Holder` and reaches INTO its `Item`
+through `h.items`. Narrowing `Item` to unmarked on that advice is refused, since the exported `ItemArray` and
+`Holder.items` name it, so the advice would be wrong. `pkg` cannot call into the module that names it, so the nested
+file's `public` function builds its own `Item` and `main.maxon` calls it: the program adds the `n` of the holder's one
+item to that function's `7`.
 ```maxon
 // --- file: pkg/store.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -888,41 +889,43 @@ export typealias ItemArray = Array with Item
 export type Holder
 	export let items as ItemArray
 
-	export static function create(items ItemArray) returns Self
+	export static function create(consumes items ItemArray) returns Self
 		return Self{items: items}
 	end 'create'
 end 'Holder'
 
 export function makeHolder() returns Holder
-	let xs = ItemArray.create(0)
-	xs.push(Item.create(itemValue(Item.create(7)) as Integer))
+	var xs = ItemArray.create(0)
+	xs.push(Item.create(7))
 	return Holder.create(xs)
 end 'makeHolder'
 
 // --- file: pkg/sub/user.maxon
-export typealias Num = int(i64.min to i64.max)
+public typealias Num = int(i64.min to i64.max)
 
-export function itemValue(i Item) returns Num
+public function itemValue() returns Num
+	let i = pkg.Item.create(7)
 	return i.n
 end 'itemValue'
 
 // --- file: main.maxon
 typealias Count = int(i64.min to i64.max)
 
-function total(h Holder) returns Count
+function total(h pkg.Holder) returns Count
 	var t = 0 as Count
 	for it in h.items 'each'
-		t = t + it.n as Count
+		t = try t + it.n as Count otherwise panic("out of range")
 	end 'each'
 	return t
 end 'total'
 
 function main() returns ExitCode
-	return total(makeHolder())
+	let sum = try total(pkg.makeHolder()) + pkg.sub.itemValue() as Count otherwise panic("out of range")
+	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
-7
+14
 ```
 
 ## A finding may not depend on WHICH INTERNER an id is resolved in
@@ -1080,31 +1083,30 @@ end 'main'
 error E3219: core/<fragment>:5:10: unused function: 'overlayShared' is not exported and nothing live in its directory names it; delete it
 ```
 
-<!-- test: an-unmarked-library-function-named-by-a-never-instantiated-template-in-a-built-file -->
-<!-- skip: language difference: maxon's library root is one module of several files, which here are files of the core and of other modules, and the root holds no file, so a declaration of one is named qualified from another and stdlib.X names the root's own declaration, which it has none of (docs/DIFFERENCES.md: The standard library's modules sit in group directories) -->
+<!-- test: an-export-named-by-a-never-instantiated-template-in-a-built-library-file -->
 The reader's file is built here (`main` calls into it), so it is the template, not the file, whose body
-no op exists for: `overlayTemplate` is never instantiated.
+no op exists for: `overlayTemplate` is never instantiated. The name is spelled in it all the same.
 ```maxon
 // --- stdlib-overlay: core/Interfaces.maxon
 public typealias OverlayCount = int(0 to 1000)
 
-function overlayShared() returns OverlayCount
+export function overlayShared() returns OverlayCount
 	return 7
 end 'overlayShared'
 
 // --- stdlib-overlay: math/Math.maxon
-public function overlayCaller() returns OverlayCount
+public function overlayCaller() returns core.OverlayCount
 	return 1
 end 'overlayCaller'
 
-public function overlayTemplate(a T) uses T returns T where T implements Comparable
-	let shared = overlayShared()
+public function overlayTemplate(consumes a T) uses T returns T where T implements core.Comparable
+	let shared = core.overlayShared()
 	return a if shared > 0 else a
 end 'overlayTemplate'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return overlayCaller()
+	return try overlayCaller() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1301,4 +1303,30 @@ end 'main'
 ```
 ```maxoncstderr
 error E3219: <fragment>:3:10: unused function: 'helper' is not exported and nothing live in its directory names it; delete it
+```
+
+<!-- test: error.an-extension-of-a-type-of-another-module-is-named-with-the-type-as-written -->
+An `export extension` of a type that another module declares is named by the type as the extension writes it, its
+module included, never by an empty type word.
+```maxon
+// --- file: seq.maxon
+export interface Seq
+	function first() returns ExitCode
+end 'Seq'
+
+// --- file: a/ext.maxon
+export extension export.Seq
+	export function all() returns ExitCode
+		return self.first()
+	end 'all'
+end 'Seq'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3092: a/specs/unused-export/error.an-extension-of-a-type-of-another-module-is-named-with-the-type-as-written.maxon:9:18: exported function 'a.export.Seq.all' is never referenced outside its declaring directory
+error E3092: specs/unused-export/error.an-extension-of-a-type-of-another-module-is-named-with-the-type-as-written.maxon:3:18: exported type 'Seq' is never referenced outside its declaring directory
 ```

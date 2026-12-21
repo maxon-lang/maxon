@@ -309,24 +309,20 @@ end 'main'
 ```
 
 <!-- test: a-library-enum-conformer-is-credited-at-the-widening -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-The conformance is filed when the enum's OWN file is parsed, and the widening happens in another — so the
-two files have no ordering and the credit cannot come from having just read the clause. The overlay puts
-the interface and the conforming enum in `stdlib/Builtins.maxon`; the program names a case of it and
-widens the tag, calling no function of the enum on the way in.
+A library enum that implements a library interface widens to the interface in another file of the program: the program names a case and passes it where the interface is wanted, calling no function of the enum on the way in. The overlay declares them `public`, so the program reaches them.
 ```maxon
 // --- stdlib-overlay: core/Interfaces.maxon
-export typealias OverlayRank = int(i64.min to i64.max)
+public typealias OverlayRank = int(i64.min to i64.max)
 
-export interface OverlayRanker
+public interface OverlayRanker
 	function rank() returns OverlayRank
 end 'OverlayRanker'
 
-export enum OverlayStep implements OverlayRanker
+public enum OverlayStep implements OverlayRanker
 	first
 	second
 
-	export function rank() returns OverlayRank
+	public function rank() returns OverlayRank
 		return match self 'which'
 			first gives 3
 			second gives 40
@@ -339,7 +335,7 @@ function through(r OverlayRanker) returns OverlayRank
 end 'through'
 
 function main() returns ExitCode
-	return through(OverlayStep.second)
+	return try through(OverlayStep.second) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

@@ -8,29 +8,33 @@ category: memory
 
 ## Documentation
 
-An array created with a known capacity of at most 256 bytes holds its element buffer in the same allocation as
-its record: creating it is one allocation and dropping it is one free. The deep copy of an array of managed
-elements and a `__ManagedMemory` created with a capacity are such creations. A `FixedArray` created by `create()`
-or `create(n)` never grows, so its buffer is in its record's allocation at every size. One built from a literal,
-and the result of `clone`, `slice` or a copy-before-write of one, follows the 256-byte bound.
+An array created with a known capacity whose elements take at most 232 bytes holds its element buffer in the same
+allocation as its record, which is three words: creating it is one allocation and dropping it is one free, and a capacity
+past that is two. The deep copy of an array of managed elements and a `__ManagedMemory` created with a capacity are such
+creations. A `FixedArray` created by `create()` or `create(n)` follows the same bound. One built from a literal, and the
+result of `clone` or a copy-before-write of one, follows it too.
+
+An array or a fixed array of a constant size that a function only reads and writes lives in the function's frame and
+allocates nothing.
 
 The buffer stays an ordinary buffer to everything that reads the record. Writing it in place, growing it past its
 capacity (which moves it to an allocation of its own), detaching it and releasing it all behave as they do for an
-array whose buffer is separate. A view is never cut from a co-allocated buffer: `clone` and `slice` of one copy
-the window into a new array, so a view cannot outlive the allocation its bytes live in.
+array whose buffer is separate. A slice of an array is a view that borrows the array, so it cannot outlive it and the array
+cannot change while it is held; `toArray()` copies the window into a new array, and `clone` copies the whole.
 
 ## Tests
 
-<!-- test: a-fixed-array-is-one-allocation-and-one-free -->
-<!-- skip: language difference: an array that a function makes only to read and write is a frame area and allocates nothing, where maxon allocates its box once, so a count of that allocation reads 0; allocation counts are not part of what a program may rely on across compilers (docs/DIFFERENCES.md: A frame area allocates nothing) -->
-`Planes.create()` allocates once and the drop frees once.
+<!-- test: a-fixed-array-of-a-constant-size-made-in-a-function-allocates-nothing -->
+A fixed array of a constant size that a function makes only to read and write allocates nothing
+`Planes.create()` read and written only in `churn` lives in the function's frame, so the window around the call counts no
+allocation and no free.
 ```maxon
 typealias Word = bits(64)
 
 typealias Planes = FixedArray with 8 Word
 
 function churn() returns Word
-	let planes = Planes.create()
+	var planes = Planes.create()
 	planes.set(3, value: 40)
 	return planes.get(3)
 end 'churn'
@@ -39,15 +43,15 @@ function main() returns ExitCode
 	let allocsBefore = HeapStats.threadAllocations()
 	let freesBefore = HeapStats.threadFrees()
 	let value = churn()
-	let allocs = HeapStats.threadAllocations() - allocsBefore
-	let frees = HeapStats.threadFrees() - freesBefore
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	let frees = try HeapStats.threadFrees() - freesBefore otherwise panic("a counter falls")
 	if value != 40 'value'
 		return 1
 	end 'value'
-	if allocs != 1 'allocs'
+	if allocs != 0 'allocs'
 		return 2
 	end 'allocs'
-	if frees != 1 'frees'
+	if frees != 0 'frees'
 		return 3
 	end 'frees'
 	return 0
@@ -57,17 +61,16 @@ end 'main'
 0
 ```
 
-<!-- test: a-fixed-array-above-256-bytes-is-one-allocation -->
-<!-- skip: language difference: an array that a function makes only to read and write is a frame area and allocates nothing, where maxon allocates its box once, so a count of that allocation reads 0; allocation counts are not part of what a program may rely on across compilers (docs/DIFFERENCES.md: A frame area allocates nothing) -->
-A fixed array created by `create()` never grows, so its buffer shares its record's allocation at 512 bytes as it
-does at 64.
+<!-- test: a-larger-fixed-array-of-a-constant-size-lives-in-the-frame-as-well -->
+…and a larger one, of 512 bytes, lives in the frame as well
+A fixed array of a constant size is a frame area at 512 bytes as it is at 64, so the window counts no allocation and no free.
 ```maxon
 typealias Word = bits(64)
 
 typealias Wide = FixedArray with 64 Word
 
 function churn() returns Word
-	let wide = Wide.create()
+	var wide = Wide.create()
 	wide.set(63, value: 7)
 	return wide.get(63)
 end 'churn'
@@ -76,15 +79,15 @@ function main() returns ExitCode
 	let allocsBefore = HeapStats.threadAllocations()
 	let freesBefore = HeapStats.threadFrees()
 	let value = churn()
-	let allocs = HeapStats.threadAllocations() - allocsBefore
-	let frees = HeapStats.threadFrees() - freesBefore
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	let frees = try HeapStats.threadFrees() - freesBefore otherwise panic("a counter falls")
 	if value != 7 'value'
 		return 1
 	end 'value'
-	if allocs != 1 'allocs'
+	if allocs != 0 'allocs'
 		return 2
 	end 'allocs'
-	if frees != 1 'frees'
+	if frees != 0 'frees'
 		return 3
 	end 'frees'
 	return 0
@@ -94,26 +97,28 @@ end 'main'
 0
 ```
 
-<!-- test: a-runtime-sized-fixed-array-is-one-allocation-at-any-size -->
-<!-- skip: language difference: an array that a function makes only to read and write is a frame area and allocates nothing, where maxon allocates its box once, so a count of that allocation reads 0; allocation counts are not part of what a program may rely on across compilers (docs/DIFFERENCES.md: A frame area allocates nothing) -->
-A runtime-sized fixed array is one allocation at 352 bytes, and at 40000 bytes, past the largest slab class, where the
-record and its buffer live in one operating-system mapping. Both ends of the large one are zero and writable.
+<!-- test: a-runtime-sized-fixed-array-past-232-bytes-is-a-box-and-a-buffer -->
+A runtime-sized fixed array past 232 bytes is a box and a buffer, at any size
+A fixed array made for a count the program is told keeps its box and its buffer in one allocation only while the elements
+take at most 232 bytes. At 352 bytes, and at 40000, past the largest of the heap's classes, the box and the buffer are two
+allocations and two frees. Both ends of the large one are zero and writable.
 ```maxon
 typealias Bytes = FixedArray with Byte
 
 function churn(count Count) returns Byte
-	let bytes = Bytes.create(count)
+	var bytes = Bytes.create(count)
 	let first = try bytes.get(0) otherwise panic("first")
-	let last = try bytes.get(count - 1) otherwise panic("last")
-	try bytes.set(count - 1, value: 9) otherwise panic("set")
-	return first + last + (try bytes.get(count - 1) otherwise panic("read"))
+	let lastIndex = try (count - 1) as ElementIndex otherwise panic("last index")
+	let last = try bytes.get(lastIndex) otherwise panic("last")
+	try bytes.set(lastIndex, value: 9) otherwise panic("set")
+	return try first + last + (try bytes.get(lastIndex) otherwise panic("read")) otherwise panic("a byte sum")
 end 'churn'
 
 function allocationsOf(count Count) returns (Byte, HeapCount, HeapCount)
 	let allocsBefore = HeapStats.threadAllocations()
 	let freesBefore = HeapStats.threadFrees()
 	let value = churn(count)
-	return (value, HeapStats.threadAllocations() - allocsBefore, HeapStats.threadFrees() - freesBefore)
+	return (value, try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls"), try HeapStats.threadFrees() - freesBefore otherwise panic("a counter falls"))
 end 'allocationsOf'
 
 function main() returns ExitCode
@@ -122,10 +127,10 @@ function main() returns ExitCode
 	if smallValue != 9 or largeValue != 9 'value'
 		return 1
 	end 'value'
-	if smallAllocs != 1 or largeAllocs != 1 'allocs'
+	if smallAllocs != 2 or largeAllocs != 2 'allocs'
 		return 2
 	end 'allocs'
-	if smallFrees != 1 or largeFrees != 1 'frees'
+	if smallFrees != 2 or largeFrees != 2 'frees'
 		return 3
 	end 'frees'
 	return 0
@@ -185,61 +190,38 @@ end 'main'
 0
 ```
 
-<!-- test: a-clone-and-a-slice-of-a-large-fixed-array-copy-their-window -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-A clone of a record holding a fixed array, and a slice of the fixed array, copy rather than view, at 400 bytes and at
-40000: writing or clearing either side leaves the other alone, and the slice outlives the array it was cut from.
+<!-- test: a-clone-of-a-record-holding-a-large-fixed-array-copies-its-elements -->
+A clone of a record holding a fixed array copies the elements rather than viewing them, at 400 bytes and at 40000:
+writing either side leaves the other alone.
 ```maxon
 typealias Word = bits(64)
 
 typealias Cells = FixedArray with Word
 
-extension FixedArray
-	function windowCount(start ElementIndex, stop ElementIndex) returns ElementIndex
-		let window = try managed.slice(start, stop) otherwise panic("slice")
-		return window.length() as ElementIndex
-	end 'windowCount'
-
-	function clearedWindowLeavesTheArray(start ElementIndex, stop ElementIndex) returns bool
-		let window = try managed.slice(start, stop) otherwise panic("slice")
-		let before = managed.length()
-		window.clear()
-		return window.length() == 0 and managed.length() == before
-	end 'clearedWindowLeavesTheArray'
-end 'FixedArray'
-
 type Holder
 	export var cells as Cells
 
 	static function around(count ElementIndex) returns Self
-		let cells = Cells.create(count)
+		var cells = Cells.create(count)
 		try cells.set(1, value: 5) otherwise panic("set")
-		try cells.set(count - 1, value: 6) otherwise panic("set")
+		let last = try (count - 1) as ElementIndex otherwise panic("last index")
+		try cells.set(last, value: 6) otherwise panic("set")
 		return Self{cells: cells}
 	end 'around'
 end 'Holder'
 
 function check(count ElementIndex) returns ExitCode
-	let original = Holder.around(count)
-	let copy = original.clone()
+	let last = try (count - 1) as ElementIndex otherwise panic("last index")
+	var original = Holder.around(count)
+	var copy = original.clone()
 	try copy.cells.set(1, value: 99) otherwise panic("set")
-	try original.cells.set(count - 1, value: 77) otherwise panic("set")
-	if (try original.cells.get(1) otherwise 0) != 5 or (try original.cells.get(count - 1) otherwise 0) != 77 'original'
+	try original.cells.set(last, value: 77) otherwise panic("set")
+	if (try original.cells.get(1) otherwise 0) != 5 or (try original.cells.get(last) otherwise 0) != 77 'original'
 		return 1
 	end 'original'
-	if (try copy.cells.get(1) otherwise 0) != 99 or (try copy.cells.get(count - 1) otherwise 0) != 6 'copy'
+	if (try copy.cells.get(1) otherwise 0) != 99 or (try copy.cells.get(last) otherwise 0) != 6 'copy'
 		return 2
 	end 'copy'
-	if original.cells.windowCount(2, stop: count) != count - 2 'sliceLength'
-		return 3
-	end 'sliceLength'
-	if not original.cells.clearedWindowLeavesTheArray(2, stop: count) 'sliceIndependent'
-		return 4
-	end 'sliceIndependent'
-	if (try original.cells.get(count - 1) otherwise 0) != 77 'untouched'
-		return 5
-	end 'untouched'
 	return 0
 end 'check'
 
@@ -255,38 +237,45 @@ end 'main'
 0
 ```
 
-<!-- test: a-published-large-fixed-array-is-copied-before-it-is-written -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-A fixed array published through a `SharedValue` is frozen at 400 bytes and at 40000: a reader that wants to write
-copies it first, and the published one keeps its elements.
+<!-- test: a-large-fixed-array-a-service-holds-is-copied-before-a-reader-writes-it -->
+A fixed array that a service holds reaches a reader as a copy, at 400 bytes and at 40000: the reader writes its copy and the
+service's array keeps its elements.
 ```maxon
 typealias Word = bits(64)
 
 typealias Cells = FixedArray with Word
 
-type Config
-	export var cells as Cells
+service Settings
+	var cells as Cells
 
 	static function create(count ElementIndex) returns Self
-		let cells = Cells.create(count)
+		var cells = Cells.create(count)
 		try cells.set(1, value: 5) otherwise panic("set")
 		return Self{cells: cells}
 	end 'create'
-end 'Config'
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ConfigCell = SharedValue with Config
+	export function snapshot() returns Cells
+		return self.cells.clone()
+	end 'snapshot'
+
+	export function at(index ElementIndex) returns Word
+		return try self.cells.get(index) otherwise 0
+	end 'at'
+end 'Settings'
 
 function check(count ElementIndex) returns ExitCode
-	let cell = ConfigCell.create(Config.create(count))
-	let mine = cell.current().clone()
-	try mine.cells.set(1, value: 9) otherwise panic("set")
-	try mine.cells.set(2, value: 4) otherwise panic("set")
-	let published = cell.current()
-	if (try published.cells.get(1) otherwise 0) != 5 or (try published.cells.get(2) otherwise 1) != 0 'frozen'
+	let settings = spawn Settings.create(count)
+	var mine = try await settings.snapshot() otherwise panic("snapshot")
+	try mine.set(1, value: 9) otherwise panic("set")
+	try mine.set(2, value: 4) otherwise panic("set")
+	let held1 = try await settings.at(1) otherwise 99
+	let held2 = try await settings.at(2) otherwise 99
+	settings.handle.shutdown()
+	settings.wait()
+	if held1 != 5 or held2 != 0 'frozen'
 		return 1
 	end 'frozen'
-	if (try mine.cells.get(1) otherwise 0) != 9 or (try mine.cells.get(2) otherwise 0) != 4 'copy'
+	if (try mine.get(1) otherwise 0) != 9 or (try mine.get(2) otherwise 0) != 4 'copy'
 		return 2
 	end 'copy'
 	return 0
@@ -305,7 +294,6 @@ end 'main'
 ```
 
 <!-- test: a-large-fixed-array-crosses-to-a-service-and-is-written-there -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A move proves the record sole, so a fixed array of 400 bytes or of 40000 crosses to a service with its elements, the
 service writes it in place, and it is released there once.
 ```maxon
@@ -320,9 +308,8 @@ service Keeper
 		return Self{cells: Cells.create(1)}
 	end 'create'
 
-	export function adopt(consumes incoming Cells, last ElementIndex) returns Word
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		self.cells = merge incoming
+	export function adopt(mutates self, consumes incoming Cells, last ElementIndex) returns Word
+		self.cells = incoming
 		try self.cells.set(last, value: 7) otherwise panic("set")
 		return (try self.cells.get(1) otherwise 0) + (try self.cells.get(last) otherwise 0)
 	end 'adopt'
@@ -330,9 +317,12 @@ end 'Keeper'
 
 function check(count ElementIndex) returns ExitCode
 	let keeper = spawn Keeper.create()
-	let cells = Cells.create(count) as Cells
+	var cells = Cells.create(count) as Cells
+	let lastIndex = try (count - 1) as ElementIndex otherwise panic("last index")
 	try cells.set(1, value: 5) otherwise panic("set")
-	let total = try await keeper.adopt(cells, last: count - 1) otherwise 0
+	let total = try await keeper.adopt(cells, last: lastIndex) otherwise 0
+	keeper.handle.shutdown()
+	keeper.wait()
 	if total != 12 'total'
 		return 1
 	end 'total'
@@ -389,14 +379,15 @@ end 'main'
 0
 ```
 
-<!-- test: a-packed-fixed-array-is-one-allocation -->
-<!-- skip: language difference: an array that a function makes only to read and write is a frame area and allocates nothing, where maxon allocates its box once, so a count of that allocation reads 0; allocation counts are not part of what a program may rely on across compilers (docs/DIFFERENCES.md: A frame area allocates nothing) -->
-A sub-byte-packed element sizes the buffer in bits, and the single allocation holds all of them.
+<!-- test: a-packed-fixed-array-made-in-a-function-allocates-nothing -->
+A packed fixed array that a function makes only to read and write allocates nothing
+A fixed array of sixteen `bool` elements that `churn` makes and reads lives in the frame, so the window around the call
+counts no allocation.
 ```maxon
 typealias Flags = FixedArray with 16 bool
 
 function churn() returns bool
-	let flags = Flags.create()
+	var flags = Flags.create()
 	flags.set(3, value: true)
 	flags.set(15, value: true)
 	return flags.get(3) and flags.get(15) and not flags.get(4)
@@ -405,11 +396,11 @@ end 'churn'
 function main() returns ExitCode
 	let allocsBefore = HeapStats.threadAllocations()
 	let ok = churn()
-	let allocs = HeapStats.threadAllocations() - allocsBefore
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
 	if not ok 'bits'
 		return 1
 	end 'bits'
-	if allocs != 1 'allocs'
+	if allocs != 0 'allocs'
 		return 2
 	end 'allocs'
 	return 0
@@ -420,35 +411,55 @@ end 'main'
 ```
 
 <!-- test: a-sized-byte-fixed-array-is-as-large-as-its-bytes -->
-A fixed array whose type states its length of 300 bytes is one record of 64 bytes of header and 300 bytes of elements,
-the size a runtime-sized `create(300)` has. **If the sized form's `ArrayRecord` is larger than the runtime-sized
-one's, its elements are not one byte each.**
-<!-- MmTrace -->
+A fixed array whose type states its length of 300 bytes asks the heap for as many bytes as a runtime-sized `create(300)`
+does, and at least its 300 elements. **If the sized form's record is larger than the runtime-sized one's, its elements are
+not one byte each.** Each array is moved into a holder, so neither is a frame area.
 ```maxon
 typealias Wide = FixedArray with 300 Byte
 
 typealias Runtime = FixedArray with Byte
 
-function sized() returns Byte
+typealias WideHolder = Array with Wide
+
+typealias RuntimeHolder = Array with Runtime
+
+function sized() returns Wide
 	var wide = Wide.create()
 	wide.set(299, value: 5)
-	return wide.get(299)
+	return wide
 end 'sized'
 
 function launder(n ElementIndex) returns ElementIndex
 	return n
 end 'launder'
 
-function runtime() returns Byte
+function runtime() returns Runtime
 	var bytes = Runtime.create(launder(300))
 	try bytes.set(299, value: 5) otherwise panic("set")
-	return try bytes.get(299) otherwise panic("get")
+	return bytes
 end 'runtime'
 
 function main() returns ExitCode
-	if sized() + runtime() != 10 'values'
+	var wides = WideHolder.create(0)
+	var runtimes = RuntimeHolder.create(0)
+	let before = HeapStats.threadBytes()
+	wides.push(sized())
+	let afterSized = HeapStats.threadBytes()
+	runtimes.push(runtime())
+	let afterRuntime = HeapStats.threadBytes()
+	let sizedBytes = try afterSized - before otherwise panic("a counter falls")
+	let runtimeBytes = try afterRuntime - afterSized otherwise panic("a counter falls")
+	let wide = wides.get(0)
+	let bytes = runtimes.get(0)
+	if wide.get(299) != 5 or (try bytes.get(299) otherwise 0) != 5 'values'
 		return 1
 	end 'values'
+	if sizedBytes < 300 'elements'
+		return 2
+	end 'elements'
+	if sizedBytes != runtimeBytes 'same'
+		return 3
+	end 'same'
 	return 0
 end 'main'
 ```
@@ -456,19 +467,11 @@ end 'main'
 0
 ```
 
-```mm-trace
-mm_alloc ArrayRecord #1 size=364
-mm_decref ArrayRecord #1 rc=0
-mm_free ArrayRecord #1
-mm_alloc ArrayRecord #2 size=364
-mm_decref ArrayRecord #2 rc=0
-mm_free ArrayRecord #2
-```
-
 <!-- test: a-sized-fixed-array-is-as-large-as-its-elements-at-every-width -->
-A sized fixed array's record is the 64-byte header and its elements at their own width: 200 bytes for a hundred 16-bit
-elements, 400 for a hundred 32-bit ones, and a hundred bools, 2-bit and 4-bit elements packed into 13, 25 and 50.
-<!-- MmTrace -->
+A sized fixed array asks the heap for its elements at their own width: an element that fits in a byte takes one, and any
+other, a 16-bit or 32-bit integer or a `bool`, takes a word. A hundred of the second kind take 700 bytes more than a hundred
+of the first, and elements of one width take the same bytes whatever their range. Each array is moved into a holder, so none
+is a frame area.
 ```maxon
 typealias Half = int(0 to 65535)
 
@@ -488,40 +491,80 @@ typealias Crumbs = FixedArray with 100 Crumb
 
 typealias Nibbles = FixedArray with 100 Nibble
 
-function halves() returns Half
+typealias HalvesHolder = Array with Halves
+
+typealias WidesHolder = Array with Wides
+
+typealias FlagsHolder = Array with Flags
+
+typealias CrumbsHolder = Array with Crumbs
+
+typealias NibblesHolder = Array with Nibbles
+
+function halves() returns Halves
 	var cells = Halves.create()
 	cells.set(99, value: 7)
-	return cells.get(99)
+	return cells
 end 'halves'
 
-function wides() returns Wide
+function wides() returns Wides
 	var cells = Wides.create()
 	cells.set(99, value: 7)
-	return cells.get(99)
+	return cells
 end 'wides'
 
-function flags() returns bool
+function flags() returns Flags
 	var cells = Flags.create()
 	cells.set(99, value: true)
-	return cells.get(99)
+	return cells
 end 'flags'
 
-function crumbs() returns Crumb
+function crumbs() returns Crumbs
 	var cells = Crumbs.create()
 	cells.set(99, value: 3)
-	return cells.get(99)
+	return cells
 end 'crumbs'
 
-function nibbles() returns Nibble
+function nibbles() returns Nibbles
 	var cells = Nibbles.create()
 	cells.set(99, value: 15)
-	return cells.get(99)
+	return cells
 end 'nibbles'
 
 function main() returns ExitCode
-	if halves() != 7 or wides() != 7 or not flags() or crumbs() != 3 or nibbles() != 15 'values'
+	var halvesHeld = HalvesHolder.create(0)
+	var widesHeld = WidesHolder.create(0)
+	var flagsHeld = FlagsHolder.create(0)
+	var crumbsHeld = CrumbsHolder.create(0)
+	var nibblesHeld = NibblesHolder.create(0)
+	let start = HeapStats.threadBytes()
+	halvesHeld.push(halves())
+	let afterHalves = HeapStats.threadBytes()
+	widesHeld.push(wides())
+	let afterWides = HeapStats.threadBytes()
+	flagsHeld.push(flags())
+	let afterFlags = HeapStats.threadBytes()
+	crumbsHeld.push(crumbs())
+	let afterCrumbs = HeapStats.threadBytes()
+	nibblesHeld.push(nibbles())
+	let afterNibbles = HeapStats.threadBytes()
+	let halfBytes = try afterHalves - start otherwise panic("a counter falls")
+	let wideBytes = try afterWides - afterHalves otherwise panic("a counter falls")
+	let flagBytes = try afterFlags - afterWides otherwise panic("a counter falls")
+	let crumbBytes = try afterCrumbs - afterFlags otherwise panic("a counter falls")
+	let nibbleBytes = try afterNibbles - afterCrumbs otherwise panic("a counter falls")
+	if halvesHeld.get(0).get(99) != 7 or widesHeld.get(0).get(99) != 7 or not flagsHeld.get(0).get(99) or crumbsHeld.get(0).get(99) != 3 or nibblesHeld.get(0).get(99) != 15 'values'
 		return 1
 	end 'values'
+	if wideBytes != halfBytes or flagBytes != halfBytes 'words'
+		return 2
+	end 'words'
+	if nibbleBytes != crumbBytes 'bytes'
+		return 3
+	end 'bytes'
+	if (try halfBytes - crumbBytes otherwise 0) != 700 'width'
+		return 4
+	end 'width'
 	return 0
 end 'main'
 ```
@@ -529,31 +572,12 @@ end 'main'
 0
 ```
 
-```mm-trace
-mm_alloc ArrayRecord #1 size=264
-mm_decref ArrayRecord #1 rc=0
-mm_free ArrayRecord #1
-mm_alloc ArrayRecord #2 size=464
-mm_decref ArrayRecord #2 rc=0
-mm_free ArrayRecord #2
-mm_alloc ArrayRecord #3 size=77
-mm_decref ArrayRecord #3 rc=0
-mm_free ArrayRecord #3
-mm_alloc ArrayRecord #4 size=89
-mm_decref ArrayRecord #4 rc=0
-mm_free ArrayRecord #4
-mm_alloc ArrayRecord #5 size=114
-mm_decref ArrayRecord #5 rc=0
-mm_free ArrayRecord #5
-```
-
 <!-- test: a-generic-born-array-is-as-large-as-its-elements-at-every-width -->
-An array a shared generic body creates with a known capacity is the 64-byte header and its elements at the width the
-instantiation binds, the size the same array has when a concrete body creates it: a hundred bytes, a hundred 16-bit
-elements, a hundred `bool`s and a hundred 2-bit elements take 164, 264, 77 and 89 bytes. **If a shared body stamps a
-machine word per element instead, each record is eight times as large in its elements and the buffer leaves the
-record's allocation.**
-<!-- MmTrace -->
+An array a shared generic body creates with a known capacity asks the heap for its elements at the width the instantiation
+binds, the bytes the same array takes when a concrete body creates it: a hundred `Byte`s and a hundred 2-bit-range elements
+take the same bytes, a hundred 16-bit elements and a hundred `bool`s take the same, and the second kind take 700 more.
+**If a shared body stamps a machine word per element instead, the byte-sized elements take as many bytes as the words.**
+Each record is moved into a holder, so none is a frame area.
 ```maxon
 typealias Half = int(0 to 65535)
 
@@ -576,30 +600,41 @@ typealias FlagCells = Cells with bool
 
 typealias CrumbCells = Cells with Crumb
 
-function bytes() returns bool
-	let cells = ByteCells.create()
-	return cells.items.capacity() >= 100
-end 'bytes'
+typealias ByteHolder = Array with ByteCells
 
-function halves() returns bool
-	let cells = HalfCells.create()
-	return cells.items.capacity() >= 100
-end 'halves'
+typealias HalfHolder = Array with HalfCells
 
-function flags() returns bool
-	let cells = FlagCells.create()
-	return cells.items.capacity() >= 100
-end 'flags'
+typealias FlagHolder = Array with FlagCells
 
-function crumbs() returns bool
-	let cells = CrumbCells.create()
-	return cells.items.capacity() >= 100
-end 'crumbs'
+typealias CrumbHolder = Array with CrumbCells
 
 function main() returns ExitCode
-	if not bytes() or not halves() or not flags() or not crumbs() 'capacities'
+	var byteHeld = ByteHolder.create(0)
+	var halfHeld = HalfHolder.create(0)
+	var flagHeld = FlagHolder.create(0)
+	var crumbHeld = CrumbHolder.create(0)
+	let start = HeapStats.threadBytes()
+	byteHeld.push(ByteCells.create())
+	let afterBytes = HeapStats.threadBytes()
+	halfHeld.push(HalfCells.create())
+	let afterHalves = HeapStats.threadBytes()
+	flagHeld.push(FlagCells.create())
+	let afterFlags = HeapStats.threadBytes()
+	crumbHeld.push(CrumbCells.create())
+	let afterCrumbs = HeapStats.threadBytes()
+	let byteBytes = try afterBytes - start otherwise panic("a counter falls")
+	let halfBytes = try afterHalves - afterBytes otherwise panic("a counter falls")
+	let flagBytes = try afterFlags - afterHalves otherwise panic("a counter falls")
+	let crumbBytes = try afterCrumbs - afterFlags otherwise panic("a counter falls")
+	if byteHeld.get(0).items.capacity() < 100 or halfHeld.get(0).items.capacity() < 100 or flagHeld.get(0).items.capacity() < 100 or crumbHeld.get(0).items.capacity() < 100 'capacities'
 		return 1
 	end 'capacities'
+	if crumbBytes != byteBytes or flagBytes != halfBytes 'widths'
+		return 2
+	end 'widths'
+	if (try halfBytes - byteBytes otherwise 0) != 700 'wider'
+		return 3
+	end 'wider'
 	return 0
 end 'main'
 ```
@@ -607,51 +642,25 @@ end 'main'
 0
 ```
 
-```mm-trace
-mm_alloc ArrayRecord #1 size=164
-mm_alloc Cells #2 size=8
-mm_decref Cells #2 rc=0
-mm_decref ArrayRecord #1 rc=0
-mm_free ArrayRecord #1
-mm_free Cells #2
-mm_alloc ArrayRecord #3 size=264
-mm_alloc Cells #4 size=8
-mm_decref Cells #4 rc=0
-mm_decref ArrayRecord #3 rc=0
-mm_free ArrayRecord #3
-mm_free Cells #4
-mm_alloc ArrayRecord #5 size=77
-mm_alloc Cells #6 size=8
-mm_decref Cells #6 rc=0
-mm_decref ArrayRecord #5 rc=0
-mm_free ArrayRecord #5
-mm_free Cells #6
-mm_alloc ArrayRecord #7 size=89
-mm_alloc Cells #8 size=8
-mm_decref Cells #8 rc=0
-mm_decref ArrayRecord #7 rc=0
-mm_free ArrayRecord #7
-mm_free Cells #8
-```
-
 <!-- test: a-sized-memory-is-one-allocation -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
-`__ManagedMemory.create(capacity, elementSize)` is the sized creation the standard library's own buffers use.
+A buffer of a stated element type, `Mem.create(capacity, elementSize: n)`, is the sized creation the standard library's own buffers use, and is one allocation with its one free.
 ```maxon
+typealias Mem = __ManagedMemory with Byte
+
 function churn() returns ExitCode
-	let memory = try __ManagedMemory.create(16, 1) otherwise return 1
-	try memory.setLength(16) otherwise return 2
+	var memory = try Mem.create(16, elementSize: 1) otherwise return 1
+	memory.setLength(16)
 	let bytes = ByteArray.init(memory)
-	return bytes.count() as ExitCode
+	return try bytes.count() as ExitCode otherwise panic("a small count")
 end 'churn'
 
 function main() returns ExitCode
 	let allocsBefore = HeapStats.threadAllocations()
 	let freesBefore = HeapStats.threadFrees()
 	let result = churn()
-	let allocs = HeapStats.threadAllocations() - allocsBefore
-	let frees = HeapStats.threadFrees() - freesBefore
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	let frees = try HeapStats.threadFrees() - freesBefore otherwise panic("a counter falls")
 	if result != 16 'length'
 		return 1
 	end 'length'
@@ -669,17 +678,18 @@ end 'main'
 ```
 
 <!-- test: growing-past-the-co-allocated-capacity-moves-the-buffer-and-frees-cleanly -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The record keeps its identity while its buffer leaves the allocation it was born in; the elements survive the move
 and the whole thing is released with no leak.
 ```maxon
+typealias Mem = __ManagedMemory with Byte
+
 typealias Total = int(0 to u64.max)
 
 function main() returns ExitCode
-	let memory = try __ManagedMemory.create(8, 1) otherwise return 1
-	try memory.setLength(8) otherwise return 2
-	let bytes = ByteArray.init(memory)
+	var memory = try Mem.create(8, elementSize: 1) otherwise return 1
+	memory.setLength(8)
+	var bytes = ByteArray.init(memory)
 	var index = 0 as Total
 	while index < 8 'fill'
 		try bytes.set(index as ElementIndex, value: index as Byte) otherwise return 3
@@ -694,7 +704,7 @@ function main() returns ExitCode
 	end 'count'
 	var total = 0 as Total
 	for byte in bytes 'sum'
-		total = total + (byte as Total)
+		total = try total + (byte as Total) otherwise panic("a small total")
 	end 'sum'
 	if total != 19900 'total'
 		return 5
@@ -712,17 +722,18 @@ end 'main'
 ```
 
 <!-- test: a-clone-of-a-co-allocated-array-is-independent-in-both-directions -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `clone` copies a co-allocated array rather than viewing it, so a write on either side never reaches the other.
 ```maxon
+typealias Mem = __ManagedMemory with Byte
+
 function main() returns ExitCode
-	let memory = try __ManagedMemory.create(8, 1) otherwise return 1
-	try memory.setLength(8) otherwise return 2
-	let original = ByteArray.init(memory)
+	var memory = try Mem.create(8, elementSize: 1) otherwise return 1
+	memory.setLength(8)
+	var original = ByteArray.init(memory)
 	try original.set(0, value: 10) otherwise return 3
 	try original.set(1, value: 11) otherwise return 3
-	let copy = original.clone()
+	var copy = original.clone()
 	try copy.set(0, value: 99) otherwise return 4
 	try original.set(1, value: 77) otherwise return 5
 	let originalFirst = try original.get(0) otherwise return 6
@@ -743,16 +754,17 @@ end 'main'
 ```
 
 <!-- test: a-clone-of-a-co-allocated-array-is-one-allocation -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
+typealias Mem = __ManagedMemory with Byte
+
 function main() returns ExitCode
-	let memory = try __ManagedMemory.create(8, 1) otherwise return 1
-	try memory.setLength(8) otherwise return 2
+	var memory = try Mem.create(8, elementSize: 1) otherwise return 1
+	memory.setLength(8)
 	let original = ByteArray.init(memory)
 	let allocsBefore = HeapStats.threadAllocations()
 	let copy = original.clone()
-	let allocs = HeapStats.threadAllocations() - allocsBefore
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
 	if copy.count() != 8 'count'
 		return 3
 	end 'count'
@@ -766,35 +778,38 @@ end 'main'
 0
 ```
 
-<!-- test: a-slice-of-a-co-allocated-array-outlives-the-array -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: a-copied-slice-outlives-the-array-it-was-cut-from -->
 <!-- tier: stdlib -->
-The array that the slice was cut from is released before the slice is read and written.
+A copied slice outlives the array it was cut from
+`toArray()` of a slice is a copy that owns its bytes. The array that the slice was cut from is released before the copy is
+read and written.
 ```maxon
+typealias Mem = __ManagedMemory with Byte
+
 function cut() returns ByteArray
-	let memory = try __ManagedMemory.create(8, 1) otherwise panic("create")
-	try memory.setLength(8) otherwise panic("setLength")
-	let source = ByteArray.init(memory)
+	var memory = try Mem.create(8, elementSize: 1) otherwise panic("create")
+	memory.setLength(8)
+	var source = ByteArray.init(memory)
 	try source.set(2, value: 20) otherwise panic("set")
 	try source.set(3, value: 30) otherwise panic("set")
 	try source.set(4, value: 40) otherwise panic("set")
-	return try source.slice(2, endIndex: 5) otherwise panic("slice")
+	return (try source.slice(2, endIndex: 5) otherwise panic("slice")).toArray()
 end 'cut'
 
 function main() returns ExitCode
-	let part = cut()
+	var part = cut()
 	if part.count() != 3 'count'
 		return 1
 	end 'count'
-	let first = try part.get(0) otherwise return 2
-	let last = try part.get(2) otherwise return 2
+	let first = part.get(0)
+	let last = part.get(2)
 	if first != 20 or last != 40 'bytes'
 		return 3
 	end 'bytes'
 	part.push(50)
-	try part.set(0, value: 21) otherwise return 4
-	let pushed = try part.get(3) otherwise return 5
-	let rewritten = try part.get(0) otherwise return 5
+	part.set(0, value: 21)
+	let pushed = part.get(3)
+	let rewritten = part.get(0)
 	if pushed != 50 or rewritten != 21 'written'
 		return 6
 	end 'written'
@@ -805,14 +820,18 @@ end 'main'
 0
 ```
 
-<!-- test: writing-a-co-allocated-array-after-a-slice-leaves-the-slice-intact -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: error.writing-an-array-while-a-slice-of-it-is-held-is-refused -->
 <!-- tier: stdlib -->
+Writing an array while a slice of it is held is refused
+A slice holds a borrow of the array it was cut from until its scope ends, so a `set` or a `push` on `source` while `part` is
+still held is refused (E3186), and the elements `part` reads cannot change under it.
 ```maxon
+typealias Mem = __ManagedMemory with Byte
+
 function main() returns ExitCode
-	let memory = try __ManagedMemory.create(8, 1) otherwise return 1
-	try memory.setLength(8) otherwise return 2
-	let source = ByteArray.init(memory)
+	var memory = try Mem.create(8, elementSize: 1) otherwise return 1
+	memory.setLength(8)
+	var source = ByteArray.init(memory)
 	try source.set(1, value: 5) otherwise return 3
 	let part = try source.slice(0, endIndex: 4) otherwise return 4
 	try source.set(1, value: 6) otherwise return 5
@@ -824,8 +843,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3186: <fragment>:10:6: 'source' is borrowed by 'part', which holds a borrow of it until its scope ends, so 'source' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own
+error E3186: <fragment>:11:2: 'source' is borrowed by 'part', which holds a borrow of it until its scope ends, so 'source' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own
 ```
 
 <!-- test: an-immortal-literal-array-clones-and-detaches-as-before -->
@@ -852,42 +872,41 @@ end 'main'
 ```
 
 <!-- test: a-deep-clone-of-managed-elements-is-one-allocation-plus-its-elements -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
-The deep copy of an array of Strings is its record, its buffer and one record per String; the first two are one
-allocation. The clone owns its Strings: replacing one leaves the original's untouched, and every String is released
-once.
+The deep copy of an array of Strings longer than 15 bytes is its record and buffer, which are one allocation, and one
+allocation per String. The clone owns its Strings: replacing one leaves the original's untouched, and every String is
+released once.
 ```maxon
 typealias Names = Array with String
 
 function build() returns Names
-	let names = Names.create(0)
+	var names = Names.create(0)
 	var index = 0 as ElementIndex
 	while index < 6 'each'
-		names.push("name number {index}")
+		names.push("heap name of the element number {index}")
 		index = index + 1
 	end 'each'
 	return names
 end 'build'
 
 function main() returns ExitCode
-	let original = build()
+	var original = build()
 	let allocsBefore = HeapStats.threadAllocations()
-	let copy = original.clone()
-	let allocs = HeapStats.threadAllocations() - allocsBefore
+	var copy = original.clone()
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
 	if allocs != 7 'allocs'
 		return 1
 	end 'allocs'
 	try copy.set(0, value: "replaced {original.count()}") otherwise return 2
 	let first = try original.get(0) otherwise return 3
 	let changed = try copy.get(0) otherwise return 4
-	if first != "name number 0" 'untouched'
+	if first != "heap name of the element number 0" 'untouched'
 		return 5
 	end 'untouched'
 	if changed != "replaced 6" 'replaced'
 		return 6
 	end 'replaced'
 	let last = try copy.pop() otherwise return 7
-	if last != "name number 5" or copy.count() != 5 'popped'
+	if last != "heap name of the element number 5" or copy.count() != 5 'popped'
 		return 8
 	end 'popped'
 	copy.clear()
@@ -989,34 +1008,38 @@ end 'main'
 0
 ```
 
-<!-- test: the-co-allocation-limit-is-256-bytes-of-words -->
-<!-- skip: language difference: an array that a function makes only to read and write is a frame area and allocates nothing, where maxon allocates its box once, so a count of that allocation reads 0; allocation counts are not part of what a program may rely on across compilers (docs/DIFFERENCES.md: A frame area allocates nothing) -->
-32 words, 256 bytes, are one allocation; one word more is two.
+<!-- test: the-co-allocation-limit-is-232-bytes-of-words -->
+A record with 29 words, 232 bytes, of elements is one allocation with its elements, and one word more is two. The counts
+come from a loop, so no array is a frame area.
 ```maxon
 typealias Word = bits(64)
 
 typealias Planes = Array with Word
 
-function atLimit() returns Word
-	let planes = Planes.create(32)
-	return try planes.get(31) otherwise 1
-end 'atLimit'
-
-function pastLimit() returns Word
-	let planes = Planes.create(33)
-	return try planes.get(32) otherwise 1
-end 'pastLimit'
+function made(count Count) returns Word
+	let planes = Planes.create(count)
+	return try planes.get(0) otherwise 1
+end 'made'
 
 function main() returns ExitCode
-	var before = HeapStats.threadAllocations()
-	let a = atLimit()
-	let atLimitAllocations = HeapStats.threadAllocations() - before
-	before = HeapStats.threadAllocations()
-	let b = pastLimit()
-	let pastLimitAllocations = HeapStats.threadAllocations() - before
-	if a != 0 or b != 0 'zero'
-		return 1
-	end 'zero'
+	var count = 29 as Count
+	var atLimitAllocations = 0 as HeapCount
+	var pastLimitAllocations = 0 as HeapCount
+	while count < 31 'each'
+		let before = HeapStats.threadAllocations()
+		let word = made(count)
+		let allocations = try HeapStats.threadAllocations() - before otherwise panic("a counter falls")
+		if word != 0 'zero'
+			return 1
+		end 'zero'
+		if count == 29 'atLimit'
+			atLimitAllocations = allocations
+		end 'atLimit'
+		if count == 30 'past'
+			pastLimitAllocations = allocations
+		end 'past'
+		count = count + 1
+	end 'each'
 	if atLimitAllocations != 1 'atLimit'
 		return 2
 	end 'atLimit'
@@ -1030,23 +1053,44 @@ end 'main'
 0
 ```
 
-<!-- test: the-co-allocation-limit-is-256-bytes-of-bytes -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: the-co-allocation-limit-is-232-bytes-of-bytes -->
 <!-- tier: stdlib -->
-The same boundary at a one-byte element: 256 bytes are one allocation and 257 are two.
+The same boundary at a one-byte element: a byte array of 232 bytes is one allocation and one of 233 is two. The counts come
+from a loop, so no buffer is a frame area.
 ```maxon
+typealias Mem = __ManagedMemory with Byte
+
+function made(count Count) returns Count
+	var memory = try Mem.create(count, elementSize: 1) otherwise panic("create")
+	memory.setLength(count)
+	let bytes = ByteArray.init(memory)
+	return bytes.count()
+end 'made'
+
 function main() returns ExitCode
-	var before = HeapStats.threadAllocations()
-	let atLimit = try __ManagedMemory.create(256, 1) otherwise return 1
-	let atLimitAllocations = HeapStats.threadAllocations() - before
-	before = HeapStats.threadAllocations()
-	let pastLimit = try __ManagedMemory.create(257, 1) otherwise return 2
-	let pastLimitAllocations = HeapStats.threadAllocations() - before
-	if atLimitAllocations != 1 or atLimit.capacity() != 256 'atLimit'
-		return 3
+	var count = 232 as Count
+	var atLimitAllocations = 0 as HeapCount
+	var pastLimitAllocations = 0 as HeapCount
+	while count < 234 'each'
+		let before = HeapStats.threadAllocations()
+		let length = made(count)
+		let allocations = try HeapStats.threadAllocations() - before otherwise panic("a counter falls")
+		if length != count 'length'
+			return 1
+		end 'length'
+		if count == 232 'atLimit'
+			atLimitAllocations = allocations
+		end 'atLimit'
+		if count == 233 'past'
+			pastLimitAllocations = allocations
+		end 'past'
+		count = count + 1
+	end 'each'
+	if atLimitAllocations != 1 'atLimit'
+		return 2
 	end 'atLimit'
-	if pastLimitAllocations != 2 or pastLimit.capacity() != 257 'pastLimit'
-		return 4
+	if pastLimitAllocations != 2 'pastLimit'
+		return 3
 	end 'pastLimit'
 	return 0
 end 'main'
@@ -1055,46 +1099,50 @@ end 'main'
 0
 ```
 
-<!-- test: a-capacity-below-the-minimum-is-floored-and-still-one-allocation -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: a-small-capacity-is-exact-and-still-one-allocation -->
 <!-- tier: stdlib -->
-A buffer asked for fewer elements than the growth policy's minimum of 4 reports the minimum, and a capacity of 0
-is a record with no buffer at all.
+A buffer asked for one element reports a capacity of one, and a capacity of 0 reports 0 and is a record with no buffer
+behind it: each is one allocation. The capacity is a run-time argument of `measure`, so the buffer is no frame area, which
+would allocate nothing. The lines read: the capacity asked for, the capacity reported, the allocations.
 ```maxon
-function main() returns ExitCode
+typealias Mem = __ManagedMemory with Byte
+
+function measure(capacity ElementIndex)
 	let before = HeapStats.threadAllocations()
-	let one = try __ManagedMemory.create(1, 1) otherwise return 1
-	let oneAllocations = HeapStats.threadAllocations() - before
-	let beforeEmpty = HeapStats.threadAllocations()
-	let none = try __ManagedMemory.create(0, 1) otherwise return 2
-	let noneAllocations = HeapStats.threadAllocations() - beforeEmpty
-	if one.capacity() != 4 or oneAllocations != 1 'floor'
-		return 3
-	end 'floor'
-	if none.capacity() != 0 or noneAllocations != 1 'empty'
-		return 4
-	end 'empty'
+	let memory = try Mem.create(capacity, elementSize: 1) otherwise panic("a small buffer")
+	let allocations = try HeapStats.threadAllocations() - before otherwise panic("a counter falls")
+	print("{capacity} {memory.capacity()} {allocations}\n")
+end 'measure'
+
+function main() returns ExitCode
+	measure(1)
+	measure(0)
 	return 0
 end 'main'
 ```
 ```exitcode
 0
 ```
+```stdout
+1 1 1
+0 0 1
+```
 
 <!-- test: growing-a-co-allocated-memory-keeps-its-bytes-and-frees-cleanly -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `grow` is the exact-capacity reallocation of the buffer surface; the bytes written before it are still there after.
 ```maxon
+typealias Mem = __ManagedMemory with Byte
+
 function main() returns ExitCode
-	let memory = try __ManagedMemory.create(8, 1) otherwise return 1
-	try memory.setLength(8) otherwise return 2
+	var memory = try Mem.create(8, elementSize: 1) otherwise return 1
+	memory.setLength(8)
 	var index = 0 as ElementIndex
 	while index < 8 'fill'
 		try memory.set(index, value: (index + 1) as Byte) otherwise return 3
 		index = index + 1
 	end 'fill'
-	try memory.grow(1000) otherwise return 4
+	memory.grow(1000)
 	if memory.capacity() != 1000 or memory.length() != 8 'shape'
 		return 5
 	end 'shape'
@@ -1110,91 +1158,80 @@ end 'main'
 0
 ```
 
-<!-- test: swap-and-shift-work-in-place-on-a-co-allocated-buffer -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: swap-insert-and-remove-work-in-place-on-a-co-allocated-buffer -->
 <!-- tier: stdlib -->
+`swap` exchanges two slots, and `remove(at:)` and `insert(at:, value:)` move the entries after their index down and up, all in
+the array's co-allocated buffer, whose length stays within its capacity. The eight entries 1 to 8 become 8, 2, 3, 4, 5, 6, 7, 1 by the swap, then 2, 3, 4, 5, 6, 7, 1 by removing the
+first, then 2, 3, 4, 0, 5, 6, 7, 1 by inserting a 0 at index 3, and the count is 8 again.
 ```maxon
 function main() returns ExitCode
-	let memory = try __ManagedMemory.create(8, 1) otherwise return 1
-	try memory.setLength(8) otherwise return 2
+	var bytes = ByteArray.create(8)
 	var index = 0 as ElementIndex
 	while index < 8 'fill'
-		try memory.set(index, value: (index + 1) as Byte) otherwise return 3
+		try bytes.set(index, value: (index + 1) as Byte) otherwise return 3
 		index = index + 1
 	end 'fill'
-	try memory.swap(0, j: 7) otherwise return 4
-	try memory.shiftRight(0, 3) otherwise return 5
-	let zero = try memory.get(0) otherwise return 6
-	let one = try memory.get(1) otherwise return 6
-	let two = try memory.get(2) otherwise return 6
-	let three = try memory.get(3) otherwise return 6
-	let four = try memory.get(4) otherwise return 6
-	if zero != 0 or one != 8 or two != 2 or three != 3 or four != 5 'shifted'
-		return 7
-	end 'shifted'
-	try memory.shiftLeft(5, 2) otherwise return 8
-	let slotFour = try memory.get(4) otherwise return 9
-	let slotFive = try memory.get(5) otherwise return 9
-	let slotSix = try memory.get(6) otherwise return 9
-	let slotSeven = try memory.get(7) otherwise return 9
-	if slotFour != 6 or slotFive != 7 or slotSix != 0 or slotSeven != 1 'shiftedLeft'
-		return 10
-	end 'shiftedLeft'
+	try bytes.managed.swap(0, j: 7) otherwise return 4
+	let removed = try bytes.remove(0) otherwise return 5
+	if removed != 8 'removed'
+		return 6
+	end 'removed'
+	bytes.insert(3, value: 0)
+	var seen = ""
+	for byte in bytes 'each'
+		seen = "{seen}{byte} "
+	end 'each'
+	print("{seen}{bytes.count()}\n")
 	return 0
 end 'main'
 ```
 ```exitcode
 0
 ```
+```stdout
+2 3 4 0 5 6 7 1 8
+```
 
-<!-- test: a-packed-fixed-array-slice-and-clone-copy-their-window -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-A slice of a sub-byte-packed fixed array is a copy, and so is the clone that is a slice of the whole: writing
-either leaves the fixed array's bits alone.
+<!-- test: a-clone-of-a-packed-fixed-array-copies-its-bits -->
+A clone of a sub-byte-packed fixed array is a copy: writing it leaves the fixed array's bits alone, and the other way round.
 ```maxon
 typealias Flags = FixedArray with 16 bool
 
-extension FixedArray
-	function windowOnes(start ElementIndex, stop ElementIndex) returns ElementIndex
-		let window = try managed.slice(start, stop) otherwise panic("slice")
-		var ones = 0 as ElementIndex
-		var at = 0 as ElementIndex
-		while at < (window.length() as ElementIndex) 'each'
-			let bit = try window.get(at) otherwise panic("get")
-			if bit 'set'
-				ones = ones + 1
-			end 'set'
-			at = at + 1
-		end 'each'
-		return ones
-	end 'windowOnes'
-
-	function clearedWindowLeavesTheArray(start ElementIndex, stop ElementIndex) returns bool
-		let window = try managed.slice(start, stop) otherwise panic("slice")
-		window.clear()
-		return window.length() == 0 and managed.length() == 16
-	end 'clearedWindowLeavesTheArray'
-end 'FixedArray'
+function ones(flags Flags) returns ElementIndex
+	var total = 0 as ElementIndex
+	var at = 0 as ElementIndex
+	while at < 16 'each'
+		if flags.get(at) 'set'
+			total = try total + 1 otherwise panic("a small count")
+		end 'set'
+		at = at + 1
+	end 'each'
+	return total
+end 'ones'
 
 function main() returns ExitCode
-	let flags = Flags.create()
+	var flags = Flags.create()
 	flags.set(2, value: true)
 	flags.set(3, value: true)
 	flags.set(9, value: true)
 	flags.set(15, value: true)
-	if flags.windowOnes(0, stop: 16) != 4 'clone'
+	var copy = flags.clone()
+	if ones(copy) != 4 'clone'
 		return 1
 	end 'clone'
-	if flags.windowOnes(2, stop: 10) != 3 'slice'
+	copy.set(2, value: false)
+	copy.set(5, value: true)
+	copy.set(6, value: true)
+	if ones(flags) != 4 or flags.get(5) 'untouched'
 		return 2
-	end 'slice'
-	if not flags.clearedWindowLeavesTheArray(2, stop: 10) 'independent'
-		return 3
-	end 'independent'
-	if flags.windowOnes(0, stop: 16) != 4 'untouched'
-		return 4
 	end 'untouched'
+	if ones(copy) != 5 or copy.get(2) 'written'
+		return 3
+	end 'written'
+	flags.set(0, value: true)
+	if copy.get(0) 'independent'
+		return 4
+	end 'independent'
 	return 0
 end 'main'
 ```
@@ -1202,38 +1239,45 @@ end 'main'
 0
 ```
 
-<!-- test: a-published-co-allocated-array-is-copied-before-it-is-written -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-A value published through a `SharedValue` is frozen: a reader that wants to write copies it first, and the copy of
-a co-allocated array owns a buffer of its own while the published one keeps its elements.
+<!-- test: a-small-fixed-array-a-service-holds-is-copied-before-a-reader-writes-it -->
+A fixed array that a service holds reaches a reader as a copy: the reader writes its copy, which owns a buffer of its own,
+and the service's array keeps its elements.
 ```maxon
 typealias Word = bits(64)
 
 typealias Planes = FixedArray with 4 Word
 
-type Config
-	export var planes as Planes
+service Settings
+	var planes as Planes
 
 	static function create() returns Self
-		let planes = Planes.create()
+		var planes = Planes.create()
 		planes.set(1, value: 5)
 		return Self{planes: planes}
 	end 'create'
-end 'Config'
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ConfigCell = SharedValue with Config
+	export function snapshot() returns Planes
+		return self.planes.clone()
+	end 'snapshot'
+
+	export function at(index ElementIndex) returns Word
+		return try self.planes.get(index) otherwise 0
+	end 'at'
+end 'Settings'
 
 function main() returns ExitCode
-	let cell = ConfigCell.create(Config.create())
-	let mine = cell.current().clone()
-	mine.planes.set(1, value: 9)
-	mine.planes.set(2, value: 4)
-	let published = cell.current()
-	if published.planes.get(1) != 5 or published.planes.get(2) != 0 'frozen'
+	let settings = spawn Settings.create()
+	var mine = try await settings.snapshot() otherwise panic("snapshot")
+	mine.set(1, value: 9)
+	mine.set(2, value: 4)
+	let held1 = try await settings.at(1) otherwise 99
+	let held2 = try await settings.at(2) otherwise 99
+	settings.handle.shutdown()
+	settings.wait()
+	if held1 != 5 or held2 != 0 'frozen'
 		return 1
 	end 'frozen'
-	if mine.planes.get(1) != 9 or mine.planes.get(2) != 4 'copy'
+	if mine.get(1) != 9 or mine.get(2) != 4 'copy'
 		return 2
 	end 'copy'
 	return 0
@@ -1244,14 +1288,15 @@ end 'main'
 ```
 
 <!-- test: a-co-allocated-array-grown-by-resize-keeps-its-prefix -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 `resize` past the capacity reallocates; the part below the old length is carried across.
 ```maxon
+typealias Mem = __ManagedMemory with Byte
+
 function main() returns ExitCode
-	let memory = try __ManagedMemory.create(4, 1) otherwise return 1
-	try memory.setLength(4) otherwise return 2
-	let bytes = ByteArray.init(memory)
+	var memory = try Mem.create(4, elementSize: 1) otherwise return 1
+	memory.setLength(4)
+	var bytes = ByteArray.init(memory)
 	try bytes.set(0, value: 1) otherwise return 3
 	try bytes.set(3, value: 4) otherwise return 3
 	bytes.resize(100)

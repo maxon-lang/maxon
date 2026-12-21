@@ -261,6 +261,7 @@ The compiler reports it as:
 - `Unsupported: 'zeroed:' takes the literal 'true' or 'false' — whether a type has a zero value is decided where 'create' is written`
 - `Unsupported: a method of the generic type '{typeName}' declaring type parameters of its own — declare it as a 'static function' or on a type with no 'uses' list`
 - `Unsupported: '{typeName}' member '{member}' — the compiler provides {roster}; that list IS the surface, so nothing else is served here`
+- `Unsupported: '{typeName}' member '{member}' is not provided: {why}; {instead}`
 - `Unsupported: '{typeName}' has no method named '{method}': the methods of '{typeName}' are the members that the standard library's and the program's 'extension {typeName}' declare`
 - `Unsupported: a field access through '{fieldName}', which is a struct-typed FIELD of the enclosing type (its box has to be loaded out of the receiver before it can be addressed)`
 - `Unsupported: the value of '{message}' sent as a MESSAGE — it returns nothing and throws nothing, so it carries no reply slot and a send of it delivers no value. Send it as a statement, 'try <handle>.{member}(…) otherwise …', or give it a 'returns' clause or a 'throws' clause and 'try await <handle>.{member}(…)' resolves through a reply cell`
@@ -403,19 +404,19 @@ The compiler reports it as:
 
 ### E2061 — `genericBarePrimitiveArg`
 
-A type argument is a bare int, which names no range; a ranged typealias does.
+A type argument is a bare int, which names no range; FullRangeInt names the whole range, and a ranged typealias a narrower one.
 
 The compiler reports it as:
 
-- `Cannot use bare type '{name}' as a type argument; use a ranged typealias instead (e.g. typealias MyType = {name}(...))`
+- `Cannot use bare type '{name}' as a type argument; use {fullRange} for the whole range, or a ranged typealias instead (e.g. typealias MyType = {name}(...))`
 
 ### E2062 — `genericFloatTypeArg`
 
-A type argument is a bare float, which names no range; a ranged float typealias does.
+A type argument is a bare float, which names no range; FullRangeFloat names the whole range, and a ranged float typealias a narrower one.
 
 The compiler reports it as:
 
-- `Cannot use bare type 'float' as a type argument; use a ranged typealias instead (e.g. typealias MyType = float(...))`
+- `Cannot use bare type 'float' as a type argument; use FullRangeFloat for the whole range, or a ranged typealias instead (e.g. typealias MyType = float(...))`
 
 ### E2063 — `directiveUnbalanced`
 
@@ -479,10 +480,12 @@ The compiler reports it as:
 - `'{base}' is {noun}, so '{base}.{member}' names no value: a static member is read through a concrete type`
 - `'{typeName}' is a type parameter and '{member}' is an instance requirement of '{interfaceName}', so '{written}' names no static: call it on a value of type '{typeName}'`
 - `'{typeName}' has no static method named '{member}' — the compiler owns that type name, so a static of its own can only come from the module that declares it or from an 'extension' of it, and no declaration of that name exists`
+- `'{typeName}' has no static method named '{member}' — the compiler owns that type name, so the bare name means the compiler's type even where this module declares a type of that name, and a static of the compiler's type can only come from an 'extension' of it`
 - `'{typeName}' has no static method named '{member}' — a primitive type's statics come from 'extension' declarations on it, and none of that name exists`
-- `'Array' static method '{member}' — the compiler provides two: 'create()' and 'init(managed)'`
-- `'__ManagedMemory' static '{member}' — the statics are 'create(count, elementSize)' and 'fromCString(cstr)'; 'createCursor' is an INSTANCE method, so write it on a receiver`
-- `'__ManagedMemoryCursor' static method '{member}' — a cursor has no static surface at all, not even 'create()': one exists only because a '__ManagedMemory' handed it out, and 'createCursor()' is what mints one`
+- `'{typeName}' static method '{member}' — the compiler provides {roster}`
+- `'{typeName}' static '{member}' is not provided: {why}; {instead}`
+- `'{typeName}' static '{member}' — the compiler provides {roster}; 'createCursor' is an INSTANCE method, so write it on a receiver`
+- `'{typeName}' static method '{member}' — a cursor has no static surface at all, not even 'create()': one exists only because a '__ManagedMemory' handed it out, and 'createCursor()' is what mints one`
 - `'{base}' is {noun}, so '{base}.{member}' names no value: a static member is read through a concrete type`
 
 ### E2074 — `nestedProjectFile`
@@ -639,7 +642,7 @@ The compiler reports it as:
 
 ### E3008 — `symbolNotExported`
 
-A declaration is named from a module its visibility does not reach.
+A declaration is named from a module its visibility does not reach: by a qualified name, or by its bare name in an extension of its type, where a static let or typealias of the type is the member the name means and outranks the module's own declaration of that name. Mark it `export` (or `public` for a module under the directory), or, where the module's own declaration is the one meant, rename it or write it with its module's name.
 
 The compiler reports it as:
 
@@ -677,7 +680,7 @@ The compiler reports it as:
 
 ### E3014 — `unexportedFieldAccess`
 
-A field is read or written from a module its visibility does not reach.
+A field is read, written or given a value from a module its visibility does not reach: by `value.field`, by its bare name in an extension or in a closure inside one, by `self.field = value` in a static function of an extension, as a field of a record literal that an extension writes with `Self{...}`, or as a field of an enum or union's raw value. Mark the field `export` (or `public` for a module under the directory), or reach it through a method or a static function of the type's own directory.
 
 ### E3015 — `semanticUnknownInterface`
 
@@ -796,7 +799,7 @@ The compiler reports it as:
 
 ### E3059 — `errorTypeMismatch`
 
-An error goes where nothing takes an error of its type: a 'try' or 'throw' with no caller to pass it to, or one that throws another.
+An error goes where nothing takes an error of its type: a 'try' or 'throw' with no caller to pass it to, or one that throws another, or the value after the 'otherwise' of a 'try' whose type is not the one expected.
 
 The compiler reports it as:
 
@@ -917,7 +920,7 @@ The compiler reports it as:
 
 ### E3092 — `semanticUnusedExportedSymbol`
 
-An 'export' declaration is named by no file outside its directory's subtree, nor by the signature or fields of a declaration that is used from outside it. Remove 'export', or use it from outside the directory.
+An 'export' declaration is named by no file outside its directory, nor by the signature or fields of a declaration that is used from outside it. Remove 'export', or use it from outside the directory.
 
 A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
 
@@ -959,7 +962,7 @@ The compiler reports it as:
 - `use of moved value '{name}': its ownership moved to another binding at an earlier bind or assignment`
 - `use of moved value '{name}': it was moved in an earlier iteration of this loop`
 - `use of moved value '{name}': it is lent to the coroutine of the 'async' call at {line}:{column} until that promise is awaited or cancelled`
-- `'{name}' is passed at two arguments of this call, and a unique value has one name; pass it once`
+- `'{name}' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once`
 
 ### E3103 — `semanticDivisionByZero`
 
@@ -1258,8 +1261,8 @@ A function value writes what it captured, which its function type does not allow
 
 The compiler reports it as:
 
-- `'{method}' writes its parameter '{param}', but '{requirement}' does not declare it 'mutable'`
-- `'{method}' writes its receiver, but '{requirement}' does not declare 'mutable self'`
+- `'{method}' writes its parameter '{param}', but '{requirement}' does not declare it 'mutates'`
+- `'{method}' writes its receiver, but '{requirement}' does not declare 'mutates self'`
 - `function value for '{alias}' writes data it captured, but '{alias}' does not declare 'mutates captures'`
 
 ### E3212 — `semanticTiedPromiseRefused`
@@ -1280,6 +1283,7 @@ The compiler reports it as:
 - `this drops '{name}', which was never awaited, cancelled, stored or returned: {ends}, store it or return it`
 - `this drops a promise that was never awaited, cancelled, stored or returned: {ends}, store it or return it`
 - `a walk of '{name}.drain()' that ends early drops the promises it has not reached: walk it to its end, or take them out one at a time with '{name}.pop()', which may stop early and leaves the rest in '{name}'`
+- `a walk of '{name}.drain()' that ends early drops '{element}', which was never awaited, cancelled, stored or returned, and the promises it has not reached: {ends} before the walk ends, and walk it to its end, or take them out one at a time with '{name}.pop()', which may stop early and leaves the rest in '{name}'`
 
 ### E3215 — `semanticRegionBoundRefused`
 
@@ -1648,6 +1652,14 @@ An `extension` adds what the compiler reads from a type's own declaration alone:
 ### E3995 — `interfaceAtTwoBindings`
 
 An interface's `extends`, the conformances of a type that a module sees, or the bounds of a type parameter reach one interface at two bindings of its associated types: a type implements an interface once, at one binding. Bind the interface alike on every path that reaches it, or reach it by one path: extend or implement only one of the interfaces, or drop one of the bounds.
+
+### E3996 — `cursorTaken`
+
+A `for` walks a cursor whose `current()` or `advance()` takes its receiver (`consumes self` or `destructs self`): the loop calls both on its one cursor at every pass, `current()` and then `advance()`, so a call that takes the cursor leaves the next call none. Declare `current()` with no receiver convention, so that it reads the cursor, and `advance(mutates self)`, so that it moves the cursor on in place.
+
+### E3997 — `positionalMember`
+
+A member written as a position, `x.0`, is read of a value that is not a tuple with that element: a type parameter (which names no elements, so the function cannot read them whatever tuple it is later handed), a record, a number, or a place past the last element of a tuple. A tuple's element is read by its position only where the value's own type is the tuple, so declare the parameter or the binding with the tuple type, `x (A, B)`; a field is read by its name.
 
 ## IR (E4xxx)
 

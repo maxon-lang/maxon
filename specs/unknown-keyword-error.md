@@ -23,8 +23,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/unknown-keyword-error/docs-example-1.maxon:4:2: unexpected token: 'foo'
+error E2010: specs/unknown-keyword-error/docs-example-1.maxon:4:3: Expected the end of the indented lines but got 'an indented line'
 ```
+
+A word that begins no statement is refused where the grammar stops: at the indented line that follows a bare name, or at the token after a word that
+is not a keyword (`retur x` is refused at `x`).
 
 
 ### Common Solutions
@@ -37,7 +40,6 @@ When you see this error, consider:
 ## Tests
 
 <!-- test: bare-identifier -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	var x = 0 as FullRangeInt
@@ -48,11 +50,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/unknown-keyword-error/bare-identifier.maxon:4:2: unexpected token: 'foo'
+error E2010: <fragment>:5:3: Expected the end of the indented lines but got 'an indented line'
 ```
 
 <!-- test: typo-keyword -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	let x = 5
@@ -60,7 +61,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/unknown-keyword-error/typo-keyword.maxon:4:2: unexpected token: 'retur'
+error E2010: <fragment>:4:8: Expected '=', 'and' or the end of the line but got 'x'
 ```
 
 <!-- test: missing-call-parens -->

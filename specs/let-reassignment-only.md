@@ -9,21 +9,16 @@ category: semantics
 
 ## Documentation
 
-A `let` is a name that is never reassigned. It does not freeze what the name holds: a field store, a mutating
-method such as `push` and a callee that writes its parameter all reach through a `let` to the record or
-container it names.
+A `let` is a name that is never reassigned, and a read-only place: assigning to it, storing into a field of it, calling a
+mutating method such as `push` on it and handing it to a `mutates` parameter are refused, **E2013**. A record or a
+container that is written through its name is held by a `var`.
 
-What a `let` still refuses is rebinding. Assigning to it is **E2013**, and so is handing it to a `mutable`
-parameter, because that parameter reassigns the caller's variable.
+A module `let` is no variable to write through (**E2013**), and neither is a binding that borrows what it names: a
+payload bound by a `match`, a key a loop reads from a `Map`, an element of an array. A record whose fields are all
+`let` is still not a frozen value, so passing it where a `frozen` value is taken is **E3005** until it is frozen.
 
-A `let` bound to a constant (a literal, a `b"…"` byte string, a constant array or record literal, or another
-constant `let`, at module scope or not) is `immutable` image data, so writing through it is **E3207**, and so is
-writing a `var` bound to such a literal. A `Map` key and a `Set` element are `immutable` slots too: their storage is
-shared or hashed. A record whose fields are all `let` is an immutable aggregate only when every field is a value or
-another immutable aggregate.
-
-Binding a `var` from a `let` local moves the record, and reading the
-`let` afterwards is **E3102**; a `var` bound from a field of a `let` names that field's record.
+Binding a `var` from a `let` local, or from a field of one, moves the record, and reading the `let` or the field
+afterwards is **E3102**.
 
 ## Tests
 
@@ -172,8 +167,9 @@ end 'main'
 23
 ```
 
-<!-- test: a-match-binding-of-a-let-payload-is-written-through -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
+<!-- test: error.a-match-binding-of-a-payload-is-not-written-through -->
+The binding of a payload borrows the match subject, so a `push` through it is refused, E2013, and the fix is a copy in a var.
+
 ```maxon
 union Holder
 	held(items ByteArray)
@@ -190,7 +186,7 @@ end 'grow'
 
 function size(holder Holder) returns ExitCode
 	return match holder 'innerSize'
-		held(items) gives items.count() as ExitCode
+		held(items) gives try items.count() as ExitCode otherwise panic("out of range")
 		empty gives 99
 	end 'innerSize'
 end 'size'
@@ -202,16 +198,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-0 1
+```maxoncstderr
+error E2013: <fragment>:9:20: 'items' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = items.clone()', or change the subject itself instead of a binding of it
 ```
 
-<!-- test: a-var-bound-from-a-field-of-a-let-aliases-it -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`c` names the record the `let` holder's field names, so the write through `c` is seen through `h`.
+<!-- test: error.a-var-bound-from-a-field-of-a-let-moves-the-field -->
+`c` binds the record the `let` holder's field holds, which moves the field out of `h`, so the later read of `h.box.n` is refused, E3102.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -234,21 +226,19 @@ end 'Holder'
 
 function main() returns ExitCode
 	let h = Holder.create()
-	let c = h.box
+	var c = h.box
 	c.n = 7
 	print("{h.box.n}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-7
+```maxoncstderr
+error E3102: <fragment>:24:16: 'h.box.n' overlaps 'h.box', which was moved into variable 'c' at line 22; assign 'h.box' again before using it
 ```
 
-<!-- test: a-let-bound-from-a-field-of-a-var-sees-a-later-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: error.a-let-bound-from-a-field-of-a-var-moves-the-field -->
+`b` binds the record the `var` holder's field holds, which moves the field out of `h`, so the later write to `h.box.n` is refused, E3102.
+
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -269,23 +259,20 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
-	let h = Holder.create()
+	var h = Holder.create()
 	let b = h.box
 	h.box.n = 7
 	print("{b.n}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-7
+```maxoncstderr
+error E3102: <fragment>:23:2: 'h.box.n' lies inside 'h.box', which was moved into variable 'b' at line 22; assign 'h.box' again first
 ```
 
-<!-- test: a-let-alias-of-a-parameter-writes-the-callers-record -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`a` names the record `p` names, so `retarget` writes its parameter through the alias.
+<!-- test: error.a-parameter-is-not-bound-to-a-variable-that-writes-it -->
+`a` would bind the record `p` lends, so `retarget` could write its parameter through another name: it is refused, E3900, and the fix is to write `p` itself or copy it with `p.clone()`.
+
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -298,28 +285,25 @@ type Box
 	end 'create'
 end 'Box'
 
-function retarget(p Box)
-	let a = p
+function retarget(mutates p Box)
+	var a = p
 	a.n = 3
 end 'retarget'
 
 function main() returns ExitCode
-	let b = Box.create(1)
+	var b = Box.create(1)
 	retarget(b)
 	print("{b.n}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-3
+```maxoncstderr
+error E3900: <fragment>:13:10: 'p' is borrowed, not owned, so it cannot be moved into variable 'a'; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-frozen-argument-is-refused-where-the-parameter-is-written-through-a-let-alias -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The write through the alias counts as a write of `p`, so a frozen record cannot be passed.
+<!-- test: error.a-frozen-argument-is-refused-where-the-parameter-is-written -->
+`retarget` writes `p`, so a frozen record, whose contents are immutable and shared, is refused at the call, E3197.
+
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -332,9 +316,8 @@ type Box
 	end 'create'
 end 'Box'
 
-function retarget(p Box)
-	let a = p
-	a.n = 3
+function retarget(mutates p Box)
+	p.n = 3
 end 'retarget'
 
 function main() returns ExitCode
@@ -344,7 +327,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:19:11: 'retarget' writes 'p' (line 14: `a.n = 3`); 'frozen' is immutable
+error E3197: specs/let-reassignment-only/error.a-frozen-argument-is-refused-where-the-parameter-is-written.maxon:18:11: the mutates parameter 'p' of 'retarget' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
 <!-- test: a-let-is-passed-to-a-parameter-the-callee-writes -->
@@ -372,9 +355,9 @@ end 'main'
 2
 ```
 
-<!-- test: a-let-is-stored-into-let-and-var-fields-and-an-array-and-written-after -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`a`, `b` and `c` are stored into a `let` field, a `var` field and an array, and each is read and written again after the store.
+<!-- test: error.a-let-stored-into-let-and-var-fields-and-an-array-is-moved-and-not-written-after -->
+`a`, `b` and `c` are stored into a `let` field, a `var` field and an array: each store moves its record, so the write after it is refused, E3102.
+
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -394,11 +377,11 @@ type Shelf
 	export var spare as Box
 	export var all as Boxes
 
-	static function create(kept Box, spare Box) returns Self
+	static function create(consumes kept Box, consumes spare Box) returns Self
 		return Self{kept: kept, spare: spare, all: Boxes.create(0)}
 	end 'create'
 
-	function stock(item Box)
+	function stock(mutates self, consumes item Box)
 		self.all.push(item)
 	end 'stock'
 end 'Shelf'
@@ -407,7 +390,7 @@ function main() returns ExitCode
 	let a = Box.create(1)
 	let b = Box.create(2)
 	let c = Box.create(3)
-	let shelf = Shelf.create(a, spare: b)
+	var shelf = Shelf.create(a, spare: b)
 	shelf.stock(c)
 	a.n = 10
 	b.n = 20
@@ -417,11 +400,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-10 20 30 10
+```maxoncstderr
+error E3102: <fragment>:34:2: use of moved value 'a': its ownership moved to parameter 'kept'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: <fragment>:35:2: use of moved value 'b': its ownership moved to parameter 'spare'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: <fragment>:36:2: use of moved value 'c': its ownership moved to parameter 'item'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-let-is-stored-into-an-array-literal -->
@@ -582,42 +564,46 @@ end 'main'
 error E2013: specs/let-reassignment-only/error.a-let-is-passed-to-a-mutable-parameter.maxon:10:10: 'n' cannot be changed because 'n' is a let; declare it with 'var'
 ```
 
-<!-- test: error.a-module-let-array-is-still-read-only -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- test: error.a-module-let-array-is-no-place-to-write -->
+A `push` on a module-level `let` array is refused naming the `let`: the array is a constant that each use builds again, so the change would be lost.
 ```maxon
 let fixed = [4, 5, 6]
 
 function main() returns ExitCode
-	fixed.push(9)
+	fixed.push(5)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:5:8: 'push' needs a writable receiver; 'fixed' is immutable
+error E2013: specs/let-reassignment-only/error.a-module-let-array-is-no-place-to-write.maxon:5:2: 'fixed' is a module-level let, so the 'mutates' parameter 'self' cannot change it; bind a copy to a `var` and change that
 ```
 
 <!-- test: error.a-stored-map-key-is-still-read-only -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
+A key a loop reads from a `Map` is borrowed from the map, so a `push` through it is refused, E2013.
+
 ```maxon
 typealias Count = int(0 to 1000)
 
-typealias Counted = Map with (String, Count)
+typealias Counted = Map with (ByteArray, Count)
 
 function main() returns ExitCode
-	let m = Counted.create()
-	m.upsert("a", value: 1)
+	var m = Counted.create()
+	var key = ByteArray.create(0)
+	key.push(1)
+	m.upsert(key, value: 1)
 	for (k, _) in m 'each'
-		k.append("x")
+		k.push(2)
 	end 'each'
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:10:5: 'k' is a let and cannot be passed to the `mutable` parameter 'self'; bind it to a `var`
+error E2013: <fragment>:12:3: 'k' borrows part of what the call it is bound to lends from and cannot be changed; copy it into a var first: 'var x = k.clone()', or change the subject itself instead of a binding of it
 ```
 
-<!-- test: a-let-bound-to-a-field-is-written-through-like-a-let -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: error.a-let-bound-to-a-field-is-not-written-through -->
+A `let` is a read-only place: the write through `v` is refused, E2013, and `v` moved `h.box` out of the holder, so the read of `h.box.n` is refused too, E3102.
+
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -645,11 +631,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-9
+```maxoncstderr
+error E2013: <fragment>:23:2: 'v.n' cannot be changed because 'v' is a let; declare it with 'var'
+error E3102: <fragment>:24:16: 'h.box.n' overlaps 'h.box', which was moved into variable 'v' at line 22; assign 'h.box' again before using it
 ```
 
 <!-- test: error.reassigning-a-let-bound-to-a-record -->
@@ -755,9 +739,9 @@ end 'main'
 1 2
 ```
 
-<!-- test: error.an-all-let-record-holding-an-array-is-not-immutable -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Every field of `Bag` is a `let`, but `items` is an array: the record is not frozen data, so it is not sent as `immutable` without `freeze`.
+<!-- test: error.an-all-let-record-holding-an-array-is-not-frozen -->
+Every field of `Bag` is a `let`, but `items` is an array: the record is not a frozen value, so it is not passed as `frozen` without `freeze`, E3005.
+
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -791,7 +775,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:26:30: 'take' takes `immutable` 'bag'; 'bag' is mutable. Freeze it first
+error E3005: <fragment>:27:25: argument type mismatch for 'bag': expected 'frozen with Bag', got 'Bag'
 ```
 
 <!-- test: an-all-let-record-of-values-is-still-immutable -->
@@ -832,42 +816,6 @@ end 'main'
 ```
 ```stdout
 3
-```
-
-<!-- test: error.a-var-never-reassigned-that-a-let-could-not-bind-before -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-`node` names state `h` still writes. Nothing is written through `node` itself, so it is a `let`.
-
-```maxon
-typealias Count = int(0 to 1000)
-
-type Box
-	export var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Holder
-	export var box as Box
-
-	static function create() returns Self
-		return Self{box: Box.create(1)}
-	end 'create'
-end 'Holder'
-
-function main() returns ExitCode
-	var h = Holder.create()
-	var node = h.box
-	h.box.n = 4
-	print("{node.n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3077: <fragment>:21:6: variable 'h' is never reassigned; use 'let' instead of 'var'
-error E3077: <fragment>:22:6: variable 'node' is never reassigned; use 'let' instead of 'var'
 ```
 
 <!-- test: error.a-var-bound-from-a-let-moves-it -->

@@ -121,7 +121,7 @@ Only the physical backing goes back; the address space stays reserved.
 ### Heap Statistics
 
 `HeapStats` (module `heap`) reads what the heap counts: the allocations made, freed and live and their bytes, for the
-running thread (`HeapStats.thread()`, `threadAllocations()`, `threadFrees()`, `threadBytes()`) and for the process
+calling green thread (`HeapStats.thread()`, `threadAllocations()`, `threadFrees()`, `threadBytes()`) and for the process
 (`HeapStats.process()` and the like). A reading of the thread or the process is a `HeapActivity` with `allocations`,
 `frees` and `bytes`. The runtime's own records are not counted, and neither are the records and arrays the compiler
 keeps in place, so allocation counts are not something a program may rely on across compilers. Within one compiler they

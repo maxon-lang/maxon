@@ -205,7 +205,7 @@ function main() returns ExitCode
 end 'main'
 ```
 
-- `let` declares a constant any function in its directory's subtree can read. A file-scope `var`, with or
+- `let` declares a constant any function in its directory can read. A file-scope `var`, with or
   without `export` before it, is a syntax error: state a function updates is a local `var` passed to a `mutates`
   parameter, a field of a record, or the
   fields of a [service](/docs/language/async/#services--spawn).
@@ -253,5 +253,5 @@ end 'main'
 - A `spawn` in a global initializer is **E3220**, like any call; start services in `main`, or declare a
   a service owned by one function. The
   defaults are built after every global initializer has run.
-- An unmarked top-level declaration is visible to its directory's subtree; `export` and `public` widen it
-  to every file (see [Visibility](/docs/language/namespaces/#visibility)).
+- An unmarked top-level declaration is visible to its directory; `export` widens it to the tree rooted at its
+  directory's parent, and `public` to every file (see [Visibility](/docs/language/namespaces/#visibility)).

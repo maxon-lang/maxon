@@ -259,23 +259,31 @@ end 'main'
 two words|é|2
 ```
 
-<!-- test: reading-the-arguments-leaves-no-raw-allocation-live -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
+<!-- test: reading-the-arguments-leaves-no-allocation-live -->
 <!-- Args: a b c -->
-Whatever a lane holds the arguments in, reading them leaves the public raw-allocation counter at 0 on every
-lane, so `HeapStats` answers alike everywhere.
+Whatever a lane holds the arguments in, reading them and letting them go leaves the thread's allocation counters level:
+what the read allocated, the end of the reader's scope freed, so `HeapStats` answers alike everywhere.
 ```maxon
-function main() returns ExitCode
+function readArguments() returns Count
 	let args = CommandLine.args()
-	print("{HeapStats.rawAllocationsLive()}")
 	return args.count()
+end 'readArguments'
+
+function main() returns ExitCode
+	let allocatedBefore = HeapStats.threadAllocations()
+	let freedBefore = HeapStats.threadFrees()
+	let count = readArguments()
+	let allocated = try HeapStats.threadAllocations() - allocatedBefore otherwise panic("a counter only rises")
+	let freed = try HeapStats.threadFrees() - freedBefore otherwise panic("a counter only rises")
+	print("{allocated == freed}")
+	return try count as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 4
 ```
 ```stdout
-0
+true
 ```
 
 <!-- test: executable-path -->
@@ -372,13 +380,13 @@ end 'main'
 ```
 
 <!-- test: optional-int-argument-negative-throws -->
-<!-- skip: language difference: ParseError has the case outOfRange, for a number past the range of the type a fromString reads, which a match on its cases names, where maxon's has invalidFormat alone (docs/DIFFERENCES.md: ParseError has the case outOfRange) -->
 <!-- Args: -5 -->
 ```maxon
 function main() returns ExitCode
 	try CommandLine.readOptionalIntArgument(1, otherwise: 1000) otherwise (e) 'bad'
 		match e 'kind'
 			invalidFormat then print("invalidFormat\n")
+			outOfRange then print("outOfRange\n")
 		end 'kind'
 		return 0
 	end 'bad'
@@ -393,13 +401,13 @@ invalidFormat
 ```
 
 <!-- test: optional-int-argument-non-numeric-throws -->
-<!-- skip: language difference: ParseError has the case outOfRange, for a number past the range of the type a fromString reads, which a match on its cases names, where maxon's has invalidFormat alone (docs/DIFFERENCES.md: ParseError has the case outOfRange) -->
 <!-- Args: twelve -->
 ```maxon
 function main() returns ExitCode
 	try CommandLine.readOptionalIntArgument(1, otherwise: 1000) otherwise (e) 'bad'
 		match e 'kind'
 			invalidFormat then print("invalidFormat\n")
+			outOfRange then print("outOfRange\n")
 		end 'kind'
 		return 0
 	end 'bad'

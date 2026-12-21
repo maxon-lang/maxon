@@ -155,10 +155,10 @@ end 'lendsResult'
 // tupleSource types the tuple that the statement s takes apart, and holds it in a local of its own when it is not a place
 // that can be read once for each element. It gives none after it reported why the value is no tuple of as many elements as
 // there are names.
-function tupleSource(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID, names Count, assignment bool, mutates syn ast.NodeIDList, mutates errs diag.ErrorList) returns Option with TupleSource
+function tupleSource(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID, names Count, site DestructureSite, mutates syn ast.NodeIDList, mutates errs diag.ErrorList) returns Option with TupleSource
 	let t = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
 	if t == ast.noType then return Option.none
-	if not requireTupleOf(c, p: p, ms: ms, s: s, t: t, names: names, assignment: assignment, errs: errs) then return Option.none
+	if not requireTupleOf(c, p: p, ms: ms, s: s, t: t, names: names, site: site, errs: errs) then return Option.none
 	if isPurePlace(ms.tree(), typing: c.typing, e: value) 'place'
 		return Option.some(TupleSource.make(value, ty: t, lends: placeLends(c, tree: ms.tree(), e: value)))
 	end 'place'
@@ -174,20 +174,33 @@ function tupleSource(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	return Option.some(TupleSource.make(name, ty: t, lends: lends))
 end 'tupleSource'
 
+// DestructureSite is the form that takes a tuple apart, which a refusal names as the author wrote it.
+enum DestructureSite
+	declared
+	assigned
+	looped
+end 'DestructureSite'
+
 // requireTupleOf is whether the value of type t that the statement s takes apart is a tuple of as many elements as there are
-// names, and reports why it is not; assignment is whether s assigns the elements rather than declaring names for them.
-function requireTupleOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, t ast.TypeID, names Count, assignment bool, mutates errs diag.ErrorList) returns bool
+// names, and reports why it is not.
+function requireTupleOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, t ast.TypeID, names Count, site DestructureSite, mutates errs diag.ErrorList) returns bool
 	if not ast.isTupleType(ms.types, reads: p.types, t: t) 'notTuple'
-		failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: diag.destructureNonTuple(nameOfType(p, ms: ms, t: t)), errs: errs)
+		let got = nameOfType(p, ms: ms, t: t)
+		let text = match site 'site'
+			declared or
+			assigned gives diag.destructureNonTuple(got)
+			looped gives "Unsupported: a destructuring `for` of '{got}' elements (only a TUPLE can be destructured — `for (x, y) in …` needs a source whose elements are tuples)"
+		end 'site'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: text, errs: errs)
 		return false
 	end 'notTuple'
 	let elements = ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count()
 	if elements == names then return true
-	if assignment 'assign'
-		failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: diag.tupleAssignArity("{elements}", names: "{names}"), errs: errs)
-	end 'assign' else 'declare'
-		failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: diag.destructureArity("{names}", elements: "{elements}"), errs: errs)
-	end 'declare'
+	match site 'arity'
+		declared then failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: diag.destructureArity("{names}", elements: "{elements}"), errs: errs)
+		assigned then failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: diag.tupleAssignArity("{elements}", names: "{names}"), errs: errs)
+		looped then failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: a destructuring `for` of {names} names against tuples of {elements} elements (every element must be named)", errs: errs)
+	end 'arity'
 	return false
 end 'requireTupleOf'
 
@@ -236,7 +249,7 @@ function checkDestruct(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let count = ms.tree().listLen(namesRef)
 	var syn = ast.NodeIDList.create(0)
 	let mark = errs.count()
-	match consumes tupleSource(c, p: p, ms: ms, s: s, value: ast.destructStmtInit(ms.tree(), id: s), names: count, assignment: false, syn: syn, errs: errs) 'source'
+	match consumes tupleSource(c, p: p, ms: ms, s: s, value: ast.destructStmtInit(ms.tree(), id: s), names: count, site: DestructureSite.declared, syn: syn, errs: errs) 'source'
 		some(source) then bindElements(c, p: p, ms: ms, s: s, source: source, namesRef: namesRef, syn: syn, errs: errs)
 		none then bindRefusedElements(c, p: p, ms: ms, s: s, namesRef: namesRef, mark: mark, errs: errs)
 	end 'source'
@@ -279,7 +292,7 @@ function checkTupleAssign(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let targetsRef = ast.tupleAssignStmtTargetsRef(ms.tree(), id: s)
 	let count = ms.tree().listLen(targetsRef)
 	var syn = ast.NodeIDList.create(0)
-	match consumes tupleSource(c, p: p, ms: ms, s: s, value: ast.tupleAssignStmtValue(ms.tree(), id: s), names: count, assignment: true, syn: syn, errs: errs) 'source'
+	match consumes tupleSource(c, p: p, ms: ms, s: s, value: ast.tupleAssignStmtValue(ms.tree(), id: s), names: count, site: DestructureSite.assigned, syn: syn, errs: errs) 'source'
 		some(source) then assignElements(c, p: p, ms: ms, s: s, source: source, targetsRef: targetsRef, syn: syn, errs: errs)
 		none then break
 	end 'source'
@@ -315,7 +328,7 @@ end 'assignElements'
 function declareTupleVariable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, varType ast.TypeID, lends bool, mutates bound ast.NodeIDList, mutates errs diag.ErrorList) returns ast.LocalID
 	let namesRef = ast.forStmtVarsRef(ms.tree(), id: s)
 	let count = ms.tree().listLen(namesRef)
-	if not requireTupleOf(c, p: p, ms: ms, s: s, t: varType, names: count, assignment: false, errs: errs) then return ast.noLocal
+	if not requireTupleOf(c, p: p, ms: ms, s: s, t: varType, names: count, site: DestructureSite.looped, errs: errs) then return ast.noLocal
 	let local = declareHidden(c, name: patternText(ms.tree(), s: s), t: varType, definedAt: s)
 	let name = localNameExpr(c, ms: ms, start: ms.tree().startOf(s), refAt: ms.tree().startOf(s), local: local, t: varType)
 	let source = TupleSource.make(name, ty: varType, lends: lends)

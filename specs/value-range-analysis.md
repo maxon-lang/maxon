@@ -8,65 +8,48 @@ category: codegen
 
 ## Documentation
 
-`refineValueRanges` is a Std-tier pass that runs after `threadConstantBranches` and before
-`commonSubexpressionElimination`. It computes a signed 64-bit interval for every integer value in
-a function — constants, `add`/`sub`/`mul` on known intervals (to the whole range whenever a corner
-could wrap: the language's integers wrap, so an interval that ignored it would be a lie), block
-arguments as the join of their incoming edges — iterated to a fixpoint with widening, and it
-REFINES an interval below a branch: in the blocks a compare's true edge dominates, its operands are
-narrowed by the predicate, and by its negation below the false edge. The refinement is relational
-through the other operand's own interval, which is how `high` inside `while low < high` is known to be
-at least `low + 1`.
-
-A compare whose outcome the intervals decide becomes a constant, the branch that read it becomes an
-unconditional branch, and the arm it can never take is dropped with everything only it reaches. A
-refinement that empties an interval marks the subtree below it dead: its ops write nothing and its
-edges feed no join, so a loop body a decided guard never enters cannot widen the counter it guards.
+A check on a value that could never fail it is not paid. Lowering emits a check only for what the check stage did not
+prove: `guard v NonNegative 0 else bN` and `guard v SignedAtMost K` for a cast into a range, `bounds index, length else bN`
+for an element access, and an arithmetic operation with an `else bN` for a sum, a difference or a product that may leave
+its type (the check stage refuses one it cannot prove, `E3057`, unless the program says what happens with `try`). The
+optimizer then drops a check that a dominating check or branch has already decided: one `guard v NonNegative` serves every
+later use of `v` below it.
 
 ### The shape it exists for
 
-`InsertRangeChecks` puts a cascade before every checked array access on an `ElementIndex =
-int(0 to u64.max)`: `cmp idx, 0, lt` and a branch to `__rc_panic`. On a counted loop's index that
-test is dead — the counter starts at its constant and only ever grows below the loop bound — and so is
-every later check of a value one check has already proven non-negative. Every checked read and write
-in every loop paid it: a compare, a branch, and where CSE reused the compare for a later access, a
-`setcc` into a callee-saved register and the register pressure that spills a loaded element.
+An element access on an `ElementIndex = int(0 to u64.max)` needs its index non-negative. On a counted loop's index
+that test is dead — the counter counts in a type that is non-negative and only ever grows below the loop bound — and so is
+every later check of a value one check has already proven non-negative. Every checked read and write in every loop
+would otherwise pay it: a compare, a branch, and the register pressure that spills a loaded element.
 
 ### The loop counter, worked
 
-`for i in 1 upto n`: the header's block argument joins `1` from the preheader with `i + 1` from the
-latch. The body is dominated by the true edge of the header's `i < n`, so inside it `i ≤ n − 1 ≤
-i64.max − 1` and the increment cannot wrap; the latch contributes `[2, i64.max]`, the join is
-`[1, i64.max]`, and the fixpoint holds. Without the refinement the increment could wrap and the
-counter would be unknown — the refinement is the whole of what proves a loop counter.
+`for i in 0 upto n` counts in `Count`, so `a.get(i)` makes no non-negative check at all: the access is `bounds i, length`
+and nothing else. A `Word` index that a `while` loop keeps, such as `low` in `while low < high`, is cast to `ElementIndex`
+at each use; where the loop's own test and the value's start prove the cast, no `guard v NonNegative` is left.
 
-### What the pass refuses, and why
+### What keeps its check
 
-- **Any operand type but `i64`, with one exception.** A byte load is zero-extended, a float is not
-  an integer, a narrow signed constant is a width the backends disagree about; none is modelled. A
-  `u64` compare's operands may exceed `i64.max`, so it is refined and decided only when both
-  operands' intervals already lie within `[0, i64.max]`, where the two orders agree.
-- **A refinement under a target with a second predecessor.** The narrowing holds only on the edge,
-  so it is pushed for exactly the blocks that edge's sole-predecessor target dominates.
-- **Any arithmetic that could wrap.** `add`, `sub` and `mul` go to the whole range unless every corner
-  of the result fits; `bitAnd` with a non-negative constant and a right shift by a constant are
-  bounded; everything else — loads, calls, parameters, division, other bit operations — is the whole
-  range.
+- **A counter that can walk below zero.** The cast of a loop-carried value that the loop's own test lets reach `-1`
+  keeps its check, and fails into its `otherwise` when it gets there.
+- **An increment that may pass `i64.max`.** A sum whose corner is outside the range is refused where it is written,
+  however it was refined below a branch.
+- **A value refined on one edge and used on the other.** What a branch says holds only below the edge that says it.
+- **A two-sided alias whose upper bound a runtime limit can exceed.** The counter proves the lower check and nothing
+  proves the upper.
 
 ⚠ A green case here proves nothing on its own — a check that is deleted was one the program never
-failed. The evidence is the emitted code (`--emit-ir`) of the shape cases (no `__rc_panic` block where a
-check was proven), which nothing in the suite pins, and the CONTROLS, each a program that must still panic because its value is NOT proven:
-a counter walked below zero, an increment that wraps past `i64.max`, a value refined on one edge and
-used on the other, a two-sided alias whose upper bound a runtime limit can exceed. With `add`
-saturating its corners instead of going to the whole range, exactly one case moves:
-`an-increment-that-wraps-still-panics` exits 3 through its `otherwise` where the panic is right.
+failed. The evidence is the emitted code (`--emit-ir`) of the shape cases (no `guard` where a
+check was proven), and the CONTROLS, each a program that must still refuse because its value is NOT proven:
+a counter walked below zero, an increment that may pass `i64.max`, a value refined on one edge and
+used on the other, a two-sided alias whose upper bound a runtime limit can exceed.
 
 ## Tests
 
 <!-- test: a-counted-loop-index-reads-with-no-range-check -->
-The shape the pass was opened for. `total`'s loop reads `a.get(i)` for a counter from 0: the emitted code
-(`--emit-ir`) holds no `__rc_panic` block in `total` (the `__rc_ok` label survives as the continuation's name), and
-the bound check is the first test the access makes.
+The shape the check was opened for. `total`'s loop reads `a.get(i)` for a counter from 0: the emitted code
+(`--emit-ir`) holds no `guard` in `total`, and
+the bound check is the only test the access makes.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
@@ -96,9 +79,9 @@ end 'main'
 ```
 
 <!-- test: a-value-checked-once-is-known-non-negative-after -->
-`i` is a plain `Word`, so its first access must check it. The second and third accesses sit in blocks
-the first check's `__rc_ok` dominates, where `i ≥ 0` is known: `bump`'s emitted code (`--emit-ir`) holds exactly one
-`__rc_panic` block.
+`i` is a plain `Word`, so its first access must check it. The second and third accesses sit below
+the first check, where `i ≥ 0` is known: `bump`'s emitted code (`--emit-ir`) holds exactly one
+`guard %i NonNegative`.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
@@ -130,7 +113,7 @@ end 'main'
 <!-- test: a-reverse-loop-proves-both-bounds -->
 The relational shape: `low` starts at 1 and grows, `high` starts at a value only known at run time
 and shrinks, and the loop runs while `low < high`. Below that test `high ≥ low + 1 ≥ 2`, so all
-four accesses need no range check: `reverseMiddle`'s emitted code (`--emit-ir`) holds no `__rc_panic` block.
+four accesses need no range check: `reverseMiddle`'s emitted code (`--emit-ir`) holds no `guard` and two `bounds`.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
@@ -175,10 +158,10 @@ end 'main'
 0
 ```
 
-<!-- test: a-user-compare-decided-by-a-counter-folds -->
-The general form, without an array: a user's own `i >= 0` inside a counted loop is decided true.
-`countNonNegative` is a leaf and is spliced into `main`, so the reading is `main`'s emitted code (`--emit-ir`): each
-inlined loop's body follows its `forhdr` with no compare against 0 between them.
+<!-- test: a-counter-compared-to-zero-in-its-loop-counts-every-iteration -->
+The general form, without an array: a user's own `i >= 0` inside a counted loop is true on every iteration, so
+`countNonNegative(5)` counts 5 and an empty loop counts 0. The compare itself stays: `countNonNegative`'s emitted code
+(`--emit-ir`) keeps its `cmp.ge i, 0`, which the loop adds to the count, so this case pins the count and not the compare's removal.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
@@ -206,112 +189,75 @@ end 'main'
 0
 ```
 
-<!-- test: a-counter-walked-below-zero-still-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- test: a-counter-walked-below-zero-still-fails-its-cast -->
 Control. `i` is a loop-carried value that the loop's own test bounds to `[-1, 2]`, so its check is
-undecided and stays; the fourth iteration reaches the door with `-1` and the door refuses.
+undecided and stays; the fourth iteration reaches the cast with `-1` and the cast fails into its `otherwise`.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
 typealias WordArray = Array with Word
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(1)
 	a.push(2)
 	a.push(3)
 	var i = 2 as Word
 	var t = 0 as Word
 	while i > -2 'walk'
-		t = t + (try a.get(i as ElementIndex) otherwise 0)
+		let index = try i as ElementIndex otherwise 'refused'
+			print("refused at {i} after {t}\n")
+			return 2
+		end 'refused'
+		t = try t + (try a.get(index) otherwise 0) otherwise panic("out of range")
 		i = i - 1
 	end 'walk'
-	if t != 6 'total'
-		return 2
-	end 'total'
 	return 0
 end 'main'
 ```
 ```exitcode
 2
 ```
-```stderr
-panic at a-counter-walked-below-zero-still-panics.test:13: Range check failed: value outside typealias 'ElementIndex'
-Stack trace:
-  in main
-  in mrt_start
-```
-
-<!-- test: an-increment-that-wraps-still-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-Control for wrapping. `big` is loaded, then refined to `[1, i64.max]` by the branch; `big + 1` has a
-corner outside the range, so it is the whole range and the check on `wrapped` stays. The value is
-`i64.min`, and the door refuses it. An interval arithmetic that clamped instead of widening would
-prove `wrapped ≥ 0`, delete the check, and the program would exit 3 through the `otherwise`.
-```maxon
-typealias Word = int(i64.min to i64.max)
-
-typealias WordArray = Array with Word
-
-function main() returns ExitCode
-	let a = WordArray.create(0)
-	a.push(9223372036854775807)
-	let big = try a.get(0) otherwise 0
-	if big <= 0 'small'
-		return 2
-	end 'small'
-	let wrapped = big + 1
-	let v = try a.get(wrapped as ElementIndex) otherwise 5
-	return 3 if v == 5 else 4
-end 'main'
-```
-```exitcode
-2
-```
-```stderr
-panic at an-increment-that-wraps-still-panics.test:13: Range check failed: value outside typealias 'ElementIndex'
-Stack trace:
-  in main
-  in mrt_start
+```stdout
+refused at -1 after 6
 ```
 
 <!-- test: a-refinement-stays-on-its-own-edge -->
-<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (docs/DIFFERENCES.md: try x as T is the checked cast of any value) -->
-Control for refinement scope. `v` is non-negative only below the true edge of `v >= 0`; the access
-sits below the FALSE edge, where `v ≤ -1` is what is known, and the door refuses. A refinement that
-leaked past its edge would delete the check and the program would exit 3.
+Control for refinement scope. `v` is non-negative only below the true edge of `v >= 0`; the cast
+sits below the FALSE edge, where `v ≤ -1` is what is known, and it fails. A refinement that
+leaked past its edge would delete the check and the program would go on to read the element.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
 typealias WordArray = Array with Word
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(-1)
 	a.push(7)
-	let v = try a.get(0) otherwise 0
+	let v = a.get(0)
 	if v >= 0 'nonNegative'
 		return 2
 	end 'nonNegative'
-	let w = try a.get(v as ElementIndex) otherwise 5
-	return 3 if w == 5 else 4
+	let index = try v as ElementIndex otherwise 'refused'
+		print("refused\n")
+		return 0
+	end 'refused'
+	// The cast was supposed to fail.
+	return 3 if index == 0 else 4
 end 'main'
 ```
 ```exitcode
-2
+0
 ```
-```stderr
-panic at a-refinement-stays-on-its-own-edge.test:13: Range check failed: value outside typealias 'ElementIndex'
-Stack trace:
-  in main
-  in mrt_start
+```stdout
+refused
 ```
 
 <!-- test: a-two-sided-alias-keeps-its-upper-check-under-a-runtime-bound -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Control for the upper bound. `Small = int(0 to 100)` is two-sided; the counter proves the cast's lower
 check and nothing proves the upper one under a bound only known at run time. With `n = 150` the cast
-at `i = 101` is refused, so the program never reaches its return.
+at `i = 101` fails, so the loop stops there.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
@@ -324,24 +270,25 @@ function weigh(x Small) returns Word
 end 'weigh'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(150)
-	let n = try a.get(0) otherwise 0
+	let n = a.get(0)
 	var t = 0 as Word
 	for i in 0 upto n 'each'
-		t = t + weigh(i as Small)
+		let small = try i as Small otherwise 'refused'
+			print("refused at {i} after {t}\n")
+			return 0
+		end 'refused'
+		t = try t + weigh(small) otherwise panic("out of range")
 	end 'each'
 	return 3 if t == 0 else 4
 end 'main'
 ```
 ```exitcode
-2
+0
 ```
-```stderr
-panic at a-two-sided-alias-keeps-its-upper-check-under-a-runtime-bound.test:16: Range check failed: value outside typealias 'Small'
-Stack trace:
-  in main
-  in mrt_start
+```stdout
+refused at 101 after 10100
 ```
 
 <!-- test: the-value-of-a-try-that-panics-is-what-the-try-gives -->
@@ -3301,4 +3248,27 @@ end 'main'
 ```
 ```stdout
 2 18446744073709551615
+```
+
+<!-- test: error.an-increment-that-may-wrap-is-refused -->
+A sum of a `Word` and a literal that may pass the word is refused naming `Word`, the type the program wrote, and not the range of the sum, which no program writes.
+```maxon
+typealias Word = int(i64.min to i64.max)
+
+typealias WordArray = Array with Word
+
+function main() returns ExitCode
+	var a = WordArray.create(0)
+	a.push(9223372036854775807)
+	let big = try a.get(0) otherwise 0
+	if big <= 0 'small'
+		return 2
+	end 'small'
+	let wrapped = big + 1
+	let v = try a.get(wrapped as ElementIndex) otherwise 5
+	return 3 if v == 5 else 4
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/value-range-analysis/error.an-increment-that-may-wrap-is-refused.maxon:13:20: the result of '+' may be above the maximum of Word, 9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```

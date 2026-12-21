@@ -31,8 +31,7 @@ division and shift operands, an operator applied to two operands of one type, a 
 operand, unary `-` and `not`, the comparison operators), an assignment, a `return`, a cast, a condition, an
 `otherwise` fallback of the wrong type, a `match` scrutinee, a builtin's operand (`sleep`, a command-line or
 subprocess string operand), `@heap`, an interpolated value, a member access, a destructuring of a value that
-is not a tuple, an equality operator whose `equals` does not return `bool`, and a generic function's argument
-of an unsupported kind (E3181).
+is not a tuple, and an equality operator whose `equals` does not return `bool`.
 
 ## Tests
 
@@ -562,14 +561,15 @@ end 'main'
 error E3005: <fragment>:19:12: Operator '==' dispatches 'Box.equals', which returns 'Box' — an equality operator requires the 'bool' result 'Equatable' declares
 ```
 
-<!-- test: error.a-generic-function-argument-of-an-instance-names-its-alias -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3181: a generic function's type parameter is inferred as a number, String, bool, Character, a type declaration or an enum, and a generic instance, whichever typealias names it, is none of these), which this compiler does not share: a type parameter takes any type (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
+<!-- test: a-generic-function-takes-a-generic-instance-named-by-an-alias -->
+A generic function's type parameter takes a generic instance, whichever typealias names it: `ident` hands the
+`Counts` array back.
 ```maxon
 typealias Count = int(0 to 100)
 
 typealias Counts = Array with Count
 
-function ident(a T) uses T returns T
+function ident(consumes a T) uses T returns T
 	return a
 end 'ident'
 
@@ -577,11 +577,15 @@ function main() returns ExitCode
 	var counts = Counts.create(0)
 	counts.push(1)
 	let c = ident(counts)
+	print("{c.count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3181: <fragment>:12:10: type parameter 'T' of 'ident' cannot be 'Counts': a generic function's type parameter is inferred as a number (a ranged typealias included), `String`, `bool`, `Character`, a `type` declaration or an enum; a generic instance, whichever typealias names it, is none of these
+```exitcode
+0
+```
+```stdout
+1
 ```
 
 <!-- test: error.a-union-and-an-int-on-an-operator-names-the-union -->
@@ -1771,21 +1775,91 @@ end 'main'
 3 -2 4 2 -3 false true true false
 ```
 
-<!-- test: error.a-generic-function-argument-of-a-typealiased-reader-names-the-alias -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3181: a generic function's type parameter is inferred as a number, String, bool, Character, a type declaration or an enum, and a generic instance, whichever typealias names it, is none of these), which this compiler does not share: a type parameter takes any type (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-`StdinReader` is a typealias of a generic instance, so it is none of the kinds a type parameter binds.
-
+<!-- test: a-generic-function-takes-a-typealiased-reader -->
+`StdinReader` is a typealias of a generic instance, and a generic function's type parameter takes it: the reader
+that `same` hands back reads the closed standard input as ended.
 ```maxon
-function same(value Item) uses Item returns Item
+function same(consumes value Item) uses Item returns Item
 	return value
 end 'same'
 
 function main() returns ExitCode
 	let reader = Console.stdin()
-	let again = same(reader)
+	var again = same(reader)
+	let read = try again.readLine() otherwise return 2
+	return match read 'read'
+		ended gives 0
+		line gives 1
+	end 'read'
+end 'main'
+```
+```exitcode
+0
+```
+
+<!-- test: error.a-slice-is-named-as-the-view-it-is -->
+A slice of an array is an `ArrayView`, a borrow of the array and no array of its own, so a message that names it names the view, never
+the alias of the array it was cut from: `Ints` beside `Ints` would tell the author nothing. The fix is `toArray()`.
+
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+function part(items Ints) returns Ints
+	return try items.slice(0, endIndex: 1) otherwise panic("slice")
+end 'part'
+
+function main() returns ExitCode
+	var items = Ints.create(0)
+	items.push(1)
+	let got = part(items)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3181: <fragment>:8:14: type parameter 'Item' of 'same' cannot be 'StdinReader': a generic function's type parameter is inferred as a number (a ranged typealias included), `String`, `bool`, `Character`, a `type` declaration or an enum; a generic instance, whichever typealias names it, is none of these
+error E3005: <fragment>:7:2: Cannot return 'ArrayView with Int' from function declared to return 'Ints'
+```
+
+<!-- test: error.a-slice-of-a-byte-array-is-named-as-the-view-not-as-the-byte-array -->
+The same holds for the library's `ByteArray`: a slice of one is an `ArrayView with Byte`, and the message says so instead of printing
+`ByteArray` on both sides.
+
+```maxon
+function part(bytes ByteArray) returns ByteArray
+	return try bytes.slice(0, endIndex: 1) otherwise panic("slice")
+end 'part'
+
+function main() returns ExitCode
+	let got = part("ab".toByteArray())
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:3:2: Cannot return 'ArrayView with Byte' from function declared to return 'ByteArray'
+```
+
+<!-- test: error.an-error-propagated-beside-the-programs-own-is-named-with-its-module -->
+The program's own `ParseError` and the library's are two types that print alike, so the message that holds one against the other
+names the library's with its module, as every message that holds two types against each other does, and the program's bare.
+
+```maxon
+enum ParseError implements Error
+	bad
+end 'ParseError'
+
+function parse() returns ExitCode throws stdlib.ParseError
+	throw stdlib.ParseError.outOfRange
+end 'parse'
+
+function run() returns ExitCode throws ParseError
+	return try parse()
+end 'run'
+
+function main() returns ExitCode
+	return try run() otherwise 1
+end 'main'
+```
+```maxoncstderr
+error E3059: <fragment>:11:9: type mismatch: 'try propagates 'stdlib.ParseError' but enclosing function throws 'ParseError' — add 'otherwise' to convert'
 ```

@@ -24,12 +24,12 @@ by a send through the service's handle. `answer` is a send-like operation that n
 A `Reply` is not a promise: it cannot be awaited, and it is not what E3216 or E3217 refuse.
 
 A `Reply` never leaves holding code. No function declares a result whose type can hold a `Reply` (E3222) — which covers a
-message's reply, a promise's payload and a helper's result — and no `async` call takes a parameter whose type can hold one;
-a `Reply` taken out of an acquired state cannot outlive the statement that opens the state (E3202). No closure captures a
+message's reply, a promise's payload and a helper's result — and no `async` call takes a parameter whose type can hold one.
+No closure captures a
 value that can hold a `Reply`, and no such value is widened to an interface type, because a function value and an interface
 value both carry what they hold to whatever code receives them (E3222). Inside service code it moves freely: state, fields,
 containers and message arguments. The check walks declarations — a service's own state is
-held by its cown and is not walked — the way the service handle cycle check does.
+not walked — the way the service handle cycle check does.
 
 ## Tests
 
@@ -978,48 +978,6 @@ end 'main'
 error E3222: specs/deferred-reply/error.a-reply-cannot-be-handed-to-a-coroutine.maxon:13:16: `async answerLater(…)` takes a parameter that can hold a Reply: a Reply never leaves the service code that holds it, and a coroutine is not holding code — a coroutine awaiting a Reply while its starter awaits the coroutine would wait on each other for ever
 ```
 
-<!-- test: error.a-reply-cannot-leave-an-acquire-block -->
-<!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-A `Reply` taken out of an acquired state is mutable data the statement that opens the state hands back, which the window rule
-(E3202) already refuses to let outlive the statement; the shape stays refused for a `Reply`.
-```maxon
-typealias Tally = int(0 to u64.max)
-
-typealias TallyReply = Reply with Tally
-
-typealias TallyReplyArray = Array with TallyReply
-
-service Gate
-	export var waiting as TallyReplyArray
-
-	static function create() returns Self
-		return Self{waiting: TallyReplyArray.create(0)}
-	end 'create'
-
-	export function ask() returns Tally throws ReplyStopped
-		let pending = reply.later()
-		self.waiting.push(pending)
-		return
-	end 'ask'
-end 'Gate'
-
-function main() returns ExitCode
-	let gate = spawn Gate.create()
-	let sink = TallyReplyArray.create(0)
-	// TODO: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire)
-	acquire gate 'held'
-		let moved = try gate.waiting.pop() otherwise return 1
-		sink.push(moved)
-	end 'held' otherwise 'stopped'
-		return 2
-	end 'stopped'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3202: <fragment>:25:15: 'try gate.waiting.pop() otherwise return 1' is mutable and cannot leave the statement that opens 'the isolated value'; a value leaving a one-statement open must be a value, immutable or a fresh isolated
-```
-
 <!-- test: error.a-deferring-message-cannot-be-called-directly -->
 A direct call has no reply cell to take, so only a send through the handle runs a deferring message.
 ```maxon
@@ -1140,14 +1098,13 @@ error E3222: specs/deferred-reply/error.a-reply-holder-cannot-be-passed-as-an-in
 ```
 
 <!-- test: error.a-reply-holder-cannot-be-returned-as-an-interface-value -->
-<!-- skip: language difference: a message that calls through an interface that does not require service may wait on another party while it holds its service (E3221), where maxon counts the call as no wait, and the fix that declares the interface 'requires service' does not reach it, since the error the test expects is of an earlier stage of the check, past which a check for the fixes does not run (docs/DIFFERENCES.md: Services) -->
 The same holds at a `return` into an interface-typed result.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-interface Sink
+interface Sink requires service
 	function weight() returns Tally
 end 'Sink'
 
@@ -1183,18 +1140,17 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:19:2: Cannot return a value from 'wrap' as the interface type 'Sink': a value that can hold a Reply cannot stand at an interface type: a Reply never leaves the service code that holds it, and an interface value carries its conformer to whatever code receives it. Keep the Reply-holding type concrete, or answer the Reply before the value is widened to 'Sink'
+error E3222: <fragment>:20:2: Cannot return a value from 'wrap' as the interface type 'Sink': a value that can hold a Reply cannot stand at an interface type: a Reply never leaves the service code that holds it, and an interface value carries its conformer to whatever code receives it. Keep the Reply-holding type concrete, or answer the Reply before the value is widened to 'Sink'
 ```
 
 <!-- test: error.a-reply-holder-cannot-be-stored-in-an-interface-field -->
-<!-- skip: language difference: a message that calls through an interface that does not require service may wait on another party while it holds its service (E3221), where maxon counts the call as no wait, and the fix that declares the interface 'requires service' does not reach it, since the error the test expects is of an earlier stage of the check, past which a check for the fixes does not run (docs/DIFFERENCES.md: Services) -->
 The same holds at a store into an interface-typed field.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 typealias TallyReply = Reply with Tally
 
-interface Sink
+interface Sink requires service
 	function weight() returns Tally
 end 'Sink'
 
@@ -1234,7 +1190,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: <fragment>:22:10: Cannot store a value into the field 'Shelf.sink', which is declared at the interface type 'Sink': a value that can hold a Reply cannot stand at an interface type: a Reply never leaves the service code that holds it, and an interface value carries its conformer to whatever code receives it. Keep the Reply-holding type concrete, or answer the Reply before the value is widened to 'Sink'
+error E3222: <fragment>:23:10: Cannot store a value into the field 'Shelf.sink', which is declared at the interface type 'Sink': a value that can hold a Reply cannot stand at an interface type: a Reply never leaves the service code that holds it, and an interface value carries its conformer to whatever code receives it. Keep the Reply-holding type concrete, or answer the Reply before the value is widened to 'Sink'
 ```
 
 <!-- test: error.a-reply-given-to-a-function-that-answers-it-is-moved -->
@@ -1417,9 +1373,8 @@ end 'main'
 error E3102: specs/deferred-reply/error.a-reply-given-to-a-function-on-one-branch-is-moved-after-the-branch.maxon:20:3: use of moved value 'pending': its ownership moved to parameter 'waiting'
 ```
 
-<!-- test: error.a-reply-cannot-be-bound-as-isolated -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `Reply` is unique and stays in the code that holds it, so it is never an `isolated` value a function could borrow.
+<!-- test: error.a-reply-a-function-is-only-lent-cannot-be-answered -->
+A `Reply` is answered once and by whoever holds it, so a function that is only lent one cannot answer it: the caller would still hold a `Reply` to answer.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -1444,11 +1399,13 @@ end 'Gate'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
+	gate.handle.shutdown()
+	gate.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:16:14: 'pending as isolated TallyReply' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
+error E3900: <fragment>:7:2: 'waiting' is borrowed, not owned, so it cannot be moved into parameter 'self'; 'Reply with Tally' cannot be copied ('Reply with Tally' is a reply that one service answers once), so move the whole value instead of copying it
 ```
 
 <!-- test: error.a-reply-sent-to-a-service-is-moved-whether-or-not-the-send-lands -->
@@ -1558,9 +1515,8 @@ end 'main'
 error E3102: <fragment>:12:3: use of moved value 'pending': its ownership moved to another binding at an earlier bind or assignment
 ```
 
-<!-- test: error.an-outer-union-holding-a-reply-matched-in-a-modify-block-cannot-store-the-reply-into-the-open-region -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`pe` is declared outside `modify bx`, so the `Reply` its `match` binds is read-only there, and building `Pe.waiting(q)` into the open `Hold` would store it.
+<!-- test: error.a-reply-bound-by-a-match-of-an-outer-union-cannot-be-stored-into-a-field -->
+`pe` is declared outside the `match`, so the `Reply` its arm binds is borrowed from it, and building `Pe.waiting(q)` into the field of `bx` would store it.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -1589,23 +1545,24 @@ service Gate
 	export function ask() returns Tally throws ReplyStopped
 		let pending = reply.later()
 		let pe = Pe.waiting(pending)
-		let bx = Hold.create() as Hold
-		// TODO: modify blocks are not supported in minimaxon
-		modify bx 'w'
-			match pe 'm'
-				none then print("none\n")
-				waiting(q) then bx.p = Pe.waiting(q)
-			end 'm'
-		end 'w'
+		var bx = Hold.create()
+
+		match pe 'm'
+			none then print("none\n")
+			waiting(q) then bx.p = Pe.waiting(q)
+		end 'm'
+
 		return
 	end 'ask'
 end 'Gate'
 
 function main() returns ExitCode
 	let gate = spawn Gate.create()
+	gate.handle.shutdown()
+	gate.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3196: <fragment>:33:39: cannot store a read-only 'TallyReply' into 'Pe.waiting.r' while 'w' is open; store a copy
+error E3900: <fragment>:33:38: 'q' is borrowed, not owned, so it cannot be moved into field 'r'; 'Reply with Tally' cannot be copied ('Reply with Tally' is a reply that one service answers once), so move the whole value instead of copying it
 ```

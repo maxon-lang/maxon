@@ -12,11 +12,11 @@ Match statements provide pattern matching on values, allowing you to execute dif
 
 ## Match Statement Syntax
 
-```maxon
+```text
 match <expression> 'identifier'
 	<pattern> then <statement>
 	<pattern1> or
-		<pattern2> then <statement>
+	<pattern2> then <statement>
 	default <statement>
 end 'identifier'
 ```
@@ -46,10 +46,10 @@ function main() returns ExitCode
 	let input = 3
 	match input 'eval'
 		1 or
-			2 then return 10
+		2 then return 10
 		3 or
-			4 or
-			5 then return 20
+		4 or
+		5 then return 20
 		default then return 0
 	end 'eval'
 end 'main'
@@ -498,7 +498,6 @@ end 'main'
 ```
 
 <!-- test: error.match-expression-fallthrough -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -510,11 +509,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/match-simple/error.match-expression-fallthrough.maxon:5:14: unexpected token: 'and'
+error E2010: <fragment>:5:14: Expected the end of the line but got 'and'
 ```
 
 <!-- test: error.match-fallthrough-with-return -->
-<!-- skip: language difference: E2025 is reported at the arm's statement and not at the `and` that follows it, where maxon reports it at the `and` (docs/SUBSET.md, Default parameter values, static fields, default throws and fallthrough) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -525,7 +523,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2025: specs/match-simple/error.match-fallthrough-with-return.maxon:5:20: match fallthrough with return: 'cannot combine 'fallthrough' with 'return''
+error E2025: <fragment>:5:10: match fallthrough with return: 'cannot combine 'fallthrough' with 'return''
 ```
 
 <!-- test: error.match-enum-not-exhaustive -->
@@ -548,8 +546,9 @@ end 'main'
 error E2026: specs/match-simple/error.match-enum-not-exhaustive.maxon:13:2: match on enum 'Color' is not exhaustive, missing: blue
 ```
 
-<!-- test: error.match-duplicate-pattern -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: a-duplicate-integer-pattern-is-won-by-the-first-arm -->
+An integer pattern that an earlier arm already covers is accepted; the first arm that matches runs, and
+the later arm never does.
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -560,12 +559,11 @@ function main() returns ExitCode
 	end 'check'
 end 'main'
 ```
-```maxoncstderr
-error E2027: specs/match-simple/error.match-duplicate-pattern.maxon:6:3: duplicate pattern in match: '1'
+```exitcode
+10
 ```
 
 <!-- test: error.match-missing-block-id -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -576,11 +574,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2042: specs/match-simple/error.match-missing-block-id.maxon:4:9: missing block identifier
+error E2010: <fragment>:4:9: Expected a label but got '\n'
 ```
 
 <!-- test: error.match-mismatched-block-id -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	let x = 1
@@ -591,7 +588,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2043: specs/match-simple/error.match-mismatched-block-id.maxon:7:2: block identifier mismatch: expected 'check', got 'wrong'
+error E2008: <fragment>:7:2: Mismatched end label: expected 'check', got 'wrong'
 ```
 
 <!-- test: error.match-default-not-last -->
@@ -624,7 +621,6 @@ error E2026: specs/match-simple/error.match-not-exhaustive.maxon:7:2: match is n
 ```
 
 <!-- test: error.match-duplicate-bool-pattern -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 
 A repeated `true` arm would be **silently dead code**, so
 it is refused by the same overlap rule every other pattern kind meets.
@@ -632,7 +628,7 @@ it is refused by the same overlap rule every other pattern kind meets.
 ⭐ **The point of the case is the SPELLING, not the refusal.** A bool arm folds to `BoolTrueValue`/
 `BoolFalseValue`, so a diagnostic built from the folded value would name `'1'` for a pattern the source
 writes as `true` — a message quoting a number that appears nowhere in the program. Its siblings do not do that
-(`enum-match-exhaustive` pins *"overlapping pattern in match: `'medium'` is already covered"*), and this
+(`enum-match-exhaustive` pins *"case `'medium'` is matched twice"*), and this
 case is what keeps it off the folded value. Keyed on the TOKEN rather than the value's type,
 because the question is about spelling: `-1` is two tokens, so a token-text rule has to leave every other
 pattern kind on the folded constant, and this case pins only the bool arm.
@@ -648,11 +644,12 @@ function pick(b bool) returns Integer
 end 'pick'
 
 function main() returns ExitCode
-	return pick(true) as ExitCode
+	print("{pick(true)}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2027: specs/match-simple/error.match-duplicate-bool-pattern.maxon:8:3: duplicate pattern in match: 'true'
+error E3006: specs/match-simple/error.match-duplicate-bool-pattern.maxon:8:3: 'true' is matched twice
 ```
 
 <!-- test: match-arm-field-assignment -->
@@ -780,4 +777,28 @@ end 'main'
 ```
 ```exitcode
 65
+```
+
+<!-- test: error.a-bool-pattern-matched-twice-is-named-as-the-source-writes-it -->
+A `bool` pattern that an earlier arm already matched is refused, and the refusal names it by the word the source writes, `true` or
+`false`.
+
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+function pick(b bool) returns Integer
+	return match b 'p'
+		true gives 1
+		false gives 2
+		true gives 3
+	end 'p'
+end 'pick'
+
+function main() returns ExitCode
+	print("{pick(true)}")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3006: <fragment>:8:3: 'true' is matched twice
 ```

@@ -1,22 +1,25 @@
 ---
 feature: regions-unique
 status: experimental
-keywords: [unique, is unique, move, clone, E3102, E3214]
+keywords: [noncopyable, is noncopyable, move, clone, E3102, E3900, E3918]
 category: semantics
 ---
 
-# `type X is unique`
+# `type X is noncopyable`
 
 ## Documentation
 
-A type declared `is unique`, spelled after its name, is never cloned or aliased: `let b = a` moves it, so
-reading `a` afterwards is E3102, and `clone()` is refused. A type with a unique field is unique too, with no
-declaration, and gets no generated `clone()`. The standard library's `Promise` is unique.
+A type declared `is noncopyable`, spelled after its name, is never cloned or aliased: `let b = a` moves it, so
+reading `a` afterwards is E3102, and `clone()` is refused (E3918). A type with a noncopyable field is
+noncopyable too, with no declaration, and gets no generated `clone()`. A value that is only borrowed (a plain
+parameter, a loop's element, a match binding) cannot be moved out (E3900), a `cond`, a `match` expression or a
+`try` that names noncopyable locals moves them, and `freeze` moves the value it freezes. The standard library's
+`Promise` is noncopyable.
 
 ## Tests
 
 <!-- test: unique-let-moves -->
-`let second = first` moves the unique ticket, so the read of `first` that follows is a use of a moved value.
+`let second = first` moves the noncopyable ticket, so the read of `first` that follows is a use of a moved value.
 
 ```maxon
 typealias Serial = int(0 to u64.max)
@@ -42,9 +45,8 @@ end 'main'
 error E3102: <fragment>:16:14: use of moved value 'first': its ownership moved to another binding at an earlier bind or assignment
 ```
 
-<!-- test: unique-clone-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A copy of a unique value would be a second owner, so `clone()` is refused.
+<!-- test: noncopyable-clone-refused -->
+A noncopyable value has one owner, so `clone()` of it is refused.
 
 ```maxon
 typealias Serial = int(0 to u64.max)
@@ -65,12 +67,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:14:13: 'Ticket' is unique and cannot be cloned
+error E3918: <fragment>:14:20: a value of 'Ticket' cannot be copied: 'Ticket' is declared 'is noncopyable'; remove 'is noncopyable' from 'Ticket' if its values can be copied, or move the value instead of copying it
 ```
 
-<!-- test: holder-of-unique-is-unique -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`Wallet` declares nothing, but its field holds a unique `Ticket`, so `Wallet` is unique and has no `clone()`.
+<!-- test: holder-of-noncopyable-is-noncopyable -->
+`Wallet` declares nothing, but its field holds a noncopyable `Ticket`, so `Wallet` is noncopyable too and cannot be cloned.
 
 ```maxon
 typealias Serial = int(0 to u64.max)
@@ -103,12 +104,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:26:13: 'Wallet' is unique (its field 'ticket' holds a unique 'Ticket') and cannot be cloned
+error E3918: <fragment>:26:20: a value of 'Wallet' cannot be copied: 'Wallet' holds 'Ticket' in its field 'ticket'; 'Ticket' is declared 'is noncopyable'; remove 'is noncopyable' from 'Ticket' if its values can be copied, or move the value instead of copying it
 ```
 
 
-<!-- test: a-unique-union-kept-by-a-call-while-its-match-binding-is-read-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- test: a-noncopyable-union-kept-by-a-call-while-its-match-binding-is-read-is-refused -->
 The `filled` arm lends `slot` to its `token` binding, so handing `slot` to `keep`, which keeps it, is refused whatever the call reads of `token`.
 
 ```maxon
@@ -129,8 +129,8 @@ end 'Slot'
 
 typealias SlotArray = Array with Slot
 
-function keep(slot Slot, k Tally) returns Tally
-	let kept = SlotArray.create(0)
+function keep(consumes slot Slot, k Tally) returns Tally
+	var kept = SlotArray.create(0)
 	kept.push(slot)
 	return k
 end 'keep'
@@ -145,11 +145,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:31:33: cannot pass 'slot' to parameter 'slot' of 'keep': it keeps a unique value, and 'slot' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
+error E3186: <fragment>:29:38: 'slot' is borrowed by a binding of an enclosing match on 'slot'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 'token' of its case 'filled'; 'Token' is declared 'is noncopyable'), so change it after the match
 ```
 
 <!-- test: a-match-binding-read-after-its-subject-is-moved-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The `filled` arm lends `slot` to its `token` binding, so handing `slot` to `keep`, which keeps it, is refused whatever the call reads of the payload binding `n`.
 
 ```maxon
@@ -170,8 +169,8 @@ end 'Slot'
 
 typealias SlotArray = Array with Slot
 
-function keep(slot Slot) returns Tally
-	let kept = SlotArray.create(0)
+function keep(consumes slot Slot) returns Tally
+	var kept = SlotArray.create(0)
 	kept.push(slot)
 	return 1
 end 'keep'
@@ -186,7 +185,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:31:33: cannot pass 'slot' to parameter 'slot' of 'keep': it keeps a unique value, and 'slot' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
+error E3186: <fragment>:29:38: 'slot' is borrowed by a binding of an enclosing match on 'slot'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 'token' of its case 'filled'; 'Token' is declared 'is noncopyable'), so change it after the match
 ```
 
 <!-- test: a-unique-local-kept-by-a-call-is-refused-when-read-afterwards -->
@@ -259,8 +258,7 @@ end 'main'
 error E3102: specs/regions-unique/a-unique-parameter-kept-by-a-call-is-refused-when-read-afterwards.maxon:22:21: use of moved value 'token': its ownership moved to parameter 'token'
 ```
 
-<!-- test: a-unique-parameter-pushed-twice-is-refused -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
+<!-- test: a-noncopyable-parameter-pushed-twice-is-refused -->
 A parameter the function itself keeps is moved by the first `push`, so the second reads a moved value.
 
 ```maxon
@@ -276,23 +274,23 @@ end 'Token'
 
 typealias TokenArray = Array with Token
 
-function keepTwice(token Token, shelf TokenArray)
+function keepTwice(consumes token Token, mutates shelf TokenArray)
 	shelf.push(token)
 	shelf.push(token)
 end 'keepTwice'
 
 function main() returns ExitCode
-	let shelf = TokenArray.create(0)
+	var shelf = TokenArray.create(0)
 	keepTwice(Token.create(1), shelf: shelf)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:16:13: use of moved value 'token': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:16:13: use of moved value 'token': its ownership moved to parameter 'value'
 ```
 
 <!-- test: a-unique-parameter-bound-to-a-second-name-twice-is-refused -->
-`let first = token` moves a unique parameter exactly as it moves a local, so `let second = token` reads a moved value.
+`let first = token` moves a noncopyable parameter exactly as it moves a local, so `let second = token` reads a moved value.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -322,7 +320,7 @@ error E3102: <fragment>:14:15: use of moved value 'token': its ownership moved t
 ```
 
 <!-- test: a-lent-unique-parameter-rebound-reads-through-the-new-name -->
-`let b = a` hands a lent unique parameter to `b`, so `b` is the live name and reading it is legal.
+`let b = a` hands a lent noncopyable parameter to `b`, so `b` is the live name and reading it is legal.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -353,7 +351,7 @@ end 'main'
 ```
 
 <!-- test: a-lent-unique-parameter-rebound-is-pushed-through-the-new-name -->
-The new name of a rebound unique parameter can be handed on, which moves it once more.
+The new name of a rebound noncopyable parameter can be handed on, which moves it once more.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -448,7 +446,7 @@ end 'main'
 ```
 
 <!-- test: a-unique-parameter-handed-to-a-mutable-parameter-stays-readable -->
-Handing a unique parameter to a `mutable` parameter lends it for the call, so the parameter is read again afterwards, including in the handler of the `try` that made the call.
+Handing a noncopyable parameter to a `mutates` parameter lends it for the call, so the parameter is read again afterwards, including in the handler of the `try` that made the call.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -546,7 +544,7 @@ error E3102: specs/regions-unique/a-unique-local-kept-by-a-call-in-a-loop-is-ref
 ```
 
 <!-- test: a-let-unique-handed-to-a-keeping-parameter-moves -->
-A `let` unique handed to a keeping parameter moves into the call, and nothing reads it afterwards.
+A `let` noncopyable handed to a keeping parameter moves into the call, and nothing reads it afterwards.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -733,9 +731,8 @@ end 'main'
 error E3102: specs/regions-unique/a-unique-union-kept-by-a-call-is-refused-when-matched-afterwards.maxon:28:8: use of moved value 'slot': its ownership moved to parameter 'slot'
 ```
 
-<!-- test: a-unique-field-read-handed-to-a-keeping-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`keep` stores its argument, which would move the unique `token` out of `holder`'s field, and a field cannot be moved out.
+<!-- test: a-noncopyable-field-handed-to-a-consuming-parameter-moves-it -->
+`keep` consumes its argument, so handing it `holder.token` moves the token out of the holder's field.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -758,26 +755,28 @@ end 'Holder'
 
 typealias TokenArray = Array with Token
 
-function keep(token Token) returns Tally
-	let kept = TokenArray.create(0)
+function keep(consumes token Token) returns Tally
+	var kept = TokenArray.create(0)
 	kept.push(token)
 	return 1
 end 'keep'
 
 function main() returns ExitCode
-	let holder = Holder.create(1)
+	var holder = Holder.create(1)
 	holder.token.n = 2
 	let moved = keep(holder.token)
 	print("{moved}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3214: <fragment>:32:14: cannot pass 'holder.token' to parameter 'token' of 'keep': it keeps a unique value, and a unique value cannot be moved out of a field or an element it was only read from; move it out with `pop` or `remove`, or `swap` it out of an isolated field
+```stdout
+1
+```
+```exitcode
+0
 ```
 
-<!-- test: a-unique-element-read-handed-to-a-keeping-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- test: a-noncopyable-element-read-handed-to-a-keeping-parameter-is-refused -->
 An element read from an array names a slot the array goes on owning, so a keeping parameter cannot take it; `pop` moves one out.
 
 ```maxon
@@ -793,14 +792,14 @@ end 'Token'
 
 typealias TokenArray = Array with Token
 
-function keep(token Token) returns Tally
-	let kept = TokenArray.create(0)
+function keep(consumes token Token) returns Tally
+	var kept = TokenArray.create(0)
 	kept.push(token)
 	return 1
 end 'keep'
 
 function main() returns ExitCode
-	let tokens = TokenArray.create(0)
+	var tokens = TokenArray.create(0)
 	tokens.push(Token.create(1))
 	let moved = keep(try tokens.get(0) otherwise panic("one element"))
 	print("{moved}\n")
@@ -808,7 +807,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:24:14: cannot pass 'try tokens.get(0) otherwise panic("one element")' to parameter 'token' of 'keep': it keeps a unique value, and a unique value cannot be moved out of a field or an element it was only read from; move it out with `pop` or `remove`, or `swap` it out of an isolated field
+error E3901: <fragment>:23:30: 'get' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'token'; 'Token' cannot be copied ('Token' is declared 'is noncopyable'), so take it out with remove, swapRemove, pop or drain, or keep it in a Slots and take it
 ```
 
 <!-- test: a-unique-popped-from-an-array-is-handed-to-a-keeping-parameter -->
@@ -888,7 +887,7 @@ end 'main'
 ```
 
 <!-- test: an-array-of-uniques-kept-by-a-call-is-refused-when-read-afterwards -->
-An array holding a unique is unique-holding, so `keep` storing it moves `tokens`.
+An array holding a noncopyable is noncopyable-holding, so `keep` storing it moves `tokens`.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -958,7 +957,7 @@ false 1
 ```
 
 <!-- test: a-tuple-holding-a-unique-kept-by-a-call-is-refused-when-read-afterwards -->
-A tuple holding a unique is unique-holding, so `keep` storing it moves `pair`.
+A tuple holding a noncopyable is noncopyable-holding, so `keep` storing it moves `pair`.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1040,7 +1039,6 @@ error E3102: specs/regions-unique/error.a-unique-payload-of-a-var-union-kept-by-
 ```
 
 <!-- test: a-payload-binding-read-after-its-subject-is-handed-to-a-consuming-call-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 The `filled` arm moves the payload of `slot` into `token`, so handing the whole union to `Box.wrap` makes the later read of `token` in the same statement a use of a moved value.
 
 ```maxon
@@ -1062,7 +1060,7 @@ end 'Slot'
 type Box
 	export var slot as Slot
 
-	static function wrap(slot Slot) returns Self
+	static function wrap(consumes slot Slot) returns Self
 		return Self{slot: slot}
 	end 'wrap'
 
@@ -1081,12 +1079,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:34:61: use of moved value 'token': its ownership moved to the parameter 'slot' of 'Box.wrap', which keeps it
+error E3186: <fragment>:33:46: 'slot' is borrowed by a binding of an enclosing match on 'slot'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 'token' of its case 'filled'; 'Token' is declared 'is noncopyable'), so change it after the match
 ```
 
-<!-- test: a-var-bound-to-a-unique-field-read-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`alias` would name the unique `token` while `holder` still holds it, and a unique value has one name.
+<!-- test: a-field-read-after-it-was-moved-into-a-var-is-refused -->
+`var alias = holder.token` moves the token out of the holder's field, so the read of `holder.token.n` after it is refused.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1116,12 +1113,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:22:6: cannot bind 'alias' to a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
+error E3102: <fragment>:24:23: 'holder.token.n' overlaps 'holder.token', which was moved into variable 'alias' at line 22; assign 'holder.token' again before using it
 ```
 
-<!-- test: a-let-bound-to-a-unique-element-read-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An element read from an array names a slot the array goes on owning, so a name cannot alias it.
+<!-- test: a-let-bound-to-an-element-read-names-the-element-in-place -->
+A `let` bound to `tokens.get(0)` is lent the element where the array holds it, and the array still owns it, so reading both prints the token and the count of the array.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1139,18 +1135,21 @@ typealias TokenArray = Array with Token
 function main() returns ExitCode
 	var tokens = TokenArray.create(0)
 	tokens.push(Token.create(1))
-	let alias = try tokens.get(0) otherwise panic("one element")
-	print("{alias.n}\n")
+	let alias = tokens.get(0)
+	print("{alias.n} {tokens.count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3214: <fragment>:17:6: cannot bind 'alias' to a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
+```stdout
+1 1
+
+```
+```exitcode
+0
 ```
 
-<!-- test: a-conditional-with-a-unique-field-read-arm-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The conditional hands back the field's unique, which would then have two names.
+<!-- test: a-conditional-with-a-noncopyable-field-read-arm-is-refused -->
+The conditional moves the borrowed parameters' tokens into its result, which a parameter that is only read cannot give.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1185,12 +1184,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:21:28: cannot join a unique value read out of a field or an element with another value: the field or element goes on owning it, and a unique value has one name; apply the use inside each arm instead, as `f(t) if c else f(fresh)` does
+error E3900: <fragment>:21:22: 'holder.token' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; 'Token' cannot be copied ('Token' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: <fragment>:21:41: 'other' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; 'Token' cannot be copied ('Token' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
-<!-- test: a-let-bound-to-a-unique-tuple-element-read-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A tuple element read is a read out of a slot the tuple goes on owning.
+<!-- test: a-let-bound-to-a-tuple-element-moves-it-out -->
+`let alias = pair.0` moves the first element out of the tuple, and `pair.1` stays readable.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1210,12 +1209,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3214: <fragment>:14:6: cannot bind 'alias' to a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
+```stdout
+1 2
+```
+```exitcode
+0
 ```
 
 <!-- test: a-unique-field-is-read-through-without-an-alias -->
-`holder.token.n` reads a scalar through the field, which names no unique.
+`holder.token.n` reads a scalar through the field, which names no noncopyable.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1251,9 +1253,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-unique-field-bound-to-a-view-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`view` is another spelling of `let`, and a `let` names the unique it is bound to, so the field is no longer the only name for it.
+<!-- test: a-let-bound-to-a-noncopyable-field-moves-it-out -->
+`view` is another spelling of `let`, and a `let` bound to `holder.token` moves the token out of the holder's field.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1281,13 +1282,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3214: <fragment>:22:6: cannot bind 'lent' to a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
+```stdout
+4
+```
+```exitcode
+0
 ```
 
-<!-- test: a-for-binding-over-uniques-handed-to-a-keeping-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The loop lends each element of `tokens`, so `keep` cannot take it.
+<!-- test: a-for-binding-over-noncopyables-handed-to-a-keeping-parameter-is-refused -->
+The loop lends each element of `tokens`, so `keep`, which consumes its parameter, cannot take it.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1302,14 +1305,14 @@ end 'Token'
 
 typealias TokenArray = Array with Token
 
-function keep(token Token) returns Tally
-	let kept = TokenArray.create(0)
+function keep(consumes token Token) returns Tally
+	var kept = TokenArray.create(0)
 	kept.push(token)
 	return 1
 end 'keep'
 
 function main() returns ExitCode
-	let tokens = TokenArray.create(0)
+	var tokens = TokenArray.create(0)
 	tokens.push(Token.create(1))
 	for token in tokens 'each'
 		print("{keep(token)}\n")
@@ -1318,7 +1321,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:26:11: cannot pass 'token' to parameter 'token' of 'keep': it keeps a unique value, and 'token' is only lent by the loop; move it out with `pop` or `remove`
+error E3900: <fragment>:24:16: 'token' is borrowed, not owned, so it cannot be moved into parameter 'token'; 'Token' cannot be copied ('Token' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
 <!-- test: a-for-binding-over-uniques-handed-to-a-reading-parameter-is-accepted -->
@@ -1357,9 +1360,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-tuple-element-binding-handed-to-a-keeping-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Destructuring lends the tuple's element, so `keep` cannot take it.
+<!-- test: a-tuple-element-destructured-and-handed-to-a-consuming-parameter-moves-it -->
+Destructuring moves the tuple's element out, so `keep`, which consumes it, takes it.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1374,8 +1376,8 @@ end 'Token'
 
 typealias TokenArray = Array with Token
 
-function keep(token Token) returns Tally
-	let kept = TokenArray.create(0)
+function keep(consumes token Token) returns Tally
+	var kept = TokenArray.create(0)
 	kept.push(token)
 	return 1
 end 'keep'
@@ -1387,13 +1389,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3214: <fragment>:24:10: cannot pass 'token' to parameter 'token' of 'keep': it keeps a unique value, and 'token' is only lent by the tuple it was destructured from; move it out with `pop` or `remove`
+```stdout
+1 2
+```
+```exitcode
+0
 ```
 
-<!-- test: a-record-holding-an-array-of-uniques-is-unique-and-cannot-be-cloned -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`Wallet`'s only field is an `Array with Ticket`, an instance rather than a named record, and the one walk that decides uniqueness reaches the `Ticket` inside it, so `clone()` is refused.
+<!-- test: a-record-holding-an-array-of-noncopyables-is-noncopyable-and-cannot-be-cloned -->
+`Wallet`'s only field is an `Array with Ticket`, an instance rather than a named record, and the one walk that decides whether a value can be copied reaches the `Ticket` inside it, so `clone()` is refused.
 
 ```maxon
 typealias Serial = int(0 to u64.max)
@@ -1430,12 +1434,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:29:13: 'Wallet' is unique (its field 'tickets' holds a unique 'Tickets') and cannot be cloned
+error E3918: <fragment>:30:20: a value of 'Wallet' cannot be copied: 'Wallet' holds 'Array with Ticket' in its field 'tickets'; 'Array with Ticket' holds 'Ticket' as its elements; 'Ticket' is declared 'is noncopyable'; remove 'is noncopyable' from 'Ticket' if its values can be copied, or move the value instead of copying it
 ```
 
-<!-- test: a-record-holding-an-array-of-uniques-is-unique-and-cannot-be-frozen -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same `Wallet` is unique, so `freeze` is refused for the reason `clone()` is.
+<!-- test: a-record-holding-an-array-of-noncopyables-can-be-frozen -->
+The same `Wallet` cannot be copied, but `freeze` moves it, so `freeze(Wallet.create(7))` is accepted and its count is read.
 
 ```maxon
 typealias Serial = int(0 to u64.max)
@@ -1470,13 +1473,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3214: <fragment>:28:22: 'Wallet' is unique (its field 'tickets' holds a unique 'Tickets') and cannot be frozen
+```stdout
+1
+```
+```exitcode
+0
 ```
 
-<!-- test: a-for-binding-over-uniques-assigned-to-a-field-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The loop only lends each element of `tokens`, so storing it in `holder.token` would give a unique value two owners.
+<!-- test: a-for-binding-over-noncopyables-assigned-to-a-field-is-refused -->
+The loop only lends each element of `tokens`, so storing it in `holder.token` would give a noncopyable value two owners.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1511,12 +1516,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:28:18: cannot store into 'token' a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
+error E3900: <fragment>:27:18: 'token' is borrowed, not owned, so it cannot be moved into field 'token'; 'Token' cannot be copied ('Token' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
-<!-- test: a-for-binding-over-uniques-returned-from-the-function-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Returning the lent element would hand a unique value the array still owns to the caller.
+<!-- test: a-for-binding-over-noncopyables-returned-from-the-function-is-refused -->
+Returning the lent element would hand a noncopyable value the array still owns to the caller.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1547,12 +1551,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:16:10: cannot return a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
+error E3900: <fragment>:16:10: 'token' is borrowed, not owned, so it cannot be moved into the return value; 'Token' cannot be copied ('Token' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
-<!-- test: a-for-binding-over-uniques-pushed-into-another-array-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Pushing the lent element into `kept` would give a unique value to a second array.
+<!-- test: a-for-binding-over-noncopyables-pushed-into-another-array-is-refused -->
+Pushing the lent element into `kept` would give a noncopyable value to a second array.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1579,12 +1582,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:20:13: cannot store into 'an element of the container push writes' a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
+error E3900: <fragment>:19:13: 'token' is borrowed, not owned, so it cannot be moved into parameter 'value'; 'Token' cannot be copied ('Token' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
-<!-- test: a-for-binding-over-uniques-bound-to-a-var-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Binding the lent element to a `var` would make a second name for a unique value.
+<!-- test: a-for-binding-over-noncopyables-bound-to-a-var-is-refused -->
+Binding the lent element to a `var` would make a second name for a noncopyable value.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1610,12 +1612,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:19:7: cannot bind 'second' to a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
+error E3900: <fragment>:18:16: 'token' is borrowed, not owned, so it cannot be moved into variable 'second'; 'Token' cannot be copied ('Token' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
-<!-- test: a-for-over-an-array-of-unique-payload-unions-may-not-write-the-array -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-Each element is a union holding a unique `Ticket`, so the loop drains `slots` and the body may not write it, as it may not write an array of uniques it drains.
+<!-- test: a-for-over-an-array-of-noncopyable-payload-unions-may-not-write-the-array -->
+Each element is a union holding a noncopyable `Ticket`, so `slots.drain()` moves each out and the body may not write `slots`.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1638,7 +1639,7 @@ typealias SlotArray = Array with Slot
 function main() returns ExitCode
 	var slots = SlotArray.create(0)
 	slots.push(Slot.held(Ticket.create(1)))
-	for slot in slots 'each'
+	for slot in slots.drain() 'each'
 		match slot 'which'
 			held(ticket) then print("{ticket.n}\n")
 			empty then print("empty\n")
@@ -1649,12 +1650,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:29:9: cannot write through a read-only value while 'each' drains it
+error E3186: <fragment>:27:3: 'slots' is drained by the enclosing loop over 'slots.drain()', which moves its elements out while the body runs, so 'slots' cannot be used here; use it after the loop
 ```
 
-<!-- test: freezing-an-array-of-uniques-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An array holding `Ticket`s is itself unique, so it cannot be frozen, as a record holding the same array cannot.
+<!-- test: an-array-of-noncopyables-can-be-frozen -->
+`freeze` moves the array, so an array holding noncopyable `Ticket`s can be frozen and its count read.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1681,8 +1681,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3214: <fragment>:21:22: 'TicketArray' is unique (its field 'element' holds a unique 'Ticket') and cannot be frozen
+```stdout
+1
+```
+```exitcode
+0
 ```
 
 <!-- test: a-receiver-holding-uniques-read-by-a-builtin-twice-is-accepted -->
@@ -1720,7 +1723,7 @@ end 'main'
 
 
 <!-- test: a-let-rebind-of-a-let-unique-value-moves-it -->
-`first` is a `let` holding a unique value, and `let second = first` moves it, exactly as it does from a `var`: the read of `first` that follows is a use of a moved value.
+`first` is a `let` holding a noncopyable value, and `let second = first` moves it, exactly as it does from a `var`: the read of `first` that follows is a use of a moved value.
 ```maxon
 typealias Number = int(0 to 999)
 
@@ -1748,7 +1751,7 @@ error E3102: <fragment>:19:10: use of moved value 'first': its ownership moved t
 ```
 
 <!-- test: a-let-rebind-of-a-reply-moves-it -->
-A `Reply` is unique, so `let moved = pending` moves it out of `pending` and the later `pending.answer(4)` is a use of a moved value.
+A `Reply` is noncopyable, so `let moved = pending` moves it out of `pending` and the later `pending.answer(4)` is a use of a moved value.
 ```maxon
 typealias Number = int(0 to 999)
 
@@ -1782,9 +1785,8 @@ end 'main'
 error E3102: <fragment>:15:3: use of moved value 'pending': its ownership moved to another binding at an earlier bind or assignment
 ```
 
-<!-- test: a-unique-union-copied-in-the-arm-that-lends-it-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`match slot` lends the unique union to its arm, whose `token` binding views it, so `let copy = slot` in that arm gives the union a second name while it is lent.
+<!-- test: a-noncopyable-union-copied-in-the-arm-that-lends-it-is-refused -->
+`match slot` lends the noncopyable union to its arm, whose `token` binding views it, so `let copy = slot` in that arm gives the union a second name while it is lent.
 ```maxon
 typealias Tally = int(0 to 1024)
 
@@ -1811,11 +1813,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:22:33: cannot move or copy the unique value matched by 'slot' inside the arm that lends it: the arm's bindings view it, and a unique value has one name; move or copy it before or after the `match`
+error E3186: <fragment>:21:33: 'slot' is borrowed by a binding of an enclosing match on 'slot'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 'token' of its case 'filled'; 'Token' is declared 'is noncopyable'), so change it after the match
 ```
 
-<!-- test: a-unique-union-kept-by-a-call-in-the-arm-that-lends-it-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- test: a-noncopyable-union-kept-by-a-call-in-the-arm-that-lends-it-is-refused -->
 `keep` stores its argument, which moves `slot` out from under the `token` binding the arm reads, so the call is refused even though `token` is read before it.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1835,8 +1836,8 @@ end 'Slot'
 
 typealias SlotArray = Array with Slot
 
-function keep(slot Slot) returns Tally
-	let kept = SlotArray.create(0)
+function keep(consumes slot Slot) returns Tally
+	var kept = SlotArray.create(0)
 	kept.push(slot)
 	return 1
 end 'keep'
@@ -1851,11 +1852,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:31:40: cannot pass 'slot' to parameter 'slot' of 'keep': it keeps a unique value, and 'slot' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
+error E3186: <fragment>:29:45: 'slot' is borrowed by a binding of an enclosing match on 'slot'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 'token' of its case 'filled'; 'Token' is declared 'is noncopyable'), so change it after the match
 ```
 
-<!-- test: a-unique-union-stored-in-a-field-in-the-arm-that-lends-it-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- test: a-noncopyable-union-stored-in-a-field-in-the-arm-that-lends-it-is-refused -->
 Storing `slot` into a field in its own arm moves it, which the arm refuses.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1876,14 +1876,14 @@ end 'Slot'
 type Holder is noncopyable
 	export var slot as Slot
 
-	static function create(slot Slot) returns Self
+	static function create(consumes slot Slot) returns Self
 		return Self{slot: slot}
 	end 'create'
 end 'Holder'
 
 function main() returns ExitCode
 	let slot = Slot.filled(Token.create(1))
-	let holder = Holder.create(Slot.empty)
+	var holder = Holder.create(Slot.empty)
 	match slot 'which'
 		empty then print("empty\n")
 		filled(token) then holder.slot = slot
@@ -1892,11 +1892,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:31:36: cannot move or copy the unique value matched by 'slot' inside the arm that lends it: the arm's bindings view it, and a unique value has one name; move or copy it before or after the `match`
+error E3186: <fragment>:30:36: 'slot' is borrowed by a binding of an enclosing match on 'slot'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 'token' of its case 'filled'; 'Token' is declared 'is noncopyable'), so change it after the match
 ```
 
-<!-- test: a-closure-capturing-the-matched-unique-union-in-its-arm-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- test: a-closure-capturing-the-matched-noncopyable-union-in-its-arm-is-refused -->
 A closure made in the arm captures `slot`, which moves it into the closure.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1937,11 +1936,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:35:60: cannot move or copy the unique value matched by 'slot' inside the arm that lends it: the arm's bindings view it, and a unique value has one name; move or copy it before or after the `match`
+error E3186: <fragment>:34:56: 'slot' is borrowed by a binding of an enclosing match on 'slot'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 'token' of its case 'filled'; 'Token' is declared 'is noncopyable'), so change it after the match
 ```
 
-<!-- test: a-record-holding-the-matched-unique-union-kept-in-the-arm-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- test: a-record-holding-the-matched-noncopyable-union-kept-in-the-arm-is-refused -->
 The arm of `match holder.slot` lends the record `holder` that owns the union, so a call that keeps `holder` is refused.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1962,15 +1960,15 @@ end 'Slot'
 type Holder is noncopyable
 	export var slot as Slot
 
-	static function create(slot Slot) returns Self
+	static function create(consumes slot Slot) returns Self
 		return Self{slot: slot}
 	end 'create'
 end 'Holder'
 
 typealias HolderArray = Array with Holder
 
-function keepHolder(holder Holder) returns Tally
-	let kept = HolderArray.create(0)
+function keepHolder(consumes holder Holder) returns Tally
+	var kept = HolderArray.create(0)
 	kept.push(holder)
 	return 1
 end 'keepHolder'
@@ -1985,13 +1983,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:39:40: cannot pass 'holder' to parameter 'holder' of 'keepHolder': it keeps a unique value, and 'holder' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
-error E3207: <fragment>:39:51: 'keepHolder' needs a writable parameter 'holder' at line 29; 'holder' is read-only while 'which' is open
+error E3186: <fragment>:37:51: 'holder' is borrowed by a binding of an enclosing match on 'holder.slot'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 'token' of its case 'filled'; 'Token' is declared 'is noncopyable'), so change it after the match
 ```
 
 <!-- test: an-operand-of-a-cond-scrutinee-kept-in-the-arm-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Either operand of a `cond` scrutinee may be the union the arm views, so keeping `other` in the arm is refused as keeping `slot` is.
+A `cond` scrutinee moves both operands into its result, so `other` is a moved value when the arm keeps it.
+
 ```maxon
 typealias Tally = int(0 to 1024)
 
@@ -2010,8 +2007,8 @@ end 'Slot'
 
 typealias SlotArray = Array with Slot
 
-function keep(slot Slot) returns Tally
-	let kept = SlotArray.create(0)
+function keep(consumes slot Slot) returns Tally
+	var kept = SlotArray.create(0)
 	kept.push(slot)
 	return 1
 end 'keep'
@@ -2028,13 +2025,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:33:40: cannot pass 'other' to parameter 'slot' of 'keep': it keeps a unique value, and 'other' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
-error E3207: <fragment>:33:45: 'keep' needs a writable parameter 'slot' at line 21; 'other' is read-only while 'which' is open
+error E3102: <fragment>:31:45: use of moved value 'other': its ownership moved to the result of a conditional or match
 ```
 
-<!-- test: a-by-reference-unique-union-kept-in-its-own-arm-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `mutable` parameter that is matched is lent to its arms the same way a local is.
+<!-- test: a-by-reference-noncopyable-union-kept-in-its-own-arm-is-refused -->
+A `mutates` parameter that is matched cannot be handed to a consuming call in its arm, as a local cannot be.
+
 ```maxon
 typealias Tally = int(0 to 1024)
 
@@ -2053,8 +2049,8 @@ end 'Slot'
 
 typealias SlotArray = Array with Slot
 
-function keep(slot Slot) returns Tally
-	let kept = SlotArray.create(0)
+function keep(consumes slot Slot) returns Tally
+	var kept = SlotArray.create(0)
 	kept.push(slot)
 	return 1
 end 'keep'
@@ -2073,7 +2069,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:29:40: cannot pass 'slot' to parameter 'slot' of 'keep': it keeps a unique value, and 'slot' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
+error E3900: <fragment>:28:45: 'slot' is borrowed, not owned, so it cannot be moved into parameter 'slot'; 'Slot' cannot be copied ('Slot' holds 'Token' in the payload 'token' of its case 'filled'; 'Token' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
 <!-- test: a-unique-union-lent-to-a-reading-call-in-its-own-arm-runs -->
@@ -2118,7 +2114,7 @@ end 'main'
 ```
 
 <!-- test: a-unique-union-kept-after-the-match-ends-runs -->
-The refusal covers the arm only: after the `match` the union is moved as any unique value is.
+The refusal covers the arm only: after the `match` the union is moved as any noncopyable value is.
 ```maxon
 typealias Tally = int(0 to 1024)
 
@@ -2162,7 +2158,7 @@ end 'main'
 ```
 
 <!-- test: another-unique-union-kept-in-the-arm-runs -->
-Only the union the `match` lends is refused: a second unique variable is kept in the arm as it would be anywhere.
+Only the union the `match` lends is refused: a second noncopyable variable is kept in the arm as it would be anywhere.
 ```maxon
 typealias Tally = int(0 to 1024)
 
@@ -2205,7 +2201,7 @@ end 'main'
 ```
 
 <!-- test: a-unique-parameter-discarded-with-let-underscore-runs -->
-A function that discards a unique parameter with `let _ = a` takes nothing from its caller.
+A function that discards a noncopyable parameter with `let _ = a` takes nothing from its caller.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -2260,9 +2256,9 @@ end 'main'
 0
 ```
 
-<!-- test: a-unique-parameter-discarded-in-a-branch-runs -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A discard that ends a branch is judged like one that ends the function.
+<!-- test: a-borrowed-parameter-bound-to-a-name-in-a-branch-is-refused -->
+Binding a noncopyable parameter that is only read to a name inside a branch would move it out of the caller's variable, so it is refused.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -2287,15 +2283,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-7
-```
-```exitcode
-0
+```maxoncstderr
+error E3900: <fragment>:14:18: 'a' is borrowed, not owned, so it cannot be moved into variable 'ignored1'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
 <!-- test: a-unique-parameter-assigned-to-the-discard-runs -->
-`_ = a` discards a unique parameter as `let _ = a` does.
+`_ = a` discards a noncopyable parameter as `let _ = a` does.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -2324,9 +2317,9 @@ end 'main'
 0
 ```
 
-<!-- test: a-unique-parameter-read-after-its-discard-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The discard ends the function's use of the parameter.
+<!-- test: a-noncopyable-parameter-read-after-its-discard-is-refused -->
+The discard (a binding that takes the value) ends the function's use of the parameter, so reading it after is refused.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -2338,7 +2331,8 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-function keepX(a Tk) returns Num
+function keepX(consumes a Tk) returns Num
+	let ignored1 = a
 	return a.n
 end 'keepX'
 
@@ -2350,7 +2344,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:15:9: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:14:9: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
 ```
 
 <!-- test: a-unique-parameter-discarded-in-a-loop-is-refused -->
@@ -2385,7 +2379,7 @@ error E3102: specs/regions-unique/a-unique-parameter-discarded-in-a-loop-is-refu
 ```
 
 <!-- test: a-unique-value-rebound-as-isolated-reads-through-the-new-name -->
-`as isolated` on a bare local hands the value to the new name, as a plain rebind does.
+A rebind of a bare local through a cast to its own type hands the value to the new name, as a plain rebind does.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -2412,7 +2406,7 @@ end 'main'
 ```
 
 <!-- test: a-unique-value-read-through-its-source-after-an-isolated-rebind-is-refused -->
-The source of an `as isolated` rebind no longer holds the value.
+The source of a rebind through a cast to its own type no longer holds the value.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -2432,12 +2426,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:15:16: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/regions-unique/a-unique-value-read-through-its-source-after-an-isolated-rebind-is-refused.maxon:15:16: use of moved value 'r': its ownership moved to a cast
 ```
 
-<!-- test: a-union-holding-a-unique-cannot-be-cloned -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A union whose payload is unique holds a unique, so its `clone()` would give the payload a second owner.
+<!-- test: a-union-holding-a-noncopyable-cannot-be-cloned -->
+A union whose payload is noncopyable holds a noncopyable, so its `clone()` would give the payload a second owner.
 ```maxon
 typealias Tally = int(0 to 1024)
 
@@ -2465,12 +2458,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:19:13: 'Slot' is unique (its field 't' holds a unique 'Token') and cannot be cloned
+error E3918: <fragment>:19:18: a value of 'Slot' cannot be copied: 'Slot' holds 'Token' in the payload 't' of its case 'have'; 'Token' is declared 'is noncopyable'; remove 'is noncopyable' from 'Token' if its values can be copied, or move the value instead of copying it
 ```
 
-<!-- test: a-unique-read-from-a-field-is-not-handed-to-a-service -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-A send hands its argument to the service's green thread, so a unique value only read out of a record's field, which the record keeps, cannot be sent.
+<!-- test: a-field-handed-to-a-service-message-moves-out-of-the-record -->
+A send moves its argument into the service, so handing it `holder.token` moves the token out of the holder's field.
+
 ```maxon
 typealias Tally = int(0 to 1024)
 
@@ -2485,7 +2478,7 @@ end 'Token'
 type Holder
 	var token as Token
 
-	static function create(token Token) returns Self
+	static function create(consumes token Token) returns Self
 		return Self{token: token}
 	end 'create'
 end 'Holder'
@@ -2494,11 +2487,10 @@ service Shelf
 	var token as Token
 
 	static function create(consumes token Token) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{token: merge token}
+		return Self{token: token}
 	end 'create'
 
-	export function put(held Token)
+	export function put(mutates self, consumes held Token)
 		self.token = held
 	end 'put'
 end 'Shelf'
@@ -2507,16 +2499,18 @@ function main() returns ExitCode
 	let shelf = spawn Shelf.create(Token.create(0))
 	let holder = Holder.create(Token.create(1))
 	try shelf.put(holder.token) otherwise ignore
+	shelf.handle.shutdown()
+	shelf.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3214: <fragment>:35:16: cannot hand 'holder.token' to argument `held` of the message `Shelf.put`: it keeps a unique value, and a unique value cannot be moved out of a field or an element it was only read from; move it out with `pop` or `remove`, or `swap` it out of an isolated field
+```exitcode
+0
 ```
 
-<!-- test: a-unique-payload-lent-by-a-match-is-not-handed-to-a-service -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The arm's binding views the unique union it matched, so sending the payload would give the service a second owner while the union still holds it.
+<!-- test: a-noncopyable-payload-lent-by-a-match-is-not-handed-to-a-service -->
+The arm's binding borrows the noncopyable union it matched, so sending the payload would give the service a second owner while the union still holds it.
+
 ```maxon
 typealias Tally = int(0 to 1024)
 
@@ -2537,11 +2531,10 @@ service Shelf
 	var token as Token
 
 	static function create(consumes token Token) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{token: merge token}
+		return Self{token: token}
 	end 'create'
 
-	export function put(held Token)
+	export function put(mutates self, consumes held Token)
 		self.token = held
 	end 'put'
 end 'Shelf'
@@ -2553,16 +2546,18 @@ function main() returns ExitCode
 		none then break
 		have(t) then try shelf.put(t) otherwise ignore
 	end 'x'
+	shelf.handle.shutdown()
+	shelf.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:35:30: cannot hand 't' to argument `held` of the message `Shelf.put`: it keeps a unique value, and 't' is only borrowed by this code, and only the code that owns a unique value hands it to another green thread; move it in from its owner
+error E3900: <fragment>:34:30: 't' is borrowed, not owned, so it cannot be moved into parameter 'held'; 'Token' cannot be copied ('Token' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
-<!-- test: a-unique-element-of-an-array-field-is-not-handed-to-a-service -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Sending the array a record's field holds is a read of storage too: the record keeps the array and every unique in it.
+<!-- test: an-array-field-handed-to-a-service-message-moves-out-of-the-record -->
+A send moves its argument into the service, so handing it the array `holder.tokens` moves the array and every token in it out of the holder's field.
+
 ```maxon
 typealias Tally = int(0 to 1024)
 
@@ -2579,7 +2574,7 @@ typealias TokenArray = Array with Token
 type Holder
 	var tokens as TokenArray
 
-	static function create(tokens TokenArray) returns Self
+	static function create(consumes tokens TokenArray) returns Self
 		return Self{tokens: tokens}
 	end 'create'
 end 'Holder'
@@ -2591,26 +2586,28 @@ service Sink
 		return Self{count: 0}
 	end 'create'
 
-	export function take(tokens TokenArray)
-		self.count = tokens.count() as Tally
+	export function take(mutates self, tokens TokenArray)
+		self.count = try tokens.count() as Tally otherwise panic("count fits")
 	end 'take'
 end 'Sink'
 
 function main() returns ExitCode
 	let sink = spawn Sink.create()
-	let holder = Holder.create(TokenArray.create(0))
+	var holder = Holder.create(TokenArray.create(0))
 	holder.tokens.push(Token.create(1))
 	try sink.take(holder.tokens) otherwise ignore
+	sink.handle.shutdown()
+	sink.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3214: <fragment>:38:16: cannot hand 'holder.tokens' to argument `tokens` of the message `Sink.take`: it keeps a unique value, and a unique value cannot be moved out of a field or an element it was only read from; move it out with `pop` or `remove`, or `swap` it out of an isolated field
+```exitcode
+0
 ```
 
-<!-- test: an-owned-unique-is-handed-to-a-service -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
+<!-- test: an-owned-noncopyable-is-handed-to-a-service -->
 A local the sender owns is moved into the message, and the service's own slot takes it.
+
 ```maxon
 typealias Tally = int(0 to 1024)
 
@@ -2626,11 +2623,10 @@ service Shelf
 	var token as Token
 
 	static function create(consumes token Token) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{token: merge token}
+		return Self{token: token}
 	end 'create'
 
-	export function put(held Token)
+	export function put(mutates self, consumes held Token)
 		self.token = held
 	end 'put'
 end 'Shelf'
@@ -2640,6 +2636,8 @@ function main() returns ExitCode
 	let fresh = Token.create(1)
 	try shelf.put(fresh) otherwise ignore
 	try shelf.put(Token.create(2)) otherwise ignore
+	shelf.handle.shutdown()
+	shelf.wait()
 	return 0
 end 'main'
 ```
@@ -2647,9 +2645,9 @@ end 'main'
 0
 ```
 
-<!-- test: a-write-through-the-holder-of-an-array-of-uniques-in-a-for-over-it-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`for t in h.xs` lends elements that `h` holds, so `h` is read-only in the body.
+<!-- test: a-sibling-field-of-the-array-a-for-walks-is-written-in-the-body -->
+`for t in h.xs` lends only the array `h.xs`, so the body may write the sibling field `h.n`.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -2668,14 +2666,14 @@ type H
 	var n as Num
 
 	static function create() returns Self
-		let xs = TkArray.create(0)
+		var xs = TkArray.create(0)
 		xs.push(Tk.create(1))
 		return Self{xs: xs, n: 0}
 	end 'create'
 end 'H'
 
 function main() returns ExitCode
-	let h = H.create()
+	var h = H.create()
 	for t in h.xs 'each'
 		h.n = t.n
 	end 'each'
@@ -2683,13 +2681,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:29:3: cannot write 'n' through 'h', which is read-only while 'each' drains it
+```stdout
+1
+```
+```exitcode
+0
 ```
 
-<!-- test: the-holder-of-an-array-of-uniques-passed-to-a-writing-parameter-in-a-for-over-it-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`bump` writes `h`, which is read-only in the body of a `for` over `h.xs`.
+<!-- test: the-holder-of-an-array-of-noncopyables-passed-to-a-writing-parameter-in-a-for-over-it-is-refused -->
+`bump` takes `h` `mutates`, and `h.xs` is borrowed by the `for` over it, so the call in the body is refused.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -2708,18 +2709,18 @@ type H
 	var n as Num
 
 	static function create() returns Self
-		let xs = TkArray.create(0)
+		var xs = TkArray.create(0)
 		xs.push(Tk.create(1))
 		return Self{xs: xs, n: 0}
 	end 'create'
 end 'H'
 
-function bump(h H)
-	h.n = h.n + 1
+function bump(mutates h H)
+	h.n = try h.n + 1 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
-	let h = H.create()
+	var h = H.create()
 	for t in h.xs 'each'
 		print("{t.n}\n")
 		bump(h)
@@ -2729,11 +2730,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:34:8: 'bump' needs a writable parameter 'h' at line 26; 'h' is read-only while 'each' is open
+error E3186: <fragment>:33:8: 'h' is borrowed by the enclosing loop over 'h.xs', which lends its elements while the body runs; 'Array with Tk' cannot be copied ('Array with Tk' holds 'Tk' as its elements; 'Tk' is declared 'is noncopyable'), so change it after the loop
 ```
 
 <!-- test: a-cond-of-lent-parameters-stored-keeps-the-then-arm -->
-`stash` stores a `cond` of its two unique parameters, so it keeps both, and the caller's `t` moves into the call.
+`stash` stores a `cond` of its two noncopyable parameters, so it keeps both, and the caller's `t` moves into the call.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -2815,9 +2816,9 @@ end 'main'
 error E3102: specs/regions-unique/a-cond-of-lent-parameters-stored-keeps-the-else-arm.maxon:33:14: use of moved value 't': its ownership moved to parameter 't2'
 ```
 
-<!-- test: a-cond-of-unique-locals-passed-to-a-call-lends-them -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A `cond` handed straight to a call lends its operands for the call, so both stay usable afterwards.
+<!-- test: a-cond-of-noncopyable-locals-passed-to-a-call-moves-them -->
+A `cond` handed straight to a call moves its operands, so using `q` and `q2` afterwards is refused.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -2837,13 +2838,13 @@ function readN(t Tk) returns Num
 	return t.n
 end 'readN'
 
-function bump(t Tk)
-	t.n = t.n + 1
+function bump(mutates t Tk)
+	t.n = try t.n + 1 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
-	let q = Tk.create(1)
-	let q2 = Tk.create(2)
+	var q = Tk.create(1)
+	var q2 = Tk.create(2)
 	let z = readN(q if chosen(1) else q2)
 	bump(q)
 	bump(q2)
@@ -2851,13 +2852,14 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-1 2 3
+```maxoncstderr
+error E3102: <fragment>:28:7: use of moved value 'q': its ownership moved to the result of a conditional or match
+error E3102: <fragment>:29:7: use of moved value 'q2': its ownership moved to the result of a conditional or match
 ```
 
-<!-- test: a-cond-of-one-unique-local-passed-to-a-call-lends-it -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-Both arms may name the same local: the call borrows it once.
+<!-- test: a-cond-of-one-noncopyable-local-passed-to-a-call-moves-it -->
+Both arms name the same local and the call takes it, so the write to `q` after it is refused.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -2878,20 +2880,20 @@ function readN(t Tk) returns Num
 end 'readN'
 
 function main() returns ExitCode
-	let q = Tk.create(4)
+	var q = Tk.create(4)
 	let z = readN(q if chosen(1) else q)
 	q.n = 5
 	print("{z} {q.n}\n")
 	return 0
 end 'main'
 ```
-```stdout
-4 5
+```maxoncstderr
+error E3102: <fragment>:23:2: use of moved value 'q': its ownership moved to the result of a conditional or match
 ```
 
-<!-- test: a-cond-of-unique-locals-as-a-receiver-lends-them -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A `cond` that is the receiver of a call lends its operands for the call.
+<!-- test: a-cond-of-noncopyable-locals-as-a-receiver-moves-them -->
+A `cond` that is the receiver of a call moves its operands, so `q` and `q2` are moved values afterwards.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -2903,7 +2905,7 @@ type Tk is noncopyable
 	end 'create'
 
 	function doubled() returns Num
-		return self.n * 2
+		return try self.n * 2 otherwise panic("out of range")
 	end 'doubled'
 end 'Tk'
 
@@ -2912,7 +2914,7 @@ function chosen(n Num) returns bool
 end 'chosen'
 
 function main() returns ExitCode
-	let q = Tk.create(1)
+	var q = Tk.create(1)
 	let q2 = Tk.create(2)
 	let z = (q if chosen(0) else q2).doubled()
 	q.n = 7
@@ -2920,13 +2922,14 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-4 7 2
+```maxoncstderr
+error E3102: <fragment>:24:2: use of moved value 'q': its ownership moved to the result of a conditional or match
+error E3102: <fragment>:25:20: use of moved value 'q2': its ownership moved to the result of a conditional or match
 ```
 
-<!-- test: a-cond-of-unique-unions-as-a-match-subject-lends-them -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A `cond` that is a `match` subject lends its operands to the `match`, so both unions are matched again afterwards.
+<!-- test: a-cond-of-noncopyable-unions-as-a-match-subject-moves-them -->
+A `cond` that is a `match` subject moves both unions, so showing them again after the match is refused.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -2966,14 +2969,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-picked 1
-1
-2
+```maxoncstderr
+error E3102: <fragment>:35:7: use of moved value 'u': its ownership moved to the result of a conditional or match
+error E3102: <fragment>:36:7: use of moved value 'w': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: a-cond-of-unique-locals-bound-moves-both -->
-Binding a `cond` moves every unique local it names, whichever arm ran, so `q2` is moved.
+Binding a `cond` moves every noncopyable local it names, whichever arm ran, so `q2` is moved.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -3002,7 +3004,7 @@ error E3102: specs/regions-unique/a-cond-of-unique-locals-bound-moves-both.maxon
 ```
 
 <!-- test: a-cond-of-one-unique-local-bound-moves-it -->
-A `cond` that names one unique local in both arms moves it when bound: `r` would otherwise be a second name for `q`.
+A `cond` that names one noncopyable local in both arms moves it when bound: `r` would otherwise be a second name for `q`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -3076,7 +3078,7 @@ end 'main'
 ```
 
 <!-- test: a-cond-of-unique-locals-stored-moves-them -->
-Storing a `cond` into a field moves the unique locals it names.
+Storing a `cond` into a field moves the noncopyable locals it names.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -3115,7 +3117,7 @@ error E3102: specs/regions-unique/a-cond-of-unique-locals-stored-moves-them.maxo
 ```
 
 <!-- test: a-cond-of-unique-locals-passed-to-a-keeping-callee-moves-them -->
-A callee that keeps its parameter takes every unique local of the `cond` passed there.
+A callee that keeps its parameter takes every noncopyable local of the `cond` passed there.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -3151,7 +3153,7 @@ error E3102: specs/regions-unique/a-cond-of-unique-locals-passed-to-a-keeping-ca
 ```
 
 <!-- test: a-unique-local-passed-beside-a-cond-of-it-is-refused -->
-The `cond` may be `q` itself, so passing `q` beside it would hand the callee two names for one unique value.
+The `cond` may be `q` itself, so passing `q` beside it would hand the callee two names for one noncopyable value.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -3183,9 +3185,9 @@ end 'main'
 error E3102: specs/regions-unique/a-unique-local-passed-beside-a-cond-of-it-is-refused.maxon:24:43: use of moved value 'q': its ownership moved to the result of a conditional or match
 ```
 
-<!-- test: a-nested-cond-of-unique-locals-passed-to-a-call-lends-them -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A `cond` in an arm of another is looked through: the call borrows all three locals.
+<!-- test: a-nested-cond-of-noncopyable-locals-passed-to-a-call-moves-them -->
+A `cond` in an arm of another moves all three locals, so using them after the call is refused.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -3206,9 +3208,9 @@ function readN(t Tk) returns Num
 end 'readN'
 
 function main() returns ExitCode
-	let q = Tk.create(1)
-	let q2 = Tk.create(2)
-	let q3 = Tk.create(3)
+	var q = Tk.create(1)
+	var q2 = Tk.create(2)
+	var q3 = Tk.create(3)
 	let z = readN(q if chosen(0) else (q2 if chosen(0) else q3))
 	q.n = 4
 	q2.n = 5
@@ -3217,8 +3219,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-3 4 5 6
+```maxoncstderr
+error E3102: <fragment>:25:2: use of moved value 'q': its ownership moved to the result of a conditional or match
+error E3102: <fragment>:26:2: use of moved value 'q2': its ownership moved to the result of a conditional or match
+error E3102: <fragment>:27:2: use of moved value 'q3': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: a-nested-cond-of-unique-locals-bound-moves-them-all -->
@@ -3282,7 +3286,7 @@ error E3102: specs/regions-unique/a-nested-cond-bound-leaves-no-local-usable.max
 ```
 
 <!-- test: a-try-fallback-of-a-unique-local-bound-moves-it -->
-Binding a value `try` whose fallback is a unique local moves the local, whichever edge ran: `r` would otherwise be a second name for `q`.
+Binding a value `try` whose fallback is a noncopyable local moves the local, whichever edge ran: `r` would otherwise be a second name for `q`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -3317,9 +3321,9 @@ end 'main'
 error E3102: specs/regions-unique/a-try-fallback-of-a-unique-local-bound-moves-it.maxon:27:10: use of moved value 'q': its ownership moved to the result of a 'try'
 ```
 
-<!-- test: a-try-fallback-of-a-unique-local-passed-to-a-call-lends-it -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A value `try` handed straight to a call lends its fallback for the call, so the local stays usable afterwards.
+<!-- test: a-try-fallback-of-a-noncopyable-local-passed-to-a-call-moves-it -->
+A value `try` handed straight to a call moves its fallback local, so the second use of the local is refused.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -3347,7 +3351,7 @@ function readN(t Tk) returns Num
 end 'readN'
 
 function main() returns ExitCode
-	let q = Tk.create(1)
+	var q = Tk.create(1)
 	let z = readN(try mk(0) otherwise q)
 	let w = readN(try mk(7) otherwise q)
 	q.n = 5
@@ -3355,8 +3359,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-1 7 5
+```maxoncstderr
+error E3102: <fragment>:30:36: use of moved value 'q': its ownership moved to the result of a 'try'
 ```
 
 <!-- test: a-match-expression-naming-one-unique-local-in-every-arm-moves-it -->
@@ -3448,7 +3452,8 @@ error E3102: specs/regions-unique/a-try-fallback-in-a-cond-of-a-unique-local-bou
 ```
 
 <!-- test: a-merge-naming-one-unique-local-in-every-arm-hands-it-on-once -->
-A conditional, a `match` expression and a value `try` that name `q` in every arm that can name it, alone or nested in another merge, hand the one value on: each binding reads what `q` held, and nothing is released twice.
+A conditional, a `match` expression and a value `try` that name `q` in every arm that can name it, alone or nested in another one, hand the one value on: each binding reads what `q` held, and nothing is released twice.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -3561,9 +3566,9 @@ end 'main'
 1 7
 ```
 
-<!-- test: a-unique-parameter-passed-beside-a-cond-of-it-is-refused -->
-<!-- skip: language difference: a temporary is not changed by a mutates argument (E2013), so a conditional expression passed to a mutates parameter is refused beside maxon's error (docs/DIFFERENCES.md: A temporary is not changed) -->
-A `cond` of two unique parameters may be `t` itself, so passing `t` beside it hands the callee two names for one unique value.
+<!-- test: a-parameter-passed-beside-a-cond-of-it-to-a-mutates-parameter-is-refused-twice -->
+A `cond` of two consumed parameters may be `t` itself, so passing `t` beside it hands the callee two names for one value; the `cond` is also a temporary at a `mutates` parameter.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -3575,12 +3580,12 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-function total(a Tk, b Tk) returns Num
-	b.n = b.n + 1
-	return a.n + b.n
+function total(a Tk, mutates b Tk) returns Num
+	b.n = try b.n + 1 otherwise panic("out of range")
+	return try a.n + b.n otherwise panic("out of range")
 end 'total'
 
-function g(t Tk, t2 Tk, c bool) returns Num
+function g(consumes t Tk, consumes t2 Tk, c bool) returns Num
 	return total(t, b: t if c else t2)
 end 'g'
 
@@ -3590,12 +3595,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:18:21: 't' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/regions-unique/a-parameter-passed-beside-a-cond-of-it-to-a-mutates-parameter-is-refused-twice.maxon:18:21: 't' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once
+error E2013: specs/regions-unique/a-parameter-passed-beside-a-cond-of-it-to-a-mutates-parameter-is-refused-twice.maxon:18:23: the 'mutates' parameter 'b' changes its argument, so pass a variable, or a field or an element of one
 ```
 
-<!-- test: a-bound-cond-of-unique-parameters-moves-them -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-Binding a `cond` of unique parameters moves them as `let u = t` moves `t`, so `t` is not read afterwards.
+<!-- test: a-bound-cond-of-noncopyable-parameters-moves-them -->
+Binding a `cond` of consumed parameters moves them as `let u = t` moves `t`, so `t` is not written afterwards.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -3607,7 +3613,7 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-function g(t Tk, t2 Tk, c bool) returns Num
+function g(consumes t Tk, consumes t2 Tk, c bool) returns Num
 	let u = (t if c else t2)
 	t.n = 3
 	return u.n
@@ -3619,11 +3625,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:14:2: use of moved value 't': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:14:2: use of moved value 't': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: a-literal-naming-a-unique-local-after-a-cond-of-it-is-refused -->
-A tuple, a struct literal and a union case that name `q` after a `cond` that may be `q` would hold two names for one unique value.
+A tuple, a struct literal and a union case that name `q` after a `cond` that may be `q` would hold two names for one noncopyable value.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -3740,9 +3746,9 @@ error E3102: specs/regions-unique/a-literal-naming-a-unique-local-before-a-cond-
 error E3102: specs/regions-unique/a-literal-naming-a-unique-local-before-a-cond-of-it-is-refused.maxon:40:24: use of moved value 'q': its ownership moved to field 'a'
 ```
 
-<!-- test: an-interpolated-cond-of-unique-locals-leaves-them-usable -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-Interpolating a `cond` of unique locals reads them; it does not move them.
+<!-- test: an-interpolated-cond-of-noncopyable-locals-moves-them -->
+Interpolating a `cond` of noncopyable locals moves them, so using them afterwards is refused.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -3763,8 +3769,8 @@ function chosen(n Num) returns bool
 end 'chosen'
 
 function main() returns ExitCode
-	let q = Tk.create(1)
-	let q2 = Tk.create(2)
+	var q = Tk.create(1)
+	var q2 = Tk.create(2)
 	print("{q if chosen(1) else q2} and {q2 if chosen(1) else q} then {q.n}\n")
 	q.n = 3
 	q2.n = 4
@@ -3772,14 +3778,14 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-tk1 and tk2 then 1
-tk3 tk4
+```maxoncstderr
+error E3102: <fragment>:23:39: use of moved value 'q2': its ownership moved to the result of a conditional or match
+error E3102: <fragment>:23:60: use of moved value 'q': its ownership moved to the result of a conditional or match
+error E3102: <fragment>:25:2: use of moved value 'q2': its ownership moved to the result of a conditional or match
 ```
 
-<!-- test: a-fresh-result-holding-a-unique-crosses-whole -->
-<!-- skip: language difference: what crosses into a service is moved or frozen, never lent (docs/DIFFERENCES.md: Services) -->
-`fresh` builds the `Conn` it returns, so its result is the whole of its region and crosses to the service.
+<!-- test: a-fresh-result-holding-a-noncopyable-crosses-whole -->
+`fresh` builds the `Conn` it returns, so its result holds nothing the sender names and moves into the service's message.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3803,7 +3809,7 @@ type Conn
 	var tk as Tk
 	var data as Data
 
-	static function create(tk Tk, data Data) returns Self
+	static function create(consumes tk Tk, consumes data Data) returns Self
 		return Self{tk: tk, data: data}
 	end 'create'
 end 'Conn'
@@ -3815,16 +3821,17 @@ service Sink
 		return Self{total: 0}
 	end 'create'
 
-	export function take(c Conn) returns Integer
-		c.data.n = c.data.n + 100
-		self.total = self.total + c.tk.n + c.data.n
+	export function take(mutates self, consumes c Conn) returns Integer
+		var own = c
+		own.data.n = try own.data.n + 100 otherwise panic("out of range")
+		self.total = try self.total + own.tk.n + own.data.n otherwise panic("out of range")
 		return self.total
 	end 'take'
 end 'Sink'
 
 function fresh(n Integer) returns Conn
-	let c = Conn.create(Tk.create(n), data: Data.create(n))
-	c.data.n = c.data.n + 1
+	var c = Conn.create(Tk.create(n), data: Data.create(n))
+	c.data.n = try c.data.n + 1 otherwise panic("out of range")
 	return c
 end 'fresh'
 
@@ -3834,16 +3841,21 @@ function main() returns ExitCode
 	let c = fresh(2)
 	let more = try await svc.take(c) otherwise 0
 	print("{got} {more}\n")
+	svc.handle.shutdown()
+	svc.wait()
 	return 0
 end 'main'
 ```
 ```stdout
 103 208
 ```
+```exitcode
+0
+```
 
 <!-- test: a-result-sharing-a-part-with-the-sender-does-not-cross -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`sharing` returns a `Conn` holding the caller's `d`, so the local bound from it is not the whole of its region and does not cross.
+`sharing` takes `d` into the `Conn` it returns, so the sender no longer holds `d` and its later write is refused.
+
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3867,7 +3879,7 @@ type Conn
 	var tk as Tk
 	var data as Data
 
-	static function create(tk Tk, data Data) returns Self
+	static function create(consumes tk Tk, consumes data Data) returns Self
 		return Self{tk: tk, data: data}
 	end 'create'
 end 'Conn'
@@ -3879,36 +3891,38 @@ service Sink
 		return Self{total: 0}
 	end 'create'
 
-	export function take(c Conn) returns Integer
-		c.data.n = c.data.n + 100
-		self.total = self.total + c.tk.n + c.data.n
+	export function take(mutates self, consumes c Conn) returns Integer
+		var own = c
+		own.data.n = try own.data.n + 100 otherwise panic("out of range")
+		self.total = try self.total + own.tk.n + own.data.n otherwise panic("out of range")
 		return self.total
 	end 'take'
 end 'Sink'
 
-function sharing(d Data) returns Conn
-	let c = Conn.create(Tk.create(1), data: d)
-	c.data.n = c.data.n + 1
+function sharing(consumes d Data) returns Conn
+	var c = Conn.create(Tk.create(1), data: d)
+	c.data.n = try c.data.n + 1 otherwise panic("out of range")
 	return c
 end 'sharing'
 
 function main() returns ExitCode
 	let svc = spawn Sink.create()
-	let d = Data.create(5)
+	var d = Data.create(5)
 	let c = sharing(d)
 	let got = try await svc.take(c) otherwise 0
 	d.n = 7
 	print("{got}\n")
+	svc.handle.shutdown()
+	svc.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:53:31: 'c' crosses to the service it is sent to only as the whole of its region, and 'Conn' is not closed: 'Conn.data' is a plain 'Data' that other code may still name. Declare 'data' `isolated`, pass a fresh value, or consume the value here
+error E3102: <fragment>:55:2: use of moved value 'd': its ownership moved to parameter 'd'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-try-fallback-of-a-loop-element-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A loop element stays owned by its array, so a value `try` whose fallback is one would give a second name to a unique value the array goes on owning, as `let r = t` would.
+A loop element stays owned by its array, so a value `try` whose fallback is one would give a second name to a noncopyable value the array goes on owning, as `let r = t` would.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -3934,10 +3948,10 @@ function mk(n Num) returns Tk throws MkError
 end 'mk'
 
 function main() returns ExitCode
-	let tokens = TkArray.create(0)
+	var tokens = TkArray.create(0)
 	tokens.push(Tk.create(1))
 	for t in tokens 'each'
-		let r = try mk(0) otherwise t
+		var r = try mk(0) otherwise t
 		r.n = 9
 	end 'each'
 	for t in tokens 'again'
@@ -3947,11 +3961,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:31:11: cannot join a unique value read out of a field or an element with another value: the field or element goes on owning it, and a unique value has one name; apply the use inside each arm instead, as `f(t) if c else f(fresh)` does
+error E3900: <fragment>:29:31: 't' is borrowed, not owned, so it cannot be moved into the result of a 'try'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
 <!-- test: a-cond-of-a-loop-element-and-a-fresh-value-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 The fresh arm makes the `cond` own its result, and the loop element's arm is still a second name for a value the array owns.
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3967,10 +3980,10 @@ end 'Tk'
 typealias TkArray = Array with Tk
 
 function main() returns ExitCode
-	let tokens = TkArray.create(0)
+	var tokens = TkArray.create(0)
 	tokens.push(Tk.create(1))
 	for t in tokens 'each'
-		let r = t if t.n == 1 else Tk.create(5)
+		var r = t if t.n == 1 else Tk.create(5)
 		r.n = 9
 	end 'each'
 	for t in tokens 'again'
@@ -3980,11 +3993,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:19:13: cannot join a unique value read out of a field or an element with another value: the field or element goes on owning it, and a unique value has one name; apply the use inside each arm instead, as `f(t) if c else f(fresh)` does
+error E3900: <fragment>:18:11: 't' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
 <!-- test: a-unique-operand-a-later-operand-moves-is-refused -->
-A later argument that moves a unique value an earlier one already passed — through a nested tuple, a call that keeps it, a closure that captures it, or a `cond` — would hand the callee two names for one unique value.
+A later argument that moves a noncopyable value an earlier one already passed — through a nested tuple, a call that keeps it, a closure that captures it, or a `cond` — would hand the callee two names for one noncopyable value.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -4074,14 +4087,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:45:22: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
-error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:50:26: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
-error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:56:26: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:45:22: 'q' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once
+error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:50:26: 'q' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once
+error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:56:26: 'q' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once
 error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:62:47: use of moved value 'q': its ownership moved to the result of a conditional or match
 error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:67:13: use of moved value 'q': its ownership moved to the closure that captures it
-error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:72:23: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
-error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:76:22: 'p' is passed at two arguments of this call, and a unique value has one name; pass it once
-error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:80:26: 'p' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:72:23: 'q' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once
+error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:76:22: 'p' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once
+error E3102: specs/regions-unique/a-unique-operand-a-later-operand-moves-is-refused.maxon:80:26: 'p' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once
 ```
 
 <!-- test: a-literal-whose-nested-operand-moves-a-unique-operand-is-refused -->
@@ -4158,9 +4171,9 @@ error E3102: specs/regions-unique/a-literal-whose-nested-operand-moves-a-unique-
 error E3102: specs/regions-unique/a-literal-whose-nested-operand-moves-a-unique-operand-is-refused.maxon:54:25: use of moved value 'q': its ownership moved to field 'a'
 ```
 
-<!-- test: a-cond-of-unique-unions-as-a-match-subject-lends-each-to-the-arms -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `match` over a `cond` lends every union the `cond` names to its arms, as a `match` over one of them does, so an arm cannot hand `u` to a callee that keeps it.
+<!-- test: a-cond-of-noncopyable-unions-as-a-match-subject-moves-each-into-the-match -->
+A `match` over a `cond` moves every union the `cond` names into the match, so an arm that hands `u` on uses a moved value.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -4184,7 +4197,7 @@ type Keeper
 		return Self{held: Slot.empty}
 	end 'create'
 
-	function keep(s Slot)
+	function keep(mutates self, consumes s Slot)
 		self.held = s
 	end 'keep'
 end 'Keeper'
@@ -4194,7 +4207,7 @@ function chosen(n Num) returns bool
 end 'chosen'
 
 function main() returns ExitCode
-	let k = Keeper.create()
+	var k = Keeper.create()
 	let u = Slot.filled(Tk.create(1))
 	let w = Slot.filled(Tk.create(2))
 	match (u if chosen(1) else w) 'picked'
@@ -4205,13 +4218,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:40:24: cannot pass 'u' to parameter 's' of 'Keeper.keep': it keeps a unique value, and 'u' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
-error E3207: <fragment>:40:29: 'keep' needs a writable parameter 's' at line 25; 'u' is read-only while 'picked' is open
+error E3102: <fragment>:39:29: use of moved value 'u': its ownership moved to the result of a conditional or match
 ```
 
-<!-- test: a-cond-of-unique-arrays-as-a-loop-source-keeps-each-read-only -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A loop over a `cond` holds every array the `cond` names, as a loop over one of them does, so the body cannot clear `xs`.
+<!-- test: a-cond-of-noncopyable-arrays-as-a-loop-source-moves-each-into-the-loop -->
+A loop over a `cond` moves every array the `cond` names, so `xs.clear()` in the body uses a moved array.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -4230,13 +4242,13 @@ function chosen(n Num) returns bool
 end 'chosen'
 
 function filled(n Num) returns Tks
-	let xs = Tks.create(0)
+	var xs = Tks.create(0)
 	xs.push(Tk.create(n))
 	return xs
 end 'filled'
 
 function main() returns ExitCode
-	let xs = filled(1)
+	var xs = filled(1)
 	let ys = filled(2)
 	for e in (xs if chosen(1) else ys) 'each'
 		print("{e.n}\n")
@@ -4246,12 +4258,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:30:3: 'clear' needs a writable receiver at line 306; 'xs' is read-only while 'each' is open
+error E3102: <fragment>:29:3: use of moved value 'xs': its ownership moved to the result of a conditional or match
 ```
 
-<!-- test: a-try-fallback-beside-a-unique-element-read-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `try` whose result is an element read out of an array of unique values and whose fallback is fresh would give the merge a second name for the element the array still owns.
+<!-- test: a-write-through-a-try-bound-to-an-element-read-is-refused -->
+A `var` bound to a `try` over an element read, with a fresh fallback, is a binding of the element the array still owns, so a write through it is refused.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -4266,16 +4278,16 @@ end 'Token'
 typealias Tokens = Array with Token
 
 function main() returns ExitCode
-	let xs = Tokens.create(0)
+	var xs = Tokens.create(0)
 	xs.push(Token.create(1))
-	let k = try xs.get(0) otherwise Token.create(9)
+	var k = try xs.get(0) otherwise Token.create(9)
 	k.n = 4
 	print("{k.n}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:17:10: cannot join a unique value read out of a field or an element with another value: the field or element goes on owning it, and a unique value has one name; apply the use inside each arm instead, as `f(t) if c else f(fresh)` does
+error E2013: <fragment>:18:2: 'k' borrows part of what the call it is bound to lends from and cannot be changed; 'Token' cannot be copied ('Token' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: a-try-fallback-of-a-matched-payload-handed-to-a-keeping-call-moves-it -->
@@ -4342,9 +4354,9 @@ end 'main'
 error E3102: specs/regions-unique/a-try-fallback-of-a-matched-payload-handed-to-a-keeping-call-moves-it.maxon:54:7: use of moved value 's': its ownership moved to a 'match consumes'
 ```
 
-<!-- test: a-field-path-over-a-cond-lends-every-holder-the-cond-names -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A loop over a field read through a `cond`, and a `match` on one, hold every holder the `cond` names read-only, whichever arm ran, as reading the field through one holder does.
+<!-- test: a-field-path-over-a-cond-moves-every-holder-the-cond-names -->
+A loop over a field read through a `cond`, and a `match` on one, move every holder the `cond` names, so using a holder after is refused; the plain loop's element is also read-only.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -4368,7 +4380,7 @@ type Holder
 	var u as Slot
 
 	static function create(n Num) returns Self
-		let xs = Tks.create(0)
+		var xs = Tks.create(0)
 		xs.push(Tk.create(n))
 		return Self{xs: xs, u: Slot.filled(Tk.create(n))}
 	end 'create'
@@ -4378,33 +4390,33 @@ function chosen(n Num) returns bool
 	return n != 0
 end 'chosen'
 
-function reset(h Holder)
+function reset(mutates h Holder)
 	h.u = Slot.empty
 end 'reset'
 
 function loopThen() returns Num
-	let h = Holder.create(1)
-	let g = Holder.create(2)
+	var h = Holder.create(1)
+	var g = Holder.create(2)
 	for e in (h if chosen(1) else g).xs 'each'
 		let o = try h.xs.pop() otherwise Tk.create(0)
-		e.n = o.n + 2
+		e.n = try o.n + 2 otherwise panic("out of range")
 	end 'each'
 	return 0
 end 'loopThen'
 
 function loopElse() returns Num
-	let h = Holder.create(1)
-	let g = Holder.create(2)
+	var h = Holder.create(1)
+	var g = Holder.create(2)
 	for e in (h if chosen(0) else g).xs 'each'
 		let o = try g.xs.pop() otherwise Tk.create(0)
-		e.n = o.n + 2
+		e.n = try o.n + 2 otherwise panic("out of range")
 	end 'each'
 	return 0
 end 'loopElse'
 
 function matchThen() returns Num
-	let h = Holder.create(1)
-	let g = Holder.create(2)
+	var h = Holder.create(1)
+	var g = Holder.create(2)
 	match (h if chosen(1) else g).u 'which'
 		empty then return 0
 		filled(token) then reset(h)
@@ -4413,8 +4425,8 @@ function matchThen() returns Num
 end 'matchThen'
 
 function matchElse() returns Num
-	let h = Holder.create(1)
-	let g = Holder.create(2)
+	var h = Holder.create(1)
+	var g = Holder.create(2)
 	match (h if chosen(0) else g).u 'which'
 		empty then return 0
 		filled(token) then g.u = Slot.empty
@@ -4428,15 +4440,16 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:43:19: 'pop' needs a writable receiver at line 246; the argument is read-only while 'each' is open
-error E3207: <fragment>:55:19: 'pop' needs a writable receiver at line 246; the argument is read-only while 'each' is open
-error E3207: <fragment>:68:28: 'reset' needs a writable parameter 'h' at line 35; 'h' is read-only while 'which' is open
-error E3197: <fragment>:80:22: cannot write 'u' through 'g', which is read-only while 'which' lends a unique value out of it
+error E3102: specs/regions-unique/a-field-path-over-a-cond-moves-every-holder-the-cond-names.maxon:42:15: use of moved value 'h': its ownership moved to the result of a conditional or match
+error E2013: specs/regions-unique/a-field-path-over-a-cond-moves-every-holder-the-cond-names.maxon:43:3: 'e.n' is a part of 'e', the variable of a plain for, which lends each element read-only, and 'for mutates' walks only an Array place the function may change; change the collection through its own methods
+error E3102: specs/regions-unique/a-field-path-over-a-cond-moves-every-holder-the-cond-names.maxon:52:15: use of moved value 'g': its ownership moved to the result of a conditional or match
+error E2013: specs/regions-unique/a-field-path-over-a-cond-moves-every-holder-the-cond-names.maxon:53:3: 'e.n' is a part of 'e', the variable of a plain for, which lends each element read-only, and 'for mutates' walks only an Array place the function may change; change the collection through its own methods
+error E3102: specs/regions-unique/a-field-path-over-a-cond-moves-every-holder-the-cond-names.maxon:63:28: use of moved value 'h': its ownership moved to the result of a conditional or match
+error E3102: specs/regions-unique/a-field-path-over-a-cond-moves-every-holder-the-cond-names.maxon:73:22: use of moved value 'g': its ownership moved to the result of a conditional or match
 ```
 
-<!-- test: error.a-unique-slot-path-beside-its-root-in-one-call-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`h.t` and `h` reach one unique value, and a callee is checked alone (ruling 18).
+<!-- test: error.a-noncopyable-slot-path-beside-its-root-in-one-call-is-refused -->
+`h.t` and `h` reach one noncopyable value, and a callee is checked alone (ruling 18).
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -4451,29 +4464,28 @@ end 'Token'
 type Holder is noncopyable
 	var t as Token
 
-	static function create(t Token) returns Self
+	static function create(consumes t Token) returns Self
 		return Self{t: t}
 	end 'create'
 end 'Holder'
 
-function both(t Token, h Holder)
+function both(mutates t Token, mutates h Holder)
 	h.t = Token.create(9)
 	t.n = 3
 end 'both'
 
 function main() returns ExitCode
-	let h = Holder.create(Token.create(1))
+	var h = Holder.create(Token.create(1))
 	both(h.t, h: h)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:27:15: 'h' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3186: <fragment>:27:15: 'h.t' and 'h' overlap, and 'h.t' is passed mutates, so the callee would reach one place through two names; pass separate values
 ```
 
 <!-- test: error.a-container-reassigned-inside-a-for-that-lends-from-it-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The loop lends `tokens`' unique elements, so the variable holding the container stays put in the body.
+The loop lends `tokens`' noncopyable elements, so the variable holding the container stays put in the body.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -4490,7 +4502,7 @@ end 'Token'
 function main() returns ExitCode
 	var tokens = Tokens.create(0)
 	tokens.push(Token.create(1))
-	for t in tokens 'each'
+	for mutates t in tokens 'each'
 		tokens = Tokens.create(0)
 		t.n = 6
 	end 'each'
@@ -4498,11 +4510,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3203: <fragment>:18:3: 'tokens' roots what 'each' lends or iterates and cannot be reassigned or passed by reference inside it
+error E3186: <fragment>:18:3: 'tokens' is held by the enclosing 'for mutates' over 'tokens', which lends its elements to change while the body runs; change it after the loop
 ```
 
 <!-- test: a-plain-part-beside-its-unique-root-in-one-call -->
-`h.data` is a plain part of `h`, not a second name for the unique value, so `h` is lent once in either order (ruling 44).
+`h.data` is a plain part of `h`, not a second name for the noncopyable value, so `h` is lent once in either order (ruling 44).
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -4546,9 +4558,8 @@ end 'main'
 4
 ```
 
-<!-- test: error.a-unique-slot-path-beside-its-root-is-refused-in-either-order -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`h.t` and `h` reach one unique value whichever argument comes first (ruling 18).
+<!-- test: error.a-noncopyable-slot-path-beside-its-root-is-refused-in-either-order -->
+`h.t` and `h` reach one noncopyable value whichever argument comes first (ruling 18).
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -4563,29 +4574,29 @@ end 'Token'
 type Holder is noncopyable
 	var t as Token
 
-	static function create(t Token) returns Self
+	static function create(consumes t Token) returns Self
 		return Self{t: t}
 	end 'create'
 end 'Holder'
 
-function both(h Holder, t Token)
+function both(mutates h Holder, mutates t Token)
 	h.t = Token.create(9)
 	t.n = 3
 end 'both'
 
 function main() returns ExitCode
-	let h = Holder.create(Token.create(1))
+	var h = Holder.create(Token.create(1))
 	both(h, t: h.t)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:27:13: 'h' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3186: <fragment>:27:15: 'h' and 'h.t' overlap, and 'h' is passed mutates, so the callee would reach one place through two names; pass separate values
 ```
 
-<!-- test: error.a-unique-slot-path-beside-its-receiver-names-self -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`self.t` and `self` reach one unique value, and the refusal names the receiver as it is written.
+<!-- test: error.a-noncopyable-slot-path-beside-its-receiver-names-self -->
+`self.t` and `self` reach one noncopyable value, one of them passed `mutates`, and the refusal names the receiver as it is written.
+
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -4600,26 +4611,26 @@ end 'Token'
 type Holder is noncopyable
 	var t as Token
 
-	static function create(t Token) returns Self
+	static function create(consumes t Token) returns Self
 		return Self{t: t}
 	end 'create'
 
-	function lendBoth()
+	function lendBoth(mutates self)
 		both(self.t, h: self)
 	end 'lendBoth'
 end 'Holder'
 
-function both(t Token, h Holder)
-	h.t = Token.create(9)
+function both(mutates t Token, h Holder)
 	t.n = 3
+	print("{h.t.n}\n")
 end 'both'
 
 function main() returns ExitCode
-	let h = Holder.create(Token.create(1))
+	var h = Holder.create(Token.create(1))
 	h.lendBoth()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:20:19: 'self' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3186: <fragment>:20:19: 'self.t' and 'self' overlap, and 'self.t' is passed mutates, so the callee would reach one place through two names; 'Holder' cannot be copied ('Holder' is declared 'is noncopyable'), so pass separate values
 ```

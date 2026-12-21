@@ -53,28 +53,17 @@ type BadCounter implements Counter
 end 'BadCounter'
 ```
 
-### Throws Conformance and the Abstract `Error` Requirement
+A method that satisfies a requirement may leave a parameter the contract names unread, and a parameter or a loop variable that nothing reads is accepted anywhere. A local that nothing reads is refused (`E3219`). A type that lists a name that is no interface in `implements` is refused (`E3015`); the literal markers of the library's headers (`BuiltinArrayLiteral` and the like) are no interfaces.
 
-An interface method's `throws` clause fixes the ABI of every witness dispatch of that method, so an
-implementation's own clause must agree with it. Naming the SAME type always agrees. Beyond that, one
-relaxation is sound, and it is the one `Error` exists for:
+### Throws Conformance
 
-- **A requirement whose `throws` names an INTERFACE — `throws Error` — is satisfied by an implementation
-  that throws its own concrete error type.** `Error` is a marker interface: it declares no case, so a
-  `try` at the dispatch has nothing to decode and binds an opaque scalar. There is no ordinal to get
-  wrong, and the implementation is free to be more specific.
-- **The relaxation stops at the flag SHAPE.** A payload-carrying (heap-boxed) union hands its error over
-  as a BOX POINTER, while a requirement that decodes opaquely is caught through the scalar
-  `ordinal + bias` ABI — the pointer would be decoded as an ordinal and its box never released. An
-  implementation throwing a boxed union under an abstract requirement is therefore still refused.
-- **It is one-directional.** A requirement naming a CONCRETE error type still demands that exact type: an
-  implementation declaring the abstract `throws Error` under `throws DigestError` is a WIDENING, and the
-  dispatch would decode whatever it threw as a `DigestError`.
-- **An unresolvable requirement type is not abstract, it is a mistake**, and still demands the same name.
-- **And the same holds of the IMPLEMENTATION's type.** The relaxation is granted only to an error type
-  whose flag shape the compiler can actually see, so an implementation whose `throws` names no declared
-  enum or union — a typo, or a struct — is refused rather than waved through: "the compiler found no
-  entry for it" is not evidence that its flag is a scalar.
+An interface method's `throws` clause fixes the error type of every dispatch of that method, so an implementation's own clause must name the same type. A `throws` names a declared enum or union: a clause naming an interface such as `Error`, on a requirement or on any method, is refused (`E3113`), and so is one naming something nothing declares.
+
+- **An implementation that names another type than a concrete requirement does is refused** (`E3016`), including an implementation that declares `throws Error` under `throws DigestError`.
+- **A requirement whose `throws` names something undeclared is a mistake**, and the implementation is refused with the deficit named (`E3016`): name the error enum or union in the interface.
+- **A user's own `enum Error` is a concrete type**, so a requirement that throws it demands that enum from every implementation.
+
+## Tests
 
 ## Tests
 
@@ -535,18 +524,9 @@ end 'main'
 
 ### A type implementing a compiler builtin interface
 
-<!-- test: builtin-interface-conformer-in-the-library-tier -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: error.a-literal-marker-is-no-interface-a-type-can-implement -->
 <!-- tier: stdlib -->
-`stdlib/Builtins.maxon`'s `BuiltinArrayLiteral` is a MARKER: the compiler finds the type implementing it and
-uses that declaration as the record a `[…]` literal builds. A conformer's record holds a `__ManagedMemory`,
-which only a source file under `stdlib/` or `runtime/` may name (E3185), so the conformer cases here compile
-in the library tier; `stdlib/Array.maxon` is one — the compiler reads the corpus's declaration rather than transcribing a layout.
-
-⚠ **THE FIELD MUST BE A BUFFER OVER THE TYPE PARAMETER, AND THE INNER `typealias` IS HOW ONE IS SPELT.** A
-field declaration may not carry a `with` clause directly (`var managed as __ManagedMemory with
-Element` is refused), so the alias is not a style choice — it is the only spelling, and it is
-`stdlib/Array.maxon`'s own. The refusal one case down is what a field over the WRONG element earns.
+No literal marker is declared: `BuiltinArrayLiteral` names no interface, so a type that lists it in `implements` is refused (E3015), in the library tier as anywhere.
 ```maxon
 public type MyCollection uses Element implements BuiltinArrayLiteral
 	typealias Buf = __ManagedMemory with Element
@@ -561,39 +541,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-
-<!-- test: error.builtin-array-conformer-over-the-wrong-element -->
-<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
-<!-- tier: stdlib -->
-⭐⭐ **The compiler REFUSES A CONFORMER WHOSE BUFFER IS NOT OVER ITS OWN TYPE PARAMETER.**
-`Array with T` and `__ManagedMemory with T` are ONE `GenericInstanceId`, so a
-`MyCollection{managed: m}` literal is not a CONSTRUCTION at all — it is an IDENTITY on the record, handed back
-wearing `Self`. A bare `__ManagedMemory` field is a buffer over `Byte`, so the value handed back would wear an
-identity its bytes do not have: a container declared generic over `Element` whose storage has a one-byte
-stride whatever `Element` is.
-
-⚠ **THE REFUSAL IS AT THE FIELD, AHEAD OF THE LATER RETURN COMPARE, WHOSE SENTENCE NAMES NEITHER
-FAULT**: `Cannot return 'ByteArray' from function declared to return …` — a sentence about a RETURN, in a
-program whose fault is a FIELD.
-```maxon
-type MyCollection uses Element implements BuiltinArrayLiteral
-	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers')
-	var managed as __ManagedMemory
-
-	static function init(mutates managed __ManagedMemory) returns Self
-		return Self{managed: managed}
-	end 'init'
-end 'MyCollection'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
 ```maxoncstderr
-error E2015: <fragment>:6:10: Unsupported: the field 'managed' of `MyCollection`, which declares itself the compiler's array record — such a literal IS its buffer and is handed back as `Self`, so the field's element must be the type parameter `MyCollection` is generic over, and this one's is not. The value would wear an identity its bytes do not have. Declare the field through an inner `typealias` over the parameter, which is `stdlib/Array.maxon`'s own spelling
+error E3015: <fragment>:2:13: type 'MyCollection' implements unknown interface 'BuiltinArrayLiteral'
 ```
 
 <!-- test: interface-method-unused-param-allowed -->
@@ -675,15 +624,7 @@ end 'main'
 
 
 <!-- test: interface-method-may-leave-a-required-parameter-unread -->
-⭐ **THE POSITIVE HALF OF THE UNUSED-PARAMETER WAIVER** (`unused-parameters`); the negative half is
-`non-interface-method-on-conforming-type-still-errors`, directly below. An implementer is forced to declare
-every parameter the CONTRACT names, so a method satisfying a requirement is exempt from E3012 even when its
-own implementation has no use for one — `Quiet.greet` ignores `volume` entirely and must still compile.
-Without the waiver this is `unused variable: 'volume'`, and `_` is not available to fix it: the name is the
-interface's to choose, not the implementer's.
-
-The receiver is CONCRETE (`q.greet(7)`), the shape `conformance-basic` uses — no interface-typed parameter
-is involved, so this does not wait on existentials.
+A method satisfying a requirement may leave a parameter the contract names unread: `Quiet.greet` ignores `volume` entirely and compiles, as does a parameter that nothing reads anywhere. The name is the interface's to choose, not the implementer's, and `_` is not needed. The receiver is concrete (`q.greet(7)`), the shape `conformance-basic` uses.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -713,8 +654,8 @@ end 'main'
 42
 ```
 
-<!-- test: non-interface-method-on-conforming-type-still-errors -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: a-parameter-nothing-reads-in-a-method-that-is-no-requirement-is-accepted -->
+A method of a conforming type that is not a requirement of the interface may leave a parameter unread: the program is accepted and `helper` returns `value`, so the exit code is 1.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -741,16 +682,15 @@ end 'Hello'
 
 function main() returns ExitCode
 	let h = Hello.create(1)
-	return h.helper(5)
+	return try h.helper(5) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3012: specs/interface-conformance/non-interface-method-on-conforming-type-still-errors.maxon:16:18: unused variable: 'unused'
+```exitcode
+1
 ```
 
 
 <!-- test: interface-method-local-var-still-errors -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -774,16 +714,15 @@ end 'Silent'
 
 function main() returns ExitCode
 	let s = Silent.create(1)
-	return s.greet(0)
+	return try s.greet(0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3012: specs/interface-conformance/interface-method-local-var-still-errors.maxon:13:7: unused variable: 'unusedLocal'
+error E3219: <fragment>:13:7: unused local: 'unusedLocal' is bound and nothing reads it; delete it, or discard its value with '_ = '
 ```
 
 <!-- test: interface-method-reports-every-unused-local-and-no-waived-parameter -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-The contract waives `volume` and `pitch`, which go unread; the two unread locals are each reported.
+The contract names `volume` and `pitch`, which go unread and are accepted; the two unread locals are each reported (`E3219`), and discarding a value with `_ =` is the fix.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -808,19 +747,16 @@ end 'Silent'
 
 function main() returns ExitCode
 	let s = Silent.create(1)
-	return s.greet(0, pitch: 0)
+	return try s.greet(0, pitch: 0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3012: specs/interface-conformance/interface-method-reports-every-unused-local-and-no-waived-parameter.maxon:13:7: unused variable: 'first'
-error E3012: specs/interface-conformance/interface-method-reports-every-unused-local-and-no-waived-parameter.maxon:14:7: unused variable: 'second'
+error E3219: <fragment>:13:7: unused local: 'first' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:14:7: unused local: 'second' is bound and nothing reads it; delete it, or discard its value with '_ = '
 ```
 
-<!-- test: interface-method-loop-variable-still-errors -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-⭐ **THE WAIVER IS ABOUT PARAMETERS, AND A `for` BINDING IS NOT ONE**. `interface-method-may-leave-a-required-parameter-unread` above is the positive control that the waiver is live at all; this is the line it stops at. A contract can force an implementer to DECLARE a parameter it has no use for, and it has nothing whatever to say about a loop variable the author wrote inside the body — so the loop binding is still refused, and `for _ in` is the spelling that fixes it.
-
-⚠ **`limit` IS ALSO UNREAD, DELIBERATELY.** The two unused declarations in one method are what make this case discriminating in BOTH directions: it fails if the waiver is allowed to reach the loop binding, and it fails again if a waived PARAMETER is allowed to end the scan before the loop binding is reached.
+<!-- test: a-loop-variable-nothing-reads-in-an-interface-method-is-accepted -->
+A loop variable nothing reads is accepted, as is the unread parameter `limit`: the loop counts three times and `value` is one more, so the exit code is 4.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -835,9 +771,9 @@ type Impl implements Counter
 	function tally(limit Integer) returns Integer
 		var total = 0 as Integer
 		for i in 0 upto 3 'l'
-			total = total + 1
+			total = try total + 1 otherwise panic("out of range")
 		end 'l'
-		return total + value
+		return try total + value otherwise panic("out of range")
 	end 'tally'
 
 	static function create(value Integer) returns Self
@@ -847,11 +783,11 @@ end 'Impl'
 
 function main() returns ExitCode
 	let c = Impl.create(1)
-	return c.tally(3)
+	return try c.tally(3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3012: specs/interface-conformance/interface-method-loop-variable-still-errors.maxon:14:7: unused variable: 'i'
+```exitcode
+4
 ```
 
 <!-- test: interface-impl-ignore-param-name -->
@@ -1204,71 +1140,8 @@ error E3016: <fragment>:8:6: Partial interface implementation: type 'Point' has 
   - static digest() returns Code (expected digest() returns Code)
 ```
 
-<!-- test: throws-narrower-than-abstract-requirement -->
-<!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
-⭐⭐ **AN IMPLEMENTATION MAY THROW A NARROWER ERROR TYPE THAN THE REQUIREMENT DECLARES, WHEN THE
-REQUIREMENT IS ABSTRACT.** `Digest.digest` declares `throws Error` — the marker interface, which
-declares no case — so the `try` at the witness dispatch has nothing to decode and binds an opaque scalar.
-`Point.digest` throwing its own `MyParseError` is a conformer being MORE SPECIFIC, which is exactly what an
-error interface is for; `stdlib/Builtins.maxon`'s `Parsable.fromString … throws Error` is the shape the whole
-corpus writes. Both edges are pinned in one exit code: the success edge carries the real 20 through the
-witness, the error edge takes the handler's 55.
-```maxon
-typealias Code = int(0 to u32.max)
-
-enum MyParseError implements Error
-	badInput
-end 'MyParseError'
-
-interface Digest
-	function digest() returns Code throws Error
-end 'Digest'
-
-type Point implements Digest
-	export var x as Code
-
-	static function create(x Code) returns Self
-		return Self{x: x}
-	end 'create'
-
-	function digest() returns Code throws MyParseError
-		if self.x < 10 'small'
-			throw MyParseError.badInput
-		end 'small'
-		return self.x
-	end 'digest'
-end 'Point'
-
-type Box uses T where T implements Digest
-	export var item as T
-
-	static function create(item T) returns Self
-		return Self{item: item}
-	end 'create'
-
-	function itemDigest() returns Code
-		return try self.item.digest() otherwise 55
-	end 'itemDigest'
-end 'Box'
-
-typealias PointBox = Box with Point
-
-function main() returns ExitCode
-	let good = PointBox.create(Point.create(20))
-	let bad = PointBox.create(Point.create(3))
-	return (good.itemDigest() + bad.itemDigest()) as ExitCode
-end 'main'
-```
-```exitcode
-75
-```
-
 <!-- test: error.throws-wider-than-concrete-requirement -->
-⭐⭐ **THE NARROWING IS ONE-DIRECTIONAL, AND THIS IS THE CASE THAT PROVES THE PERMISSION DOES NOT SWALLOW
-THE REFUSAL.** The requirement names a CONCRETE error type, so its ordinals are exactly what the `try` at
-the dispatch decodes; an implementation declaring the abstract `throws Error` is a WIDENING — it may throw
-anything at all, and whatever it throws comes back decoded as a `DigestError`. Refused, with the same
-sentence any other disagreeing pair of named types gets.
+**The narrowing is one-directional.** The requirement names a concrete error type, so its ordinals are exactly what the `try` at the dispatch decodes; an implementation declaring `throws Error` is refused with the same sentence any other disagreeing pair of named types gets (`E3016`), and its own clause is refused too (`E3113`).
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -1305,21 +1178,8 @@ error E3016: specs/interface-conformance/error.throws-wider-than-concrete-requir
 error E3113: specs/interface-conformance/error.throws-wider-than-concrete-requirement.maxon:19:11: 'throws Error' names an INTERFACE. A caught error is decoded off the DECLARED clause, and an interface declares no case to decode — a payload-carrying conformer arrives as a heap box pointer that would be read back as an ordinal and never released. Name the error enum or union this function actually throws
 ```
 
-<!-- test: error.boxed-throws-under-abstract-requirement -->
-<!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
-⭐⭐ **THE RELAXATION STOPS AT THE FLAG SHAPE, AND THAT BOUNDARY IS A MEMORY-SAFETY OBLIGATION RATHER THAN A
-WRONG ANSWER.** An abstract requirement declares no case, so a `try` at the dispatch catches it through the
-SCALAR `ordinal + bias` ABI — while a payload-carrying union hands its error over as a heap BOX POINTER. Were
-this accepted, the pointer would be decoded as an ordinal and the box would never be released.
-The narrowing is granted only to error types whose own flag is that same scalar.
-
-⚠ **THE PLAIN-FUNCTION SPELLING OF THIS PROGRAM IS REFUSED TOO, BY A CHECK OF ITS OWN.** `function f(x Code) returns Code throws Error` throwing this same
-`BoxedError` and caught by `try f(3) otherwise 55` would decode the box pointer as an ordinal and leak the
-box — a plain function's `throws` clause must name a declared enum or union (**E3113**,
-`specs/error-handling.md`'s `error.throws-interface-on-a-plain-function`) — so the two routes into the
-boxed-flag mismatch are refused by two checks that each own their own side: E3016 owns the relation between
-a requirement and its impl, E3113 owns a function's own clause. This case's own program is untouched by
-E3113: `Digest.digest`'s `throws Error` is an interface REQUIREMENT, which never becomes a function.
+<!-- test: error.a-requirement-that-throws-error-is-refused -->
+A requirement that throws `Error` cannot be written: the interface `Digest` declares `throws Error`, which names an interface and no case to decode, so it is refused at the requirement (E3113). A conformer that throws a payload-carrying union has nothing to be narrowed against.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -1351,14 +1211,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:12:6: Method 'Point.digest' throws 'BoxedError' but interface 'Digest' declares it 'throws Error', which declares no case to decode — a witness dispatch catches such a requirement through the SCALAR error-flag ABI, while a payload-carrying union is handed over as a heap box pointer that would be decoded as an ordinal and never released. Throw a payload-free enum, or declare the requirement as 'BoxedError' itself
+error E3113: <fragment>:9:11: 'throws Error' names an INTERFACE. A caught error is decoded off the DECLARED clause, and an interface declares no case to decode — a payload-carrying conformer arrives as a heap box pointer that would be read back as an ordinal and never released. Name the error enum or union this function actually throws
 ```
 
 <!-- test: error.throws-unknown-requirement-type-is-not-abstract -->
-⭐⭐ **AN UNRESOLVABLE REQUIREMENT TYPE IS A MISTAKE, NOT AN ABSTRACT ERROR CHANNEL.** `throws Bogus` names
-neither a declared enum nor an interface, so nothing licenses an implementation to name something else — a
-rule keyed only on "the requirement decodes nothing" would have let a typo'd requirement accept any error
-type at all, silently. The requirement must name an INTERFACE for the narrowing to apply.
+**A requirement type nothing declares is a mistake.** `throws Bogus` names no declared enum or union, so nothing licenses an implementation to name something else: the implementation is refused (`E3016`) with the deficit named, and the fix is to name the error enum or union in the interface.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -1395,12 +1252,7 @@ error E3016: specs/interface-conformance/error.throws-unknown-requirement-type-i
 ```
 
 <!-- test: error.throws-requirement-shadowed-by-a-user-enum-is-concrete -->
-⭐⭐ **`Error` IS A NAME, NOT A KEYWORD — AND A USER MAY DECLARE AN `enum Error`, WHICH MAKES THE REQUIREMENT
-CONCRETE AGAIN.** Interface LOOKUP resolves `Error` to the synthesized marker whatever else is declared, so a
-narrowing rule keyed on "the requirement names an interface" ALONE would grant the exemption here — while the
-catch site reads the ENUM registry, finds the user's two cases, and decodes the implementation's ordinals as
-`shadowAlpha`/`shadowBeta`. The rule therefore asks the enum registry FIRST, exactly as the decode does: a
-requirement with cases to decode is concrete, and its implementation must name it.
+**`Error` is a name, not a keyword, and a user may declare an `enum Error`**, which makes the requirement a concrete one: its cases are what the `try` at the dispatch decodes, so an implementation throwing another enum is refused (`E3016`).
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -1441,21 +1293,8 @@ error E3016: specs/interface-conformance/error.throws-requirement-shadowed-by-a-
   - digest() returns Code throws OtherError (expected digest() returns Code throws Error)
 ```
 
-<!-- test: error.throws-unresolvable-impl-type-under-abstract-requirement -->
-<!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
-⭐⭐ **THE MIRROR OF THE CASE ABOVE, ON THE IMPLEMENTATION'S SIDE.**
-`error.throws-unknown-requirement-type-is-not-abstract` establishes that a REQUIREMENT naming nothing is a
-mistake and not a licence. The IMPLEMENTATION owes the identical argument: the guard that keeps the
-narrowing to scalar-flagged errors must not read "no entry" in the enum registry as "not boxed, therefore
-fine" — the PERMISSIVE answer to a memory-safety question, for a name it cannot resolve. Read that way,
-this exact program would compile, link and run, where the strict same-name rule the exemption relaxes
-refuses it.
-
-⚠ The refusal reaches only pairs the strict rule refuses — a same-named pair never asks either
-question — so nothing the strict rule accepts is touched by it. `throws Bogus` on a
-plain function is not refused at this door: **E3113** refuses it, at the function's own clause. Both fire on the program below and both are reported, the conformance
-refusal first — `checkConformance` runs before the pipeline, and it is the only one of the two that
-can name the requirement the implementation is violating.
+<!-- test: error.a-method-throwing-an-undeclared-type-is-refused-beside-a-requirement-that-throws-error -->
+The same requirement is refused (E3113), and so is the method that throws a name nothing declares: `throws Bogus` names no declared enum or union (E3113), each at its own clause.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -1480,161 +1319,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: <fragment>:8:6: Method 'Point.digest' throws 'Bogus' but interface 'Digest' declares it 'throws Error', and 'Bogus' names no declared enum or union — the narrowing an abstract requirement permits is granted only to an error type whose flag SHAPE the compiler can see, and an unresolvable name is a mistake rather than a licence. Declare 'Bogus', or name 'Error' itself
-error E3113: <fragment>:13:11: 'throws Bogus' names no declared enum or union. A caught error is decoded off the DECLARED clause, so the clause has to name the type whose cases it decodes into
+error E3113: <fragment>:5:11: 'throws Error' names an INTERFACE. A caught error is decoded off the DECLARED clause, and an interface declares no case to decode — a payload-carrying conformer arrives as a heap box pointer that would be read back as an ordinal and never released. Name the error enum or union this function actually throws
+error E3113: <fragment>:15:11: 'throws Bogus' names no declared enum or union. A caught error is decoded off the DECLARED clause, so the clause has to name the type whose cases it decodes into
 ```
 
 ## A builtin literal marker is not a marker a user type may wear
-
-<!-- test: error.literal-marker-conformer-would-be-dropped-through-the-wrong-cascade -->
-<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
-<!-- tier: stdlib -->
-### The record a marker conformer gets is a BYTE RECORD, and its cascade is a STRUCT's
-
-⭐⭐ **THE ENVELOPE COLLAPSE IS A LAYOUT RULE; THE VALUE IT PRODUCES CARRIES AN IDENTITY NOTHING ELSE
-AGREES WITH.** A type whose `implements` clause names one of `stdlib/Builtins.maxon`'s literal markers
-holds its `managed` inline, and its `Self{…}` is built through the fused byte-record encoder
-(`__str_from_bytes` / `__str_of_buffer`) — 48 bytes, `managed` at 0 and the grapheme flag at 40. But the
-VALUE is tagged `structRef`, because `returns Self` resolves to the struct, so it is dropped by
-`__destruct_<T>` and copied by `__clone_<T>`: cascades built from the DECLARED field list, over a record
-that has no slot for a third field. Unrefused, the program below faults with **exit
-0xC0000005**, the cascade reading `label` at offset 48 of a 48-byte record and handing whatever it finds
-to `__str_decref`.
-
-⇒ the compiler mints a fused record only for the two names it owns the record FOR. `String` and `Character` are
-on `TypeResolution.isCompilerOwnedTypeName`, so no user file can declare either, and their values are
-tagged `string`/`character` and dropped through `__str_decref` — never through a struct cascade.
-```maxon
-type Wrapped implements BuiltinStringLiteral
-	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers')
-	var managed as __ManagedMemory
-	var flag as bool
-	var label = "tag"
-
-	static function init(mutates value __ManagedMemory) returns Self
-		return Self{managed: value, flag: false}
-	end 'init'
-end 'Wrapped'
-
-function main() returns ExitCode
-	var mm = try __ManagedMemory.create(64, elementSize: 1) otherwise return 1
-	try mm.setLength(40) otherwise return 2
-	let w = Wrapped.init(mm)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E2015: <fragment>:8:10: Unsupported: `Wrapped` implements `BuiltinStringLiteral`, one of `stdlib/Builtins.maxon`'s literal markers, so its record would be the compiler's own fused byte record rather than the fields it declares. The compiler mints that record only for the two names it owns the record FOR — `String` and `Character` — because a conformer of any other name gets a VALUE whose bytes are a byte record's and whose IDENTITY is a struct's: every declared field the fused record has no slot for is discarded at construction, and the struct cascade that later drops or clones it reads past the record's end
-```
-
-<!-- test: error.literal-marker-conformer-would-be-cloned-through-the-wrong-cascade -->
-<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
-<!-- tier: stdlib -->
-### The clone half of the same refusal
-
-`__clone_<T>` is built from the identical declared field list, so co-owning such a value out of a struct
-field faults for the identical reason — **0xC0000005** unrefused. One door refuses both,
-because there is exactly one producer of a fused wrapper value.
-```maxon
-type Wrapped implements BuiltinStringLiteral
-	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers')
-	var managed as __ManagedMemory
-	var flag as bool
-	var label = "tag"
-
-	static function init(mutates value __ManagedMemory) returns Self
-		return Self{managed: value, flag: false}
-	end 'init'
-end 'Wrapped'
-
-type Box
-	var w as Wrapped
-
-	static function init(x Wrapped) returns Self
-		return Self{w: x}
-	end 'init'
-
-	function get() returns Wrapped
-		return self.w
-	end 'get'
-end 'Box'
-
-function main() returns ExitCode
-	var mm = try __ManagedMemory.create(64, elementSize: 1) otherwise return 1
-	try mm.setLength(40) otherwise return 2
-	let b = Box.init(Wrapped.init(mm))
-	let copy = b.get()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E2015: <fragment>:8:10: Unsupported: `Wrapped` implements `BuiltinStringLiteral`, one of `stdlib/Builtins.maxon`'s literal markers, so its record would be the compiler's own fused byte record rather than the fields it declares. The compiler mints that record only for the two names it owns the record FOR — `String` and `Character` — because a conformer of any other name gets a VALUE whose bytes are a byte record's and whose IDENTITY is a struct's: every declared field the fused record has no slot for is discarded at construction, and the struct cascade that later drops or clones it reads past the record's end
-```
-
-<!-- test: error.literal-marker-conformer-cannot-hold-what-its-literal-was-given -->
-<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
-<!-- tier: stdlib -->
-### ⚠ THE SILENT ONE — a field written `false` that reads back TRUE
-
-⭐⭐ **THE MOST SERIOUS OF THE THREE, BECAUSE IT NEITHER FAULTS NOR LEAKS.** The fused encoder takes the
-`managed` field as its source and the field named `singleByteGraphemesFlag` as its flag; a conformer whose
-second field is named anything else reaches `__str_from_bytes`, which CLASSIFIES the bytes and writes its
-own answer at @40. The declared `flag` occupies @40 in the collapsed layout, so `Self{flag: false}` is
-written, discarded, and read back as the classifier's `true`. Unrefused, it exits **7**,
-the `true` branch, for a program whose only literal wrote `false`.
-```maxon
-type Wrapped implements BuiltinStringLiteral
-	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers')
-	var managed as __ManagedMemory
-	var flag as bool
-
-	static function init(mutates value __ManagedMemory) returns Self
-		return Self{managed: value, flag: false}
-	end 'init'
-
-	function readFlag() returns bool
-		return self.flag
-	end 'readFlag'
-end 'Wrapped'
-
-function main() returns ExitCode
-	var mm = try __ManagedMemory.create(4, elementSize: 1) otherwise return 1
-	try mm.setLength(1) otherwise return 2
-	try mm.setByte(0, 65) otherwise return 3
-	let w = Wrapped.init(mm)
-	return (7 if w.readFlag() else 9) as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E2015: <fragment>:7:10: Unsupported: `Wrapped` implements `BuiltinStringLiteral`, one of `stdlib/Builtins.maxon`'s literal markers, so its record would be the compiler's own fused byte record rather than the fields it declares. The compiler mints that record only for the two names it owns the record FOR — `String` and `Character` — because a conformer of any other name gets a VALUE whose bytes are a byte record's and whose IDENTITY is a struct's: every declared field the fused record has no slot for is discarded at construction, and the struct cascade that later drops or clones it reads past the record's end
-```
-
-<!-- test: error.char-literal-marker-conformer-is-refused-too -->
-<!-- skip: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers') -->
-<!-- tier: stdlib -->
-### `BuiltinCharLiteral` is refused by the same door
-
-The marker the refusal quotes is the one the type DECLARES, so the two byte-record markers reach one
-refusal rather than one each — the record is the same 48 bytes and the defect is the same defect.
-```maxon
-type Glyph implements BuiltinCharLiteral
-	// TODO: language difference: a raw buffer has an element type here, and a field of maxon's bare __ManagedMemory in a program that never says what the buffer holds has none to take (docs/COMPILER.md, Modules: The raw surface is the library tiers')
-	var managed as __ManagedMemory
-
-	static function init(mutates value __ManagedMemory) returns Self
-		return Self{managed: value}
-	end 'init'
-end 'Glyph'
-
-function main() returns ExitCode
-	let mm = try __ManagedMemory.create(4, elementSize: 1) otherwise return 1
-	let g = Glyph.init(mm)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E2015: <fragment>:6:10: Unsupported: `Glyph` implements `BuiltinCharLiteral`, one of `stdlib/Builtins.maxon`'s literal markers, so its record would be the compiler's own fused byte record rather than the fields it declares. The compiler mints that record only for the two names it owns the record FOR — `String` and `Character` — because a conformer of any other name gets a VALUE whose bytes are a byte record's and whose IDENTITY is a struct's: every declared field the fused record has no slot for is discarded at construction, and the struct cascade that later drops or clones it reads past the record's end
-```
 
 ### An interface named through its directory
 

@@ -724,9 +724,8 @@ error E3004: <fragment>:3:10: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-result-field-discarded-in-arithmetic -->
-<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (docs/DIFFERENCES.md: A discard takes a value something made) -->
-A discard whose right side calls nothing is refused whatever its operand is — a grouping parenthesis
-is not a call.
+A discard of arithmetic over a field of the unknown function's result reports the unknown function and
+nothing more.
 ```maxon
 function main() returns ExitCode
 	let c = frobnicate(2)
@@ -735,7 +734,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3067: <fragment>:4:2: expected a function call
+error E3004: <fragment>:3:10: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-result-element-method-call-under-try -->
@@ -1203,8 +1202,7 @@ end 'main'
 error E3004: <fragment>:3:12: call to undefined function 'frobnicate'
 ```
 
-<!-- test: unknown-function-result-compared-by-identity -->
-<!-- skip: minimaxon has no identity operator -->
+<!-- test: unknown-function-result-compared-with-a-value -->
 ```maxon
 type Box
 	export var n = 0 as Count
@@ -1216,8 +1214,7 @@ end 'Box'
 
 function main() returns ExitCode
 	let b = Box.create()
-	// TODO: minimaxon has no identity operator
-	return 0 if frobnicate(2) is b else 1
+	return 0 if frobnicate(2) == b else 1
 end 'main'
 ```
 ```maxoncstderr
@@ -1551,7 +1548,6 @@ error E3004: <fragment>:14:17: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-called-alone-in-a-try-block -->
-<!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
 ```maxon
 enum Failure implements Error
 	bad
@@ -1563,7 +1559,6 @@ function main() returns ExitCode
 		print("{v}")
 	end 'work' otherwise (e) 'handler'
 		match e 'kind'
-			// TODO: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon
 			Failure.bad then return 3
 		end 'kind'
 	end 'handler'
@@ -1575,7 +1570,6 @@ error E3004: <fragment>:8:11: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-result-thrown-in-a-try-block -->
-<!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
 ```maxon
 enum Failure implements Error
 	bad
@@ -1586,7 +1580,6 @@ function main() returns ExitCode
 		throw frobnicate(2)
 	end 'work' otherwise (e) 'handler'
 		match e 'kind'
-			// TODO: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon
 			Failure.bad then return 3
 		end 'kind'
 	end 'handler'
@@ -1598,7 +1591,6 @@ error E3004: <fragment>:8:9: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-result-method-called-alone-in-a-try-block -->
-<!-- skip: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon -->
 ```maxon
 enum Failure implements Error
 	bad
@@ -1610,7 +1602,6 @@ function main() returns ExitCode
 		c.run()
 	end 'work' otherwise (e) 'handler'
 		match e 'kind'
-			// TODO: a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon
 			Failure.bad then return 3
 		end 'kind'
 	end 'handler'

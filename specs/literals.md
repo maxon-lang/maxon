@@ -758,10 +758,11 @@ end 'main'
 error E3005: specs/literals/error.a-folded-unsigned-constant-into-a-signed-alias.maxon:5:24: Value 18446744073709551614 is outside the range of 'Small' (int(-10 to 10))
 ```
 
-<!-- test: error.an-unsigned-literal-into-a-type-parameter -->
-<!-- skip: language difference: a type parameter that only bare literal arguments fix is the range they span, so a literal above i64.max fits it, where maxon's full-range integer refuses the literal (E2011) (docs/DIFFERENCES.md) -->
+<!-- test: an-unsigned-literal-into-a-type-parameter-is-the-range-it-spans -->
+A type parameter that only a bare literal fixes is the range that literal spans, so a literal above `i64.max` is
+its own range, and the value is handed back whole.
 ```maxon
-function id(x T) uses T returns T
+function id(consumes x T) uses T returns T
 	return x
 end 'id'
 
@@ -770,8 +771,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2011: specs/literals/error.an-unsigned-literal-into-a-type-parameter.maxon:7:13: Integer literal '0xFFFFFFFFFFFFFFFF' is above i64.max, so it needs an alias whose range admits it: write '0xFFFFFFFFFFFFFFFF as <alias>'
+```exitcode
+0
+```
+```stdout
+18446744073709551615
 ```
 
 <!-- test: an-unsigned-literal-reassigned-to-an-unsigned-local -->
@@ -901,9 +905,9 @@ end 'main'
 ```maxoncstderr
 error E3005: specs/literals/a-negative-value-through-a-function-value-is-refused-at-the-call.maxon:12:15: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615))
 ```
-<!-- test: a-negative-difference-through-a-function-value-panics-at-the-call -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-The run-time twin of the refusal above: the `Count` difference is unknown to the compiler, so the call through the function value catches the borrow where it is made.
+<!-- test: error.a-difference-that-may-be-negative-through-a-function-value-is-refused -->
+The twin of the refusal above for a value the compiler cannot see: the `Count` difference is unknown, so it may be
+below 0, and the argument of the call through the function value is refused (`E3057`) where the difference is written.
 ```maxon
 typealias Show = function(Count) returns Count
 
@@ -917,14 +921,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-negative-difference-through-a-function-value-panics-at-the-call.test:10: Range check failed: value outside typealias 'Count'
-Stack trace:
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:10:39: the result of '-' may be below the minimum of Count, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 

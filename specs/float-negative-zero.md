@@ -26,11 +26,27 @@ the flip at every entrance.
 
 ### A literal `-0.0` keeps its sign
 
-⛔ **THE RECIPROCAL IS NOT AN INSTRUMENT IN THIS LANGUAGE, so there is no case here.** `1.0 / -0.0`
-being `-inf` while `1.0 / 0.0` is `+inf` is the textbook way to observe a zero's sign, and division
-by a possibly-zero divisor THROWS (E3057) — so the infinity it looks at
-does not exist to be compared. No ranged type restores it: the reciprocal must accept a ZERO to have
-a sign to reveal, and a range containing zero is exactly what makes the divide fallible.
+A float division is IEEE's: it never fails, and a zero divisor gives the infinity of the divisor's sign. So the
+reciprocal is the textbook way to observe a zero's sign: `1.0 / -0.0` is `-inf` while `1.0 / 0.0` is `+inf`. A `try`
+over a float divide is refused (E3944), as nothing in it can fail.
+
+<!-- test: the-reciprocal-of-a-negative-zero-literal-is-negative-infinity -->
+```maxon
+function main() returns ExitCode
+	let positive = 0.0
+	let negative = -0.0
+	print("{1.0 / positive}\n")
+	print("{1.0 / negative}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+inf
+-inf
+```
 
 ⚠ **The FILE's subject is untouched.** `-0.0`'s sign bit is pinned by the negated-literal,
 field-default, range-bound and interpolation cases below, and observing the sign of a zero DIRECTLY

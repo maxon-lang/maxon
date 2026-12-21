@@ -189,7 +189,11 @@ be spread over several lines. Two exceptions keep their line breaks:
 
 - a `match_expr`, and an `otherwise_clause` in its block form (`[ '(' IDENTIFIER ')' ] LABEL NEWLINE
   body 'end' LABEL`), written inside a bracket keep every `NEWLINE` their own productions require, for the
-  statements and blocks nested in them too, up to their closing `'end' LABEL`;
+  statements and blocks nested in them too, up to their closing `'end' LABEL`. The lexer ends the block's header at the
+  first line break at the bracket depth of its `match`, or of the `LABEL` straight after `otherwise` or `otherwise ( IDENTIFIER )`, when a
+  `LABEL` ends the line there, and gives the lines after it the `INDENT` and `DEDENT` tokens of any block, one
+  tab deeper than the code line the statement starts on; the closing `'end'` stands at that line's indentation and the
+  bracket goes on after it;
 - the brackets of a `#if` `condition` keep the `NEWLINE` that ends the directive.
 
 ---
@@ -219,11 +223,11 @@ top_level_decl
 visibility_prefix = [ 'export' | 'public' ]
 ```
 
-A declaration with no prefix is visible to every file in its declaring directory and that directory's
-subdirectories. Any top-level declaration may be preceded by `export` or `public` to make it visible
-everywhere in the compilation.
-`public` has exactly the visibility of `export` and additionally marks the declaration as API
-surface, which exempts it from the unused-export diagnostic (E3092).
+A declaration with no prefix is visible to every file in its declaring directory. Any top-level declaration
+may be preceded by `export`, to make it visible to the tree rooted at its directory's parent, or by `public`, to
+make it visible everywhere in the compilation.
+`public` additionally marks the declaration as API surface, which exempts it from the unused-export
+diagnostic (E3092).
 At most one modifier may be written — combining two is E2001.
 
 A `test_decl` takes no `visibility_prefix` — a test is never referenced by name,
@@ -980,7 +984,6 @@ countof_expr  = 'countof' '(' type_ref ')'                    (* element count o
 from_expr     = IDENTIFIER 'from' '[' [ expression { ',' expression } ] ']'   (* Set / List / FixedArray / Array alias *)
               | IDENTIFIER 'from' expression                (* Set / List: any Array value of the element *)
               | IDENTIFIER 'from' STRING                    (* a type implementing InitableFromStringLiteral *)
-              | IDENTIFIER 'from' CHARACTER                 (* a type implementing InitableFromCharLiteral *)
 
 closure       = 'function' '(' [ closure_params ] ')' 'gives' expression
 closure_params

@@ -488,18 +488,17 @@ item 42 long enough for a heap record 1 other 42 long enough for a heap record 2
 ### A kept promise feed stored twice is moved
 
 <!-- test: error.kept-promise-feed-stored-twice-is-moved -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 Binding `item` to `var copy` moves the promise, so storing `item` into a field as well reads it after the move, and the green thread's single owner rule refuses it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 typealias IntPromise = Promise with Integer
 
-type Holder uses Item
+type Holder uses Item where Item implements Droppable
 	var held as Item
 	var echoed as Item
 
-	static function create(item Item, other Item, swap bool) returns Self
+	static function create(consumes item Item, consumes other Item, swap bool) returns Self
 		var copy = item
 		if swap 'maybeSwap'
 			copy = other
@@ -522,7 +521,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:14:21: use of moved value 'item': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/generic-opaque-var-binding/error.kept-promise-feed-stored-twice-is-moved.maxon:15:21: use of moved value 'item': its ownership moved to another binding at an earlier bind or assignment
 ```
 
 ### A match arm gives a field of a record the arm drops

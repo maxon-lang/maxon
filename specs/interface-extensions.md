@@ -9,40 +9,45 @@ category: type-system
 
 ## Documentation
 
-Extensions allow you to add methods to interfaces that are automatically available on all types conforming to that interface. Unlike regular interface methods that must be implemented by each conforming type, extension methods have a single implementation that works for all conformers.
+An `extension` adds methods to an interface that every type implementing it has. Unlike a requirement, which each conforming type implements, an extension method has one implementation, written once in the extension and available on every conformer.
 
 ### Extension Declaration
 
-Extensions are declared with the `extension` keyword followed by an interface name:
+An extension is declared with the `extension` keyword followed by an interface name:
 
 ```maxon
-typealias Score = int(i64.min to i64.max)
+typealias Score = int(0 to 1000)
 
-extension Iterable
+interface Countable
+	function value() returns Score
+end 'Countable'
+
+extension Countable
 	function count() returns Score
-		var n = 0
-		for _ in self 'loop'
-			n = n + 1
-		end 'loop'
-		return n
+		return 42
 	end 'count'
-end 'Iterable'
+end 'Countable'
 ```
 
 ### How Extensions Work
 
-When you define an extension method:
-1. The method becomes available on all types that conform to the interface
-2. The `self` keyword refers to the concrete type instance
-3. Extension methods can call any method required by the interface
-4. Associated types from the interface are resolved to the concrete type's bindings
+1. The method is available on every type that implements the interface.
+2. `self` is the conforming value, whatever its type.
+3. An extension method may call any method the interface requires.
+4. The interface's associated types are the conformer's own bindings.
+
+### A Conformer's Own Declaration
+
+An extension supplies a default. A type that declares a method of the same name uses its own, and the extension's is not a member of that type.
+
+A name the compiler supplies to every type, `clone` among them, cannot be declared by an extension or by a type (E3006).
 
 ### Using Associated Types
 
-Extensions can use the interface's associated types. These are automatically substituted with the concrete type's associated type bindings:
+An extension may use the interface's associated types, which are the concrete type's bindings:
 
 ```maxon
-typealias Score = int(i64.min to i64.max)
+typealias Score = int(0 to 1000)
 
 interface Container uses Element
 	function get(index Score) returns Element
@@ -55,34 +60,20 @@ extension Container
 end 'Container'
 ```
 
-When called on a type like `IntArray implements Container with int`, the return type `Element` becomes `int`.
-
-### Extension Method Synthesis
-
-When a type conforms to an interface that has extensions, the compiler synthesizes concrete methods for that type. For example, if `type IntArray implements Array with Int` conforms to `Iterable`, calling `myArray.count()` invokes a method specialized for `IntArray`.
+Called on a type that implements `Container with Score`, `first` returns a `Score`.
 
 ### Transitive Extensions
 
-Extensions from interfaces are also applied transitively. If interface `B` extends interface `A`, extensions on `A` are available on types conforming to `B`.
+Extensions of an interface are available on the types that implement an interface that extends it. If interface `B` extends interface `A`, the extensions of `A` are available on types implementing `B`.
 
-### Example: Map on Iterable
+### The Library's Iterable Extensions
 
-```maxon
-extension Iterable
-	typealias ElementArray = Array with Element
+The library's `Iterable` has extension methods such as `map` and `filter`, which work on any `Iterable` type: `Array`, `Set`, `Map` and a type of your own.
 
-typealias FnTypeAlias1 = function(Element) returns Element
-	function map(transform FnTypeAlias1) returns ElementArray
-		var result = ElementArray.create(0)
-		for item in self 'loop'
-			result.push(transform(item))
-		end 'loop'
-		return result
-	end 'map'
-end 'Iterable'
-```
 
-This `map` extension works on any `Iterable` type (Array, Set, Map, etc.) and returns a new array with transformed elements.
+## Tests
+
+## Tests
 
 ## Tests
 
@@ -374,14 +365,7 @@ end 'main'
 
 
 <!-- test: extension-with-internal-closure -->
-A closure declared inside an interface-extension body. An extension method is
-monomorphized by RE-PARSING its body once per conforming type, so `Tagger.bump`
-becomes `Three.bump`, parsed with `Three` as the enclosing type, and the inline
-`function(x Integer) gives x + one` literal lifts to a closure named after that
-per-conformer function. The closure body's `x + one` is a plain `Integer` binop
-so the closure itself needs no type-parameter dispatch; only the outer `tag()`
-call exercises the conformer. Compiling and running confirms the lifted closure
-is the conformer's own.
+A closure declared inside an interface-extension body. `Tagger.bump` is available on `Three`, and the inline `function(x Integer) gives x + one` literal inside it is the conformer's own: only the outer `tag()` call depends on the conformer, and the closure body is a plain `Integer` sum.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -422,18 +406,7 @@ end 'main'
 
 
 <!-- test: extension-with-substitution-dependent-closure -->
-A closure declared inside an interface-extension body whose body IS
-substitution-dependent — it calls `tag()`, which resolves through the
-concrete `implements Tagger` receiver type. With multiple conformers,
-MonomorphizeExtensions must produce DISTINCT closure bodies per
-substitution: `_$closure_0$Three`'s body must call `Three.tag` while
-`_$closure_0$Seven`'s body must call `Seven.tag`. Without per-
-substitution closure cloning both monomorphized `callTag`
-methods would share a single
-closure body that resolves `tag()` to the first-cloned receiver,
-silently miscompiling: `Seven.callTag` would compute `3*2` instead of
-`7*2`. The expected result of `a.callTag() + b.callTag()` is
-`3*2 + 7*2 = 20`.
+A closure declared inside an interface-extension body whose body depends on the conformer: it calls `tag()`, which resolves through the receiver's own type. With two conformers each extension method runs its own conformer's `tag`, so `Seven.callTag` computes `7*2`, not `3*2`. The expected result of `a.callTag() + b.callTag()` is `3*2 + 7*2 = 20`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -482,26 +455,7 @@ end 'main'
 ### An extension NO type implements leaks nothing into file scope
 
 <!-- test: error.an-unconformed-extension-does-not-leak-its-associated-type-names -->
-⛔⛔ **AN `extension <Interface>` WHOSE INTERFACE NO TYPE IMPLEMENTS MUST NOT MAKE THAT INTERFACE'S
-ASSOCIATED-TYPE NAMES SPELLABLE AT FILE SCOPE.** `Parser.readExtensionHeader` installs the
-extended declaration's parameter names in `enclosingTypeParams` so `readWhereClause` can resolve a
-constrained name against the right list. The conformer loop that follows re-enters a real declaration
-scope per conformer (`enterTypeScope`) — but an interface **nothing implements has no conformers**, so
-that loop never runs, and names installed for the whole header would stay live for the rest of the
-file's parse.
-
-⛔ **`function f(x Element)` below must not compile**: `Element` would resolve to a type parameter of a
-declaration `f` is not inside. It names no declared type, so the only correct answer is E3011 — which is
-what the compiler gives, because the window is opened around the `where` clause read alone and closed at
-its end.
-
-⚠ **THE SECOND CASE BELOW IS THE SAME LEAK ONE DOOR DEEPER, WHERE IT WOULD BE A COMPILER PANIC.** A
-`typeParameter`'s payload is a digest of `(declaring type, parameter name)` and
-`ProgramSignatures.opaqueTypeParamPosition` recovers the position from the owner ledger that
-`recordStruct` / `recordInterfaceDeclaration` fill. A token minted under an `enclosingType` that
-declared nothing has no owner, so a leak would reach that door as
-*"type-parameter token … has no owner"* rather than as a diagnostic. The pair is kept because the two
-cases exercise two different passes: this one type RESOLUTION, the next `SemanticCheck`.
+An `extension <Interface>` whose interface no type implements does not make the interface's associated-type names spellable at file scope. `function f(x Element)` below is refused: `Element` names no declared type outside the interface, so the answer is E3011, the same as for any other unknown type.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -528,24 +482,19 @@ error E3011: <fragment>:14:14: Unknown type 'Element'
 ```
 
 <!-- test: error.an-unconformed-extension-leak-is-not-a-compiler-panic -->
-<!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (docs/DIFFERENCES.md: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
-The deeper half of the case above: `f` returns a GENERIC INSTANCE, which is what routes its call through
-`SemanticCheck.checkTypeParameterArgs` — the pass that asks `opaqueTypeParamPosition` for an opaque
-formal's position in the declaring type's `uses` list, and a leaked name would PANIC the compiler there.
-The right answer is one refusal, and it is the same sentence the case above pins, because the fault is
-the same undeclared name.
+The same refusal where `f` returns a generic instance: the one name `Element` is unknown at the parameter, and the program gives that single refusal rather than a second error about the instance. `Box.of` takes its value `consumes`, and `get` copies a `T` so it carries the bound `where T implements Copyable`.
 ```maxon
 typealias Num = int(0 to 1000)
 
 type Box uses T
 	export var v as T
 
-	static function of(x T) returns Box
+	static function of(consumes x T) returns Box
 		return Box{v: x}
 	end 'of'
 
-	function get() returns T
-		return self.v
+	function get() returns T where T implements Copyable
+		return self.v.clone()
 	end 'get'
 end 'Box'
 
@@ -576,20 +525,7 @@ error E3011: <fragment>:28:14: Unknown type 'Element'
 ### The ORDER of an `implements` clause does not decide which extensions arrive
 
 <!-- test: conformance-clause-order-does-not-change-extensions -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-⭐⭐ **`implements Tagged with Integer, Held with Integer` AND `implements Held with Integer, Tagged
-with Integer` ARE THE SAME CLAUSE, so they must publish the same extension methods.** The
-declaration sweep is what decides which types an `extension <Interface>` lands on, and the sweep alone
-cannot tell `A with X, B with X` (two interfaces) from `Pair with X, Y` (one interface, two arguments)
-without an arity only the complete index holds. A sweep that ends its interface list at the first
-`with` would give the interface named after a `with` no extensions, and clause ORDER would change
-semantics.
-
-⛔ **Read that way, `MarkerFirst` below would report**
-*"error E3004: call to undefined function 'MarkerFirst.heldPlusOne'"*, while `HeldFirst` — the identical
-clause, reordered — compiles and runs. The whole-program re-read (`Queries.foldConformanceClauses`) is
-what makes the two spellings one program; this case's emitted code holds both
-`MarkerFirst.heldPlusOne` and `HeldFirst.heldPlusOne`.
+`implements Tagged with Integer, Held with Integer` and `implements Held with Integer, Tagged with Integer` are the same clause, so they publish the same extension methods: `MarkerFirst` and `HeldFirst` both have `heldAgain`, which the `extension Held` gives each of them, and the exit code is 20 + 21. Which interface is named after a `with` does not change which extensions arrive.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -602,9 +538,9 @@ interface Held uses Item
 end 'Held'
 
 extension Held
-	function heldPlusOne() returns Item
-		return self.held() + 1
-	end 'heldPlusOne'
+	function heldAgain() returns Item
+		return self.held()
+	end 'heldAgain'
 end 'Held'
 
 type MarkerFirst implements Tagged with Integer, Held with Integer
@@ -642,24 +578,15 @@ end 'HeldFirst'
 function main() returns ExitCode
 	let a = MarkerFirst.of(20)
 	let b = HeldFirst.of(21)
-	return a.heldPlusOne() + b.heldPlusOne()
+	return try a.heldAgain() + b.heldAgain() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
-43
+41
 ```
 
 <!-- test: conformance-clause-order-reaches-an-enum-too -->
-<!-- skip: language difference: a throws names an enum or a union, and a throws of an interface is E3113, so a requirement that throws Error cannot be written (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
-⭐ **THE SAME CLAUSE, ON THE OTHER DECLARATION KIND.** An `enum` records no `with` bindings — it has no
-conditional extension to evaluate — but a LOST NAME is the same loss, and on an error enum the name that
-gets lost is the one `throws Error` is narrowed against (`EnumLayout.conformsTo`). `Slow` writes
-`implements Tagged with Code, Error`, so without the whole-program re-read the sweep would record
-`Tagged` alone, the abstract-requirement narrowing could not see an `Error` conformance, and
-`Point.digest` throwing `Slow` would be refused — while `implements Error, Tagged with Code`, the same
-clause reordered, compiles. Both edges ride one exit code, as `interface-conformance.md`'s
-`throws-narrower-than-abstract-requirement` does: the success edge carries 20 through the witness, the
-error edge takes the handler's 55.
+The same clause on the other declaration kind. `Slow` writes `implements Tagged with Code, Error` and `Quick` writes `implements Error, Tagged with Code`: in both the `Error` is a conformance, so each meets the bound `E implements Error` of `seen`, and `Point.digest` throws `Slow`, which `Digest` requires, so a call through `Box` takes the success edge to 20 or the handler to 55.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -675,8 +602,20 @@ enum Slow implements Tagged with Code, Error
 	end 'tag'
 end 'Slow'
 
+enum Quick implements Error, Tagged with Code
+	tooBig
+
+	function tag() returns Code
+		return 2
+	end 'tag'
+end 'Quick'
+
+function seen(e E) uses E returns Code where E implements Error
+	return 0
+end 'seen'
+
 interface Digest
-	function digest() returns Code throws Error
+	function digest() returns Code throws Slow
 end 'Digest'
 
 type Point implements Digest
@@ -697,7 +636,7 @@ end 'Point'
 type Box uses T where T implements Digest
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 
@@ -711,11 +650,42 @@ typealias PointBox = Box with Point
 function main() returns ExitCode
 	let good = PointBox.create(Point.create(20))
 	let bad = PointBox.create(Point.create(3))
-	return (good.itemDigest() + bad.itemDigest()) as ExitCode
+	let marks = seen(Slow.tooSmall)
+	let more = seen(Quick.tooBig)
+	return try (good.itemDigest() + bad.itemDigest() + marks + more) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 75
+```
+
+<!-- test: error.an-enum-clause-without-error-is-not-an-error-bound -->
+An enum whose clause is `implements Tagged with Code` has no `Error` conformance, so it does not meet the bound `E implements Error`.
+```maxon
+typealias Code = int(0 to u32.max)
+
+interface Tagged uses Tag
+	function tag() returns Tag
+end 'Tagged'
+
+enum Slow implements Tagged with Code
+	tooSmall
+
+	function tag() returns Code
+		return 1
+	end 'tag'
+end 'Slow'
+
+function seen(e E) uses E returns Code where E implements Error
+	return 0
+end 'seen'
+
+function main() returns ExitCode
+	return try seen(Slow.tooSmall) as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E3017: <fragment>:21:13: 'Slow' must be Error for 'E': declare 'enum Slow implements Error'
 ```
 
 <!-- test: error.mismatched-extension-end-label -->
@@ -817,6 +787,7 @@ end 'main'
 The extension bodies walk an iterator instance over the collection's own parameters, and `map` and `filter` forward the descriptor they are handed to that iterator.
 
 <!-- test: iterable-extension-methods-run-on-a-map-and-a-set -->
+The library's `Iterable` extension methods `map` and `filter` run on a two-parameter `Map` and on a `Set`.
 ```maxon
 function main() returns ExitCode
 	let m = ["a": 1, "b": 2]
@@ -1051,11 +1022,8 @@ end 'main'
 43
 ```
 
-<!-- test: interface-extensions.a-member-the-compiler-supplies-to-a-conformer-is-the-compilers-at-every-door -->
-<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (docs/DIFFERENCES.md: maxon's Cloneable) -->
-The same boundary for a member the compiler supplies. The compiler gives every `type` a `clone`, so `extension
-Iterable`'s `clone` is a default `Bag` never takes: the direct call and the call inside a generic body that
-holds `Bag` as an `Iterable` both reach the compiler's copy, and the extension's body is never run.
+<!-- test: interface-extensions.error.an-extension-member-named-clone-is-refused -->
+The compiler gives every `type` a `clone`, so an `extension Iterable` that declares a `clone` is refused (E3006): the name is built in for every type, so no default of that name is left for a conformer to take.
 ```maxon
 type Bag implements Iterable with (RangeBound, RangeIterator)
 	let finish as RangeBound
@@ -1076,14 +1044,14 @@ extension Iterable
 	end 'clone'
 end 'Iterable'
 
-function copyThroughIterable(value T) uses T returns T where T implements Iterable
+function copyThroughIterable(value T) uses T returns T where T implements Iterable with (RangeBound, RangeIterator) and Copyable
 	return value.clone()
 end 'copyThroughIterable'
 
 function sum(bag Bag) returns RangeBound
 	var total = 0 as RangeBound
 	for n in bag 'loop'
-		total = total + n
+		total = try total + n otherwise panic("out of range")
 	end 'loop'
 	return total
 end 'sum'
@@ -1096,18 +1064,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-6 6
+```maxoncstderr
+error E3006: <fragment>:15:11: 'clone' is built in for every type; name the method something else
 ```
 
 <!-- test: interface-extensions.a-conformer-the-compiler-supplies-no-member-to-takes-the-default-at-every-door -->
-<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (docs/DIFFERENCES.md: maxon's Cloneable) -->
-The control: `Plain` has no `hash` of its own and the compiler supplies none, so it takes the extension's, through the
-direct call and through a generic body that holds it as the interface. Its `clone` is the compiler's, so the extension's
-`clone` is not run.
+The control: `Plain` has no `hash` of its own and the compiler supplies none, so it takes the extension's, through the direct call and through a generic body that holds it as the interface. Its `clone` is the compiler's, and the copy answers `key`.
 ```maxon
 typealias Score = int(i64.min to i64.max)
 
@@ -1119,11 +1081,6 @@ extension Keyed
 	function hash() returns HashValue
 		return 99
 	end 'hash'
-
-	function clone() returns Self
-		print("extension clone\n")
-		return self
-	end 'clone'
 end 'Keyed'
 
 type Plain implements Keyed
@@ -1341,10 +1298,8 @@ end 'main'
 false false false false false true extension fromName
 ```
 
-<!-- test: interface-extensions.a-conformers-own-clone-beats-the-compilers-and-the-extensions -->
-<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (docs/DIFFERENCES.md: maxon's Cloneable) -->
-A `clone` the type declares itself is neither the compiler's nor the extension's: it wins at every door, whether it is
-written in the type's body or in an `extension Bag implements Cloneable` of the same layer.
+<!-- test: interface-extensions.error.a-clone-declared-by-a-type-or-an-extension-is-refused -->
+A `clone` declared in a type's body, in an `extension` of the type that implements `Cloneable`, and in an `extension` of an interface is each refused (E3006), because every type already has the compiler's `clone`.
 ```maxon
 type Bag implements Iterable with (RangeBound, RangeIterator)
 	let finish as RangeBound
@@ -1389,7 +1344,7 @@ extension Iterable
 	end 'clone'
 end 'Iterable'
 
-function copyThroughIterable(value T) uses T returns T where T implements Iterable
+function copyThroughIterable(value T) uses T returns T where T implements Iterable with (RangeBound, RangeIterator) and Copyable
 	return value.clone()
 end 'copyThroughIterable'
 
@@ -1404,15 +1359,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-bag clone
-sack clone
-bag clone
-sack clone
-3 3 3 3
+```maxoncstderr
+error E3006: <fragment>:25:11: 'clone' is built in for every type; name the method something else
+error E3006: <fragment>:32:11: 'clone' is built in for every type; name the method something else
+error E3006: <fragment>:39:11: 'clone' is built in for every type; name the method something else
 ```
 
 ### A typealias of an interface extension of another module, named through a conformer

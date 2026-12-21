@@ -380,6 +380,60 @@ end 'main'
 error E3213: specs/promise-must-use/a-walk-of-a-drain-of-promises-that-ends-early-says-to-take-them-out-one-at-a-time.maxon:14:3: a walk of 'ns.drain()' that ends early drops the promises it has not reached: walk it to its end, or take them out one at a time with 'ns.pop()', which may stop early and leaves the rest in 'ns'
 ```
 
+<!-- test: a-break-out-of-a-drain-before-awaiting-its-element-is-one-refusal -->
+A `break` out of a walk of `drain()` before the walk's variable is awaited drops the promise the variable holds and the
+promises the walk has not reached. The walk's refusal names both, so the way out is refused once, not once for the walk
+and once for its variable.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+function num(code Digit) returns Digit
+	return code
+end 'num'
+
+function main() returns ExitCode
+	var ns = Array.create(0) as Array with Promise with Digit
+	ns.push(async num(1))
+	ns.push(async num(2))
+	let stop = Clock.nowMs() > 0
+	for n in ns.drain() 'each'
+		if stop then break 'each'
+		print("{await n}\n")
+	end 'each'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3213: specs/promise-must-use/a-break-out-of-a-drain-before-awaiting-its-element-is-one-refusal.maxon:14:16: a walk of 'ns.drain()' that ends early drops 'n', which was never awaited, cancelled, stored or returned, and the promises it has not reached: `await n` or call `n.cancel()` before the walk ends, and walk it to its end, or take them out one at a time with 'ns.pop()', which may stop early and leaves the rest in 'ns'
+```
+
+<!-- test: two-promises-dropped-at-one-continue-are-refused-each-under-its-own-name -->
+A way out refuses each value it drops, so a `continue` that leaves two promises unawaited is refused once for each, at
+the one position.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+function num(code Digit) returns Digit
+	return code
+end 'num'
+
+function main() returns ExitCode
+	for i in 0 upto 3 'trips'
+		let p = async num(1)
+		let q = async num(2)
+		if i == 1 then continue 'trips'
+		print("{await p}{await q}\n")
+	end 'trips'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3213: specs/promise-must-use/two-promises-dropped-at-one-continue-are-refused-each-under-its-own-name.maxon:12:18: this drops 'p', which was never awaited, cancelled, stored or returned: `await p`, call `p.cancel()`, store it or return it
+error E3213: specs/promise-must-use/two-promises-dropped-at-one-continue-are-refused-each-under-its-own-name.maxon:12:18: this drops 'q', which was never awaited, cancelled, stored or returned: `await q`, call `q.cancel()`, store it or return it
+```
+
 <!-- test: slots-of-promises-of-linear-values-left-at-a-return-say-to-empty-and-end-them -->
 Slots of promises of values that only a destructor ends, left at a return, cannot be dropped: the refusal says to take each
 promise out, await it and end its value, and then end the empty slots with `dropEmpty()`.
@@ -924,8 +978,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3213: specs/promise-must-use/error.promises-chosen-by-a-conditional-expression-are-each-refused-where-the-other-is-dropped.maxon:26:10: this drops 'q', which was never awaited, cancelled, stored or returned: `await q` and end the value it gives, store it or return it
-error E3213: specs/promise-must-use/error.promises-chosen-by-a-conditional-expression-are-each-refused-where-the-other-is-dropped.maxon:26:38: this drops 'r', which was never awaited, cancelled, stored or returned: `await r` and end the value it gives, store it or return it
+error E3213: specs/promise-must-use/error.promises-chosen-by-a-conditional-expression-are-each-refused-where-the-other-is-dropped.maxon:29:2: this drops 'q', which was never awaited, cancelled, stored or returned: `await q` and end the value it gives, store it or return it
+error E3213: specs/promise-must-use/error.promises-chosen-by-a-conditional-expression-are-each-refused-where-the-other-is-dropped.maxon:29:2: this drops 'r', which was never awaited, cancelled, stored or returned: `await r` and end the value it gives, store it or return it
 ```
 
 <!-- test: the-cancel-of-a-coroutine-that-was-given-a-promise-cancels-that-promise -->
@@ -1507,7 +1561,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3213: specs/promise-must-use/error.a-promise-consumed-only-in-the-right-side-of-a-short-circuit-is-refused.maxon:30:30: this drops 'p', which was never awaited, cancelled, stored or returned: `await p` and end the value it gives, store it or return it
+error E3213: specs/promise-must-use/error.a-promise-consumed-only-in-the-right-side-of-a-short-circuit-is-refused.maxon:32:2: this drops 'p', which was never awaited, cancelled, stored or returned: `await p` and end the value it gives, store it or return it
 ```
 
 <!-- test: error.an-array-literal-of-promises-that-nothing-takes-is-refused -->

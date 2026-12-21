@@ -9,150 +9,83 @@ category: system
 
 ## Documentation
 
-the compiler's green-thread runtime is split across two files, and the split is the subject of this spec.
-`Compiler/Runtime/GtRuntime.maxon` owns the GREEN THREAD (G) — its struct, its stack, the global FIFO
-run queue, the timer store. `Compiler/Runtime/SchedRuntime.maxon` owns the two things a
-green thread alone cannot express:
+The green-thread runtime follows Go's model: the OS thread that is running a green thread right now is an **M**
+(a machine), and the per-processor state that thread HOLDS while it does is a **P**.
 
 | | |
 |---|---|
 | **M** | the OS thread that is running a green thread right now |
-| **P** | the per-processor state that OS thread HOLDS while it does |
+| **P** | the per-processor state that OS thread HOLDS while it does: a local run queue with its runnext slot, and its place on the idle list |
 
-Go's model.
+⭐⭐ **THE RULE THAT SEPARATES THEM IS ONE QUESTION ASKED OF EVERY FIELD:** ***if this thread's P were taken away
+while it is blocked in a kernel call, would this field still be true of it?*** The running green thread, the
+system stack its kernel calls run on, its park event and its place on the idle-M list are the M's; the run queue,
+the steal count and the processor's own status are the P's.
 
-### The M and the P are TWO STRUCTS, and TLS points at the M
+⛔⛔ **A worker M that finds nothing to run RELEASES its processor onto the idle-P list and parks on its OWN event
+holding no processor**, and a waker takes a processor and a machine off the two lists and binds them. So an idle
+machine does not occupy a processor, and a processor can sit idle with no machine.
 
-⭐⭐ **THE RULE THAT SEPARATES THEM IS ONE QUESTION ASKED OF EVERY FIELD:** ***if this thread's P were
-taken away while it is blocked in a kernel call, would this field still be true of it?***
-
-| on the **M** | on the **P** |
-|---|---|
-| `currentP` — the processor it holds, **or 0** | `id`, the shard index and the run-queue ring |
-| `currentGt` — the green thread it is executing | the steal count |
-| `systemStackSP` — its own 64 KB syscall stack | the remote-free queue |
-| its inline scheduler green thread (Go's `g0`) | `status`, and its link on the idle-P list |
-| **its park event, and its place on the idle-M list** | |
-| **the spinning bit** | |
-| **its OS thread handle, and its link on the roster** | |
-
-⚠ **`M->currentP` IS THE FIELD THE SPLIT EXISTS TO CREATE.** *"This thread holds no processor"* is one load
-and one compare, and it can be written down only because TLS points at the machine rather than the
-processor.
-
-⛔⛔ **A `currentP` OF 0 HAS A PRODUCER — THE THREE ROWS IN BOLD ARE ITS.** **A worker M that finds nothing
-to run RELEASES its processor onto the idle-P list and parks on its OWN event with `currentP == 0`**, and a
-waker takes a processor and a machine off the two lists and binds them. So an idle machine does not occupy
-a processor, and a processor can sit idle with no machine.
-
-⚠ **A MACHINE BUSY INSIDE A BLOCKING KERNEL CALL IS THE OTHER HALF**, and `sched-syscall-handoff.md` owns
-it: `entersyscall`/`handoffp`/`sysmon`, where `handoffp`'s last step — *park the P, not the M* — is this
-same idle-P list.
-
-⚠ **THE HOT READS ARE TWO LOADS.** The syscall shim and the prologue stack guard want `currentGt` and
-the syscall stack, and both are the M's, so they are two loads through the TLS slot. Only a reader that wants the PROCESSOR pays the extra field load — the allocator's shard read, and
-the scheduler's own per-schedule walks.
+⚠ **A MACHINE BUSY INSIDE A BLOCKING KERNEL CALL IS THE OTHER HALF**, and `sched-syscall-handoff.md` owns it: the
+monitor retakes its processor and hands it to another machine, or parks it on the same idle-P list.
 
 ### Everything `async` creates runs on one machine at a time — and `spawn` is what makes a second worth starting
 
-⚖ **AN `async f(…)` CALL DOES NOT CREATE A GREEN THREAD** (user ruling). It creates a COROUTINE
-of the green thread that called it, which joins that green thread's strand and runs only on the machine
-holding the strand — `sched-runqueue.md` is where that is stated in full. **A coroutine is never a token on
-a run queue**, so an `async`-only program publishes one token, `main`'s, and a program whose only green
-thread is `main` needs a second M only when the system monitor steps in — a preemption, a retake from a
-kernel call, or an overdue timer (`builtins-cpu-parallel.md` pins that exactly).
+⚖ **AN `async f(…)` CALL DOES NOT CREATE A GREEN THREAD.** It creates a COROUTINE of the green thread that called
+it, which joins that green thread's strand and runs only on the machine holding the strand: `sched-runqueue.md` is
+where that is stated in full. **A coroutine is never a token on a run queue**, so an `async`-only program publishes
+one token, `main`'s, and a program whose only green thread is `main` needs a second M only when the system monitor
+steps in: a preemption, a retake from a kernel call, or an overdue timer (`builtins-cpu-parallel.md` pins that
+exactly).
 
-⛔ **THAT IS A STATEMENT ABOUT `async`, NOT ABOUT THE PROCESS.** **`spawn` creates real green threads**,
-which is exactly what a ring, a steal and a worker loop schedule, and **the default is the machine's
-processor count** (`sched-default-procs.md`). An ordinary build therefore has one P per processor, and
-whether a second M starts is decided by the WORK and an idle processor — a service program runs on
-several, and an `async`-only program publishes no coroutine to one, so a second M it reaches has only
-`main`'s token to run.
+⛔ **THAT IS A STATEMENT ABOUT `async`, NOT ABOUT THE PROCESS.** **`spawn` creates real green threads**, which is
+exactly what a ring, a steal and a worker loop schedule, and **the default is the machine's processor count**
+(`sched-default-procs.md`). An ordinary build therefore has one P per processor, and whether a second M starts is
+decided by the WORK and an idle processor: a service program runs on several, and an `async`-only program
+publishes no coroutine to one.
 
 ⭐ `tools/scripts/multicore-stress/pin-matrix.sh` drives the `multicore-stress` programs across
-`MAXON_MAX_PROCS ∈ {1, 2, 7, 12}` and at the default. `steal-torture` — which is `async` — is asserted to
-read `workers=1 steals=0` at one processor; the two SPAWN-driven programs read the other way, which is the
-same script's other family.
+`MAXON_MAX_PROCS ∈ {1, 2, 7, 12}` and at the default.
 
-⚠ **WHAT AN `async`-ONLY PROGRAM EXERCISES IS STILL LESS OF THE STRUCTURE.** `main` is a green thread in
-every green-thread program, so one machine's whole road runs in it and is covered by the cases below: the
-**TLS indirection** (every green thread reaches `currentGt` through the M its TLS slot names, which is every
-async case in the corpus), the **per-M syscall stack** (`a-green-thread-kernel-call-round-trips-its-processor-stack`),
-`main`'s token going through its processor's ring, the scheduler loop's search, and the machine's park when
-it has nothing to run. What such a program never reaches is a SECOND machine: no worker loop runs and nothing
-is stolen. A program that spawns reaches all of it. ⚠⚠ **NOTHING UNREACHED IS DELETED, AND EVERY UNREACHED
-PIECE SAYS SO AT ITS OWN DECLARATION.**
+⛔ **A SPEC CASE SETS THE KNOB WITH A MARKER.** `<!-- procs: N -->` sets it (`sched-default-procs.md` owns the
+marker), and a case that carries NO marker runs at the machine's count. A case without a `procs:` marker makes a
+claim about its SUBJECT: it measures a coroutine, and an `async` coroutine is published to its owner green thread's
+own queue and is never stolen, so its answer cannot depend on how many processors exist.
 
-⛔ **THE ALLOCATOR IS SHARDED PER P, AND THE REFCOUNT READ-MODIFY-WRITE IS PLAIN, unconditionally**,
-because pinning `async` removed the second party an atomic would serialise against
-(`MmRuntime.emitAdjustRefcount` carries the argument and the committed control).
+### The running green thread and the system stack belong to the M
 
-⚠ **`alloc-torture` AND `remote-free-torture` DO NOT REACH THE CROSS-M PATHS.** With no worker M, they run
-entirely on one M and do not touch the per-P mcache handoff, the remote-free MPSC queue or the span
-ownership gate. A green run of either does not cover them. ⭐ **A DIFFERENT PROGRAM DOES:** `service-torture` and `service-fanin-torture` move 4,800 heap
-`String`s each ACROSS Ms, so a record allocated on one M is released on another — which is the remote-free
-push. `tools/scripts/multicore-stress/README.md` states which rows cover what, once, where the programs are.
+Two facts are not process-wide words. **Both belong to the M rather than to the P**, because they are properties of
+the thread that is EXECUTING:
 
-⛔ **A SPEC CASE SETS THE KNOB WITH A MARKER.** `<!-- procs: N -->` sets it
-(`sched-default-procs.md` owns the marker), and a case that carries NO marker runs at the machine's count. ⇒ **every case below runs multi-M**, and **none of them
-carries a `procs:` marker**, which is a claim about their SUBJECT rather than an oversight: every case here
-measures a coroutine, and an `async` coroutine is published to its owner green thread's own queue and is
-never stolen, so its answer cannot depend on how many processors exist. The marker lives where a case's
-subject really is a count — `sched-default-procs.md` owns it, and the five ring/global-queue ordering cases
-in `sched-runqueue.md` carry `procs: 1`. `pin-matrix.sh` is the instrument for the counts a spec
-case has no reason to name.
+- **The running green thread.** Two Ms run two different green threads at the same instant, so a single word would
+  answer whichever wrote last. The thread executing inside a kernel call belongs to the M blocked there, not to the
+  processor a handoff can take away.
+- **The scratch stack a green thread's kernel calls run on.** One global region is safe only while one M runs at a
+  time: two Ms inside kernel calls would write the same region, as silent interleaved corruption rather than a
+  fault. It is one region per OS thread that runs Maxon code. ⛔ **A per-P region would make the invariant *"an M
+  can only reach its own P"*, and that is exactly the sentence P migration falsifies.**
 
-### What the M and the P replaced, and why a `.data` word could not stay
+### A started coroutine is PUBLISHED LAST, and that ordering is load-bearing
 
-Two facts cannot be `.data` globals. **Both belong to the M rather than to the P** — they are properties
-of the thread that is EXECUTING, and the argument for each is the same argument one level up:
-
-- **The running green thread.** Two Ms run two different green threads at the
-  same instant, so a single word answers whichever wrote last. It is `M->currentGt`, read through
-  two loads and no call: `mov reg, [__sched_tls_teb_offset]` then `mov reg, gs:[reg]`, which IS
-  `TlsGetValue` for a slot in the TEB's inline 64, and then one field load. The thread executing inside a
-  kernel call belongs to the M blocked there, not to the processor a handoff can take away — and the
-  syscall shim reads this word again AFTER the call, to restore the TIB.
-- **The 64 KB scratch stack a green thread's Win32 calls run on.** One global region is safe only while
-  one M runs at a time: two Ms inside kernel calls would set RSP to the same top and write the same
-  region, as silent interleaved corruption rather than a fault. It is `M->systemStackSP` — one region per
-  OS thread that runs Maxon code, committed as that thread becomes an M. ⛔ **A per-P region would make
-  the invariant *"an M can only reach its own P"*, and that is exactly the sentence P migration
-  falsifies**: a P handed to a second M while the first is still
-  inside a kernel call puts two Ms back on one region, with the `.data` global's failure shape restored
-  in full. *"One OS thread runs one thing at a time"* is true unconditionally, which is why the region is
-  the M's.
-
-### A spawned green thread is PUBLISHED LAST, and that ordering is load-bearing
-
-`__gt_spawn` creates a green thread and returns it UNQUEUED; the lowering fills its inline argument
-slots and its releaser, and only then calls `__gt_ready`, which puts it on its strand queue and — when no
-machine holds that strand — publishes the strand's token and wakes an idle M.
-
-⚠ **THE SPLIT IS WHAT KEEPS A WORKER FROM RUNNING A THREAD BEFORE ITS ARGUMENTS EXIST.** A thread
-enqueued inside `__gt_spawn` can be dequeued and run by a worker M while the spawning thread is still
-storing its arguments, and the callee then reads the allocator's zeros — a wrong sum, not a crash.
-Publishing last removes that window rather than narrowing it.
+An async call writes its arguments into the coroutine and only then queues it. A coroutine queued before its
+arguments exist could be run by a machine while the caller is still storing them, and the callee would read the
+allocator's zeros: a wrong sum, not a crash. Publishing last removes that window rather than narrowing it.
 
 ## Tests
 
 <!-- test: sched-processor.spawn-carries-every-argument -->
-<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary) -->
-**THE FULL INLINE ARGUMENT REGION, AND THE SUBJECT OF THE PUBLISH-LAST ORDERING.** `MaxAsyncArgs` is
-six, so this is the widest spawn the language admits: every slot of the GT struct's inline region is
-written by the lowering and read back by the trampoline. A slot missed, mis-strided or read before it
-was written shows up as a wrong sum rather than as a crash — which is exactly how a publish
-before the arguments are filled presents.
+**SIX ARGUMENTS, EVERY ONE READ BACK, AND THE SUBJECT OF THE PUBLISH-LAST ORDERING.** Every argument of the call is
+written into the coroutine by the call and read back by the callee. A slot missed, mis-strided or read before it
+was written shows up as a wrong sum rather than as a crash, which is exactly how a publish before the arguments
+are filled presents.
 ```maxon
 function widest(a Integer, b Integer, c Integer, d Integer, e Integer, f Integer) returns Integer
-	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary)
-	Scheduler.parallelBoundary()
-	return a + b * 2 + c * 4 + d * 8 + e * 16 + f * 32
+	return try a + b * 2 + c * 4 + d * 8 + e * 16 + f * 32 otherwise panic("out of range")
 end 'widest'
 
 function main() returns ExitCode
 	let p = async widest(1, b: 1, c: 1, d: 1, e: 1, f: 1)
-	return await p as ExitCode
+	return try await p as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
@@ -162,16 +95,13 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: sched-processor.many-green-threads-through-one-processor -->
-<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary) -->
 Thirty-two coroutines spawned before any is awaited, so all thirty-two are on `main`'s strand queue at
 once and one machine runs every one of them: the scheduler's `currentGt` is written and restored around
 each switch, and an M that lost track of which thread it was running would return one thread's result
 for another. The sum is index-derived, so any mis-pairing lands on a different number.
 ```maxon
 function step(n Counted) returns Counted
-	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary)
-	Scheduler.parallelBoundary()
-	return n * 3
+	return try n * 3 otherwise panic("out of range")
 end 'step'
 
 typealias Counted = int(i64.min to i64.max)
@@ -187,7 +117,7 @@ function main() returns ExitCode
 	end 'spawn'
 	var total = 0 as Counted
 	for p in promises.drain() 'await'
-		total = total + await p
+		total = try total + await p otherwise panic("out of range")
 	end 'await'
 	if total == 1488 'expected'
 		return 7
@@ -229,15 +159,11 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: sched-processor.a-scalar-program-still-runs-with-no-processor-at-all -->
 The negative control, and it is target-neutral on purpose: a program with no green thread installs no
-scheduler, so it has no M, no P, no TLS slot and no `__sched_*` `.data` word — and the prologue stack
+scheduler, so it has no M and no P — and the prologue stack
 guard every function in a green-thread image carries is not emitted for it either.
 
-⚠ **ITS FAILURE MODE IS A COMPILE-TIME PANIC, NOT A RUNTIME FAULT**, and that is worth stating because
-it changes what the case is for: a `globalAddr __sched_tls_teb_offset` in an image whose `.data` never
-laid that slot out is a BACKEND RELOCATION PANIC (the trap `DebugStreamRuntime` records for `__ds_base`
-in an untraced build). So this asserts that the M/P indirection stayed behind `usesGt` — a property every
-other scalar spec in the suite also happens to assert, which is why this one is a control rather than a
-discovery.
+⚠ **IT IS A CONTROL, NOT A DISCOVERY**: it asserts that the M/P machinery stays behind a program's use of green
+threads, a property every other scalar spec in the suite also happens to assert.
 ```maxon
 function twice(n Integer) returns Integer
 	return try n * 2 otherwise panic("out of range")
@@ -313,7 +239,6 @@ withinIdleBound=true
 ```
 
 <!-- test: sched-processor.idle-processor-count-returns-after-a-burst -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 <!-- procs: 4 -->
 **THE COUNT FOLLOWS THE PROCESSORS BACK TO THE IDLE LIST.** Four services each do a share of work on
 whatever machines the scheduler starts for them, and every reply is awaited. Once the last worker has found
@@ -330,6 +255,7 @@ searched and parked. A loop of `sleep` then a read therefore reads inside that w
 workers have been idle (`sleep-wake-leaves-no-processor-held` pins that the processor does come back). The
 main thread polls without parking, so nothing it does starts a machine.
 ```maxon
+// native-only: scheduler
 typealias Integer = int(i64.min to i64.max)
 
 typealias ShareHandleArray = Array with Share.owner
@@ -351,7 +277,7 @@ service Share
 		var acc = 0 as Integer
 		var i = 0 as Integer
 		while i < rounds 'spin'
-			acc = (acc + i * self.id) mod 1000003
+			acc = try (acc + i * self.id) mod 1000003 otherwise panic("out of range")
 			i = i + 1
 		end 'spin'
 		return acc
@@ -366,7 +292,7 @@ function main() returns ExitCode
 		hs.push(share)
 		i = i + 1
 	end 'spawnEach'
-	let replies = ReplyPromiseArray.create(0)
+	var replies = ReplyPromiseArray.create(0)
 	var k = 0 as Integer
 	while k < shares 'sendEach'
 		let h = (try hs.get(k as Count) otherwise panic("hs.get OOB at {k} — bounded by the pushes above")).handle
@@ -374,18 +300,19 @@ function main() returns ExitCode
 		k = k + 1
 	end 'sendEach'
 	var total = 0 as Integer
-	var n = 0 as Integer
-	while n < shares 'collect'
-		let p = try replies.get(n as ElementIndex) otherwise panic("replies.get OOB at {n} — bounded by the pushes above")
-		total = total + (await p)
-		n = n + 1
+	for p in replies.drain() 'collect'
+		total = try total + (await p) otherwise panic("out of range")
 	end 'collect'
-	let everyButMain = (Scheduler.processorCount() as Integer) - 1
+	let everyButMain = try (Scheduler.processorCount() as Integer) - 1 otherwise panic("out of range")
 	var settled = false
 	while not settled 'settle'
-		settled = (Scheduler.counters().idleProcessors as Integer) == everyButMain
+		settled = (try Scheduler.counters().idleProcessors as Integer otherwise panic("out of range")) == everyButMain
 	end 'settle'
 	print("total={total} settled={settled}\n")
+	for share in hs.drain() 'stopEach'
+		share.handle.shutdown()
+		share.wait()
+	end 'stopEach'
 	return 0
 end 'main'
 ```

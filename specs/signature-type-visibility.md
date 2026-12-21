@@ -10,8 +10,9 @@ category: diagnostics
 ## Documentation
 
 A function's signature is part of its visibility contract: whoever may call the function must be able
-to name what the call takes and gives back. So every type a signature names must carry a written
-visibility at least the function's own.
+to name what the call takes. So every type a signature takes must carry a written visibility at least the
+function's own. What a function gives back is not asked: a result may be less visible than its function, and a
+caller outside the type's reach holds the value without naming its type.
 
 The three tiers, narrowest first — `public` outranks `export` for this rule, so a `public` function may not
 name an `export` type:
@@ -22,8 +23,8 @@ name an `export` type:
 | `export`  | `exported` |
 | `public` | `public` |
 
-Every type NAMED in a declaration's signature is asked: each parameter type, the return type, and the
-throws type, walked structurally through generic type arguments, tuple elements and function-type
+Every type NAMED in a declaration's signature is asked: each parameter type and the
+throws type, but not the result type, walked structurally through generic type arguments, tuple elements and function-type
 shapes. A type parameter, a primitive, and the inline range inside a ranged alias name no declaration
 and are asked nothing; a tuple names no declaration either, though each of its elements does.
 
@@ -34,13 +35,13 @@ modifier, because a conformer's caller reaches the requirement through the inter
 ```text
 typealias ElementIndex = int(0 to 1000)
 
-export function f(i ElementIndex) returns ElementIndex   // E3167, twice
+export function f(i ElementIndex) returns ElementIndex   // E3167, once, at the parameter
 	return i
 end 'f'
 ```
 
 One diagnostic per offending (function, type, position), in signature order — parameters left to right,
-then the return type, then the throws clause — anchored at the function NAME:
+then the throws clause — anchored at the function NAME:
 
 ```text
 error E3167: api/lib.maxon:3:17: exported function 'api.f' names unexported typealias 'ElementIndex' in the type of parameter 'i'
@@ -115,11 +116,10 @@ library signature names is therefore written `public` itself.
 
 The rule bites where the function outranks a type in its signature.
 
-<!-- test: error.an-export-function-names-a-file-private-parameter-and-return-type -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
-⭐ **TWO POSITIONS, ONE TYPE, TWO DIAGNOSTICS, IN SIGNATURE ORDER** — the parameter first, then the
-return type. One offending (function, type) pair per POSITION is what makes the report tell an author
-what to change, and both sit at the function name.
+<!-- test: error.an-export-function-names-a-file-private-parameter-type -->
+⭐ **THE PARAMETER IS ASKED AND THE RESULT IS NOT.** The parameter's type is named by whoever calls the function, so it
+must be at least as visible as the function, and the diagnostic sits at the function name. The return type is the
+same unmarked alias, and it is accepted: a caller outside the alias's module holds the value without naming the type.
 ```maxon
 // --- file: api/lib.maxon
 typealias ElementIndex = int(0 to 100)
@@ -130,14 +130,13 @@ end 'f'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let n = f(7)
+	let n = api.f(7)
 	print("{n}")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
 error E3167: api/<fragment>:5:17: exported function 'api.f' names unexported typealias 'ElementIndex' in the type of parameter 'i'
-error E3167: api/<fragment>:5:17: exported function 'api.f' names unexported typealias 'ElementIndex' in its return type
 ```
 
 <!-- test: error.an-export-function-throws-a-file-private-error -->
@@ -167,10 +166,10 @@ end 'main'
 error E3167: api/<fragment>:7:17: exported function 'api.f' names unexported enum 'LibError' in its throws clause
 ```
 
-<!-- test: error.an-export-function-read-in-its-directory-names-an-unmarked-type -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
-The only reader sits in `api/` itself, where `Config` is visible, and the rule still holds: an `export`
-function's surface is judged at `export`, whoever calls it. Both tier words are read off the written modifiers.
+<!-- test: an-export-function-returning-an-unmarked-type-is-accepted -->
+An `export` function may return a type with no modifier: the result is held without its type being named. `Config` is
+unmarked, so only `api/` may name it, and `app/main.maxon` holds the value `api.make()` returns and calls the
+`export` method it carries. The program runs.
 ```maxon
 // --- file: api/config.maxon
 type Config
@@ -179,27 +178,30 @@ type Config
 	static function create(size ExitCode) returns Self
 		return Self{size: size}
 	end 'create'
+
+	export function value() returns ExitCode
+		return self.size
+	end 'value'
 end 'Config'
 
 export function make() returns Config
 	return Config.create(7)
 end 'make'
 
-// --- file: api/main.maxon
+// --- file: app/main.maxon
 function main() returns ExitCode
-	let c = Config.create(1)
-	let m = make()
-	return c.size + m.size
+	let m = api.make()
+	return m.value()
 end 'main'
 ```
-```maxoncstderr
-error E3167: api/<fragment>:11:17: exported function 'api.make' names unexported type 'Config' in its return type
+```exitcode
+7
 ```
 
-<!-- test: error.a-public-function-names-an-export-type -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
-⭐ **THE TOP OF THE LADDER.** `public` states API surface, and API surface may not be built out of a
-type that is merely `export`. Nothing else about this program differs from a legal one.
+<!-- test: a-public-function-returning-an-export-type-is-accepted -->
+⭐ **THE TOP OF THE LADDER.** `public` states API surface, and a `public` function may return a type that is merely
+`export`: the caller outside the type's tree holds the value without naming the type. Nothing else about this program
+differs from a legal one, and it runs.
 ```maxon
 // --- file: api/config.maxon
 export type Config
@@ -216,20 +218,20 @@ end 'make'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let c = Config.create(1)
-	let m = make()
-	return c.size + m.size
+	let c = api.Config.create(1)
+	let m = api.make()
+	return try c.size + m.size otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3167: api/<fragment>:11:17: public function 'api.make' names exported type 'Config' in its return type
+```exitcode
+8
 ```
 
 <!-- test: error.a-type-argument-counts -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 ⭐⭐ **THE WALK IS STRUCTURAL, NOT SURFACE.** `SecretArray` is `export` and passes on its own; the
 element it carries does not, and a caller holding the array holds `Secret` values. Asking only the
-written name would let every unmarked type out through one exported alias.
+written name would let every unmarked type out through one exported alias. The alias is asked at its target, and
+`all`, which returns the alias, is not asked about its result.
 ```maxon
 // --- file: api/lib.maxon
 type Secret
@@ -247,23 +249,21 @@ export function all() returns SecretArray
 end 'all'
 
 // --- file: app/main.maxon
-function sizeOf(xs SecretArray) returns ExitCode
-	return xs.count() as ExitCode
+function sizeOf(xs api.SecretArray) returns ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'sizeOf'
 
 function main() returns ExitCode
-	return sizeOf(all())
+	return sizeOf(api.all())
 end 'main'
 ```
 ```maxoncstderr
 error E3167: api/<fragment>:9:18: exported typealias 'api.SecretArray' names unexported type 'Secret' in its target
-error E3167: api/<fragment>:11:17: exported function 'api.all' names unexported type 'Secret' in its return type
 ```
 
-<!-- test: error.a-tuple-element-counts -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
-The tuple itself names no declaration and is asked nothing. Its ELEMENTS are asked, one at a time —
-`ExitCode` answers and `Secret` does not.
+<!-- test: a-tuple-result-with-an-unmarked-element-is-accepted -->
+The tuple itself names no declaration and is asked nothing, and neither is its element `Secret`: a result may be less
+visible than its function, so `pair` is accepted and `app/main.maxon` reads the element that it can name.
 ```maxon
 // --- file: api/lib.maxon
 type Secret
@@ -278,26 +278,25 @@ end 'pair'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let t = pair()
+	let t = api.pair()
 	return t.1
 end 'main'
 ```
-```maxoncstderr
-error E3167: api/<fragment>:9:17: exported function 'api.pair' names unexported type 'Secret' in its return type
+```exitcode
+7
 ```
 
 <!-- test: error.a-generic-instances-base-type-counts -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 A generic instance names two things and both are asked: the argument, and the BASE the argument is
-substituted into. `IntBox` is `export` and its argument `ExitCode` is a primitive, so the surface and
-the argument both answer — the base `Box` does not, and a caller holding the returned value holds a
-`Box`.
+substituted into. `IntBox` is `export` and its argument `ExitCode` is a primitive, so the argument answers — the
+base `Box` does not, and a caller holding the alias holds a `Box`. The alias is asked at its target, and `wrap`,
+which returns it, is not asked about its result.
 ```maxon
 // --- file: api/lib.maxon
 type Box uses T
 	var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Box'
@@ -310,13 +309,12 @@ end 'wrap'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let boxed = wrap(7)
+	let boxed = api.wrap(7)
 	return 7
 end 'main'
 ```
 ```maxoncstderr
 error E3167: api/<fragment>:11:18: exported typealias 'api.IntBox' names unexported type 'Box' in its target
-error E3167: api/<fragment>:13:17: exported function 'api.wrap' names unexported type 'Box' in its return type
 ```
 
 <!-- test: error.a-method-outranks-its-parameter-type -->
@@ -374,12 +372,10 @@ end 'main'
 error E3167: api/<fragment>:10:18: exported function 'api.Holder.unionCasesFor' names unexported typealias 'Slot' in the type of parameter 'index'
 ```
 
-<!-- test: error.a-public-interface-member-names-a-file-private-type -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
-An interface member writes no modifier of its own, so it takes the INTERFACE's: a caller reaches the
-requirement through `Sized`, and whatever can name `Sized` must be able to name what `size` returns.
-The conforming `Box.size` is unmarked and names the same alias legally — the tier that was
-breached is the interface's.
+<!-- test: a-public-interface-requirement-may-return-an-unmarked-type -->
+An interface requirement writes no modifier of its own, so it takes the INTERFACE's tier. Its parameters are asked at
+that tier, and its result is not: a caller reaches `size` through `Sized` and holds what it returns without naming
+the alias. `Count` is unmarked, and the program runs.
 ```maxon
 // --- file: api/lib.maxon
 typealias Count = int(0 to 100)
@@ -405,23 +401,57 @@ end 'boxSize'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return boxSize()
+	return api.boxSize()
 end 'main'
 ```
-```maxoncstderr
-error E3167: api/<fragment>:6:11: public function 'api.Sized.size' names unexported typealias 'Count' in its return type
+```exitcode
+7
 ```
 
-<!-- test: error.a-narrower-generic-alias-in-an-interface-requirement-return-is-refused -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
-A generic alias is a declaration like a ranged one, and a requirement's return type is asked like a
-function's. `Tallies` is unmarked and `Stocked` is `export`, so whatever can name `Stocked` must be able to
-name what `items` returns.
+<!-- test: an-export-interface-requirement-may-return-an-unmarked-type -->
+An `export` interface's requirement takes the interface's tier too, and its result is not asked: `app` holds a `Sized`
+from `make` and reads what `size` returns without naming `Count`, which is unmarked.
+```maxon
+// --- file: api/lib.maxon
+typealias Count = int(0 to 100)
+
+export interface Sized
+	function size() returns Count
+end 'Sized'
+
+type Box implements Sized
+	function size() returns Count
+		return 7
+	end 'size'
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Box'
+
+export function make() returns Sized
+	return Box.create()
+end 'make'
+
+// --- file: app/main.maxon
+function main() returns ExitCode
+	let s = api.make()
+	return s.size() as ExitCode
+end 'main'
+```
+```exitcode
+7
+```
+
+<!-- test: a-public-interface-requirement-may-return-an-unmarked-generic-alias -->
+A generic alias is a declaration like a ranged one, and a requirement's result is not asked about it. `Tallies` is
+unmarked and `Stocked` is `public`: whatever can name `Stocked` holds what `items` returns without naming the alias.
+The program runs.
 ```maxon
 // --- file: api/lib.maxon
 typealias Tallies = Array with ExitCode
 
-export interface Stocked
+public interface Stocked
 	function items() returns Tallies
 end 'Stocked'
 
@@ -439,16 +469,16 @@ end 'Shelf'
 
 export function stock() returns ExitCode
 	let s = Shelf.create()
-	return s.items().count() as ExitCode
+	return try s.items().count() as ExitCode otherwise panic("out of range")
 end 'stock'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return stock()
+	return api.stock()
 end 'main'
 ```
-```maxoncstderr
-error E3167: api/<fragment>:6:11: exported function 'api.Stocked.items' names unexported typealias 'Tallies' in its return type
+```exitcode
+1
 ```
 
 <!-- test: error.a-narrower-alias-as-an-instance-argument-in-an-interface-requirement-is-refused -->
@@ -559,10 +589,10 @@ error E3008: api/specs/signature-type-visibility/error.a-stdlib-internal-alias-i
 ```
 
 <!-- test: error.an-export-function-names-an-unmarked-type-declared-in-another-file -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 The declaring file is not the naming file. `Config` is unmarked, so `api/lib.maxon` may name it and
 `app/main.maxon` may not — which is exactly the gap the rule closes, and the only shape in this file
-where the type and the function are written in two different files.
+where the type and the function are written in two different files. The parameter of `sizeOf` is asked, and the
+result of `make` is not.
 ```maxon
 // --- file: api/other.maxon
 type Config
@@ -584,11 +614,10 @@ end 'sizeOf'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return sizeOf(make())
+	return api.sizeOf(api.make())
 end 'main'
 ```
 ```maxoncstderr
-error E3167: api/<fragment>:12:17: exported function 'api.make' names unexported type 'Config' in its return type
 error E3167: api/<fragment>:16:17: exported function 'api.sizeOf' names unexported type 'Config' in the type of parameter 'c'
 ```
 
@@ -1251,16 +1280,11 @@ end 'main'
 7
 ```
 
-<!-- test: error.an-exported-services-message-names-a-file-private-type -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
-⭐⭐ **THE EXEMPTION STOPS AT THE SERVICE TYPE'S TIER, AND ONE WORD IS THE WHOLE DIFFERENCE.** This program
-is the case above with `export` written on `type Worker`; every other byte is the same. Now any file may
-name `Worker`, spawn one and hold the handle `run` sits on — so `run`'s reply has to be nameable at that
-tier, and `Report` is not. A message exempt from the rule outright, rather than moved to its type's tier,
-would let an exported service hand an unmarked record to a caller with no spelling for it.
-
-⚠ `Worker` is named nowhere outside `api/lib.maxon`, which is E3092 — and `checkUnusedExports` audits only
-a program no other check has refused (`UnusedExportCheck`), so the stderr below is the whole of it.
+<!-- test: a-public-services-message-may-return-a-file-private-type -->
+⭐⭐ **A MESSAGE'S REPLY IS A RESULT, AND A RESULT IS NOT ASKED.** This program is the case above with `public` written on
+`service Worker`; every other byte is the same. Any file may name `Worker`, spawn one and hold the handle `run`
+sits on, and `Report` is not nameable there: a result may be less visible than its function, so `run` is accepted and
+`api.tally()` runs the whole exchange.
 ```maxon
 // --- file: api/lib.maxon
 typealias Tally = int(0 to 100)
@@ -1273,7 +1297,7 @@ type Report
 	end 'create'
 end 'Report'
 
-export service Worker
+public service Worker
 	var seed as Tally
 
 	static function create(seed Tally) returns Self
@@ -1288,16 +1312,19 @@ end 'Worker'
 export function tally() returns ExitCode
 	let h = spawn Worker.create(7)
 	let r = try await h.run() otherwise Report.create(0)
-	return r.n as ExitCode
+	let result = r.n as ExitCode
+	h.handle.shutdown()
+	h.wait()
+	return result
 end 'tally'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return tally()
+	return api.tally()
 end 'main'
 ```
-```maxoncstderr
-error E3167: api/<fragment>:20:18: exported function 'api.Worker.run' names unexported type 'Report' in its return type
+```exitcode
+7
 ```
 
 <!-- test: error.a-contested-function-alias-is-named-as-written -->
@@ -1539,19 +1566,18 @@ hi3
 ```
 
 <!-- test: an-inferred-library-type-is-not-judged-as-a-same-named-private-one -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
-`api/lib.maxon` declares an unmarked `HeapCensusMode` of its own, beside the library's `public` one. `MODE`
-holds `stdlib.HeapCensusMode.byTag`, so its type is the library's enum: the declaration the initializer
-reached, not whichever `HeapCensusMode` the binding's own file declares.
+`api/lib.maxon` declares an unmarked `Ordering` of its own, beside the library's `public` one. `MODE`
+holds `stdlib.Ordering.lessThan`, so its type is the library's enum: the declaration the initializer
+reached, not whichever `Ordering` the binding's own file declares.
 ```maxon
 // --- file: api/lib.maxon
-enum HeapCensusMode
+enum Ordering
 	first
 	second
-end 'HeapCensusMode'
+end 'Ordering'
 
-function own() returns HeapCensusMode
-	return HeapCensusMode.first
+function own() returns Ordering
+	return Ordering.first
 end 'own'
 
 export function ownIsFirst() returns bool
@@ -1561,16 +1587,17 @@ export function ownIsFirst() returns bool
 	end 'which'
 end 'ownIsFirst'
 
-export let MODE = stdlib.HeapCensusMode.byTag
+export let MODE = stdlib.Ordering.lessThan
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	if not ownIsFirst() 'ownIsWrong'
+	if not api.ownIsFirst() 'ownIsWrong'
 		return 2
 	end 'ownIsWrong'
-	return match MODE 'which'
-		byTag gives 7
-		bySizeClass gives 1
+	return match api.MODE 'which'
+		lessThan gives 7
+		equalTo gives 1
+		greaterThan gives 3
 	end 'which'
 end 'main'
 ```
@@ -1579,16 +1606,16 @@ end 'main'
 ```
 
 <!-- test: error.an-exported-let-of-a-private-enum-beside-the-librarys-is-refused -->
-The pair of the case above: the binding holds the file's own `HeapCensusMode`, and the refusal names the
+The pair of the case above: the binding holds the file's own `Ordering`, and the refusal names the
 unmarked declaration the initializer reached.
 ```maxon
 // --- file: api/lib.maxon
-enum HeapCensusMode
+enum Ordering
 	first
 	second
-end 'HeapCensusMode'
+end 'Ordering'
 
-export let MODE = HeapCensusMode.first
+export let MODE = Ordering.first
 
 // --- file: app/main.maxon
 function main() returns ExitCode
@@ -1596,23 +1623,22 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3167: api/<fragment>:8:12: exported constant 'api.MODE' names unexported enum 'HeapCensusMode' in its type
+error E3167: api/<fragment>:8:12: exported constant 'api.MODE' names unexported enum 'Ordering' in its type
 ```
 
 <!-- test: a-parameter-naming-the-librarys-type-is-not-judged-as-a-same-named-private-one -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
 A function's parameter type is judged by the declaration it names, the same as a binding's type:
-`stdlib.HeapCensusMode` is the library's `public` enum, and the unmarked `HeapCensusMode` beside the
+`stdlib.Ordering` is the library's `public` enum, and the unmarked `Ordering` beside the
 function is another type.
 ```maxon
 // --- file: api/lib.maxon
-enum HeapCensusMode
+enum Ordering
 	first
 	second
-end 'HeapCensusMode'
+end 'Ordering'
 
-function own() returns HeapCensusMode
-	return HeapCensusMode.first
+function own() returns Ordering
+	return Ordering.first
 end 'own'
 
 export function ownIsFirst() returns bool
@@ -1622,21 +1648,23 @@ export function ownIsFirst() returns bool
 	end 'which'
 end 'ownIsFirst'
 
-export function flip(m stdlib.HeapCensusMode) returns stdlib.HeapCensusMode
+export function flip(m stdlib.Ordering) returns stdlib.Ordering
 	return match m 'which'
-		byTag gives stdlib.HeapCensusMode.bySizeClass
-		bySizeClass gives stdlib.HeapCensusMode.byTag
+		lessThan gives stdlib.Ordering.greaterThan
+		equalTo gives stdlib.Ordering.equalTo
+		greaterThan gives stdlib.Ordering.lessThan
 	end 'which'
 end 'flip'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	if not ownIsFirst() 'ownIsWrong'
+	if not api.ownIsFirst() 'ownIsWrong'
 		return 2
 	end 'ownIsWrong'
-	return match flip(stdlib.HeapCensusMode.bySizeClass) 'which'
-		byTag gives 7
-		bySizeClass gives 1
+	return match api.flip(stdlib.Ordering.greaterThan) 'which'
+		lessThan gives 7
+		equalTo gives 1
+		greaterThan gives 3
 	end 'which'
 end 'main'
 ```
@@ -2489,27 +2517,6 @@ end 'main'
 ```
 ```exitcode
 7
-```
-
-<!-- test: error.an-exported-interface-requirement-names-an-unmarked-type -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
-An interface requirement takes the interface's tier (see above), so an `export` interface's requirement may not
-name an unmarked type.
-```maxon
-// --- file: api/lib.maxon
-typealias Count = int(0 to 100)
-
-export interface Sized
-	function size() returns Count
-end 'Sized'
-
-// --- file: app/main.maxon
-function main() returns ExitCode
-	return 7
-end 'main'
-```
-```maxoncstderr
-error E3167: api/<fragment>:6:11: exported function 'api.Sized.size' names unexported typealias 'Count' in its return type
 ```
 
 <!-- test: error.an-exported-enum-backed-by-a-file-private-record-is-refused -->

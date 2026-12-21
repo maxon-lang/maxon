@@ -62,12 +62,10 @@ A user type may also conform explicitly, declaring `implements Comparable` and s
 `compare(other Self) returns Ordering`; a missing or mismatched `compare` is E3016, and instantiating a
 `where T is Comparable` generic with a non-conforming argument is E3017.
 
-Because `Ordering` is a declaration the COMPILER owns and the compiler has no namespacing to tell a user's
-`Ordering` from the builtin, a declaration that would give that name a NOMINAL identity — a `type`, an
-`enum`/`union`, or a `function`/`Base with Args` typealias — is refused (E2015) rather than silently
-half-shadowing it. The same rule covers the other compiler-owned type names, `HashValue` and `ExitCode`.
-A RANGED typealias over one of those names stays legal: it erases to `int`/`float`, which is what the
-builtin resolves to as well, so there is no second meaning for the name to acquire.
+A program's module is its own namespace, so a program may declare a type under the name of one the library
+declares: an `enum Ordering` or a `type HashValue` of the program is a different type from the library's, and
+`Comparable.compare` and `Hashable.hash()` still give the library's. A RANGED typealias of that name is the
+program's own alias of an integer range.
 
 The witness dispatch rides the rdata function-pointer relocation, which EVERY target fills — the
 fixed-base writers bake a `.text` VA, wasm a funcref-table index, and arm64-macOS a dyld chained-fixup
@@ -544,12 +542,9 @@ end 'main'
 error E3005: specs/comparable/comparable.error.ordering-concrete-self-arg.maxon:30:20: type mismatch: 'cannot compare T with int'
 ```
 
-<!-- test: comparable.error.declare-ordering-enum -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-`Ordering` is a declaration the COMPILER owns — a user declaration cannot displace the stdlib's, and the compiler
-has no namespace to tell a user `Ordering` from the builtin one. A user declaration binding the name is
-therefore refused (E2015) rather than half-shadowing it: `Comparable.compare` would still return the
-builtin's tags while a `match` on the result offered the user's cases.
+<!-- test: comparable.a-programs-own-ordering-enum-leaves-the-librarys-untouched -->
+A program's own `enum Ordering` is the program's: the module is its own namespace, so `Comparable.compare` still
+returns the library's `Ordering`, and a `match` on each result offers the cases of its own type.
 ```maxon
 enum Ordering
 	alpha
@@ -557,17 +552,31 @@ enum Ordering
 end 'Ordering'
 
 function main() returns ExitCode
+	let mine = Ordering.beta
+	let lib = 3.compare(5)
+	let mineText = match mine 'mine'
+		alpha gives "alpha"
+		beta gives "beta"
+	end 'mine'
+	let libText = match lib 'lib'
+		lessThan gives "lessThan"
+		equalTo gives "equalTo"
+		greaterThan gives "greaterThan"
+	end 'lib'
+	print("{mineText} {libText}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:2:6: Unsupported: a declaration of the type name 'Ordering', which the compiler owns — its one meaning comes from the compiler itself or from the stdlib module that declares it, and the compiler has no namespace to tell a user declaration of the name apart from that one
+```exitcode
+0
+```
+```stdout
+beta lessThan
 ```
 
 <!-- test: comparable.ranged-alias-over-owned-name-is-legal -->
-The other side of that line, so the reject cannot creep: a RANGED typealias over a compiler-owned name is
-ACCEPTED. It mints no identity — it erases to `int`, the same thing `HashValue` resolves to — so the
-`Hashable` witness keeps working through it and `b.itemHash()` still reads `97`.
+A program's own RANGED typealias named `HashValue` is an alias of an integer range, and the
+`Hashable` witness keeps working through it, so `b.itemHash()` still reads `97`.
 ```maxon
 typealias HashValue = int(0 to u32.max)
 
@@ -599,11 +608,10 @@ end 'main'
 0
 ```
 
-<!-- test: comparable.error.declare-hashvalue-type -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-The same rule covers the sibling compiler-owned name: an admitted user `type HashValue` would make
-`Hashable.hash()`'s witness result resolve as a struct box (the parser reads the struct registry), which is then dropped as one — an access violation. One
-reject, stated once, for every compiler-owned type name.
+<!-- test: comparable.a-programs-own-hashvalue-type-leaves-the-librarys-untouched -->
+The same holds for the sibling name: a program's own `type HashValue` is a different type from the library's, so
+`Hashable.hash()`'s result is still the library's `HashValue`, which compares equal to itself, and the program's
+record is read and dropped as the record it is.
 ```maxon
 typealias Small = int(0 to 100)
 
@@ -616,11 +624,16 @@ type HashValue
 end 'HashValue'
 
 function main() returns ExitCode
+	let mine = HashValue.create(5)
+	print("{mine.v} {7.hash() == 7.hash()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:4:6: Unsupported: a declaration of the type name 'HashValue', which the compiler owns — its one meaning comes from the compiler itself or from the stdlib module that declares it, and the compiler has no namespace to tell a user declaration of the name apart from that one
+```exitcode
+0
+```
+```stdout
+5 true
 ```
 
 <!-- test: comparable.error.cross-type-param-ordering -->

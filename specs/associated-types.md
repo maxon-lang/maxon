@@ -91,11 +91,11 @@ end 'Iterable'
 
 Different iterators define different element types:
 
-- `Iterator` (for `range()`): `implements Iterable with int`
+- `Iterator` (for `range()`): `implements Iterable with FullRangeInt`
 - `string`: `implements Iterable with character` (grapheme cluster)
 - `ByteView`: `implements Iterable with byte` (byte value)
-- `UTF16View`: `implements Iterable with int` (UTF-16 code unit)
-- `CodepointView`: `implements Iterable with int` (Unicode codepoint)
+- `UTF16View`: `implements Iterable with FullRangeInt` (UTF-16 code unit)
+- `CodepointView`: `implements Iterable with FullRangeInt` (Unicode codepoint)
 
 ### For-Loop Type Inference
 
@@ -251,6 +251,41 @@ end 'main'
 ```maxoncstderr
 error E3016: specs/associated-types/docs-example-5.maxon:9:6: Partial interface implementation: type 'WrongReturn' has 1 method(s) with wrong signature:
   - produce() returns ID (expected produce() returns Weight)
+```
+
+### A Value of the Interface Says Which Types It Holds
+
+A value declared at the bare interface holds a value of any type that implements it, so a call of a requirement that names an associated type says nothing about what it takes or returns, and is refused (`E3120`). Declare the value with the types it binds, `Taker with Integer`, and the call is typed from them. A value is put in such a declaration only when the type it holds binds the same types (`E3127`).
+
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Taker uses Element
+	function take(e Element) returns Integer
+end 'Taker'
+
+type Runner implements Taker with Integer
+	let base as Integer
+
+	function take(e Integer) returns Integer
+		return try base + e otherwise panic("out of range")
+	end 'take'
+
+	static function create(base Integer) returns Self
+		return Self{base: base}
+	end 'create'
+end 'Runner'
+
+function useIt(t Taker with Integer) returns Integer
+	return t.take(11)
+end 'useIt'
+
+function main() returns ExitCode
+	return try useIt(Runner.create(20)) as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+31
 ```
 
 
@@ -609,20 +644,16 @@ end 'main'
 
 ### the compiler regression cases
 
-The cases below probe the substitution of associated types for false rejects and false accepts. Each names
-the mechanism it pins.
+The cases below probe the substitution of associated types: what a program that must compile still does, and what it
+must be refused for. Each names the shape it pins.
 
 ### A conformance may bind an associated type to the CONFORMER'S OWN type parameter
 
 `type ArrayIterator uses Element implements BidirectionalIterator with Element` is how every generic
-container in `stdlib/` declares its conformance (`Array.maxon:484`, `List.maxon:158`, `Map.maxon:343`,
-`Set.maxon:356`), so this is the shape the feature exists for and not a corner.
+container in `stdlib/` declares its conformance, so this is the shape the feature exists for and not a corner.
 
-The hazard is a wrong REJECTION on the IMPL side rather than the interface side: an interface requirement
-spells a type parameter by its declared name, so an impl method's types rendered through `maxonTypeName`,
-whose fallback for a `typeParameter` is the bare tag word, would read `held() returns type parameter`
-against `held() returns T` and never agree — `E3016 … held() returns type parameter (expected held()
-returns T)` on a program that must compile and run (exit 42).
+The impl method's `held() returns T` is the interface requirement's `held() returns T`: the conformance is
+accepted, and the program runs (exit 42).
 
 <!-- test: conformance-argument-is-the-conformers-own-type-parameter -->
 ```maxon
@@ -703,7 +734,7 @@ error E3016: <fragment>:9:6: Partial interface implementation: type 'Pair' has 1
 An unparenthesized `with` reads as many arguments as the interface has `uses` names, so the comma
 after an argument is ambiguous between "another argument" and "another interface" and the ARITY is what
 settles it. `Alpha` takes one, so the comma after `Integer` opens a sibling conformance;
-`stdlib/List.maxon:12` is written in exactly this shape. A greedy reader eats `Beta` as an argument.
+The `stdlib` containers are written in exactly this shape. A greedy reader eats `Beta` as an argument.
 
 <!-- test: mixed-bound-and-unbound-interfaces -->
 ```maxon
@@ -1333,12 +1364,9 @@ error E2056: specs/associated-types/error.surplus-parenthesized-argument-against
 
 ### ⚠ THE FALSE-REJECT GUARD: an interface name that resolves to NOTHING has no arity to be surplus of
 
-The hazard a new refusal carries is that it fires one nesting level below where it was tested. An
-interface no file declares is the sharpest instance: the arity door answers `unresolvable`, and a
-count-shaped default (there is one, for the unparenthesized arm — `UnresolvableInterfaceUsesArity`)
-would turn every misspelled interface with a two-argument `with (…)` into an arity complaint about an
-interface the compiler never found. The program's real error is that the name resolves to nothing, and
-that is the only sentence it earns.
+An interface no file declares has no arity to be surplus of: a misspelled interface with a two-argument `with (…)`
+is not an arity complaint about an interface that was never found. The program's real error is that the name
+resolves to nothing, and that is the only sentence it earns.
 
 <!-- test: error.surplus-parenthesized-argument-on-unresolvable-interface -->
 ```maxon
@@ -1737,16 +1765,320 @@ end 'main'
 error E2056: specs/associated-types/error.a-bare-extends-of-a-generic-interface-is-refused-at-its-type-reference.maxon:9:23: 'Base' declares 1 type parameter(s) and is given 0: write 'Base with Element'
 ```
 
+### A bare `float` or `int` names no range, so it binds no associated type, wherever the binding is written
+
+A type argument that names no range is refused where it is written, a binding of an associated type among them: `E2062`
+for a bare `float` and `E2061` for a bare `int`, at an `implements` clause, a bound of a type or of a function, an
+`extends` clause, a `where` of an interface and an extension's `implements`, as at `Taker with float` written as a type.
+A range alias binds it, and a conformer bound to one widens at the interface type that names the same alias.
+
+<!-- test: error.a-bare-float-at-an-implements-clause-binds-no-associated-type -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Taker uses Element
+	function take(e Element) returns Integer
+end 'Taker'
+
+type FloatRunner implements Taker with float
+	let base as Integer
+
+	function take(e FullRangeFloat) returns Integer
+		return self.base
+	end 'take'
+
+	static function create(base Integer) returns Self
+		return Self{base: base}
+	end 'create'
+end 'FloatRunner'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2062: specs/associated-types/error.a-bare-float-at-an-implements-clause-binds-no-associated-type.maxon:8:40: Cannot use bare type 'float' as a type argument; use FullRangeFloat for the whole range, or a ranged typealias instead (e.g. typealias MyType = float(...))
+```
+
+<!-- test: error.a-bare-float-binding-is-one-refusal-at-the-clause-not-a-widening -->
+The program of the case above that widens the conformer at `Taker with FullRangeFloat`: the one refusal is at the
+clause, and the widening that follows it is a consequence of it, not a second message that contradicts itself.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Taker uses Element
+	function take(e Element) returns Integer
+end 'Taker'
+
+type FloatRunner implements Taker with float
+	let base as Integer
+
+	function take(e FullRangeFloat) returns Integer
+		return self.base
+	end 'take'
+
+	static function create(base Integer) returns Self
+		return Self{base: base}
+	end 'create'
+end 'FloatRunner'
+
+function useIt(t Taker with FullRangeFloat) returns Integer
+	return t.take(20.0)
+end 'useIt'
+
+function main() returns ExitCode
+	return try useIt(FloatRunner.create(0)) as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E2062: specs/associated-types/error.a-bare-float-binding-is-one-refusal-at-the-clause-not-a-widening.maxon:8:40: Cannot use bare type 'float' as a type argument; use FullRangeFloat for the whole range, or a ranged typealias instead (e.g. typealias MyType = float(...))
+```
+
+<!-- test: error.a-bare-int-at-an-implements-clause-binds-no-associated-type -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Taker uses Element
+	function take(e Element) returns Integer
+end 'Taker'
+
+type IntRunner implements Taker with int
+	let base as Integer
+
+	function take(e FullRangeInt) returns Integer
+		return self.base
+	end 'take'
+
+	static function create(base Integer) returns Self
+		return Self{base: base}
+	end 'create'
+end 'IntRunner'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2061: specs/associated-types/error.a-bare-int-at-an-implements-clause-binds-no-associated-type.maxon:8:38: Cannot use bare type 'int' as a type argument; use FullRangeInt for the whole range, or a ranged typealias instead (e.g. typealias MyType = int(...))
+```
+
+<!-- test: error.a-bare-float-in-a-list-of-bindings-binds-no-associated-type -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Duo uses P, Q
+	function both(p P, q Q) returns Integer
+end 'Duo'
+
+type Both implements Duo with (float, FullRangeInt)
+	let base as Integer
+
+	function both(p FullRangeFloat, q FullRangeInt) returns Integer
+		return self.base
+	end 'both'
+
+	static function create(base Integer) returns Self
+		return Self{base: base}
+	end 'create'
+end 'Both'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2062: specs/associated-types/error.a-bare-float-in-a-list-of-bindings-binds-no-associated-type.maxon:8:32: Cannot use bare type 'float' as a type argument; use FullRangeFloat for the whole range, or a ranged typealias instead (e.g. typealias MyType = float(...))
+```
+
+<!-- test: error.a-bare-float-at-the-bound-of-a-type-binds-no-associated-type -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Taker uses Element
+	function take(e Element) returns Integer
+end 'Taker'
+
+type Box uses T where T implements Taker with float
+	let item as T
+end 'Box'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2062: specs/associated-types/error.a-bare-float-at-the-bound-of-a-type-binds-no-associated-type.maxon:8:47: Cannot use bare type 'float' as a type argument; use FullRangeFloat for the whole range, or a ranged typealias instead (e.g. typealias MyType = float(...))
+```
+
+<!-- test: error.a-bare-float-at-the-bound-of-a-function-binds-no-associated-type -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Taker uses Element
+	function take(e Element) returns Integer
+end 'Taker'
+
+function run(t T) uses T returns Integer where T implements Taker with float
+	return 0
+end 'run'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2062: specs/associated-types/error.a-bare-float-at-the-bound-of-a-function-binds-no-associated-type.maxon:8:72: Cannot use bare type 'float' as a type argument; use FullRangeFloat for the whole range, or a ranged typealias instead (e.g. typealias MyType = float(...))
+```
+
+<!-- test: error.a-bare-float-at-an-extends-clause-binds-no-associated-type -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Taker uses Element
+	function take(e Element) returns Integer
+end 'Taker'
+
+interface Sub uses Other extends Taker with float
+	function other(e Other) returns Integer
+end 'Sub'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2062: specs/associated-types/error.a-bare-float-at-an-extends-clause-binds-no-associated-type.maxon:8:45: Cannot use bare type 'float' as a type argument; use FullRangeFloat for the whole range, or a ranged typealias instead (e.g. typealias MyType = float(...))
+```
+
+<!-- test: error.a-bare-float-at-the-where-of-an-interface-binds-no-associated-type -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Taker uses Element
+	function take(e Element) returns Integer
+end 'Taker'
+
+interface Holds uses Item, Inner where Inner implements Taker with float
+	function inner() returns Inner
+end 'Holds'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2062: specs/associated-types/error.a-bare-float-at-the-where-of-an-interface-binds-no-associated-type.maxon:8:68: Cannot use bare type 'float' as a type argument; use FullRangeFloat for the whole range, or a ranged typealias instead (e.g. typealias MyType = float(...))
+```
+
+<!-- test: error.a-bare-float-at-an-extension-implements-binds-no-associated-type -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Taker uses Element
+	function take(e Element) returns Integer
+end 'Taker'
+
+type Plain
+	let base as Integer
+
+	static function create(base Integer) returns Self
+		return Self{base: base}
+	end 'create'
+end 'Plain'
+
+extension Plain implements Taker with float
+	function take(e FullRangeFloat) returns Integer
+		return self.base
+	end 'take'
+end 'Plain'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2062: specs/associated-types/error.a-bare-float-at-an-extension-implements-binds-no-associated-type.maxon:16:39: Cannot use bare type 'float' as a type argument; use FullRangeFloat for the whole range, or a ranged typealias instead (e.g. typealias MyType = float(...))
+```
+
+<!-- test: error.a-bare-float-in-a-typealias-of-an-interface-instance-names-no-range -->
+The positions that were already refused stay so: the instance of an interface written as a type, here on the right of a
+typealias, takes the same `E2062` as the clauses above.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Taker uses Element
+	function take(e Element) returns Integer
+end 'Taker'
+
+typealias FloatTaker = Taker with float
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2062: specs/associated-types/error.a-bare-float-in-a-typealias-of-an-interface-instance-names-no-range.maxon:8:35: Cannot use bare type 'float' as a type argument; use FullRangeFloat for the whole range, or a ranged typealias instead (e.g. typealias MyType = float(...))
+```
+
+<!-- test: associated-types.a-binding-written-through-a-range-alias-widens-at-the-same-alias -->
+The control: bound through `FullRangeFloat` and through `FullRangeInt`, the conformers meet their requirement, widen at the
+interface type that names the same binding, and run. Prints `21 10`.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Taker uses Element
+	function take(e Element) returns Integer
+end 'Taker'
+
+type FloatRunner implements Taker with FullRangeFloat
+	let base as Integer
+
+	function take(e FullRangeFloat) returns Integer
+		return 21 if e > 19.0 else self.base
+	end 'take'
+
+	static function create(base Integer) returns Self
+		return Self{base: base}
+	end 'create'
+end 'FloatRunner'
+
+type IntRunner implements Taker with FullRangeInt
+	let base as Integer
+
+	function take(e FullRangeInt) returns Integer
+		return 10 if e > 1 else self.base
+	end 'take'
+
+	static function create(base Integer) returns Self
+		return Self{base: base}
+	end 'create'
+end 'IntRunner'
+
+function useFloat(t Taker with FullRangeFloat) returns Integer
+	return t.take(20.0)
+end 'useFloat'
+
+function useInt(t Taker with FullRangeInt) returns Integer
+	return t.take(2)
+end 'useInt'
+
+function main() returns ExitCode
+	print("{useFloat(FloatRunner.create(1))} {useInt(IntRunner.create(8))}")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+21 10
+```
+
 <!-- test: associated-types.uses-name-shadowing-a-builtin -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-⭐⭐ **A `uses` PARAMETER IS AN IDENTIFIER, AND IDENTIFIERS CAN SPELL BUILTINS.** `float`, `bool` and
-`int` are KEYWORDS a `uses` list cannot hold (E2010), but `ExitCode` and `String` are not — so
-`interface Taker uses ExitCode` is a legal program in which `ExitCode` is a TYPE PARAMETER denoting
-whatever each conformer binds, here `Integer`. A witness call's argument ABI must therefore ask
-"is this an associated type?" BEFORE it asks "is this a builtin type name?".
-**Asking the builtin table first reads the formal as the `u32` builtin and declares the argument a wasm
-i32 against an i64 callee — x64 answers 31 and wasm traps `indirect call type mismatch`.**
-The requirement stores a `uses` name as a type parameter, never as the builtin it spells. Returns `31`.
+A `uses` parameter is an identifier, and identifiers can spell builtins. `float`, `bool` and `int` are keywords a `uses`
+list cannot hold (E2010), but `ExitCode` and `String` are not, so `interface Taker uses ExitCode` is a legal program in which
+`ExitCode` is a type parameter denoting whatever each conformer binds, here `Integer`: `take(e Integer)` conforms to
+`take(e ExitCode)`, and the call through `Taker with Integer` takes and gives `Integer`. Returns `31`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1758,7 +2090,7 @@ type Runner implements Taker with Integer
 	let base as Integer
 
 	function take(e Integer) returns Integer
-		return base + e
+		return try base + e otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -1766,12 +2098,12 @@ type Runner implements Taker with Integer
 	end 'create'
 end 'Runner'
 
-function useIt(x Taker) returns Integer
+function useIt(x Taker with Integer) returns Integer
 	return x.take(11)
 end 'useIt'
 
 function main() returns ExitCode
-	return useIt(Runner.create(20)) as ExitCode
+	return try useIt(Runner.create(20)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1779,12 +2111,9 @@ end 'main'
 ```
 
 <!-- test: associated-types.assoc-bound-to-exitcode-through-type-parameter -->
-<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (docs/DIFFERENCES.md: a bound names its associated types) -->
-An associated type bound to `ExitCode` — the one narrow (`u32`) type a Maxon signature can name — as a
-requirement's PARAMETER, dispatched through a constrained type parameter. The formal's own spelling
-(`Element`) says nothing about its width; `implements Taker with ExitCode` is what makes the argument a
-wasm `i32`, so the call site has to resolve the BINDING to declare the same functype the impl does.
-**Unresolved: `wasm trap: indirect call type mismatch`, x64 `31`.** Returns `31`.
+An associated type bound to `ExitCode`, a 32-bit range, as a requirement's parameter, called through a constrained type
+parameter. A bare bound names no associated type (`E2056`), so `Box uses T, E where T implements Taker with E` names it and
+`run` takes an `E`; the instance `Box with (Runner, ExitCode)` passes an `ExitCode` to `take`. Returns `31`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1796,7 +2125,7 @@ type Runner implements Taker with ExitCode
 	let base as Integer
 
 	function take(e ExitCode) returns Integer
-		return base + (e as Integer)
+		return try base + (e as Integer) otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -1804,22 +2133,22 @@ type Runner implements Taker with ExitCode
 	end 'create'
 end 'Runner'
 
-type Box uses T where T implements Taker
+type Box uses T, E where T implements Taker with E
 	let item as T
 
-	function run(c ExitCode) returns Integer
+	function run(c E) returns Integer
 		return self.item.take(c)
 	end 'run'
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Box'
 
-typealias RunnerBox = Box with Runner
+typealias RunnerBox = Box with (Runner, ExitCode)
 
 function main() returns ExitCode
-	return RunnerBox.create(Runner.create(20)).run(11) as ExitCode
+	return try RunnerBox.create(Runner.create(20)).run(11) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1827,9 +2156,8 @@ end 'main'
 ```
 
 <!-- test: associated-types.assoc-bound-to-exitcode-through-existential -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-The EXISTENTIAL twin of the case above: one dispatch mechanism, two receiver kinds, and the binding has
-to be resolved on both. **Unresolved: wasm traps, x64 `31`.** Returns `31`.
+An associated type bound to `ExitCode`, a 32-bit range, as a requirement's parameter, called through an interface value:
+the value is declared `Taker with ExitCode`, so the call takes an `ExitCode` and `take` receives `11`. Returns `31`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1841,7 +2169,7 @@ type Runner implements Taker with ExitCode
 	let base as Integer
 
 	function take(e ExitCode) returns Integer
-		return base + (e as Integer)
+		return try base + (e as Integer) otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -1849,12 +2177,12 @@ type Runner implements Taker with ExitCode
 	end 'create'
 end 'Runner'
 
-function useIt(t Taker, c ExitCode) returns Integer
+function useIt(t Taker with ExitCode, c ExitCode) returns Integer
 	return t.take(c)
 end 'useIt'
 
 function main() returns ExitCode
-	return useIt(Runner.create(20), c: 11) as ExitCode
+	return try useIt(Runner.create(20), c: 11) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1862,13 +2190,9 @@ end 'main'
 ```
 
 <!-- test: associated-types.assoc-bound-to-float-takes-an-int-actual -->
-<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (docs/DIFFERENCES.md: a bound names its associated types) -->
-An associated type bound to `float`, given an INTEGER actual. The requirement spells `Element`, so the
-parser's own float widening — which keys on a formal SPELLED `float` — cannot see that this argument
-must become an f64; the lowering resolves the binding and widens there, through the same
-`widenIntArgsToFloatParams` a function-value call uses. **Unwidened, note WHICH half is worse:
-x64-windows compiles clean and answers `20` where the program computes `40` — a SILENT WRONG ANSWER,
-the integer `20` handed to a callee that compares `e > 19.0` — while wasm traps.** Returns `40`.
+An associated type bound to `float`, given an integer literal. `Box` constrains `T` to `Taker with Real`, so the literal
+`20` handed to `take` is the float `20.0` that `take` compares with `19.0`: the program answers `40`, where an integer
+`20` that stayed an integer would answer `20`. Returns `40`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1876,11 +2200,11 @@ interface Taker uses Element
 	function take(e Element) returns Integer
 end 'Taker'
 
-type Runner implements Taker with float
+type Runner implements Taker with Real
 	let base as Integer
 
 	function take(e Real) returns Integer
-		return base + (20 if e > 19.0 else 0)
+		return try base + (20 if e > 19.0 else 0) otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -1888,14 +2212,14 @@ type Runner implements Taker with float
 	end 'create'
 end 'Runner'
 
-type Box uses T where T implements Taker
+type Box uses T where T implements Taker with Real
 	let item as T
 
 	function run() returns Integer
 		return self.item.take(20)
 	end 'run'
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Box'
@@ -1903,7 +2227,7 @@ end 'Box'
 typealias RunnerBox = Box with Runner
 
 function main() returns ExitCode
-	return RunnerBox.create(Runner.create(20)).run() as ExitCode
+	return try RunnerBox.create(Runner.create(20)).run() as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Real = float(f64.min to f64.max)
@@ -1913,9 +2237,8 @@ typealias Real = float(f64.min to f64.max)
 ```
 
 <!-- test: associated-types.assoc-bound-to-float-returned-through-an-alias -->
-An associated type bound to `float` in a RETURN position, implemented by a method declared `returns Real`:
-the requirement is an unnamed slot and a named value decays into it, exactly as `take(e Real)` implements
-`take(e Element)` above. Prints `1.5`.
+An associated type bound to a ranged float alias in a RETURN position, implemented by a method declared `returns Real`:
+the requirement is `Real` itself, and the method that returns it meets it. Prints `1.5`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1925,7 +2248,7 @@ interface Giver uses Element
 	function give() returns Element
 end 'Giver'
 
-type Runner implements Giver with float
+type Runner implements Giver with Real
 	let base as Integer
 
 	function give() returns Real
@@ -1951,11 +2274,8 @@ end 'main'
 ```
 
 <!-- test: associated-types.assoc-bound-to-float-takes-a-float-actual -->
-<!-- skip: language difference: a generic body is checked once, so a bound names the associated types of its interface (E2056 for a bare bound) and its body cannot pass a value of a concrete type to one, where maxon checks the body of each instance with the conformer's binding (docs/DIFFERENCES.md: a bound names its associated types) -->
-The FALSE-REJECT CONTROL for the two refusals below, and for the widening above: an associated type
-bound to `float` in a PARAMETER position, given a float actual, is a correct program and must keep
-compiling. A rule that refused associated types in ABI positions outright would take this with it.
-Returns `40`.
+The control for the case above: an associated type bound to `float` in a parameter position, given a float actual, is a
+correct program and answers the same. Returns `40`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1963,11 +2283,11 @@ interface Taker uses Element
 	function take(e Element) returns Integer
 end 'Taker'
 
-type Runner implements Taker with float
+type Runner implements Taker with Real
 	let base as Integer
 
 	function take(e Real) returns Integer
-		return base + (20 if e > 19.0 else 0)
+		return try base + (20 if e > 19.0 else 0) otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -1975,14 +2295,14 @@ type Runner implements Taker with float
 	end 'create'
 end 'Runner'
 
-type Box uses T where T implements Taker
+type Box uses T where T implements Taker with Real
 	let item as T
 
 	function run() returns Integer
 		return self.item.take(20.0)
 	end 'run'
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Box'
@@ -1990,7 +2310,7 @@ end 'Box'
 typealias RunnerBox = Box with Runner
 
 function main() returns ExitCode
-	return RunnerBox.create(Runner.create(20)).run() as ExitCode
+	return try RunnerBox.create(Runner.create(20)).run() as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Real = float(f64.min to f64.max)
@@ -1999,18 +2319,11 @@ typealias Real = float(f64.min to f64.max)
 40
 ```
 
-<!-- test: error.two-conformers-binding-one-associated-type-differently -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-⭐⭐ **ONE ABI CLASS IS NOT AGREEMENT.** `Integer` and `Score` are different ranged aliases and the same
-machine word, so a rule comparing the ABI CLASS would hold the two conformers to agree. They do not:
-**with `t.take(5000)` at a call site both conformers reach, `A` answers 5000 and `B` RANGE-PANICS at run
-time**, because `Score`'s `int(0 to 100)` is `B`'s declared parameter and the shared body is compiled
-against `A`'s. Its sibling is worse — `String` beside `Integer`, also one ABI class, SEGFAULTS on x64
-(exit 139) and silently answers 20 on wasm.
-⇒ The line is "two conformers bind a dispatched associated type to different TYPES", not "to different
-ABI classes". Under dictionary passing there is no per-conformer specialization at all: the body is
-compiled ONCE, against one binding, and every other conformer reinterprets those bits. An ABI-class
-rule is strictly inside where the wrong answers fall.
+<!-- test: error.a-conformer-binding-a-ranged-alias-is-not-widened-to-the-holding-of-its-integer -->
+Two conformers bind one associated type to different types of one machine word: `Integer`, and `Score`, a ranged alias of
+it. `useIt` takes a `Taker with Integer`, so `A` is accepted and `B`, which binds `Element` to `Score`, is refused where it is
+widened (`E3127`): `useIt` would call `B`'s `take`, whose parameter is range-checked, with an `Integer` such as `5000`. The
+refusal compares the types, not their width.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2024,7 +2337,7 @@ type A implements Taker with Integer
 	let base as Integer
 
 	function take(e Integer) returns Integer
-		return base + e
+		return try base + e otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -2036,7 +2349,7 @@ type B implements Taker with Score
 	let base as Integer
 
 	function take(e Score) returns Integer
-		return base + (e as Integer)
+		return try base + (e as Integer) otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -2044,23 +2357,21 @@ type B implements Taker with Score
 	end 'create'
 end 'B'
 
-function useIt(t Taker) returns Integer
+function useIt(t Taker with Integer) returns Integer
 	return t.take(5000)
 end 'useIt'
 
 function main() returns ExitCode
-	return (useIt(A.create(0)) + useIt(B.create(0))) as ExitCode
+	return try (useIt(A.create(0)) + useIt(B.create(0))) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3119: specs/associated-types/error.two-conformers-binding-one-associated-type-differently.maxon:21:6: 'B' binds 'Taker's associated type 'Element' to 'Score', but 'A' binds it to 'Integer' — and 'Element' is written as a parameter or return type of a requirement this program DISPATCHES THROUGH A RECEIVER THAT DOES NOT SAY WHICH BINDING IT HOLDS. A witness dispatch is compiled ONCE for every conformer, with no per-conformer specialization, so the shared body would be compiled against one of those two types and hand the other conformer's impl bits it reads as something else. Declare that receiver at 'Taker with <binding>', which settles it for that dispatch; or bind the associated type to the same type in both conformances; or give the two conformers different interfaces
+error E3127: <fragment>:39:35: cannot widen 'B' to the existential type 'Taker' with its associated type 'Element' bound to 'Integer' — 'B' binds 'Element' to 'Score'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Element' to 'Integer'
 ```
 
 <!-- test: associated-types.two-conformers-binding-the-same-type-still-compile -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-The FALSE-REJECT CONTROL for E3119: TWO conformers binding one associated
-type to the SAME type is exactly what the refusal above must NOT take with it, and it is the only
-two-conformer shape a shared body can be compiled for. `(5 + 10) + (6 + 10)`.
+The control for the refusal above: two conformers that bind one associated type to the same type are both accepted at
+`Taker with Integer`. `(5 + 10) + (6 + 10)`. Returns `31`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2072,7 +2383,7 @@ type A implements Taker with Integer
 	let base as Integer
 
 	function take(e Integer) returns Integer
-		return base + e
+		return try base + e otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -2084,7 +2395,7 @@ type B implements Taker with Integer
 	let base as Integer
 
 	function take(e Integer) returns Integer
-		return base + e
+		return try base + e otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -2092,12 +2403,12 @@ type B implements Taker with Integer
 	end 'create'
 end 'B'
 
-function useIt(t Taker) returns Integer
+function useIt(t Taker with Integer) returns Integer
 	return t.take(10)
 end 'useIt'
 
 function main() returns ExitCode
-	return (useIt(A.create(5)) + useIt(B.create(6))) as ExitCode
+	return try (useIt(A.create(5)) + useIt(B.create(6))) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2105,10 +2416,9 @@ end 'main'
 ```
 
 <!-- test: a-conformer-binding-spelled-qualified-agrees-with-the-bare-declaration -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 The same agreement across two spellings. `A`, inside `alpha/`, binds `Element` to `Integer` bare; `B`, in
 `beta/`, binds it to `alpha.Integer`. Both name `alpha/`'s one declaration, so the two conformers bind one
-type and the dispatch in `useIt` is compiled for both. `(5 + 10) + (6 + 10)`.
+type and both are accepted at the `alpha.Taker with alpha.Integer` of `useIt`. `(5 + 10) + (6 + 10)`.
 ```maxon
 // --- file: alpha/ifc.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -2121,7 +2431,7 @@ export type A implements Taker with Integer
 	let base as Integer
 
 	export function take(e Integer) returns Integer
-		return base + e
+		return try base + e otherwise panic("out of range")
 	end 'take'
 
 	export static function create(base Integer) returns Self
@@ -2130,11 +2440,11 @@ export type A implements Taker with Integer
 end 'A'
 
 // --- file: beta/impl.maxon
-export type B implements Taker with alpha.Integer
+export type B implements alpha.Taker with alpha.Integer
 	let base as alpha.Integer
 
 	export function take(e alpha.Integer) returns alpha.Integer
-		return base + e
+		return try base + e otherwise panic("out of range")
 	end 'take'
 
 	export static function create(base alpha.Integer) returns Self
@@ -2143,12 +2453,12 @@ export type B implements Taker with alpha.Integer
 end 'B'
 
 // --- file: main.maxon
-function useIt(t Taker) returns Integer
+function useIt(t alpha.Taker with alpha.Integer) returns alpha.Integer
 	return t.take(10)
 end 'useIt'
 
 function main() returns ExitCode
-	return (useIt(A.create(5)) + useIt(B.create(6))) as ExitCode
+	return try (useIt(alpha.A.create(5)) + useIt(beta.B.create(6))) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2195,13 +2505,7 @@ end 'main'
 ```
 
 <!-- test: associated-types.conformers-disagree-but-nothing-dispatches -->
-⭐⭐ **THE DISPATCH GATE, AND WITHOUT IT E3119 REFUSES A CORRECT PROGRAM.** Two conformers bind
-`Element` to `float` and to `Integer` — the disagreement the case two above refuses — but every call
-here is statically resolved, so no shared body is compiled against both and no witness table exists to
-be wrong about. **This program builds and answers 51 correctly on both targets, and a rule keyed only
-on "a requirement WRITES the name in an ABI position" would refuse it.** The compiler is whole-program,
-so which interfaces are actually dispatched is knowable exactly, and the check reads it off the
-`witnessDispatch` ops the parser emitted. `(0 + 20) + (11 + 20)`.
+Two conformers bind `Element` to `float` and to `Integer`, but every call here is made on the concrete type, so no value of the interface is ever formed and nothing is asked of the two bindings together. The program builds and answers 51. `(0 + 20) + (11 + 20)`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2209,7 +2513,7 @@ interface Taker uses Element
 	function take(e Element) returns Integer
 end 'Taker'
 
-type FloatRunner implements Taker with float
+type FloatRunner implements Taker with Real
 	let base as Integer
 
 	function take(e Real) returns Integer
@@ -2243,120 +2547,8 @@ typealias Real = float(f64.min to f64.max)
 51
 ```
 
-<!-- test: error.dispatched-associated-type-bound-to-a-string-beside-an-int -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-⭐⭐ **E3119's STRING-BESIDE-INT FAILURE, PINNED BY A CASE RATHER THAN BY ITS OWN HEADER.** `String`
-beside `Integer` is the pair the entry calls the worst of the three: both are one ABI class and one machine
-word, so no width rule and no register-file rule can separate them, and the shared body compiled against
-`Integer` hands `TextRunner.take` the literal `20` to read as a String pointer. **With the refusal lifted,
-x64-windows: SEGFAULT, exit 139.** The refusal is the only thing between this program and that fault,
-and this case is what catches the refusal being lifted.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-interface Taker uses Element
-	function take(e Element) returns Integer
-end 'Taker'
-
-type IntRunner implements Taker with Integer
-	let base as Integer
-
-	function take(e Integer) returns Integer
-		return base + e
-	end 'take'
-
-	static function create(base Integer) returns Self
-		return Self{base: base}
-	end 'create'
-end 'IntRunner'
-
-type TextRunner implements Taker with String
-	let base as Integer
-
-	function take(e String) returns Integer
-		return base + (e.byteLength() as Integer)
-	end 'take'
-
-	static function create(base Integer) returns Self
-		return Self{base: base}
-	end 'create'
-end 'TextRunner'
-
-function useIt(t Taker) returns Integer
-	return t.take(20)
-end 'useIt'
-
-function main() returns ExitCode
-	return (useIt(IntRunner.create(0)) + useIt(TextRunner.create(11))) as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3119: specs/associated-types/error.dispatched-associated-type-bound-to-a-string-beside-an-int.maxon:20:6: 'TextRunner' binds 'Taker's associated type 'Element' to 'String', but 'IntRunner' binds it to 'Integer' — and 'Element' is written as a parameter or return type of a requirement this program DISPATCHES THROUGH A RECEIVER THAT DOES NOT SAY WHICH BINDING IT HOLDS. A witness dispatch is compiled ONCE for every conformer, with no per-conformer specialization, so the shared body would be compiled against one of those two types and hand the other conformer's impl bits it reads as something else. Declare that receiver at 'Taker with <binding>', which settles it for that dispatch; or bind the associated type to the same type in both conformances; or give the two conformers different interfaces
-```
-
-<!-- test: error.dispatched-associated-type-bound-to-a-float-beside-an-int -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-⭐⭐ **E3119's FLOAT-BESIDE-INT FAILURE, IN THE PLAIN SHAPE THE ENTRY DESCRIBES.** The `extends` projection case
-is about the TRANSITIVE slot list; this is the direct disagreement. **With the refusal lifted, x64-windows:
-the program compiles clean and answers 31 where it computes 51** — `FloatRunner.take` reads its `e` out of
-xmm0 while the shared body, compiled against `Integer`, passes it in a general-purpose register. It is the
-twin of `associated-types.conformers-disagree-but-nothing-dispatches` two cases up, differing in exactly the
-fact that gates the rule: there every call is direct, here one is a dispatch.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-interface Taker uses Element
-	function take(e Element) returns Integer
-end 'Taker'
-
-type IntRunner implements Taker with Integer
-	let base as Integer
-
-	function take(e Integer) returns Integer
-		return base + e
-	end 'take'
-
-	static function create(base Integer) returns Self
-		return Self{base: base}
-	end 'create'
-end 'IntRunner'
-
-type FloatRunner implements Taker with float
-	let base as Integer
-
-	function take(e Real) returns Integer
-		return base + (20 if e > 19.0 else 0)
-	end 'take'
-
-	static function create(base Integer) returns Self
-		return Self{base: base}
-	end 'create'
-end 'FloatRunner'
-
-function useIt(t Taker) returns Integer
-	return t.take(20)
-end 'useIt'
-
-function main() returns ExitCode
-	return (useIt(IntRunner.create(11)) + useIt(FloatRunner.create(0))) as ExitCode
-end 'main'
-
-typealias Real = float(f64.min to f64.max)
-```
-```maxoncstderr
-error E3119: specs/associated-types/error.dispatched-associated-type-bound-to-a-float-beside-an-int.maxon:20:6: 'FloatRunner' binds 'Taker's associated type 'Element' to 'float', but 'IntRunner' binds it to 'Integer' — and 'Element' is written as a parameter or return type of a requirement this program DISPATCHES THROUGH A RECEIVER THAT DOES NOT SAY WHICH BINDING IT HOLDS. A witness dispatch is compiled ONCE for every conformer, with no per-conformer specialization, so the shared body would be compiled against one of those two types and hand the other conformer's impl bits it reads as something else. Declare that receiver at 'Taker with <binding>', which settles it for that dispatch; or bind the associated type to the same type in both conformances; or give the two conformers different interfaces
-```
-
 <!-- test: associated-types.disagreement-in-a-requirement-no-dispatch-reaches -->
-⭐⭐ **THE GATE IS THE DISPATCHED SLOT, NOT THE DISPATCHED INTERFACE NAME.** `Tally` declares two
-requirements: `take`, which writes `Element` in a parameter, and `label`, which writes nothing associated.
-The only dispatch in the program jumps through `label`. There is therefore no shared body compiled against
-either binding of `Element` — the two `take`s are reached by DIRECT calls, each against its own conformer's
-declared parameter type — and the E3119 hazard has no site to occur at. Read off the interface NAME the rule
-would refuse this program anyway, for a requirement no witness call reaches. **It runs and answers 51**
-(`20 + 11 + 20`). Both consumers of the whole-program fold are keyed on `(interfaceDeclIndex, methodIndex)` —
-`LowerMaxonToStd.witnessFormalType` resolves the formals of the requirement a `witnessCall` names, and the
-parser types that same requirement's result — so a slot nothing dispatches has no consumer to be wrong.
+`Tally` declares two requirements: `take`, which writes `Element` in a parameter, and `label`, which writes nothing associated. The two conformers bind `Element` differently, and the program goes through the interface only for `label` and calls `take` directly on one concrete type, so no value of the interface is asked for an `Element`. It runs and answers 51 (`20 + 11 + 20`).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2411,17 +2603,8 @@ end 'main'
 51
 ```
 
-<!-- test: error.associated-return-bound-to-a-managed-type -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-⭐⭐ **"MACHINE WORD" IS THE WRONG PREDICATE FOR E3120, AND WHAT IT LETS THROUGH LEAKS.** A `String`
-binding IS a machine word — a pointer — so a machine-word rule admits it. The parser types
-`m.make()` off the requirement, whose return is the associated type `Element`, as `int`, so nothing takes
-OWNERSHIP of the returned refcounted value and nothing releases it.
-**Admitted, `with String` and `with Point` both run to completion and exit 101 — the leak gate — on
-x64-windows AND wasm32-wasi. The same interface with the return SPELLED `String` instead of associated
-is clean, which attributes the leak exactly to the associated-return path.**
-⇒ The conjunct is an UNMANAGED machine word, and what "managed" means is
-`ProgramSignatures.declaredNameIsManaged` — the same answer a struct field's drop routing takes.
+<!-- test: associated-types.assoc-return-bound-to-a-managed-type-is-released -->
+An associated type in a return position bound to a `String`, a managed value, called through a value declared `Maker with String`: the string `make()` returns is the caller's own, longer than 15 bytes so that it has a heap box, and nothing is left unreleased when the program ends. `40 + 11`. Returns `51`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2433,32 +2616,28 @@ type Runner implements Maker with String
 	let base as String
 
 	function make() returns String
-		return base
+		return self.base.clone()
 	end 'make'
 
-	static function create(base String) returns Self
+	static function create(consumes base String) returns Self
 		return Self{base: base}
 	end 'create'
 end 'Runner'
 
-function useIt(m Maker) returns Integer
-	return m.make() + 11
+function useIt(m Maker with String) returns Count
+	return m.make().byteLength() + 11
 end 'useIt'
 
 function main() returns ExitCode
-	return useIt(Runner.create("hello")) as ExitCode
+	return try useIt(Runner.create("a string long enough to live on the heap")) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3120: specs/associated-types/error.associated-return-bound-to-a-managed-type.maxon:8:6: 'Runner' binds 'Maker's associated type 'Element' to 'String', and 'Element' is the RETURN type of one of 'Maker's requirements. A dispatch's result type flows on into the code around it — which instruction the arithmetic picks, and whether the value is OWNED and released — and no dispatch through it holds a receiver that says which binding it is, so that is chosen while the interface is still only a NAME. Declare such a receiver at 'Maker with <binding>', which settles the result type at the site; or bind it to an `int`, a ranged typealias or a payload-free enum; or take the value as a PARAMETER instead, where the binding IS resolved
+```exitcode
+51
 ```
 
 <!-- test: associated-types.assoc-return-bound-to-a-machine-word-still-compiles -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-The FALSE-REJECT CONTROL for E3120: an associated type in a RETURN position bound to a ranged alias is
-a machine word, so the front end's `named` reading of `Element` and the impl's own return agree, and
-the program compiles and answers correctly. Refusing associated returns outright would take this with
-it. `20 + 11`.
+The control for the two cases around it: an associated type in a return position bound to a plain integer, called through `Maker with Integer`. `20 + 11`. Returns `31`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2478,30 +2657,20 @@ type Runner implements Maker with Integer
 	end 'create'
 end 'Runner'
 
-function useIt(m Maker) returns Integer
-	return m.make() + 11
+function useIt(m Maker with Integer) returns Integer
+	return try m.make() + 11 otherwise panic("out of range")
 end 'useIt'
 
 function main() returns ExitCode
-	return useIt(Runner.create(20)) as ExitCode
+	return try useIt(Runner.create(20)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 31
 ```
 
-<!-- test: error.extends-projected-associated-type-disagreement -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-⭐⭐ **E3119 MUST NOT BE ESCAPABLE THROUGH `extends`, AND THE ESCAPE IS A SILENT WRONG ANSWER.** `Base` declares
-`take(e Element)`; `Derived` declares `uses Element` and passes it to `Base`; two conformers of `Derived`
-bind it to `Integer` and to `float`; the dispatch goes through a `Derived` existential.
-A check that scans only `Derived`'s OWN requirements (which write nothing), with a lowering that resolves
-the formal against the DECLARING interface `Base` — which no conformance names (the conformers implement
-`Derived`, not `Base`), so it answers "nothing conforms" and falls back to the machine word for every
-inherited requirement — **compiles clean and answers `31` on x64-windows where the program computes `51`,
-while wasm traps.**
-⇒ Both use the TRANSITIVE list a witness table actually holds (`interfaceWitnessSlots`) and key on
-the DISPATCHED interface. The same disagreement declared on the CHILD fires by its own requirements.
+<!-- test: error.a-conformer-binding-another-type-through-extends-is-not-widened -->
+`Base` declares `take(e Element)`; `Derived extends Base` redeclares `uses Element`; `A` binds it to `Integer` and `B` to `Real`, a float. `useIt` takes a `Derived with Integer`, so `A` is accepted and `B`, whose inherited `take` takes a `Real`, is refused where it is widened (`E3127`), as a conformer that disagrees about the interface's own requirements is.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2517,7 +2686,7 @@ type A implements Derived with Integer
 	let base as Integer
 
 	function take(e Integer) returns Integer
-		return base + e
+		return try base + e otherwise panic("out of range")
 	end 'take'
 
 	function extra() returns Integer
@@ -2529,11 +2698,11 @@ type A implements Derived with Integer
 	end 'create'
 end 'A'
 
-type B implements Derived with float
+type B implements Derived with Real
 	let base as Integer
 
 	function take(e Real) returns Integer
-		return base + (20 if e > 19.0 else 0)
+		return try base + (20 if e > 19.0 else 0) otherwise panic("out of range")
 	end 'take'
 
 	function extra() returns Integer
@@ -2545,29 +2714,22 @@ type B implements Derived with float
 	end 'create'
 end 'B'
 
-function useIt(t Derived) returns Integer
-	return t.take(20) + t.extra()
+function useIt(t Derived with Integer) returns Integer
+	return try t.take(20) + t.extra() otherwise panic("out of range")
 end 'useIt'
 
 function main() returns ExitCode
-	return (useIt(A.create(10)) + useIt(B.create(9))) as ExitCode
+	return try (useIt(A.create(10)) + useIt(B.create(9))) as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Real = float(f64.min to f64.max)
 ```
 ```maxoncstderr
-error E3119: specs/associated-types/error.extends-projected-associated-type-disagreement.maxon:28:6: 'B' binds 'Derived's associated type 'Element' to 'float', but 'A' binds it to 'Integer' — and 'Element' is written as a parameter or return type of a requirement this program DISPATCHES THROUGH A RECEIVER THAT DOES NOT SAY WHICH BINDING IT HOLDS. A witness dispatch is compiled ONCE for every conformer, with no per-conformer specialization, so the shared body would be compiled against one of those two types and hand the other conformer's impl bits it reads as something else. Declare that receiver at 'Derived with <binding>', which settles it for that dispatch; or bind the associated type to the same type in both conformances; or give the two conformers different interfaces
+error E3127: specs/associated-types/error.a-conformer-binding-another-type-through-extends-is-not-widened.maxon:49:36: cannot widen 'B' to the existential type 'Derived' with its associated type 'Element' bound to 'Integer' — 'B' binds 'Element' to 'Real'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Element' to 'Integer'
 ```
 
 <!-- test: associated-types.extends-projected-associated-type-single-conformer -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-The FALSE-REJECT CONTROL for the case above. ONE conformer, binding `Derived`'s `Element` to `float`,
-with `Base`'s `take` projected in through `extends`.
-**The control compiles and answers 31. Resolving the formal against the DECLARING interface instead finds
-no conformance and falls back to the machine word while the impl declares an f64, and PANICS the x64
-emitter — `a register-to-register move from xmm0 to rdx crosses register files`, with no source
-position.** Resolving against the DISPATCHED interface
-is what makes the single-conformer case right and the two-conformer case refusable. `(0 + 20) + 11`.
+One conformer binds `Derived`'s `Element` to a float, and `Base`'s `take` is projected in through `extends`. `useIt` holds it as a `Derived with Real`, so the inherited `take(20.0)` is typed from that binding and takes the float: `(0 + 20) + 11`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2579,11 +2741,11 @@ interface Derived uses Element extends Base with Element
 	function extra() returns Integer
 end 'Derived'
 
-type FloatRunner implements Derived with float
+type FloatRunner implements Derived with Real
 	let base as Integer
 
 	function take(e Real) returns Integer
-		return self.base + (20 if e > 19.0 else 0)
+		return try self.base + (20 if e > 19.0 else 0) otherwise panic("out of range")
 	end 'take'
 
 	function extra() returns Integer
@@ -2595,12 +2757,12 @@ type FloatRunner implements Derived with float
 	end 'create'
 end 'FloatRunner'
 
-function useIt(t Derived) returns Integer
-	return t.take(20.0) + t.extra()
+function useIt(t Derived with Real) returns Integer
+	return try t.take(20.0) + t.extra() otherwise panic("out of range")
 end 'useIt'
 
 function main() returns ExitCode
-	return useIt(FloatRunner.create(0)) as ExitCode
+	return try useIt(FloatRunner.create(0)) as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Real = float(f64.min to f64.max)
@@ -2610,7 +2772,6 @@ typealias Real = float(f64.min to f64.max)
 ```
 
 <!-- test: an-inherited-requirement-returns-the-bound-type-through-the-derived-interface -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 A base interface's requirement that returns its associated type, called through the derived interface, returns the conformer's binding.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2627,7 +2788,7 @@ type Keeper implements Sink with Integer
 	let base as Integer
 
 	function take(item Integer) returns Integer
-		return self.base + item
+		return try self.base + item otherwise panic("out of range")
 	end 'take'
 
 	function extra() returns Integer
@@ -2639,8 +2800,8 @@ type Keeper implements Sink with Integer
 	end 'create'
 end 'Keeper'
 
-function useIt(t Sink) returns Integer
-	return t.take(50) + t.extra()
+function useIt(t Sink with Integer) returns Integer
+	return try t.take(50) + t.extra() otherwise panic("out of range")
 end 'useIt'
 
 function main() returns ExitCode
@@ -2655,7 +2816,6 @@ end 'main'
 ```
 
 <!-- test: an-inherited-requirement-result-is-not-a-same-named-file-alias -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 The same call beside a file-scope alias that shares the associated type's name: the result is still the binding.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2674,7 +2834,7 @@ type Keeper implements Sink with Integer
 	let base as Integer
 
 	function take(item Integer) returns Integer
-		return self.base + item
+		return try self.base + item otherwise panic("out of range")
 	end 'take'
 
 	function extra() returns Integer
@@ -2686,8 +2846,8 @@ type Keeper implements Sink with Integer
 	end 'create'
 end 'Keeper'
 
-function useIt(t Sink) returns Integer
-	return t.take(50) + t.extra()
+function useIt(t Sink with Integer) returns Integer
+	return try t.take(50) + t.extra() otherwise panic("out of range")
 end 'useIt'
 
 function small() returns bool
@@ -2707,8 +2867,7 @@ end 'main'
 ```
 
 <!-- test: a-base-interfaces-associated-type-through-a-derived-interface-that-does-not-redeclare-it -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-A derived interface that declares no `uses` of its own and fixes its base's associated type in its `extends` still returns that binding, beside a file-scope alias of the same name.
+A derived interface that declares no `uses` of its own and fixes its base's associated type in its `extends` takes and returns that binding, through a type parameter that it alone bounds, beside a file-scope alias of the same name.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2726,7 +2885,7 @@ type Keeper implements Sink
 	let base as Integer
 
 	function take(item Integer) returns Integer
-		return self.base + item
+		return try self.base + item otherwise panic("out of range")
 	end 'take'
 
 	function extra() returns Integer
@@ -2738,9 +2897,13 @@ type Keeper implements Sink
 	end 'create'
 end 'Keeper'
 
-function useIt(t Sink) returns Integer
-	return t.take(50) + t.extra()
-end 'useIt'
+function takeThrough(t T, item Integer) uses T returns Integer where T implements Sink
+	return t.take(item)
+end 'takeThrough'
+
+function extraThrough(t T) uses T returns Integer where T implements Sink
+	return t.extra()
+end 'extraThrough'
 
 function small() returns bool
 	let one = 1 as Item
@@ -2748,9 +2911,11 @@ function small() returns bool
 end 'small'
 
 function main() returns ExitCode
-	if useIt(Keeper.create()) == 51 and small() 'taken'
+	let taken = takeThrough(Keeper.create(), item: 50)
+	let total = try taken + extraThrough(Keeper.create()) otherwise panic("out of range")
+	if total == 51 and small() 'ok'
 		return 0
-	end 'taken'
+	end 'ok'
 	return 1
 end 'main'
 ```
@@ -2814,9 +2979,8 @@ end 'smallOk'
 90
 ```
 
-<!-- test: error.unneeded.a-constraint-bound-float-result-cast-to-its-own-alias -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-A value the constraint's binding already types as `Percent` gains nothing from a cast to `Percent`.
+<!-- test: associated-types.a-constraint-bound-float-result-cast-to-its-own-alias-is-accepted -->
+A value the constraint's binding already types as `Percent` gains nothing from a cast to `Percent`, and the cast is accepted: `read` answers the `Percent` of `a.maxon` (0 to 100), not the `Percent` of `z` (0 to 1) that the program also declares. Returns `90`.
 ```maxon
 // --- file: a.maxon
 typealias Percent = float(0.0 to 100.0)
@@ -2840,7 +3004,7 @@ end 'Gauge'
 type W uses S where S implements Cursor with Percent
 	var s as S
 
-	static function create(s S) returns Self
+	static function create(consumes s S) returns Self
 		return Self{s: s}
 	end 'create'
 
@@ -2854,8 +3018,8 @@ typealias GaugeW = W with Gauge
 
 function main() returns ExitCode
 	let w = GaugeW.create(Gauge.create())
-	if smallOk() 'ok'
-		return trunc(w.read())
+	if z.smallOk() 'ok'
+		return try trunc(w.read()) as ExitCode otherwise panic("out of range")
 	end 'ok'
 	return 1
 end 'main'
@@ -2864,12 +3028,12 @@ end 'main'
 typealias Percent = float(0.0 to 1.0)
 
 export function smallOk() returns bool
-	let low = 0.5 as Percent
+	let low = try 0.5 as Percent otherwise panic("out of range")
 	return low < 1.0
 end 'smallOk'
 ```
-```maxoncstderr
-error E3010: <fragment>:29:28: unneeded cast: 'Percent' already fits in 'Percent'
+```exitcode
+90
 ```
 
 <!-- test: an-instance-bound-result-reads-its-alias-where-the-instance-is-written -->
@@ -2963,29 +3127,15 @@ error E3167: a/<fragment>:9:13: exported type 'a.Tick' names unexported typealia
 error E3167: a/<fragment>:21:18: exported typealias 'a.LevelCursor' names unexported typealias 'Level' in its target
 ```
 
-<!-- test: error.associated-return-bound-to-a-generic-instance -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-⭐⭐ **E3120 MUST NOT ADMIT A GENERIC INSTANCE, OR THE PROGRAM LEAKS.** A `Box with Integer` IS a machine
-word — a pointer — and it is managed. A generic-instance binding is asked about by the compiler's own
-CANONICAL name (`Box_Integer`), while `genericAliases` is keyed by the ALIAS (`IntBox`) — so
-`declaredNameIsManaged` has to answer for canonical instance names; a `declaredFormOf` that matched no
-registry would fall through its `otherwise return false`, and **`with IntBox` and `with IntArr` (an
-`Array with Integer`) would both run to completion and exit 101, the leak gate, on x64 and wasm alike.**
-Nor is an undeclared name safe here on the grounds that E3011 would fire — `Box_Integer` is the compiler's
-own spelling of a declared type and no diagnostic fires on it.
-
-⚠ **A DIAGNOSTIC NAMES A TYPE THE WAY THE AUTHOR WROTE IT.** The canonical mint is the right key for the
-ownership question above and is not a type name: the author wrote `IntBox`, and no source line in this
-program holds the other spelling. Every message in `ConformanceCheck` that prints a conformance's recorded
-binding goes through
-`displaySpellingOfDeclaredName`, the name-keyed twin of `instanceDisplayName`.
+<!-- test: associated-types.assoc-return-bound-to-a-generic-instance-is-released -->
+The same through a generic instance: `Runner` binds `Element` to `IntBox`, an instance of a record that holds its value, and `make()` called through `Maker with IntBox` hands back an `IntBox` of its own. `20 + 11`. Returns `31`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 type Box uses T
 	let v as T
 
-	static function create(v T) returns Self
+	static function create(consumes v T) returns Self
 		return Self{v: v}
 	end 'create'
 end 'Box'
@@ -3000,36 +3150,28 @@ type Runner implements Maker with IntBox
 	let base as IntBox
 
 	function make() returns IntBox
-		return self.base
+		return self.base.clone()
 	end 'make'
 
-	static function create(base IntBox) returns Self
+	static function create(consumes base IntBox) returns Self
 		return Self{base: base}
 	end 'create'
 end 'Runner'
 
-function useIt(m Maker) returns Integer
-	return m.make() + 11
+function useIt(m Maker with IntBox) returns Integer
+	return try m.make().v + 11 otherwise panic("out of range")
 end 'useIt'
 
 function main() returns ExitCode
-	return useIt(Runner.create(IntBox.create(20))) as ExitCode
+	return try useIt(Runner.create(IntBox.create(20))) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3120: specs/associated-types/error.associated-return-bound-to-a-generic-instance.maxon:18:6: 'Runner' binds 'Maker's associated type 'Element' to 'IntBox', and 'Element' is the RETURN type of one of 'Maker's requirements. A dispatch's result type flows on into the code around it — which instruction the arithmetic picks, and whether the value is OWNED and released — and no dispatch through it holds a receiver that says which binding it is, so that is chosen while the interface is still only a NAME. Declare such a receiver at 'Maker with <binding>', which settles the result type at the site; or bind it to an `int`, a ranged typealias or a payload-free enum; or take the value as a PARAMETER instead, where the binding IS resolved
+```exitcode
+31
 ```
 
-<!-- test: error.associated-type-bound-to-an-interface -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-⭐⭐ **AN ASSOCIATED TYPE BOUND TO AN INTERFACE NAME SEGFAULTS.** A value held at an interface is a
-two-word fat pointer `(value, witness)`, and a witness call carries ONE machine word per argument — so
-the second word is dropped and the impl reads a witness that was never passed: exit 139 on x64-windows,
-and a trap on wasm. The width question must not be read off the OWNERSHIP door:
-`declaredNameIsManaged`'s `interfaceType` arm answers `false`, which is true (an existential owns no
-record) and is not the question.
-⚠ Refused wherever the associated type reaches the calling convention, PARAMETER as well as return —
-this case's `Element` is a parameter, which a return-only rule cannot see.
+<!-- test: associated-types.an-associated-type-bound-to-an-interface-is-passed-as-an-interface-value -->
+An associated type bound to an interface, as a requirement's parameter: `Runner` binds `Element` to `Shape`, and the call through `Taker with Shape` hands `take` a `Shape` value, whose `area()` it reads. `20 + 11`. Returns `31`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3057,7 +3199,7 @@ type Runner implements Taker with Shape
 	let base as Integer
 
 	function take(e Shape) returns Integer
-		return self.base + e.area()
+		return try self.base + e.area() otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -3065,44 +3207,31 @@ type Runner implements Taker with Shape
 	end 'create'
 end 'Runner'
 
-function useIt(t Taker) returns Integer
+function useIt(t Taker with Shape) returns Integer
 	return t.take(Sq.create(11))
 end 'useIt'
 
 function main() returns ExitCode
-	return useIt(Runner.create(20)) as ExitCode
+	return try useIt(Runner.create(20)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3120: specs/associated-types/error.associated-type-bound-to-an-interface.maxon:24:6: 'Runner' binds 'Taker's associated type 'Element' to the interface type 'Shape', and 'Element' reaches the calling convention of a requirement this program DISPATCHES through a receiver that does not say which binding it holds — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a witness call carries one machine word per argument and one per result — so the second word is dropped and the impl reads a witness that was never passed. Bind the associated type to a concrete type
+```exitcode
+31
 ```
 
 ### ⭐⭐ A PARAMETERIZED EXISTENTIAL CARRIES ITS ARGUMENTS INTO THE SIGNATURE, AND THE WIDENING DISCHARGES THE CLAIM
 
-`ProgramSignatures.instanceDenotedType` collapses `Base with Args` to a bare `interfaceRef(Base)`, so the
-arguments a use site wrote do not exist on the type. E3125's WHOLE-PROGRAM comparison against the one
-binding the conformances settled is exactly right while the written argument is a CONCRETE type, and it is
-wrong when the argument is the enclosing generic's own TYPE PARAMETER: `typealias TakerOfT = Taker with T`
-inside `type Box uses T` states nothing about the program, it states something about each INSTANTIATION,
-and comparing `T` against `Integer` would refuse a correct program.
+A claim written with the enclosing generic's own TYPE PARAMETER, as in `typealias TakerOfT = Taker with T` inside
+`type Box uses T`, says nothing about the program on its own: it says something about each INSTANTIATION of `Box`.
+It is settled where a concrete value becomes a value of the interface, which is the WIDENING: a `Box with Integer`
+makes the claim `Taker with Integer`, and the value put there must bind what the claim says (`E3127`).
 
-So the arguments ride the SIGNATURE (`FuncSignature.paramExistentialSites` / `returnExistentialSite`),
-are substituted through the call's own instance, and the claim is discharged where a concrete value
-actually becomes an existential — the WIDENING, which is the one door both positions already share
-(`SemanticCheck.existentialWideningVerdict`). E3125 keeps every concrete claim; only an OPAQUE one is
-deferred to that door.
-
-⚠ **A CLAIM THAT CANNOT BE RESOLVED IS REFUSED, NOT ADMITTED.** A `return` position is checked in the
-DECLARATION view, where the enclosing generic's parameter is still opaque and there is no instance to
-substitute it through — so an opaque claim there has no answer and E3127 says so, exactly as E3120 refuses
-an associated RETURN whose binding the parser cannot resolve and points at the parameter position instead.
+⚠ **A CLAIM THAT CANNOT BE RESOLVED IS REFUSED, NOT ADMITTED.** Inside the generic's own body the parameter is
+still opaque, so a value put there against such a claim has no answer, and `E3127` says so, naming the position
+that can be resolved.
 
 <!-- test: associated-types.existential-parameter-bound-to-the-enclosing-generics-own-parameter -->
-⭐⭐ **THE CASE A WHOLE-PROGRAM E3125 WOULD REFUSE, AND THE PROGRAM COMPUTES.** A shared generic body binds an
-existential's associated position to its OWN type parameter and dispatches through it. `Box with Integer`
-makes the claim `Taker with Integer`, which is what `Runner` binds — so the widening is sound and the dispatch
-is the ordinary one. **Compared whole-program: `E3125 … binds its associated type 'Element' to 'T', but
-'Runner' binds it to 'Integer'`.** Returns `31`.
+A generic body binds a value's associated position to its own type parameter and calls through it. `Box with Integer` makes the claim `Taker with Integer`, which is what `Runner` binds, so the value is put there and the call is the ordinary one. Returns `31`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3146,12 +3275,7 @@ end 'main'
 ```
 
 <!-- test: error.existential-parameter-claim-disagrees-with-the-widened-conformer -->
-⭐⭐ **THE SAFETY CONDITION THE DEFERRAL OWES, AND WITHOUT IT THE PROGRAM IS E3119's FIRST RECORDED FAILURE
-ONE INDIRECTION LATER.** The same shared body, instantiated at `String`: the site's claim is
-`Taker with String` and the value widened into it is a `Runner`, which binds `Element` to `Integer`. Under
-the per-site rule the conformances do not settle the question, so the WIDENING is the only place the two
-bindings meet, and it refuses. Nothing here is a whole-program disagreement — there is exactly one
-conformer — so neither E3119 nor E3125 can see it.
+The same generic body, instantiated at `String`: the site's claim is `Taker with String` and the value put there is a `Runner`, which binds `Element` to `Integer`. The widening is where the two bindings meet, and it refuses.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3200,9 +3324,7 @@ error E3127: specs/associated-types/error.existential-parameter-claim-disagrees-
 ```
 
 <!-- test: associated-types.existential-parameter-with-a-concrete-claim-still-runs -->
-The FALSE-REJECT CONTROL for the new door in its ordinary shape: a CONCRETE claim that restates what the
-one conformer binds is what E3125 has always admitted, and the widening check must agree with it rather
-than acquire an opinion of its own. Returns `31`.
+The control for the cases around it, in its ordinary shape: a concrete claim that restates what the one conformer binds is accepted. Returns `31`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3237,11 +3359,7 @@ end 'main'
 ```
 
 <!-- test: error.existential-return-claim-cannot-be-resolved-in-the-declaration-view -->
-⭐ **THE HOLE THE DEFERRAL WOULD OTHERWISE OPEN, CLOSED WHERE IT OPENS.** A `return` widens too, and it is
-checked once against the shared body's DECLARATION view — where `T` is still opaque and no call instance
-exists to substitute it through. Admitting the claim there would let a `Box with String` hand back a
-`Runner` that binds `Integer`, which is the previous case with no site left to report it at. Refused, and
-the sentence names the position that CAN be resolved.
+A `return` puts a value in the interface too, and inside the generic's own body `T` is still opaque. Admitting the claim there would let a `Box with String` hand back a `Runner` that binds `Integer`. Refused, and the sentence names the position that can be resolved.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3290,12 +3408,7 @@ error E3127: specs/associated-types/error.existential-return-claim-cannot-be-res
 ```
 
 <!-- test: associated-types.existential-field-at-an-opaque-claim-is-filled-through-a-checked-parameter -->
-⭐ **THE FIELD POSITION, WHICH IS THE THIRD PLACE A VALUE BECOMES AN EXISTENTIAL.** The deferral admits
-`Taker with T` as a FIELD type as well as a parameter one, and a store into such a field is a widening site of
-its own. This is the route that restates a settled claim: the field is filled from a PARAMETER declared at the
-same `TakerOfT`, whose claim the widening check already discharged at the call — through a STATIC constructor
-rather than an instance method, a different subject for `callInstanceSubject` to resolve the instantiation
-from, and the one `stdlib` shapes are built out of. Returns `31`.
+The field position is the third place a value becomes a value of the interface. `Taker with T` is allowed as a field type as well as a parameter one, and the field here is filled from a parameter declared at the same `TakerOfT`, whose claim the call already settled, through a static constructor rather than an instance method. Returns `31`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3344,12 +3457,7 @@ end 'main'
 ```
 
 <!-- test: error.existential-field-at-an-opaque-claim-cannot-be-filled-inside-the-shared-body -->
-⭐⭐ **THE THIRD DISCHARGE OF THE DEFERRAL: A DIRECT STORE INTO THE FIELD IS A WIDENING SITE, CHECKED BY
-E3127.** The same field, filled by a struct literal inside the shared body with a concrete `Runner`. The E3125
-deferral rests on every widening position discharging a claim it defers, and a field store is the third such
-position beside a call argument and a `return`. Inside the shared body nothing fixes `T` — the record is the
-body's own `Self{…}`, not a concrete instance — so, exactly as a `return` there is, the store is refused rather
-than admitted for a `Box with String` whose `Runner` binds `Element` to `Integer`.
+A direct store into the field is a put of its own, refused by `E3127`. The field is filled by a struct literal inside the generic's own body with a concrete `Runner`; nothing there fixes `T`, so, as a `return` there is, the store is refused rather than admitted for a `Box with String` whose `Runner` binds `Element` to `Integer`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3496,12 +3604,8 @@ end 'main'
 error E3127: specs/associated-types/error.existential-field-store-through-a-concrete-instance-disagrees-with-the-claim.maxon:43:6: cannot widen 'Runner' to the existential type 'Taker' with its associated type 'Element' bound to 'String' — 'Runner' binds 'Element' to 'Integer'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Element' to 'String'
 ```
 
-<!-- test: error.a-deferred-claim-field-cannot-be-filled-from-a-value-already-held-at-the-interface -->
-<!-- skip: language difference: a value of a bare interface does not fill a place that binds the interface's associated types (E3005), since it does not say what its conformer binds, where maxon accepts it at a concrete binding and refuses it at one a generic body leaves to its instance (E3127) (docs/DIFFERENCES.md: Associated types held at an interface) -->
-⭐ **A VALUE ALREADY HELD AT THE BARE INTERFACE CANNOT FILL THE FIELD EITHER.** `t` is a `Taker`, which says
-nothing about which conformer is inside it, so the field's deferred claim has nothing to be settled against —
-the argument position's refusal of the same value, at the store. Without it a `Box with String` would hold a
-`Runner` and hand `take` a `String` where it reads an `Integer`.
+<!-- test: error.a-bare-interface-value-does-not-fill-a-field-that-binds-the-associated-types -->
+A value already held at the bare interface `Taker` says nothing about which conformer is inside it, so it does not fill the field `t` of `Box`, which is declared `Taker with T`: `E3005` at the store. A `Box with String` would otherwise hold a `Runner` and hand `take` a `String` where it reads an `Integer`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3514,7 +3618,7 @@ type Runner implements Taker with Integer
 	let base as Integer
 
 	function take(e Integer) returns Integer
-		return base + e
+		return try base + e otherwise panic("out of range")
 	end 'take'
 
 	function label() returns Integer
@@ -3546,11 +3650,11 @@ function relay(t Taker) returns StrBox
 end 'relay'
 
 function main() returns ExitCode
-	return relay(Runner.create(31)).run() as ExitCode
+	return try relay(Runner.create(31)).run() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3127: <fragment>:35:10: cannot store a value already held at the interface type 'Taker' into the field 'Box.t', which is declared at the existential type 'Taker' with its associated type 'Element' bound to 'T' — 'T' is a type parameter of the declaring type, so this site's binding was never settled against the conformances, and a value held at an interface does not say which conformer is inside it for the store to settle it against. Store the concrete conformer, or declare the field 'Box.t' at 'Taker' with no `with` clause
+error E3005: <fragment>:34:10: cannot assign a value of type 'Taker' to field 't' of 'Box', which holds 'Box.TakerOfT'
 ```
 <!-- test: associated-types.a-generic-conformers-binding-is-resolved-through-its-own-instance -->
 ⭐⭐ **THE CONFORMER'S SIDE IS A SOURCE SPELLING TOO, AND A GENERIC CONFORMER'S NAMES ITS OWN PARAMETER.**
@@ -3664,15 +3768,8 @@ end 'main'
 ```maxoncstderr
 error E3127: specs/associated-types/error.a-generic-conformers-resolved-binding-still-has-to-match.maxon:44:27: cannot widen 'Holder with Integer' to the existential type 'Taker' with its associated type 'Element' bound to 'String' — 'Holder with Integer' binds 'Element' to 'Integer'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Element' to 'String'
 ```
-<!-- test: error.a-deferred-claim-cannot-be-filled-from-a-value-already-held-at-the-interface -->
-<!-- skip: language difference: a value of a bare interface does not fill a place that binds the interface's associated types (E3005), since it does not say what its conformer binds, where maxon accepts it at a concrete binding and refuses it at one a generic body leaves to its instance (E3127) (docs/DIFFERENCES.md: Associated types held at an interface) -->
-⛔⛔ **THE HOLE A DEFERRED CLAIM OPENS, AND THE REASON E3127 IS NOT ONLY ABOUT CONCRETE CONFORMERS.** Every
-check above asks what the ARRIVING TYPE binds. A value already held at `Taker` answers
-nothing — which conformer is inside a fat pointer is exactly what it exists to not say — so forwarding a bare
-`Taker` into a `Box with String`'s `Taker with T` passes a widening check that asks only that.
-**Without this refusal it COMPILES**, `Runner.take` reads a `String` pointer as its `Integer` argument, and
-the program dies `panic … Range check failed: value outside typealias 'ExitCode'`. That is E3119's own
-recorded failure class one indirection later, which is precisely what E3127 exists to stop.
+<!-- test: error.a-bare-interface-value-is-not-passed-where-the-associated-types-are-bound -->
+The same through an argument. `relay` forwards a bare `Taker` to the parameter `Taker with String` of `StrBox.create`: `E3005` at the call. The `Runner` inside binds `Element` to `Integer`, so `take` would otherwise read a `String` as an `Integer`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3684,7 +3781,7 @@ type Runner implements Taker with Integer
 	let base as Integer
 
 	function take(e Integer) returns Integer
-		return base + e
+		return try base + e otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -3697,7 +3794,7 @@ type Box uses T
 	let seed as Integer
 
 	function run(t TakerOfT, c T) returns Integer
-		return t.take(c) + self.seed
+		return try t.take(c) + self.seed otherwise panic("out of range")
 	end 'run'
 
 	static function create(seed Integer) returns Self
@@ -3712,20 +3809,15 @@ function relay(t Taker) returns Integer
 end 'relay'
 
 function main() returns ExitCode
-	return relay(Runner.create(20)) as ExitCode
+	return try relay(Runner.create(20)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3127: specs/associated-types/error.a-deferred-claim-cannot-be-filled-from-a-value-already-held-at-the-interface.maxon:37:26: cannot pass a value already held at the interface type 'Taker' as 't', which is declared at the existential type 'Taker' with its associated type 'Element' bound to 'T' — 'T' is a type parameter of the declaring type, so this site's binding was never settled against the conformances, and a value held at an interface does not say which conformer is inside it for the call to settle it against. Pass the concrete conformer, or declare 't' at 'Taker' with no `with` clause
+error E3005: <fragment>:36:26: argument type mismatch for 't': expected 'Taker with String', got 'Taker'
 ```
 
-<!-- test: associated-types.a-concrete-claim-may-still-be-filled-from-a-value-already-held-at-the-interface -->
-<!-- skip: language difference: a value of a bare interface does not fill a place that binds the interface's associated types (E3005), since it does not say what its conformer binds, where maxon accepts it at a concrete binding and refuses it at one a generic body leaves to its instance (E3127) (docs/DIFFERENCES.md: Associated types held at an interface) -->
-⚖ **AND THE REASON THE REFUSAL ABOVE IS NARROW RATHER THAN BLANKET.** The identical forwarding into a
-CONCRETE claim is legal and must stay so: E3125 has already checked `Taker with Integer` against the one
-binding the conformances settled, and E3119 makes that binding unique — so whatever conformer is inside the fat
-pointer binds `Element` to `Integer` too, and the site has nothing left to verify. Only a DEFERRED claim has
-had neither check, which is the one case the refusal names. Returns `31`.
+<!-- test: error.a-bare-interface-value-is-not-returned-where-the-associated-types-are-bound -->
+A bare `Taker` is not returned as a `Taker with T` either, so it cannot be passed on to a parameter that claims its binding: `E3005` at the `return` of `pass`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3737,51 +3829,7 @@ type Runner implements Taker with Integer
 	let base as Integer
 
 	function take(e Integer) returns Integer
-		return base + e
-	end 'take'
-
-	static function create(base Integer) returns Self
-		return Self{base: base}
-	end 'create'
-end 'Runner'
-
-typealias IntTaker = Taker with Integer
-
-function useIt(t IntTaker, c Integer) returns Integer
-	return t.take(c)
-end 'useIt'
-
-function relay(t Taker, c Integer) returns Integer
-	return useIt(t, c: c)
-end 'relay'
-
-function main() returns ExitCode
-	return relay(Runner.create(20), c: 11) as ExitCode
-end 'main'
-```
-```exitcode
-31
-```
-<!-- test: error.a-deferred-claim-cannot-be-laundered-through-a-return -->
-<!-- skip: language difference: a value of a bare interface does not fill a place that binds the interface's associated types (E3005), since it does not say what its conformer binds, where maxon accepts it at a concrete binding and refuses it at one a generic body leaves to its instance (E3127) (docs/DIFFERENCES.md: Associated types held at an interface) -->
-⭐ **THE ESCAPE ATTEMPT, RUN RATHER THAN REASONED ABOUT.** The `return` position lets an ALREADY-existential
-value through — `function id(t TakerOfT) returns TakerOfT` restates its own claim and widens nothing — so the
-obvious way around the refusal above is to launder a bare `Taker` into a claimed one through a return and hand
-THAT to the claimed parameter. It does not work, and the reason is that a claim is only ever consumed at a
-DECLARED slot: the laundered result carries no claim of its own, and the moment it reaches one it is an
-already-existential argument again. Refused at the consumer, with the same sentence and the call's position.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-interface Taker uses Element
-	function take(e Element) returns Integer
-end 'Taker'
-
-type Runner implements Taker with Integer
-	let base as Integer
-
-	function take(e Integer) returns Integer
-		return base + e
+		return try base + e otherwise panic("out of range")
 	end 'take'
 
 	static function create(base Integer) returns Self
@@ -3798,7 +3846,7 @@ type Box uses T
 	end 'pass'
 
 	function use(t TakerOfT, c T) returns Integer
-		return t.take(c) + self.seed
+		return try t.take(c) + self.seed otherwise panic("out of range")
 	end 'use'
 
 	static function create(seed Integer) returns Self
@@ -3810,20 +3858,15 @@ typealias StrBox = Box with String
 
 function main() returns ExitCode
 	let b = StrBox.create(0)
-	return b.use(b.pass(Runner.create(20)), c: "hi") as ExitCode
+	return try b.use(b.pass(Runner.create(20)), c: "hi") as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3127: specs/associated-types/error.a-deferred-claim-cannot-be-laundered-through-a-return.maxon:42:11: cannot pass a value already held at the interface type 'Taker' as 't', which is declared at the existential type 'Taker' with its associated type 'Element' bound to 'T' — 'T' is a type parameter of the declaring type, so this site's binding was never settled against the conformances, and a value held at an interface does not say which conformer is inside it for the call to settle it against. Pass the concrete conformer, or declare 't' at 'Taker' with no `with` clause
+error E3005: <fragment>:25:3: Cannot return 'Taker' from function declared to return 'Taker with T'
 ```
 
 <!-- test: associated-types.two-conformers-disagree-but-every-dispatch-site-names-its-binding -->
-⭐⭐ **THE PER-SITE RULE, AND IT IS THE EXACT STRING-BESIDE-INT PROGRAM E3119 REFUSES, ONE `with`
-CLAUSE APART.** `String` beside `Integer` is the pair that SEGFAULTS when a single shared body is
-compiled against one of them — and the body is only shared when the receiver is written at the bare
-interface. Here each dispatch is reached through a receiver that names its own binding, so there are TWO
-bodies and each is compiled against the binding only its own conformers can arrive at (E3127 refuses the
-rest). **It compiles and answers 61.**
+`String` beside `Integer`: each call goes through a value that names its own binding, so each is typed from the binding only its own conformers can arrive at (`E3127` refuses the rest). It compiles and answers 61.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3876,12 +3919,7 @@ end 'main'
 ```
 
 <!-- test: associated-types.a-held-position-carries-its-own-with-arguments-through-the-dispatch -->
-⭐⭐ **THE SITE'S CLAIM SURVIVES ONE INDIRECTION — through a HELD position, which is the shape
-`stdlib/Array.maxon` is made of.** `Bag with (Integer, Cursor with Integer)` says `Iter` is held at `Cursor`
-AND that whatever cursor arrives yields `Integer`, so `b.cursor().item()` is typed from the site rather than
-from a fold over every `Cursor` conformer — and `TextCur`, which binds `Item` to `String`, is beside it in the
-same program. **It answers 11** (7 from the bag, 4 from `"nope"`'s
-length through a DIRECT call on the other cursor, which is what keeps both conformers live).
+`Bag with (Integer, Cursor with Integer)` says `Iter` is held at `Cursor` and that whatever cursor arrives yields `Integer`, so `b.cursor().item()` is typed from the site, and `TextCur`, which binds `Item` to `String`, is beside it in the same program. It answers 11 (7 from the bag, 4 from the length of `"nope"` through a direct call on the other cursor).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3958,13 +3996,7 @@ end 'main'
 ```
 
 <!-- test: error.held-position-nested-binding-disagreement -->
-<!-- skip: language difference: a widening to an interface that holds an associated type at an interface is checked where the value is put in it, by the conformance that module sees, and a binding there that does not implement the held interface is E3126 at that widening, where maxon refuses the claim at the held position with E3127 (docs/DIFFERENCES.md: Associated types held at an interface) -->
-⭐⭐ **THE OTHER HALF OF THE CASE ABOVE, AND WITHOUT IT THE PER-SITE RULE IS A SILENT WRONG ANSWER.** The site
-claims `Cursor with Integer` at a HELD position; `BadBag` binds `Iter` to a cursor yielding `String`. E3125
-DEFERS a nested claim (it is opaque inside a generic declaration), so E3127 must check it at the held
-position — `IntCur` and `TextCur` may coexist. **With the claim unchecked the program compiles, `item()`
-hands back a `String` pointer through a slot typed `Integer`, and the leak gate reports exit 101.** The
-refusal names the level the fault is at: 'Cursor', not 'Bag', and 'TextCur', not 'BadBag'.
+The site claims `Cursor with Integer` at a held position: `IntBag` is `Bag with (Integer, IntCursor)`. `GoodBag` binds `Iter` to a cursor yielding `Integer` and is accepted; `BadBag` binds it to `TextCur`, a cursor yielding `String`, and is refused where it is widened, with the refusal at the nested level: `Cursor`, not `Bag`, and `TextCur`, not `BadBag`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3996,10 +4028,10 @@ type TextCur implements Cursor with String
 	let s as String
 
 	function item() returns String
-		return s
+		return self.s.clone()
 	end 'item'
 
-	static function create(s String) returns Self
+	static function create(consumes s String) returns Self
 		return Self{s: s}
 	end 'create'
 end 'TextCur'
@@ -4033,21 +4065,15 @@ function firstOf(b IntBag) returns Integer
 end 'firstOf'
 
 function main() returns ExitCode
-	return (firstOf(GoodBag.create(7)) + firstOf(BadBag.create(1))) as ExitCode
+	return try (firstOf(GoodBag.create(7)) + firstOf(BadBag.create(1))) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3127: specs/associated-types/error.held-position-nested-binding-disagreement.maxon:67:39: cannot widen 'BadBag' into 'b', which is declared at the existential type 'Bag' with its associated type 'Iter' held at 'Cursor', and that holding's own 'Item' bound to 'Integer' — 'BadBag' binds 'Iter' to 'TextCur', which binds 'Item' to 'String'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Item' to 'Integer'
+error E3126: <fragment>:69:43: 'BadBag' binds 'Bag's associated type 'Iter' to 'TextCur', and the 'Bag with (Integer, Cursor with Integer)' it is put in here holds 'Iter' at the interface type 'Cursor with Integer' — a value widened to it has each value of a held associated type put in a value of that interface, so the binding must implement it, and 'TextCur' does not implement 'Cursor with Integer'. Declare the conformance, or hold 'Iter' at an interface that 'TextCur' implements
 ```
 
-<!-- test: a-holding-written-in-an-instance-inline-in-an-alias-declares-the-binding -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-⭐⭐ **A HOLDING IS DECLARED BY AN INSTANCE WRITTEN INLINE, NOT ONLY BY A TOP-LEVEL ALIAS.** The only site in this
-program that writes `Bag with (Integer, IntegerCursor)` sits inside the arguments of `Bags`, and it is its own
-instantiation site, so it declares that `Iter` is held at `Cursor`. `total` takes the bare `Bag`: its shared body
-is compiled once against that holding while `UpBag` and `DownBag` bind `Iter` to two different cursors, so the
-dispatch is typed from the holding and each loop walks the cursor its own bag handed back. With no holding the two
-bindings would be the disagreement E3119 refuses. **It answers 0, 10 and 600.**
+<!-- test: a-holding-written-in-an-instance-inline-in-an-alias-is-accepted -->
+A holding can be written by an instance inline in the arguments of another alias: `Bags` is an `Array` of `Bag with (Integer, IntegerCursor)`, with no alias of its own for the bag. `UpBag` and `DownBag` bind `Iter` to two different cursors, and both are put in that one array, since each binds what the inline instance claims. A loop over the array hands each bag to `total`, which walks the cursor its own bag handed back: `1 + 2 + 3 + 4` and `300 + 200 + 100`. Prints `2` and `610`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4075,7 +4101,7 @@ type UpCursor implements Cursor with Integer
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -4094,10 +4120,10 @@ type DownCursor implements Cursor with Integer
 	end 'create'
 
 	function current() returns Integer
-		return self.pos * 100
+		return try self.pos * 100 otherwise panic("out of range")
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos <= 1 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -4133,37 +4159,37 @@ typealias IntegerCursor = Cursor with Integer
 
 typealias Bags = Array with (Bag with (Integer, IntegerCursor))
 
-function total(source Bag) returns Integer
+function total(source Bag with (Integer, IntegerCursor)) returns Integer
 	var sum = 0 as Integer
 	for item in source 'walk'
-		sum = sum + item
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'total'
 
 function main() returns ExitCode
-	let bags = Bags.create(0)
+	var bags = Bags.create(0)
+	bags.push(UpBag.create(4))
+	bags.push(DownBag.create(3))
 	print("{bags.count()}\n")
-	print("{total(UpBag.create(4))}\n")
-	print("{total(DownBag.create(3))}\n")
+	var sum = 0 as Integer
+	for bag in bags 'each'
+		sum = try sum + total(bag) otherwise panic("out of range")
+	end 'each'
+	print("{sum}\n")
 	return 0
 end 'main'
+```
+```stdout
+2
+610
 ```
 ```exitcode
 0
 ```
-```stdout
-0
-10
-600
-```
 
 <!-- test: error.a-binding-written-in-an-instance-inline-disagrees-with-the-conformers -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-⭐⭐ **E3125 JUDGES AN INSTANCE WRITTEN INLINE, AT ITS OWN BASE NAME.** The conformer binds `Element` to `Integer` and
-`Seq with Text` is written inside the arguments of `TextSeqs`. That instance is its own instantiation site, so the
-false claim is refused once, at `Seq` and not at the enclosing alias, exactly as the same claim is when `TextSeqs`
-names `Seq with Text` directly.
+The conformer binds `Element` to `Integer`, and `Seq with Text` is written inline in the arguments of `TextSeqs`. That instance claims the binding of what it holds: putting the `Upto` in the array is refused where it is widened, naming `Seq`, exactly as it is when `TextSeqs` names `Seq with Text` directly.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4186,7 +4212,7 @@ type Upto implements Seq with Integer
 		return self.pos
 	end 'current'
 
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 		if self.pos >= self.limit 'atTheLast'
 			throw IterationError.exhausted
 		end 'atTheLast'
@@ -4196,23 +4222,26 @@ end 'Upto'
 
 typealias TextSeqs = Array with (Seq with Text)
 
-function total(source Seq) returns Integer
+function total(consumes source Seq with Integer) returns Integer
+	var walker = source
 	var sum = 0 as Integer
-	for item in source 'walk'
-		sum = sum + item
+	for item in walker 'walk'
+		sum = try sum + item otherwise panic("out of range")
 	end 'walk'
 	return sum
 end 'total'
 
 function main() returns ExitCode
-	let seqs = TextSeqs.create(0)
+	var seqs = TextSeqs.create(0)
+	seqs.push(Upto.create(3))
 	print("{seqs.count()}\n")
-	print("{total(Upto.create(3))}\n")
+	let up = Upto.create(3)
+	print("{total(up)}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3125: <fragment>:30:34: this use of 'Seq' binds its associated type 'Element' to 'Text', but 'Upto' binds it to 'Integer' — an interface this program DISPATCHES through has exactly one binding per associated type (E3119's rule), so a use site does not choose one, it states the one the conformances already settled. Write the binding the conformers declare, or give the two readings different interfaces
+error E3127: <fragment>:44:7: cannot widen 'Upto' to the existential type 'Seq' with its associated type 'Element' bound to 'Text' — 'Upto' binds 'Element' to 'Integer'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds 'Element' to 'Text'
 ```
 
 
@@ -4819,11 +4848,11 @@ end 'main'
 ```
 ```maxoncstderr
 error E3016: specs/associated-types/error.w61.wrong-signature-under-an-expanded-alias-names-the-expanded-type.maxon:13:6: Partial interface implementation: type 'Crate' has 1 method(s) with wrong signature:
-  - absorb(value OtherStore) returns void (expected absorb(value Array with Num) returns void)
+  - absorb(value OtherStore) returns void (expected absorb(mutates self, value Array with Num) returns void)
 ```
 
 <!-- test: conformers-binding-an-associated-type-differently-are-each-dispatched-through-a-receiver-claiming-theirs -->
-Two conformers bind one associated type to different types, and every dispatch site claims the binding it reaches, so each conformer's witness table is built against its own binding.
+Two conformers bind one associated type to different types, and every call site claims the binding it reaches, so each is typed from its own binding.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4986,8 +5015,7 @@ end 'main'
 ```
 
 <!-- test: error.an-unclaimed-dispatch-of-a-float-bound-associated-result-is-refused -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120) at the call, where maxon refuses the conformer's binding, since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-Dispatching an associated-type result through a receiver that does not say which binding it holds types the result before any conformer is known, so it cannot be the float a conformer bound.
+The result of `give` is the associated type. Called through a value of the bare `Giver`, nothing says what it is, so it cannot be the float a conformer bound: the call is refused, and the call of `tag`, whose result does not name the associated type, is not.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -5026,7 +5054,97 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3120: <fragment>:9:6: 'Runner' binds 'Giver's associated type 'Element' to 'FullRangeFloat', and 'Element' is the RETURN type of one of 'Giver's requirements. A dispatch's result type flows on into the code around it — which instruction the arithmetic picks, and whether the value is OWNED and released — and no dispatch through it holds a receiver that says which binding it is, so that is chosen while the interface is still only a NAME. Declare such a receiver at 'Giver with <binding>', which settles the result type at the site; or bind it to an `int`, a ranged typealias or a payload-free enum; or take the value as a PARAMETER instead, where the binding IS resolved
+error E3120: <fragment>:26:11: 'Giver.give' names the associated type 'Element', and a value of the bare 'Giver' holds a value of any type that implements it, whatever that type binds 'Element' to, so nothing here says what the call takes or gives: declare the value at 'Giver with <binding>', which says it
+```
+
+<!-- test: error.dispatched-associated-type-bound-to-a-string-beside-an-int -->
+`IntRunner` binds `Taker`'s `Element` to `Integer` and `TextRunner` binds it to `String`. `useIt` calls `take` through the bare `Taker`, which holds either, so nothing says what `take` is handed: the call is refused (`E3120`), where a `Taker with Integer` would say it.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Taker uses Element
+	function take(e Element) returns Integer
+end 'Taker'
+
+type IntRunner implements Taker with Integer
+	let base as Integer
+
+	function take(e Integer) returns Integer
+		return try base + e otherwise panic("out of range")
+	end 'take'
+
+	static function create(base Integer) returns Self
+		return Self{base: base}
+	end 'create'
+end 'IntRunner'
+
+type TextRunner implements Taker with String
+	let base as Integer
+
+	function take(e String) returns Integer
+		return try base + (e.byteLength() as Integer) otherwise panic("out of range")
+	end 'take'
+
+	static function create(base Integer) returns Self
+		return Self{base: base}
+	end 'create'
+end 'TextRunner'
+
+function useIt(t Taker) returns Integer
+	return t.take(20)
+end 'useIt'
+
+function main() returns ExitCode
+	return try (useIt(IntRunner.create(0)) + useIt(TextRunner.create(11))) as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E3120: <fragment>:33:11: 'Taker.take' names the associated type 'Element', and a value of the bare 'Taker' holds a value of any type that implements it, whatever that type binds 'Element' to, so nothing here says what the call takes or gives: declare the value at 'Taker with <binding>', which says it
+```
+
+<!-- test: error.dispatched-associated-type-bound-to-a-float-beside-an-int -->
+`IntRunner` binds `Taker`'s `Element` to `Integer` and `FloatRunner` binds it to `FullRangeFloat`. `useIt` calls `take` through the bare `Taker`, which holds either, so nothing says whether the argument is a word or a float: the call is refused (`E3120`), where a `Taker with Integer` would say it.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Taker uses Element
+	function take(e Element) returns Integer
+end 'Taker'
+
+type IntRunner implements Taker with Integer
+	let base as Integer
+
+	function take(e Integer) returns Integer
+		return try base + e otherwise panic("out of range")
+	end 'take'
+
+	static function create(base Integer) returns Self
+		return Self{base: base}
+	end 'create'
+end 'IntRunner'
+
+type FloatRunner implements Taker with FullRangeFloat
+	let base as Integer
+
+	function take(e FullRangeFloat) returns Integer
+		return try base + (20 if e > 19.0 else 0) otherwise panic("out of range")
+	end 'take'
+
+	static function create(base Integer) returns Self
+		return Self{base: base}
+	end 'create'
+end 'FloatRunner'
+
+function useIt(t Taker) returns Integer
+	return t.take(20)
+end 'useIt'
+
+function main() returns ExitCode
+	return try (useIt(IntRunner.create(11)) + useIt(FloatRunner.create(0))) as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E3120: <fragment>:33:11: 'Taker.take' names the associated type 'Element', and a value of the bare 'Taker' holds a value of any type that implements it, whatever that type binds 'Element' to, so nothing here says what the call takes or gives: declare the value at 'Taker with <binding>', which says it
 ```
 
 <!-- test: a-conformance-declared-by-an-extension-binds-its-own-associated-type -->
@@ -5161,30 +5279,27 @@ error E3127: specs/associated-types/error.an-extension-declared-binding-is-check
 ```
 
 
-<!-- test: error.two-files-binding-one-associated-type-to-their-own-same-named-alias -->
-<!-- skip: language difference: modules do not depend on each other in a cycle, as in Go, so a program whose modules name each other is E2012, where maxon resolves them; the shared part goes to a third module (docs/DIFFERENCES.md: Modules do not depend on each other in a cycle) -->
-E3119 compares two conformers' bindings as the declarations their own files mean, not as the names they
-spell. `alpha/a.maxon` and `beta/b.maxon` each declare an unmarked `Num` — one over `int`, one over
-`float` — and each binds `Taker`'s `Element` to its own. The two bindings are two types, so the dispatch
-in `useIt`, compiled once for both conformers, is refused exactly as `float` beside `Integer` is.
+<!-- test: error.a-same-named-alias-in-another-file-is-another-binding -->
+Two files each export a `Num`, one over `int` and one over `float`, and each binds `Taker`'s `Element` to its own. A binding is the declaration its name means, not the name: the two are two types, so `useIt`, which takes `Taker with alpha.Num`, accepts the `Taker` of `alpha` and refuses the one of `beta` where it is passed, exactly as a binding of another type is.
 ```maxon
-// --- file: main.maxon
+// --- file: shared/t.maxon
 export interface Taker uses Element
 	function take(e Element) returns ExitCode
 end 'Taker'
 
-function useIt(t Taker) returns ExitCode
+// --- file: main.maxon
+function useIt(t shared.Taker with alpha.Num) returns ExitCode
 	return t.take(20)
 end 'useIt'
 
 function main() returns ExitCode
-	return useIt(makeInt()) + useIt(makeFloat())
+	return try useIt(alpha.makeInt()) + useIt(beta.makeFloat()) otherwise panic("out of range")
 end 'main'
 
 // --- file: alpha/a.maxon
-typealias Num = int(i64.min to i64.max)
+export typealias Num = int(i64.min to i64.max)
 
-type IntRunner implements Taker with Num
+type IntRunner implements shared.Taker with Num
 	let base as Num
 
 	static function create(base Num) returns Self
@@ -5192,20 +5307,20 @@ type IntRunner implements Taker with Num
 	end 'create'
 
 	function take(e Num) returns ExitCode
-		return (self.base + e) as ExitCode
+		return try (self.base + e) as ExitCode otherwise panic("out of range")
 	end 'take'
 end 'IntRunner'
 
-export function makeInt() returns Taker
+export function makeInt() returns shared.Taker with Num
 	return IntRunner.create(11)
 end 'makeInt'
 
 // --- file: beta/b.maxon
-typealias Num = float(f64.min to f64.max)
+export typealias Num = float(f64.min to f64.max)
 
 typealias Count = int(0 to 100)
 
-type FloatRunner implements Taker with Num
+type FloatRunner implements shared.Taker with Num
 	let base as Count
 
 	static function create(base Count) returns Self
@@ -5217,10 +5332,10 @@ type FloatRunner implements Taker with Num
 	end 'take'
 end 'FloatRunner'
 
-export function makeFloat() returns Taker
+export function makeFloat() returns shared.Taker with Num
 	return FloatRunner.create(0)
 end 'makeFloat'
 ```
 ```maxoncstderr
-error E3119: beta/<fragment>:38:6: 'FloatRunner' binds 'Taker's associated type 'Element' to 'beta.Num', but 'IntRunner' binds it to 'alpha.Num' — and 'Element' is written as a parameter or return type of a requirement this program DISPATCHES THROUGH A RECEIVER THAT DOES NOT SAY WHICH BINDING IT HOLDS. A witness dispatch is compiled ONCE for every conformer, with no per-conformer specialization, so the shared body would be compiled against one of those two types and hand the other conformer's impl bits it reads as something else. Declare that receiver at 'Taker with <binding>', which settles it for that dispatch; or bind the associated type to the same type in both conformances; or give the two conformers different interfaces
+error E3005: specs/associated-types/error.a-same-named-alias-in-another-file-is-another-binding.maxon:13:38: argument type mismatch for 't': expected 'Taker with alpha.Num', got 'Taker with beta.Num'
 ```

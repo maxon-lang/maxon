@@ -10,7 +10,7 @@ category: language
 
 ### Top-Level `let` Declarations
 
-A top-level binding is a `let`. A module-level `var` and a `static var` do not exist (`specs/module-var-removed.md`): mutable state belongs in a local `var`, a record, a `SharedValue` or a service. A top-level `let` whose value is decided at compile time is image data and lives in read-only memory.
+A top-level binding is a `let`. A module-level `var` and a `static var` do not exist (`specs/module-var-removed.md`): mutable state belongs in a local `var`, a record or a service. A top-level `let` whose value is decided at compile time is image data and lives in read-only memory.
 
 #### Syntax
 
@@ -34,14 +34,14 @@ expression parser with the same meaning and the same diagnostics. A scalar bindi
 compile time (E2045 names a call of a non-generic function that returns one; any other call is E3220). A record whose value is decided at compile time is
 laid down as read-only data. A struct
 literal is refused at file scope (E3076); inside a `type` body a static member may be initialized by a struct
-literal of that type (`specs/lazy-static.md`). An initializer calls nothing (E3220), so what a call may reach is not a question for it.
+literal of that type (`specs/lazy-static.md`). An initializer calls nothing but a literal factory, a `create` of an `Array` or a `FixedArray` and a case of a union (E3220 otherwise), so what a call may reach is not a question for it.
 
-A top-level `let`'s record is immutable data through every name that reaches it — a `let` bound to it, a field
-read off it, a parameter it was passed to. Calling a method that writes its receiver on it is E3207; passing it
-to a parameter the callee writes is E3207; storing it into a field that is not declared `immutable` is
-E3196, at the store, since the function that later writes the field cannot see where its value came from. A
-function that hands the record back declares `returns immutable` (E3209), and a write through a `var` bound to what it handed back
-is refused. `.clone()` makes a record of one's own.
+A top-level `let`'s record is a constant, and a write to it is refused wherever it is attempted. Calling a method that
+writes its receiver on it, or on a field of it, is E2013; passing it, or a field of it, to a parameter the callee takes
+`mutates` is E2013; assigning to the binding is E2013. A `var` bound to the whole record holds a copy, which may be
+written. Binding a field of it to a `var` is E3901: the field is part of a value built where it is read, so
+`.clone()` makes the copy. A function cannot hand the record back as a `frozen with T` result, since it is no frozen
+value (E3005), and a write through a `var` bound to a frozen result is E3197.
 
 ### Static Fields in Types
 
@@ -439,13 +439,12 @@ An `interface`-typed field is a widening site at module scope exactly as it is i
 declared interface names. Such a record is never laid down as image data, because that second word is an
 address only the lowering can name.
 
-<!-- test: error.static-struct-literal-interface-field -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Square.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: static-struct-literal-interface-field-built-by-a-literal-factory -->
+A `static let` record whose interface field is filled by `Square.create(4)`: the call of a literal factory is the literal `Square{side: 4}` widened to `Sized`, so the field answers `size()` as 16 beside the tag 77.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-interface Sized
+interface Sized extends Copyable
 	function size() returns Integer
 end 'Sized'
 
@@ -457,7 +456,7 @@ type Square implements Sized
 	end 'create'
 
 	function size() returns Integer
-		return self.side * self.side
+		return try self.side * self.side otherwise panic("out of range")
 	end 'size'
 end 'Square'
 
@@ -466,7 +465,7 @@ type Holder
 	export let tag as Integer
 	static let one = Holder{s: Square.create(4), tag: 77}
 
-	static function get() returns frozen with Holder
+	static function get() returns Holder
 		return Holder.one
 	end 'get'
 end 'Holder'
@@ -477,17 +476,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:24:19: the initializer of 'Holder.one' calls 'Square.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3209: <fragment>:27:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
+```stdout
+16 77
+```
+```exitcode
+0
 ```
 
-<!-- test: static-struct-literal-interface-field-holding-a-string-literal -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-A `String` literal widened into a `Hashable` field at module scope: the record is the literal's clone, and
-its witness table names the standard library's own `String.hash`, which a program reaching no other
-`Hashable` position must still build. The answer is compared with `hashString`, the function that body
-calls, so no second door to `String.hash` enters the program.
+<!-- test: error.a-static-let-record-holding-an-interface-that-is-not-copyable-is-refused -->
+<!-- tier: stdlib/core -->
+A `static let` record with a `Hashable` field is refused (E3918): a constant is read any number of times, so each read clones its record, and `Hashable` does not extend `Copyable`, so the field may hold a value that cannot be cloned. The case is staged in `stdlib/core`, where `hashString` is visible, so the refusal of the constant is the only diagnostic.
 ```maxon
 type Holder
 	export let key as Hashable
@@ -504,17 +502,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-true
+```maxoncstderr
+error E3918: <fragment>:4:13: constant 'Holder.one' has type 'Holder', which is not Copyable, and a constant is read any number of times: 'Holder' holds 'Hashable' in its field 'key'; a 'Hashable' value holds a value of any type that implements 'Hashable', which need not be Copyable; declare 'interface Hashable extends Copyable', so that only a Copyable type implements it
 ```
 
 <!-- test: error.static-struct-literal-interface-field-non-conformer -->
-<!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (docs/DIFFERENCES.md) -->
-A value that does not conform is refused as it is in a body, by the whole-program widening check.
+A value that does not conform to the interface of a field is refused in the record literal of a `static let` as it is in a body.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-interface Sized
+interface Sized extends Copyable
 	function size() returns Integer
 end 'Sized'
 
@@ -523,7 +520,7 @@ type Holder
 	export let tag as Integer
 	static let one = Holder{s: 5, tag: 77}
 
-	static function get() returns frozen with Holder
+	static function get() returns Holder
 		return Holder.one
 	end 'get'
 end 'Holder'
@@ -535,12 +532,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:19: field type mismatch for 'Holder.s': type 'int' does not implement interface 'Sized'
+error E3005: <fragment>:11:19: cannot assign to field 's' of 'Holder': type 'int' does not implement interface 'Sized'
 ```
 
-<!-- test: error.static-factory-initializer -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Row.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: static-let-initialized-by-a-literal-factory-of-another-type -->
+The initializer of a `static let` calls `Row.create(42)`, a literal factory of another type: the call is the literal `Row{n: 42}` filled by its argument, so `Cache.head.n` reads 42.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -557,11 +553,15 @@ type Cache
 end 'Cache'
 
 function main() returns ExitCode
-	return Cache.head.n as ExitCode
+	print("{Cache.head.n}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:13:20: the initializer of 'Cache.head' calls 'Row.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```stdout
+42
+```
+```exitcode
+0
 ```
 
 <!-- test: static-managed-members -->
@@ -586,15 +586,7 @@ hi3
 ```
 
 <!-- test: error.static-let-array-mutate -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-⭐⭐ **THE WRITE-THROUGH-AN-IMMUTABLE-STATIC GUARD.** A receiver-writing method
-on a `static let` array is E3207 — the SAME rule
-`error.top-level-let-array-mutate` pins for a file-scope `let`, naming the qualified binding.
-
-The static read is routed through the receiver door so that the blame name reaches the check. Falling out
-to `parsePostfix` instead, whose receiver is deliberately nameless (it serves literals and call results,
-which are bound to no name), this exact program would compile clean and return **5** — a mutation of a
-binding declared `let`, with no diagnostic anywhere.
+A receiver-writing method on a `static let` array is refused (E2013): the array is a constant, so `pop` has no variable to write, whichever name reaches it. Were it accepted, the `pop` would take the last element out of the constant and the count read after it would be 2, not 3.
 ```maxon
 type Cache
 	static let xs = [1, 2, 3]
@@ -602,11 +594,12 @@ end 'Cache'
 
 function main() returns ExitCode
 	let v = try Cache.xs.pop() otherwise 0
-	return (v + Cache.xs.count()) as ExitCode
+	print("{v} {Cache.xs.count()}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:7:14: 'pop' writes its receiver (line 246: `return try managed.remove(len - 1)`); 'Cache.xs' is immutable
+error E2013: specs/static-variables/error.static-let-array-mutate.maxon:7:14: 'xs' is a module-level let, so the 'mutates' parameter 'self' cannot change it; bind a copy to a `var` and change that
 ```
 
 <!-- test: top-level-let-enum-initializer-cross-file -->
@@ -639,7 +632,7 @@ end 'main'
 
 A top-level array is a HEAP record with a `.data` pointer slot, built by `__module_init` before `main`
 and released by `__maxon_global_cleanup` after it. A `let` refuses the write, both at an assignment (E2013)
-and at a receiver-writing method (E3207).
+and at a receiver-writing method (E2013).
 
 A never-mutated `let` array is NOT promoted to an immortal shared static record: an `Array`'s own methods
 rewrite its record (a `push` detaches the buffer by writing `buffer@0`/`capacity@16`/`length@8`), and a
@@ -701,20 +694,17 @@ abcde
 ```
 
 <!-- test: error.top-level-let-array-mutate -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A receiver-writing method on a `let`-bound array is E3207 — the SAME rule a `let`-bound String or Set
-receiver gets, because the array is immutable data. Without it a `let` array would be writable, since
-it has a real slot.
+A receiver-writing method on a module-level `let` array is refused (E2013): a `let` array cannot be pushed to, so the push is no more legal than the push on a `let` String or Set.
 ```maxon
 let fixed = [4, 5, 6]
 
 function main() returns ExitCode
-	fixed.push(9)
+	fixed.push(5)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:5:8: 'push' needs a writable receiver; 'fixed' is immutable
+error E2013: specs/static-variables/error.top-level-let-array-mutate.maxon:5:2: 'fixed' is a module-level let, so the 'mutates' parameter 'self' cannot change it; bind a copy to a `var` and change that
 ```
 
 <!-- test: error.top-level-let-array-reassign -->
@@ -763,43 +753,27 @@ end 'main'
 3
 ```
 
-<!-- test: error.top-level-let-array-var-alias -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `let` array's record cannot be laundered into a mutable ALIAS. A borrowed managed aggregate bound to a
-`var` is promoted to owned by an INCREF of the same box — reference semantics, deliberately, because the
-alias is observable — so without this refusal `var b = A` then `b.push(9)` would grow `A`. A `var` is a
-writable name, and the record it would name is one the program declared `let`, so a write through it is
-refused (E3207).
-
-⚠ **THE REFUSAL IS ON THE WRITE.** `var b = A` followed by `b.push(9)` is E3207; `let b = A` is legal and can only read
-(`top-level-let-array-let-alias`). The same refusal covers every door that hands a `var` the record — the
-direct binding, a reassignment, a ternary/`match` merge that joins it, an `if`/loop merge that REBINDS it, a cell it
-is spilled into and a closure that captures it, each pinned below — and, through a whole-program fact, a call that
-hands the record back.
-
-⚠ **A CALL BOUNDARY IS CROSSED BY THE CALLEE'S SUMMARY, NOT BY THE MARK.** A callee's parameter is a fresh
-value in a fresh space, so the mark does not enter it; what crosses is what the callee does with it.
-`g(A)` where `g(xs …)` binds `var b = xs` and writes `b` is refused at the call, because `g` writes `xs`.
-`var c = idBox(G)` where `idBox(x Box)` is `return x`, followed by a write through `c`, is refused, because the result may share storage with
-`G`. `Holder.of(G)` followed by `h.inner.n = 99` is refused at the write, because the record `h` holds is `G`'s.
+<!-- test: top-level-let-array-bound-to-a-var-is-a-copy -->
+A module-level `let` array is read-only data, and a `var` bound to it holds a copy of it: `b.push(9)` grows the copy to 3 elements and `A` still counts 2. The same holds through every door that hands a `var` the array, each pinned below: a reassignment, a ternary, a `match` arm, and a join with a fresh array.
 ```maxon
 let A = FullRangeIntArray from [1, 2]
 
 function main() returns ExitCode
 	var b = A
 	b.push(9)
-	return A.count()
+	print("{A.count()} {b.count()}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3207: <fragment>:6:4: 'push' needs a writable receiver; 'b' is immutable
+```stdout
+2 3
+```
+```exitcode
+0
 ```
 
-<!-- test: error.top-level-let-array-var-reassign-alias -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same refusal through the other door — a REASSIGNMENT of an already-owned `var`, which promotes a
-borrowed value through the identical single-sourced path and so CARRIES the mark through the identical
-one. `b = A` is refused at the reassignment, as `var b = A` is at the binding.
+<!-- test: top-level-let-array-assigned-to-a-var-is-a-copy -->
+The same through a reassignment: `b = A` gives the already-owned `var` a copy of the array, so `b.push(9)` grows the copy to 3 and `A` still counts 2.
 ```maxon
 let A = FullRangeIntArray from [1, 2]
 
@@ -807,16 +781,19 @@ function main() returns ExitCode
 	var b = FullRangeIntArray from [0]
 	b = A
 	b.push(9)
-	return A.count()
+	print("{A.count()} {b.count()}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3207: <fragment>:7:4: 'push' needs a writable receiver; 'b' is immutable
+```stdout
+2 3
+```
+```exitcode
+0
 ```
 
-<!-- test: error.top-level-let-field-map-var-alias -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Holder.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: error.top-level-let-field-map-bound-to-a-var-is-refused -->
+A `var` bound to the map field of a module-level `let` record would be a second name for the constant's map while it is written: the field is part of a value built where it is read, so it cannot be moved out of it (E3901), and `H.index.clone()` is the copy that may be written.
 ```maxon
 typealias Key = int(0 to 1000)
 
@@ -827,46 +804,42 @@ typealias ItemIndex = Map with (Key, Items)
 type Holder
 	export let index as ItemIndex
 
-	static function create() returns Self
-		var index = ItemIndex.create()
-		index.upsert(1, value: [7])
-		return Self{index: index.clone()}
-	end 'create'
-end 'Holder'
-
-let H = Holder.create()
-
-function main() returns ExitCode
-	var m = H.index
-	m.upsert(2, value: [9])
-	return H.index.count() as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3220: <fragment>:16:9: the initializer of 'H' calls 'Holder.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-```
-
-<!-- test: error.top-level-let-field-accessor-read-only -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Holder.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
-```maxon
-typealias Key = int(0 to 1000)
-
-typealias Items = Array with Key
-
-typealias ItemIndex = Map with (Key, Items)
-
-type Holder
-	export let index as ItemIndex
-
-	static function create() returns Self
-		var index = ItemIndex.create()
-		index.upsert(1, value: [7])
+	static function create(consumes index ItemIndex) returns Self
 		return Self{index: index}
 	end 'create'
 end 'Holder'
 
-let H = Holder.create()
+let H = Holder.create([1: [7]])
+
+function main() returns ExitCode
+	var m = H.index
+	m.upsert(2, value: [9])
+	print("{H.index.count()} {m.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3901: <fragment>:19:12: a part of a temporary value cannot be moved out of it into variable 'm', because the temporary is dropped when the statement ends; copy it with '.clone()'
+```
+
+<!-- test: error.top-level-let-field-returned-as-a-frozen-result-is-refused -->
+A function that declares a `frozen with ItemIndex` result cannot hand back the map field of a module-level `let` record as it is: the field is an ordinary `ItemIndex`, and a frozen value is a type of its own (E3005). `freeze` makes the frozen value.
+```maxon
+typealias Key = int(0 to 1000)
+
+typealias Items = Array with Key
+
+typealias ItemIndex = Map with (Key, Items)
+
+type Holder
+	export let index as ItemIndex
+
+	static function create(consumes index ItemIndex) returns Self
+		return Self{index: index}
+	end 'create'
+end 'Holder'
+
+let H = Holder.create([1: [7]])
 
 function index() returns frozen with ItemIndex
 	return H.index
@@ -874,17 +847,16 @@ end 'index'
 
 function main() returns ExitCode
 	let found = index()
-	return found.count() as ExitCode
+	print("{found.count()}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:16:9: the initializer of 'H' calls 'Holder.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3209: <fragment>:19:2: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
+error E3005: <fragment>:19:2: Cannot return 'ItemIndex' from function declared to return 'frozen with (Map with (Key, Array with Key))'
 ```
 
 <!-- test: error.top-level-let-field-accessor-result-write -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Holder.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The accessor declares its result frozen, so the `var` that receives it holds a frozen value, and `upsert` on it is refused (E3197), beside the return of a field that is no frozen value (E3005).
 ```maxon
 typealias Key = int(0 to 1000)
 
@@ -895,14 +867,12 @@ typealias ItemIndex = Map with (Key, Items)
 type Holder
 	export let index as ItemIndex
 
-	static function create() returns Self
-		var index = ItemIndex.create()
-		index.upsert(1, value: [7])
+	static function create(consumes index ItemIndex) returns Self
 		return Self{index: index}
 	end 'create'
 end 'Holder'
 
-let H = Holder.create()
+let H = Holder.create([1: [7]])
 
 function index() returns frozen with ItemIndex
 	return H.index
@@ -915,17 +885,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:16:9: the initializer of 'H' calls 'Holder.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3209: <fragment>:19:2: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
-error E3207: <fragment>:24:2: 'upsert' writes its receiver (line 170: `try values.set(slotIndex as ElementIndex, value: value)`); 'm' is immutable
+error E3005: <fragment>:19:2: Cannot return 'ItemIndex' from function declared to return 'frozen with (Map with (Key, Array with Key))'
+error E3197: <fragment>:24:4: 'upsert' takes its receiver as mutates, and the contents of a frozen value are immutable and owned by it; call it on a copy: 'thaw(x).upsert(...)' gives an owned value
 ```
 
-<!-- test: error.top-level-let-array-ternary-alias -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-And through a value MERGE, which is the door that costs one extra keyword. The mark that refuses the two
-above rides the VALUE, and a merge mints a NEW value — so the phi has to inherit it, or `var pick = A if c
-else M` launders exactly what `var pick = A` is refused for. Without that inheritance this program would
-compile and return 3.
+<!-- test: top-level-let-array-picked-by-a-ternary-into-a-var-is-a-copy -->
+The same through a ternary: `pick` holds a copy of `A`, the arm the condition selects, so `pick.push(9)` grows the copy to 3 and `A` still counts 2.
 ```maxon
 let A = FullRangeIntArray from [1, 2]
 
@@ -934,17 +899,19 @@ let M = FullRangeIntArray from [5, 5]
 function main() returns ExitCode
 	var pick = A if M.count() == 2 else M
 	pick.push(9)
-	return A.count()
+	print("{A.count()} {pick.count()}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3207: <fragment>:7:7: 'push' needs a writable receiver; 'pick' is immutable
+```stdout
+2 3
+```
+```exitcode
+0
 ```
 
-<!-- test: error.top-level-let-array-match-arm-alias -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same merge, through the `match`-expression door rather than the ternary — one `finalizeMatchMerge`
-serves both, so a phi that inherits the mark for one inherits it for the other by construction.
+<!-- test: top-level-let-array-picked-by-a-match-into-a-var-is-a-copy -->
+The same through a `match` expression: the arm that gives `A` hands `pick` a copy, so `pick.push(9)` grows the copy to 3 and `A` still counts 2.
 ```maxon
 let A = FullRangeIntArray from [1, 2]
 
@@ -962,17 +929,19 @@ function main() returns ExitCode
 		live gives M
 	end 'w'
 	pick.push(9)
-	return A.count()
+	print("{A.count()} {pick.count()}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3207: <fragment>:16:7: 'push' needs a writable receiver; 'pick' is immutable
+```stdout
+2 3
+```
+```exitcode
+0
 ```
 
-<!-- test: error.top-level-let-array-handed-back-as-a-map-miss-fallback -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-And through a call whose `otherwise` fallback is the `let` array: `pick` hands back `Empty`'s own record
-whenever the lookup misses, so its result mixes frozen and mutable data and is read-only for the caller: the write through `var mine` is E3197.
+<!-- test: top-level-let-array-handed-back-as-a-map-miss-fallback-is-a-copy -->
+A call whose `otherwise` fallback is the module-level `let` array hands back a copy of it when the lookup misses, so `mine.push(3)` grows the copy to 1 element and `Empty` still counts 0.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -983,7 +952,7 @@ typealias ItemIndex = Map with (Count, Items)
 let Empty = Items.create(0)
 
 function pick(index ItemIndex, k Count) returns Items
-	return try index.get(k) otherwise Empty
+	return try index.get(k).clone() otherwise Empty
 end 'pick'
 
 function main() returns ExitCode
@@ -993,11 +962,15 @@ function main() returns ExitCode
 	index.upsert(1, value: stored)
 	var mine = pick(index, k: 9)
 	mine.push(3)
-	return Empty.count() as ExitCode
+	print("{Empty.count()} {mine.count()}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:18:7: cannot write 'a container' through 'a call result', which is read-only
+```stdout
+0 1
+```
+```exitcode
+0
 ```
 
 <!-- test: top-level-let-array-let-alias -->
@@ -1016,9 +989,8 @@ end 'main'
 2
 ```
 
-<!-- test: error.top-level-let-struct-accessor-read-only -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: error.static-let-record-returned-as-a-frozen-result-is-refused -->
+A function that declares a `frozen with Box` result cannot hand back a `static let` record as it is: the record is an ordinary `Box`, and a frozen value is a type of its own (E3005).
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -1037,17 +1009,16 @@ end 'Box'
 
 function main() returns ExitCode
 	let a = Box.get()
-	return a.n as ExitCode
+	print("{a.n}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:7:22: the initializer of 'Box.shared' calls 'Box.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3209: <fragment>:14:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
+error E3005: <fragment>:13:3: Cannot return 'Box' from function declared to return 'frozen with Box'
 ```
 
 <!-- test: error.let-global-accessor-result-field-write -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The accessor declares its result frozen, so the `var` that receives it holds a frozen `Box`, and writing its field `a.n` is refused (E3197), beside the return of a record that is no frozen value (E3005).
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -1067,18 +1038,17 @@ end 'Box'
 function main() returns ExitCode
 	var a = Box.get()
 	a.n = 99
-	return Box.shared.n as ExitCode
+	print("{Box.shared.n}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:7:22: the initializer of 'Box.shared' calls 'Box.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3209: <fragment>:14:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
-error E3197: <fragment>:20:2: cannot write 'n' through 'a', which is immutable
+error E3005: <fragment>:13:3: Cannot return 'Box' from function declared to return 'frozen with Box'
+error E3197: <fragment>:19:2: 'a.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
 ```
 
 <!-- test: error.let-global-accessor-result-two-hops-of-return -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+A frozen result that a second accessor hands on is still frozen: `a.n = 99` through the `var` that receives it is refused (E3197), beside the E3005 of the first accessor's return.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -1102,18 +1072,17 @@ end 'Box'
 function main() returns ExitCode
 	var a = Box.get()
 	a.n = 99
-	return Box.shared.n as ExitCode
+	print("{Box.shared.n}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:7:22: the initializer of 'Box.shared' calls 'Box.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3209: <fragment>:14:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
-error E3197: <fragment>:24:2: cannot write 'n' through 'a', which is immutable
+error E3005: <fragment>:13:3: Cannot return 'Box' from function declared to return 'frozen with Box'
+error E3197: <fragment>:23:2: 'a.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
 ```
 
 <!-- test: error.let-global-passed-to-field-writing-callee -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+A module-level `let` record is a constant, so it cannot be handed to a parameter the callee takes `mutates` to write its field: there is no variable for the callee to write (E2013). The refusal is at the call, whatever the callee does with the parameter: writing a field of it, calling a method of it that writes `self`, or calling a method of a field of it.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -1127,55 +1096,22 @@ end 'Box'
 
 let G = Box.make()
 
-function bump(b Box)
+function bump(mutates b Box)
 	b.n = 99
 end 'bump'
 
 function main() returns ExitCode
 	bump(G)
-	return G.n as ExitCode
+	print("{G.n}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:12:9: the initializer of 'G' calls 'Box.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-```
-
-<!-- test: error.let-global-to-a-callee-that-calls-a-self-writing-method -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
-```maxon
-typealias Count = int(0 to u64.max)
-
-type Box
-	export var n as Count
-
-	static function make() returns Box
-		return Box{n: 1}
-	end 'make'
-
-	function bump()
-		self.n = self.n + 1
-	end 'bump'
-end 'Box'
-
-let G = Box.make()
-
-function tick(b Box)
-	b.bump()
-end 'tick'
-
-function main() returns ExitCode
-	tick(G)
-	return G.n as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3220: <fragment>:16:9: the initializer of 'G' calls 'Box.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E2013: specs/static-variables/error.let-global-passed-to-field-writing-callee.maxon:19:7: 'G' is a module-level let, so the 'mutates' parameter 'b' cannot change it; bind a copy to a `var` and change that
 ```
 
 <!-- test: error.let-global-to-a-callee-that-calls-a-self-writing-method-on-a-field -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Holder.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+A module-level `let` record handed to a callee that takes it `mutates` and calls a receiver-writing method on one of its fields is refused at the call (E2013): the record is a constant, so there is no variable for the callee to write, however far down the callee writes.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -1186,37 +1122,37 @@ type Box
 		return Box{n: 1}
 	end 'make'
 
-	function bump()
-		self.n = self.n + 1
+	function bump(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Box'
 
 type Holder
 	export var inner as Box
 
-	static function make() returns Holder
-		return Holder{inner: Box.make()}
+	static function make(consumes inner Box) returns Holder
+		return Holder{inner: inner}
 	end 'make'
 end 'Holder'
 
-let G = Holder.make()
+let G = Holder.make(Box.make())
 
-function nudge(t Holder)
+function nudge(mutates t Holder)
 	t.inner.bump()
 end 'nudge'
 
 function main() returns ExitCode
 	nudge(G)
-	return G.inner.n as ExitCode
+	print("{G.inner.n}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:24:9: the initializer of 'G' calls 'Holder.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E2013: specs/static-variables/error.let-global-to-a-callee-that-calls-a-self-writing-method-on-a-field.maxon:31:8: 'G' is a module-level let, so the 'mutates' parameter 't' cannot change it; bind a copy to a `var` and change that
 ```
 
-<!-- test: error.let-global-to-a-callee-that-pushes-into-a-container-a-call-hands-back-from-inside-it -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Holder.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: error.a-callee-hands-back-no-field-of-its-parameter-to-push-into -->
+A function cannot hand back a field of its plain parameter (E3900), so no call gives a caller a name for the array inside a module-level `let` record to push into; and a push into the result of a call has no variable to write (E2013).
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -1225,12 +1161,12 @@ typealias CountArray = Array with Count
 type Holder
 	export var items as CountArray
 
-	static function make() returns Holder
-		return Holder{items: CountArray.create(0)}
+	static function make(consumes items CountArray) returns Holder
+		return Holder{items: items}
 	end 'make'
 end 'Holder'
 
-let G = Holder.make()
+let G = Holder.make(CountArray.create(0))
 
 function pick(t Holder) returns CountArray
 	return t.items
@@ -1242,16 +1178,17 @@ end 'poke'
 
 function main() returns ExitCode
 	poke(G)
-	return G.items.count() as ExitCode
+	print("{G.items.count()}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:13:9: the initializer of 'G' calls 'Holder.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3900: <fragment>:17:11: 't.items' is borrowed, not owned, so it cannot be moved into the return value; use 't.items.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: <fragment>:21:2: the 'mutates' parameter 'self' changes its argument, so pass a variable, or a field or an element of one
 ```
 
-<!-- test: error.let-global-to-a-callee-that-pushes-into-a-var-merged-from-inside-it -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Holder.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: error.a-field-of-a-field-of-a-parameter-is-not-moved-into-a-var-in-a-branch -->
+A variable that a branch of the callee assigns the array inside a field of its plain parameter would be a second name for the array of the module-level `let` record the caller passed: the field of a field of a parameter cannot be moved into a variable (E3900), so the `push` through the variable cannot reach it.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -1260,20 +1197,20 @@ typealias CountArray = Array with Count
 type Inner
 	export var items as CountArray
 
-	static function make() returns Inner
-		return Inner{items: CountArray.create(0)}
+	static function make(consumes items CountArray) returns Inner
+		return Inner{items: items}
 	end 'make'
 end 'Inner'
 
 type Holder
 	export var inner as Inner
 
-	static function make() returns Holder
-		return Holder{inner: Inner.make()}
+	static function make(consumes inner Inner) returns Holder
+		return Holder{inner: inner}
 	end 'make'
 end 'Holder'
 
-let G = Holder.make()
+let G = Holder.make(Inner.make(CountArray.create(0)))
 
 function poke(t Holder, deep bool)
 	var list = CountArray.create(0)
@@ -1285,16 +1222,16 @@ end 'poke'
 
 function main() returns ExitCode
 	poke(G, deep: true)
-	return G.inner.items.count() as ExitCode
+	print("{G.inner.items.count()}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:21:9: the initializer of 'G' calls 'Holder.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3900: <fragment>:27:18: 't.inner.items' is borrowed, not owned, so it cannot be moved into variable 'list'; use 't.inner.items.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-let-global-held-by-a-record-a-callee-builds-is-not-written-by-writing-that-record -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Guards.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: error.a-module-let-record-is-refused-by-a-frozen-parameter -->
+A module-level `let` record is an ordinary `Guards`, and a frozen value is a type of its own, so `mint(Shared)` is refused where the parameter is `frozen with Guards` (E3005): the record that `mint` builds around its parameter never holds the constant, whatever it writes of its own field.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -1303,23 +1240,23 @@ typealias CountArray = Array with Count
 type Guards
 	export var cols as CountArray
 
-	static function make() returns Guards
-		return Guards{cols: CountArray.create(0)}
+	static function make(consumes cols CountArray) returns Guards
+		return Guards{cols: cols}
 	end 'make'
 end 'Guards'
 
-let Shared = Guards.make()
+let Shared = Guards.make(CountArray.create(0))
 
 type Blocks
 	export var subst as CountArray
 	export var guards as frozen with Guards
 
-	static function create(guards frozen with Guards) returns Blocks
+	static function create(consumes guards frozen with Guards) returns Blocks
 		return Blocks{subst: CountArray.create(0), guards: guards}
 	end 'create'
 end 'Blocks'
 
-function mint(guards frozen with Guards) returns Blocks
+function mint(consumes guards frozen with Guards) returns Blocks
 	var blocks = Blocks.create(guards)
 	blocks.subst.push(1)
 	return blocks
@@ -1327,17 +1264,16 @@ end 'mint'
 
 function main() returns ExitCode
 	let b = mint(Shared)
-	return (b.subst.count() * 10 + Shared.cols.count()) as ExitCode
+	print("{b.subst.count()} {Shared.cols.count()}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:13:14: the initializer of 'Shared' calls 'Guards.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3207: <fragment>:31:15: 'mint' takes `immutable` 'guards' (line 25: `var blocks = Blocks.create(guards)`); 'Shared' is mutable. Freeze it first
+error E3005: <fragment>:32:10: argument type mismatch for 'guards': expected 'frozen with Guards', got 'Guards'
 ```
 
 <!-- test: error.let-global-accessor-result-to-field-writing-callee -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The frozen result of the accessor is refused by a callee's `mutates Box` parameter (E3005): a frozen value is a type of its own, so no callee that writes a `Box` is handed the record behind `Box.shared`. The return of the accessor is refused for the same reason: the record is no frozen value.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -1354,81 +1290,44 @@ type Box
 	end 'get'
 end 'Box'
 
-function bump(b Box)
+function bump(mutates b Box)
 	b.n = 99
 end 'bump'
 
 function main() returns ExitCode
 	var a = Box.get()
 	bump(a)
-	return Box.shared.n as ExitCode
+	print("{Box.shared.n}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:7:22: the initializer of 'Box.shared' calls 'Box.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3209: <fragment>:14:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
-error E3207: <fragment>:24:7: 'bump' writes 'b' (line 19: `b.n = 99`); 'a' is immutable
+error E3005: specs/static-variables/error.let-global-accessor-result-to-field-writing-callee.maxon:13:3: Cannot return 'Box' from function declared to return 'frozen with Box'
+error E3197: specs/static-variables/error.let-global-accessor-result-to-field-writing-callee.maxon:23:7: the mutates parameter 'b' of 'bump' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
-<!-- test: error.let-global-to-callee-that-forwards-the-write -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Box.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
-```maxon
-typealias Count = int(0 to u64.max)
-
-type Box
-	export var n as Count
-
-	static function make() returns Box
-		return Box{n: 1}
-	end 'make'
-end 'Box'
-
-let G = Box.make()
-
-function poke(c Box)
-	c.n = 99
-end 'poke'
-
-function bump(b Box)
-	poke(b)
-end 'bump'
-
-function main() returns ExitCode
-	bump(G)
-	return G.n as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3220: <fragment>:12:9: the initializer of 'G' calls 'Box.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-```
-
-<!-- test: error.let-global-given-out-of-a-closure -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A closure hands out a read of a module-level `let`, and a write through the name bound to what the closure returns is
-refused as a write through immutable data, as it is for a named function.
+<!-- test: let-global-given-out-of-a-closure-is-a-copy -->
+A closure hands out a read of a module-level `let` array, and the `var` bound to what the closure returns holds a copy: `b.push("zz")` grows the copy to 3 and `A` still counts 2.
 ```maxon
 let A = ["a", "b"]
 
 function main() returns ExitCode
 	let f = function() gives A
-	let b = f()
+	var b = f()
 	b.push("zz")
-	return A.count() as ExitCode
+	print("{A.count()} {b.count()}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3207: <fragment>:7:4: 'push' needs a writable receiver; 'b' is immutable
+```stdout
+2 3
+```
+```exitcode
+0
 ```
 
 <!-- test: error.let-global-alias-captured-by-a-closure -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-⛔⛔ **A CLOSURE MUST NOT LAUNDER THE TAINT.** A closure body is its own SSA space, so the per-value marks are
-swapped out at its boundary — correctly, since an id means nothing there — and the read of the module-level `let`
-that `expose()` hands back inside the closure has to be marked again in the closure's own space, or the write
-`grow` makes would reach the global — exit 3.
-
-⚠ **THE FRAME NAMED IS THE LIFTED CLOSURE**, which is where the call is.
+A closure passes the frozen result of `expose()` to `grow`, whose parameter is `mutates`: the call inside the closure is refused (E3005), so no write of `grow` reaches the module-level `let` array. The return of `expose()` is refused for the same reason: the array is no frozen value.
 ```maxon
 typealias Names = Array with String
 
@@ -1440,7 +1339,7 @@ function expose() returns frozen with Names
 	return A
 end 'expose'
 
-function grow(xs Names) returns Integer
+function grow(mutates xs Names) returns Integer
 	xs.push("zz")
 	return xs.count()
 end 'grow'
@@ -1451,23 +1350,19 @@ end 'callThunk'
 
 function main() returns ExitCode
 	let n = callThunk(function() gives grow(expose()))
-	return A.count() as ExitCode
+	print("{A.count()} {n}\n")
+	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3207: <fragment>:21:42: 'grow' writes 'xs' (line 12: `xs.push("zz")`); 'expose()' is immutable
+error E3005: specs/static-variables/error.let-global-alias-captured-by-a-closure.maxon:9:2: Cannot return 'Array with String' from function declared to return 'frozen with (Array with String)'
+error E3197: specs/static-variables/error.let-global-alias-captured-by-a-closure.maxon:22:42: the mutates parameter 'xs' of 'grow' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
-<!-- test: error.let-global-alias-across-an-if-merge -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-⛔ **A MERGE THAT REBINDS A NAME MUST CARRY THE MARK, NOT ONLY THE MERGES THAT PRODUCE A VALUE.**
-The ternary and `match … gives` merges carry it
-(`propagateImmutableGlobalReadToPhi`, and `error.top-level-let-array-owned-merge-alias` above pins one);
-an `if` that REBINDS a carried `var` mints its phi through a different door, and a phi that inherited
-nothing would bring `b` out of the merge clean and accept `grow(b)`. The rebinding inside the `if` is the
-refused door.
+<!-- test: error.a-frozen-result-is-not-assigned-to-a-var-in-a-branch -->
+A `var` that holds a plain array and that a branch rebinds to the frozen result of `expose()` is refused at the assignment (E3005): a frozen value is a type of its own, so no branch gives `grow(b)` the array of the module-level `let`. The return of `expose()` is refused for the same reason: the array is no frozen value.
 ```maxon
 typealias Names = Array with String
 
@@ -1477,7 +1372,7 @@ function expose() returns frozen with Names
 	return A
 end 'expose'
 
-function grow(xs Names) returns Integer
+function grow(mutates xs Names) returns Integer
 	xs.push("zz")
 	return xs.count()
 end 'grow'
@@ -1488,25 +1383,19 @@ function main() returns ExitCode
 		b = expose()
 	end 'sometimes'
 	let n = grow(b)
-	return ((A.count() as Integer) + n) as ExitCode
+	print("{A.count()} {n}\n")
+	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3207: <fragment>:20:15: 'grow' writes 'xs' (line 11: `xs.push("zz")`); 'b' is read-only
+error E3005: <fragment>:7:2: Cannot return 'Array with String' from function declared to return 'frozen with (Array with String)'
+error E3005: <fragment>:18:3: cannot assign a value of type 'frozen with (Array with String)' to variable 'b', which holds 'Array with String'
 ```
 
-<!-- test: error.let-global-alias-carried-by-a-loop -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-⛔ **AND A LOOP IS THE SAME MERGE WITH THE EDGE PUSHED BEFORE THE PHI IS NAMED.** On a back edge the binding's own value IS the pushed value, so
-the header phi — which is what every read of `b` after the loop resolves to — is a THIRD name for the
-record and gets the mark from neither end (unmarked, the global is mutated and the program exits 6). It
-is carried onto the loop's phi explicitly, at the one place the loop
-names it.
-
-⚠ The condition is runtime and the body may run zero times; the refusal is deliberately independent of
-that, because "may alias" is the whole question. The rebinding inside the loop is the refused door.
+<!-- test: error.a-frozen-result-is-not-assigned-to-a-var-in-a-loop -->
+The same in a loop: a `var` that holds a plain array and that the body rebinds to the frozen result of `expose()` is refused at the assignment (E3005), whether or not the body runs, so `grow(b)` is never handed the array of the module-level `let`.
 ```maxon
 typealias Names = Array with String
 
@@ -1516,7 +1405,7 @@ function expose() returns frozen with Names
 	return A
 end 'expose'
 
-function grow(xs Names) returns Integer
+function grow(mutates xs Names) returns Integer
 	xs.push("zz")
 	return xs.count()
 end 'grow'
@@ -1527,13 +1416,15 @@ function main() returns ExitCode
 		b = expose()
 	end 'each'
 	let n = grow(b)
-	return ((A.count() as Integer) + n) as ExitCode
+	print("{A.count()} {n}\n")
+	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3207: <fragment>:20:15: 'grow' writes 'xs' (line 11: `xs.push("zz")`); 'b' is read-only
+error E3005: <fragment>:7:2: Cannot return 'Array with String' from function declared to return 'frozen with (Array with String)'
+error E3005: <fragment>:18:3: cannot assign a value of type 'frozen with (Array with String)' to variable 'b', which holds 'Array with String'
 ```
 
 <!-- test: error.top-level-array-empty -->
@@ -1608,8 +1499,7 @@ Ada
 ### A `let` initializer may not reach a managed `var`
 
 <!-- test: error.a-let-initializer-may-read-another-let -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+A module-level `let` initializer may not call `Box.current`, which reads another `let`: only a literal factory is called there (E3220). The accessor's return of the record as a frozen result is refused too (E3005): the record is no frozen value.
 ```maxon
 type Box
 	export var n as Integer
@@ -1635,53 +1525,18 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3209: <fragment>:10:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
-error E3220: <fragment>:14:9: the initializer of 'a' calls 'Box.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3220: <fragment>:15:9: the initializer of 'b' calls 'Box.current': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3005: <fragment>:10:3: Cannot return 'Box' from function declared to return 'frozen with Box'
+error E3220: <fragment>:16:9: the initializer of 'b' calls 'Box.current': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 ### A write through a record a call hands back out of a `let`
 
-A write, inside a function, through a record a call handed back out of a module-level `let` is E3207, and the
-function that hands it back declares `returns immutable` (E3209); a write through a local `var` bound to that record is refused. The storage-provenance summary of the call answers it,
-carried through calls, witness dispatches and calls through function values.
-
-<!-- test: error.a-local-var-may-not-write-through-a-lets-record-a-call-hands-back -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
-```maxon
-type Box
-	export var n as Integer
-
-	static function create() returns Self
-		return Self{n: 7}
-	end 'create'
-
-	static function current() returns frozen with Self
-		return a
-	end 'current'
-end 'Box'
-
-let a = Box.create()
-
-function main() returns ExitCode
-	var w = Box.current()
-	w.n = 9
-	print("w={w.n}\n")
-	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```maxoncstderr
-error E3209: <fragment>:10:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
-error E3220: <fragment>:14:9: the initializer of 'a' calls 'Box.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3197: <fragment>:18:2: cannot write 'n' through 'w', which is immutable
-```
+A function cannot hand the record of a module-level `let` back as a `frozen with T` result: the record is no frozen
+value (E3005). A write through a local `var` bound to a frozen result is E3197, and a frozen result passed to a
+parameter the callee takes `mutates` is E3005.
 
 <!-- test: error.a-lets-record-a-call-handed-back-may-not-go-to-a-writing-parameter -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The frozen result of `Box.current()` is refused as the argument of a parameter the callee takes `mutates` (E3005): a frozen value is a type of its own, so `bump` is never handed the record behind the module-level `let`. The return of the accessor is refused for the same reason: the record is no frozen value.
 ```maxon
 type Box
 	export var n as Integer
@@ -1697,7 +1552,7 @@ end 'Box'
 
 let a = Box.create()
 
-function bump(b Box)
+function bump(mutates b Box)
 	b.n = 9
 end 'bump'
 
@@ -1714,14 +1569,12 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3209: <fragment>:10:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
-error E3220: <fragment>:14:9: the initializer of 'a' calls 'Box.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3207: <fragment>:25:7: 'bump' writes 'b' (line 17: `b.n = 9`); 'Box.current()' is immutable
+error E3005: specs/static-variables/error.a-lets-record-a-call-handed-back-may-not-go-to-a-writing-parameter.maxon:10:3: Cannot return 'Box' from function declared to return 'frozen with Box'
+error E3197: specs/static-variables/error.a-lets-record-a-call-handed-back-may-not-go-to-a-writing-parameter.maxon:25:11: the mutates parameter 'b' of 'bump' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
 <!-- test: error.a-local-var-may-not-write-through-a-lets-record-an-await-hands-back -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+A frozen result that an `await` hands back is still frozen: the write `b.n = 9` through the `var` bound to it is refused (E3197), beside the E3005 of the accessor's return.
 ```maxon
 type Box
 	export var n as Integer
@@ -1756,14 +1609,12 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3209: <fragment>:10:3: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
-error E3220: <fragment>:14:9: the initializer of 'a' calls 'Box.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E3197: <fragment>:27:2: cannot write 'n' through 'b', which is immutable
+error E3005: <fragment>:10:3: Cannot return 'Box' from function declared to return 'frozen with Box'
+error E3197: <fragment>:27:2: 'b.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
 ```
 
-<!-- test: error.a-local-var-may-not-write-through-a-lets-record-a-map-miss-hands-back -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: a-lets-record-handed-back-by-a-map-miss-is-a-copy -->
+A function whose lookup misses hands back the record of a module-level `let`; the `var` bound to the result holds a copy, so `b.n = 9` changes the copy and the `let` still reads 7.
 ```maxon
 type Box
 	export var n as Integer
@@ -1778,7 +1629,7 @@ typealias BoxIndex = Map with (Integer, Box)
 let a = Box.create(7)
 
 function pick(index BoxIndex, k Integer) returns Box
-	return try index.get(k) otherwise a
+	return try index.get(k).clone() otherwise a
 end 'pick'
 
 function show() returns Integer
@@ -1796,8 +1647,11 @@ end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```maxoncstderr
-error E3220: <fragment>:12:9: the initializer of 'a' calls 'Box.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```stdout
+a=7 b=9
+```
+```exitcode
+0
 ```
 
 ### A top-level `let` and a type of one name are one name declared twice
@@ -1890,33 +1744,6 @@ end 'main'
 error E2013: <fragment>:5:2: 'origin' is a let and cannot be reassigned
 ```
 
-<!-- test: top-level-let-struct-reassign-error -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Point.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
-```maxon
-typealias SmallInt = int(0 to u8.max)
-
-type Point
-	export var x as SmallInt
-	export var y as SmallInt
-
-	static function create(x SmallInt, y SmallInt) returns Self
-		return Self{x: x, y: y}
-	end 'create'
-end 'Point'
-
-let origin = Point.create(0, y: 0)
-
-function main() returns ExitCode
-	origin = Point.create(1, y: 1)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3220: <fragment>:13:14: the initializer of 'origin' calls 'Point.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-error E2013: <fragment>:16:3: 'origin' is a let and cannot be reassigned
-```
-
 <!-- test: top-level-let-function-call-error -->
 Function calls are not allowed in module-level `let` initializers.
 ```maxon
@@ -1955,14 +1782,8 @@ end 'main'
 error E3006: specs/static-variables/top-level-let-duplicate-declaration-error.maxon:4:5: duplicate definition of 'A' — already declared as `let A`
 ```
 
-<!-- test: error.top-level-let-array-owned-merge-alias -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-The FOURTH door onto the same guard. The three above all reach it as a `var`
-BINDING; this one reaches it as a MERGE that must be OWNED because its other arm gives a fresh record —
-so the borrowed arm is promoted, and for an aggregate a promotion is an INCREF of the same box. That is
-precisely the launder an unmarked incref would perform: the mark is therefore CARRIED across the
-promotion rather than the promotion being refused, so the phi that joins the two arms carries it
-too and the `var pick` binding is refused where it happens.
+<!-- test: top-level-let-array-joined-with-a-fresh-array-into-a-var-is-a-copy -->
+The same through a conditional whose other arm is a fresh array: the arm that gives `A` hands `pick` a copy, so `pick.push("qq")` grows the copy to 3 and `A` still counts 2.
 ```maxon
 typealias Names = Array with String
 
@@ -1978,11 +1799,15 @@ function main() returns ExitCode
 	let c = true
 	var pick = A if c else fresh()
 	pick.push("qq")
-	return A.count()
+	print("{A.count()} {pick.count()}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:15:7: cannot write through a read-only value, as it joins immutable and mutable data
+```stdout
+2 3
+```
+```exitcode
+0
 ```
 
 ### A `return` whose value is an INLINE CONDITIONAL may hand back a `let`'s record
@@ -2105,9 +1930,8 @@ global=0 local=3
 
 ⭐⭐ **A DEFAULT VALUE IS A SYNTHESIZED NULLARY FUNCTION WHOSE ENTIRE BODY IS `return <the expression>`**
 (`Parser.parseDefaultHelperBody`), so `f(p T = A)` hands its caller exactly what `f(A)` hands it. A default
-that names a module-level `let`, bare or through an accessor declared `returns immutable`, is accepted where
-the written-out argument is and refused where the written-out argument is: a callee that writes the
-parameter is E3207 at the call that omits the argument.
+that names a module-level `let`, bare or through an accessor, is accepted where the written-out argument is. A callee
+that writes the parameter takes it `mutates`, and a `mutates` parameter takes no default (E2015).
 
 <!-- test: a-parameter-default-may-name-a-let-global -->
 All three spellings of the same argument are exercised side by
@@ -2169,12 +1993,10 @@ omitted=0
 ```
 
 <!-- test: a-defaulted-global-may-not-reach-a-mutating-parameter -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-⭐ **THE CONTROL FOR THE NAME, AND IT IS THE HALF THAT MUST NOT BREAK.** Admitting the default is only
-half of the rule; the other half is that the refusal is at the write rather than dropped. The
-callee pushes, so the omitted argument is refused at the CALL by the capability checker, as the written-out
-`grow(sharedEmptyNames)` is. **The subject is "the argument" and not a binding name**, because a filled default
-names nothing the author wrote.
+⭐ **THE CONTROL FOR THE NAME, AND IT IS THE HALF THAT MUST NOT BREAK.** The callee pushes, so its parameter is
+`mutates`, which takes a place of the caller's. A default is no such place: filled in, it would hand the callee the
+global's own record to change. The refusal is at the default, where it is written, and it is the only one: the call
+that leaves the argument out is not refused again for the parameter that was.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2182,7 +2004,7 @@ typealias Names = Array with Integer
 
 let sharedEmptyNames = Names.create(0)
 
-function grow(names Names = sharedEmptyNames) returns Integer
+function grow(mutates names Names = sharedEmptyNames) returns Integer
 	names.push(1)
 	return names.count()
 end 'grow'
@@ -2193,18 +2015,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:13:12: 'grow' writes 'names' (line 8: `names.push(1)`); the argument is read-only
+error E2015: <fragment>:8:37: Unsupported: a default value on the mutates parameter 'names': it passes a place of the caller's, which a default is not; remove the default and pass the place at each call
 ```
 
 <!-- test: a-defaulted-accessor-call-may-not-reach-a-mutating-parameter -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-⭐⭐ **THE CONTROL FOR THE ACCESSOR — AND ITS FAILURE WOULD BE A WRONG ANSWER, NOT A REFUSAL.** Identical to
-the case above but for the default naming the global through `shared()`: accepted, the `push` would mutate
-the global. It is refused for the reason the written-out `grow(shared())` is.
-
-⚠ **CATCHING ONLY A `let` HANDED OVER BY NAME WOULD ACCEPT BOTH THIS PROGRAM AND THE WRITTEN-OUT
-`grow(shared())`.** Both are refused, which is the rule's whole stance — the subject is the RECORD, not the
-spelling that reached it.
+⭐⭐ **THE CONTROL FOR THE ACCESSOR.** Identical to the case above but for the default naming the global through
+`shared()`: the default is refused for the same reason, whatever spelling reaches the record, and the call that leaves the
+argument out adds nothing.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2212,11 +2029,11 @@ typealias Names = Array with Integer
 
 let sharedEmptyNames = Names.create(0)
 
-function shared() returns frozen with Names
-	return sharedEmptyNames
+function shared() returns Names
+	return sharedEmptyNames.clone()
 end 'shared'
 
-function grow(names Names = shared()) returns Integer
+function grow(mutates names Names = shared()) returns Integer
 	names.push(1)
 	return names.count()
 end 'grow'
@@ -2227,16 +2044,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:17:12: 'grow' writes 'names' (line 12: `names.push(1)`); the argument is read-only
+error E2015: <fragment>:12:37: Unsupported: a default value on the mutates parameter 'names': it passes a place of the caller's, which a default is not; remove the default and pass the place at each call
 ```
 
-<!-- test: a-field-default-naming-a-let-global-is-still-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-⛔⛔ **A FIELD DEFAULT THAT NAMES A MODULE-LEVEL `let` STORES THE GLOBAL'S RECORD INTO A MUTABLE FIELD, AND IS
-REFUSED.** A parameter default hands the record to a call argument, where a mutating callee is refused. A
-field default hands it to a struct slot, and a write through that field would mutate a global declared
-immutable, so the store is the refusal: the field is declared `immutable Names` when it is meant to hold the
-global's record.
+<!-- test: a-field-default-naming-a-let-global-holds-a-copy -->
+A field default that names a module-level `let` gives the field a copy of the `let` array: a `push` through the field of a `var` record grows the copy to 1 element and the `let` array still counts 0.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2253,12 +2065,17 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
-	print("n={Holder.make().names.count()}")
+	var h = Holder.make()
+	h.names.push(1)
+	print("{h.names.count()} {sharedEmptyNames.count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3196: <fragment>:8:21: cannot store an immutable 'Names' into 'Holder.names', which holds a mutable 'Names'; declare the field `immutable Names`
+```stdout
+1 0
+```
+```exitcode
+0
 ```
 
 ### `<Type> from "…"` AS A TOP-LEVEL INITIALIZER
@@ -2818,9 +2635,8 @@ end 'main'
 7
 ```
 
-<!-- test: error.global-bytestring-map-with-union-array -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `KeywordInfo.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: global-bytestring-map-with-union-array -->
+A module-level `let` map keyed by byte strings whose values are records a literal factory builds, in a program that also builds an array of union cases: the lookup of `if` finds kind 1 and the map counts 2, so `main` exits 0.
 ```maxon
 typealias Kind = int(0 to 100)
 
@@ -2830,7 +2646,7 @@ type KeywordInfo
 	export var kind as Kind
 	export var helpText as String
 
-	static function create(kind Kind, helpText String) returns KeywordInfo
+	static function create(kind Kind, consumes helpText String) returns KeywordInfo
 		return Self{kind: kind, helpText: helpText}
 	end 'create'
 end 'KeywordInfo'
@@ -2855,8 +2671,8 @@ function main() returns ExitCode
 	return 0 if ops.count() == 2 and keywordMap.count() == 2 else 2
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:21:18: the initializer of 'keywordMap' calls 'KeywordInfo.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```exitcode
+0
 ```
 
 <!-- test: global-map-with-union-values -->
@@ -2885,8 +2701,7 @@ end 'main'
 ```
 
 <!-- test: error.live-global-survives-dead-global-pruning -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `describe`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level `let` map calls `describe`, which is no literal factory, so the call is refused (E3220) at the call itself, whichever globals the program reads and whichever it leaves unread.
 ```maxon
 typealias Kind = int(0 to 100)
 
@@ -2894,7 +2709,7 @@ type KeywordInfo
 	export var kind as Kind
 	export var helpText as String
 
-	static function create(kind Kind, helpText String) returns KeywordInfo
+	static function create(kind Kind, consumes helpText String) returns KeywordInfo
 		return Self{kind: kind, helpText: helpText}
 	end 'create'
 end 'KeywordInfo'
@@ -2916,7 +2731,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:17:18: the initializer of 'keywordMap' calls 'describe': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:17:58: the initializer of 'keywordMap' calls 'describe': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: module-union-read-initializer -->
@@ -2950,8 +2765,7 @@ as the same call in a function body reports it — at the factory's name — and
 twin.
 
 <!-- test: error.const-fold-union-case-into-enum-field -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Mixed.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+A union case is not an enum case: `Status.idle` passed where `Mixed.create` takes a `Colour` is refused (E3005) in the initializer of a module-level `let`, as it is in a body.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -2981,7 +2795,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:23:11: the initializer of 'Bad' calls 'Mixed.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3005: <fragment>:23:17: argument type mismatch for 'c': expected 'Colour', got 'Status'
 ```
 
 <!-- test: error.union-case-into-enum-field-in-a-function-body -->
@@ -3021,8 +2835,7 @@ they are not the same record at all: read back through the array surface, `H.xs.
 second word as a `__ManagedMemory` length.
 
 <!-- test: error.const-fold-map-into-array-field -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Map.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+A `Map` built by `Counts.create()` in the initializer of a module-level `let` is refused (E3220): of the `create` functions only those of an `Array` and a `FixedArray` are called there, so no map is handed to a factory that takes an array.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -3033,7 +2846,7 @@ typealias Counts = Map with (String, Num)
 type Holder
 	export var xs as NumArray
 
-	static function create(xs NumArray) returns Holder
+	static function create(consumes xs NumArray) returns Holder
 		return Self{xs: xs}
 	end 'create'
 end 'Holder'
@@ -3045,7 +2858,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:14:9: the initializer of 'H' calls 'Map.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:16:23: the initializer of 'H' calls 'Map.create': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.map-into-array-field-in-a-function-body -->
@@ -3073,9 +2886,8 @@ end 'main'
 error E3005: specs/static-variables/error.map-into-array-field-in-a-function-body.maxon:17:17: argument type mismatch for 'xs': expected 'NumArray', got 'Counts'
 ```
 
-<!-- test: error.let-global-alias-receives-a-self-writing-container-method-on-a-field -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Holder.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: a-var-copy-of-a-let-global-receives-a-push-on-a-container-field -->
+A `var` bound to a module-level `let` record holds a copy: a `push` on its container field grows the copy to 1 element and the `let` record still counts 0.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -3084,26 +2896,29 @@ typealias CountArray = Array with Count
 type Holder
 	export var items as CountArray
 
-	static function make() returns Holder
-		return Holder{items: CountArray.create(0)}
+	static function make(consumes items CountArray) returns Holder
+		return Holder{items: items}
 	end 'make'
 end 'Holder'
 
-let G = Holder.make()
+let G = Holder.make(CountArray.create(0))
 
 function main() returns ExitCode
-	let v = G
+	var v = G
 	v.items.push(1)
-	return G.items.count() as ExitCode
+	print("{G.items.count()} {v.items.count()}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:13:9: the initializer of 'G' calls 'Holder.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```stdout
+0 1
+```
+```exitcode
+0
 ```
 
 <!-- test: error.let-global-field-passed-to-a-writing-callee -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Holder.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+A field of a module-level `let` record handed to a callee that writes it is refused at the call (E2013): the callee takes the field `mutates`, and a constant has no variable to write.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -3118,29 +2933,29 @@ end 'Box'
 type Holder
 	export var inner as Box
 
-	static function make() returns Holder
-		return Holder{inner: Box.make()}
+	static function make(consumes inner Box) returns Holder
+		return Holder{inner: inner}
 	end 'make'
 end 'Holder'
 
-let G = Holder.make()
+let G = Holder.make(Box.make())
 
-function bump(b Box)
+function bump(mutates b Box)
 	b.n = 99
 end 'bump'
 
 function main() returns ExitCode
 	bump(G.inner)
-	return G.inner.n as ExitCode
+	print("{G.inner.n}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:20:9: the initializer of 'G' calls 'Holder.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E2013: <fragment>:27:9: the 'mutates' parameter 'b' changes its argument, so pass a variable, or a field or an element of one
 ```
 
-<!-- test: error.let-global-alias-field-passed-to-a-writing-callee -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Holder.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: a-var-copy-of-a-let-global-field-handed-to-a-writing-callee -->
+A `var` bound to a module-level `let` record holds a copy: the callee that writes the copy's field sets it to 99 and the `let` record still reads 1.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -3155,30 +2970,33 @@ end 'Box'
 type Holder
 	export var inner as Box
 
-	static function make() returns Holder
-		return Holder{inner: Box.make()}
+	static function make(consumes inner Box) returns Holder
+		return Holder{inner: inner}
 	end 'make'
 end 'Holder'
 
-let G = Holder.make()
+let G = Holder.make(Box.make())
 
-function bump(b Box)
+function bump(mutates b Box)
 	b.n = 99
 end 'bump'
 
 function main() returns ExitCode
-	let v = G
+	var v = G
 	bump(v.inner)
-	return G.inner.n as ExitCode
+	print("{G.inner.n} {v.inner.n}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:20:9: the initializer of 'G' calls 'Holder.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```stdout
+1 99
+```
+```exitcode
+0
 ```
 
 <!-- test: error.let-global-field-receives-a-self-writing-method -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Holder.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+A receiver-writing method called on a field of a module-level `let` record is refused (E2013): the field is part of a constant, so `bump` has no variable to write.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -3189,33 +3007,33 @@ type Box
 		return Box{n: 1}
 	end 'make'
 
-	function bump()
-		self.n = self.n + 1
+	function bump(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Box'
 
 type Holder
 	export var inner as Box
 
-	static function make() returns Holder
-		return Holder{inner: Box.make()}
+	static function make(consumes inner Box) returns Holder
+		return Holder{inner: inner}
 	end 'make'
 end 'Holder'
 
-let G = Holder.make()
+let G = Holder.make(Box.make())
 
 function main() returns ExitCode
 	G.inner.bump()
-	return G.inner.n as ExitCode
+	print("{G.inner.n}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:24:9: the initializer of 'G' calls 'Holder.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E2013: <fragment>:27:4: the 'mutates' parameter 'self' changes its argument, so pass a variable, or a field or an element of one
 ```
 
-<!-- test: error.let-global-alias-field-receives-a-self-writing-method -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Holder.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: a-var-copy-of-a-let-global-receives-a-self-writing-method-on-a-field -->
+A `var` bound to a module-level `let` record holds a copy: `bump` on its field takes the copy to 2 and the `let` record still reads 1.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -3226,34 +3044,37 @@ type Box
 		return Box{n: 1}
 	end 'make'
 
-	function bump()
-		self.n = self.n + 1
+	function bump(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Box'
 
 type Holder
 	export var inner as Box
 
-	static function make() returns Holder
-		return Holder{inner: Box.make()}
+	static function make(consumes inner Box) returns Holder
+		return Holder{inner: inner}
 	end 'make'
 end 'Holder'
 
-let G = Holder.make()
+let G = Holder.make(Box.make())
 
 function main() returns ExitCode
-	let v = G
+	var v = G
 	v.inner.bump()
-	return G.inner.n as ExitCode
+	print("{G.inner.n} {v.inner.n}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:24:9: the initializer of 'G' calls 'Holder.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```stdout
+1 2
+```
+```exitcode
+0
 ```
 
 <!-- test: error.let-global-container-field-passed-to-a-pushing-callee -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Holder.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+A container field of a module-level `let` record handed to a callee that pushes is refused at the call (E2013): the callee takes the array `mutates`, and a constant has no variable to write.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -3262,29 +3083,29 @@ typealias CountArray = Array with Count
 type Holder
 	export var items as CountArray
 
-	static function make() returns Holder
-		return Holder{items: CountArray.create(0)}
+	static function make(consumes items CountArray) returns Holder
+		return Holder{items: items}
 	end 'make'
 end 'Holder'
 
-let G = Holder.make()
+let G = Holder.make(CountArray.create(0))
 
-function fill(xs CountArray)
+function fill(mutates xs CountArray)
 	xs.push(1)
 end 'fill'
 
 function main() returns ExitCode
 	fill(G.items)
-	return G.items.count() as ExitCode
+	print("{G.items.count()}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:13:9: the initializer of 'G' calls 'Holder.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E2013: <fragment>:21:9: the 'mutates' parameter 'xs' changes its argument, so pass a variable, or a field or an element of one
 ```
 
-<!-- test: error.let-global-alias-container-field-passed-to-a-pushing-callee -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Holder.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: a-var-copy-of-a-let-global-container-field-handed-to-a-pushing-callee -->
+A `var` bound to a module-level `let` record holds a copy: the callee that pushes grows the copy's array to 1 element and the `let` record's array still counts 0.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -3293,30 +3114,33 @@ typealias CountArray = Array with Count
 type Holder
 	export var items as CountArray
 
-	static function make() returns Holder
-		return Holder{items: CountArray.create(0)}
+	static function make(consumes items CountArray) returns Holder
+		return Holder{items: items}
 	end 'make'
 end 'Holder'
 
-let G = Holder.make()
+let G = Holder.make(CountArray.create(0))
 
-function fill(xs CountArray)
+function fill(mutates xs CountArray)
 	xs.push(1)
 end 'fill'
 
 function main() returns ExitCode
-	let v = G
+	var v = G
 	fill(v.items)
-	return G.items.count() as ExitCode
+	print("{G.items.count()} {v.items.count()}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:13:9: the initializer of 'G' calls 'Holder.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```stdout
+0 1
+```
+```exitcode
+0
 ```
 
 <!-- test: error.let-binding-of-a-let-global-field-receives-a-self-writing-method -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Holder.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+A `let` bound to a field of a module-level `let` record would be a second name for a part of the constant while `bump` writes it: the field is part of a value built where it is read, so it cannot be moved out of it (E3901).
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -3327,34 +3151,34 @@ type Box
 		return Box{n: 1}
 	end 'make'
 
-	function bump()
-		self.n = self.n + 1
+	function bump(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Box'
 
 type Holder
 	export var inner as Box
 
-	static function make() returns Holder
-		return Holder{inner: Box.make()}
+	static function make(consumes inner Box) returns Holder
+		return Holder{inner: inner}
 	end 'make'
 end 'Holder'
 
-let G = Holder.make()
+let G = Holder.make(Box.make())
 
 function main() returns ExitCode
 	let i = G.inner
 	i.bump()
-	return G.inner.n as ExitCode
+	print("{G.inner.n}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:24:9: the initializer of 'G' calls 'Holder.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3901: <fragment>:27:12: a part of a temporary value cannot be moved out of it into variable 'i', because the temporary is dropped when the statement ends; copy it with '.clone()'
 ```
 
-<!-- test: error.a-let-global-stored-into-a-var-field-is-refused-at-the-store -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Config.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: a-let-global-stored-into-a-var-field-is-a-copy -->
+Storing a module-level `let` record into the `var` field of a record a function takes `mutates` stores a copy: the later write through the field changes the copy to 99 and the `let` record still reads 1.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -3376,54 +3200,11 @@ end 'Bag'
 
 let G = Config.make()
 
-function adopt(b Bag)
+function adopt(mutates b Bag)
 	b.cfg = G
 end 'adopt'
 
-function poke(b Bag)
-	b.cfg.level = 99
-end 'poke'
-
-function main() returns ExitCode
-	var b = Bag.make()
-	adopt(b)
-	poke(b)
-	return G.level as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3220: <fragment>:20:9: the initializer of 'G' calls 'Config.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
-```
-
-<!-- test: error.a-clone-of-a-let-global-stored-into-a-var-field-may-be-written -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Config.make`, and a module-level initializer calls nothing, so the program is refused (E3220).
-```maxon
-typealias Count = int(0 to u64.max)
-
-type Config
-	export var level as Count
-
-	static function make() returns Config
-		return Config{level: 1}
-	end 'make'
-end 'Config'
-
-type Bag
-	export var cfg as Config
-
-	static function make() returns Bag
-		return Bag{cfg: Config.make()}
-	end 'make'
-end 'Bag'
-
-let G = Config.make()
-
-function adopt(b Bag)
-	b.cfg = G.clone()
-end 'adopt'
-
-function poke(b Bag)
+function poke(mutates b Bag)
 	b.cfg.level = 99
 end 'poke'
 
@@ -3435,8 +3216,57 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:20:9: the initializer of 'G' calls 'Config.make': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```stdout
+1 99
+```
+```exitcode
+0
+```
+
+<!-- test: a-clone-of-a-let-global-stored-into-a-var-field-may-be-written -->
+The explicit `clone()` of a module-level `let` record stored into a `var` field gives the same result: the field holds its own copy, written to 99, and the `let` record reads 1.
+```maxon
+typealias Count = int(0 to u64.max)
+
+type Config
+	export var level as Count
+
+	static function make() returns Config
+		return Config{level: 1}
+	end 'make'
+end 'Config'
+
+type Bag
+	export var cfg as Config
+
+	static function make() returns Bag
+		return Bag{cfg: Config.make()}
+	end 'make'
+end 'Bag'
+
+let G = Config.make()
+
+function adopt(mutates b Bag)
+	b.cfg = G.clone()
+end 'adopt'
+
+function poke(mutates b Bag)
+	b.cfg.level = 99
+end 'poke'
+
+function main() returns ExitCode
+	var b = Bag.make()
+	adopt(b)
+	poke(b)
+	print("{G.level} {b.cfg.level}\n")
+	return 0
+end 'main'
+```
+```stdout
+1 99
+```
+```exitcode
+0
 ```
 
 <!-- test: a-top-level-let-map-with-cast-values-reads-back-typed -->
@@ -3507,7 +3337,6 @@ xé
 ### A static member's initializer ends at the line holding the closing bracket of a kept `match` block
 
 <!-- test: error.a-match-expression-in-a-call-argument-of-a-static-let -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 The initializer of a module-level or `static` `let` calls `tag`, and a module-level initializer calls nothing, so the program is refused (E3220).
 ```maxon
 enum Mode
@@ -3520,7 +3349,6 @@ function tag(text String, tail String) returns String
 end 'tag'
 
 type Holder
-	// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 	static let LABEL = tag(match Mode.loud 'm'
 		quiet gives "quiet"
 		loud gives "loud"
@@ -3534,7 +3362,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:12:21: the initializer of 'Holder.LABEL' calls 'tag': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: specs/static-variables/error.a-match-expression-in-a-call-argument-of-a-static-let.maxon:12:21: the initializer of 'Holder.LABEL' calls 'tag': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.a-return-in-a-handler-block-of-a-static-let-names-the-initializer -->

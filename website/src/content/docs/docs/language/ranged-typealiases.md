@@ -92,8 +92,8 @@ end 'main'
   that fixes it where the expected type holds every value of the other: `— cast the argument with 'as Year'`
   at an argument, a builtin's included, and at an array element stored by `push`, `set` or `from [..]`, and
   `— cast the value with 'as Year'` at a store (a variable, global, field, tuple element, struct literal
-  or union payload). The hint ends only a diagnostic whose expected type carries no `(declared in <file>)`
-  note. Where the expected type does not hold every value of the other (a `Year` where an `Age` is needed,
+  or union payload). The hint ends only a diagnostic whose two sides are not told apart by a module or a
+  `(declared in <file>)` note. Where the expected type does not hold every value of the other (a `Year` where an `Age` is needed,
   a number of an unnamed range past the alias's, an integer past 2^53 where a float is needed), the cast
   fails or converts a value outside it, and the diagnostic ends with both ways out instead:
   `— 'Age' does not hold every value of 'Year': cast it with 'as Age', which fails or converts a value
@@ -357,10 +357,12 @@ no cost, and `return` re-brands implicitly.
 - A bare reference that reaches two `export`ed declarations, with none in the reading file's directory or
   the root, is ambiguous: an error, resolved by qualifying with the directory namespace.
 - A diagnostic names each type as source would qualify it: the standard library's as `stdlib.Name`,
-  another directory's as `dir.Name`, the root's bare. Where the two sides would still print alike, it adds
-  a parenthesised note — the shape where two function shapes differ, otherwise `(declared in <file>)`. A
-  view of a buffer prints as `__ManagedMemory with <element>`, noted `(the view of 'Name')` where two views
-  read alike.
+  another directory's as `dir.Name`, the root's bare. In the two sides of one mismatch, each
+  part spelled as its counterpart is told apart, however the rest of the sides read: by its module (`stdlib.Byte`, `dir.Byte`, the root's bare), by
+  `(declared in <file>)` where two files of one module declare it, and by `(built in)` where no declaration made it, so
+  `'__ManagedMemory with stdlib.Byte'` stands beside `'__ManagedMemory with Byte'` and beside `'__ManagedMemory (the view of Bytes)'`. A slice of an array is always named as the
+  view (`ArrayView with Int`), never by the alias of the array it was cut from. A view of a buffer prints as
+  `__ManagedMemory with <element>`, noted `(the view of 'Name')` where two views read alike.
 - The base of a generic-instance alias is read as [Generic Types](/docs/language/composite-types/#generic-types) says: a directory-qualified
   base (`typealias Good = lib.Pair with (Integer, Integer)`) names that directory's type, and a bare base that a
   `typealias` wins for the reading file is **E2055**.
@@ -479,7 +481,7 @@ spells the bare name for the member its own layer declares, else for the one the
 declares, and callers of a method see the member that method's layer reads; the library's bodies and methods
 keep the library's member. Two layers' members that are different types stay different types: a value of one
 where the other is expected is **E3005**. A member without
-a visibility modifier is spelled from its declaring directory's subtree only: an extension body in another
+a visibility modifier is spelled from its declaring directory only: an extension body in another
 directory naming it is **E3008**.
 
 A per-instance **function** alias is unbranded: it spells the shared body's signature over the type's own

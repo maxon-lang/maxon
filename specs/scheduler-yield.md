@@ -65,61 +65,60 @@ behind nothing on the global queue and pays the wake any global put does (Go's `
 processor that wake may start an idle machine and `main` may resume on another OS thread. This is what lets
 library code yield without first asking whether its caller happens to be concurrent.
 
-### It counts as yielding
+### It is a wait point of a coroutine
 
-A function that calls `Scheduler.yield()` **yields**, so `async` over it is accepted. `async` requires a
-callee that can actually give up the scheduler — a function that only computes is refused with **E3073**
-(see `async-await.md`'s `error.no-yield`, which pins that message). `Scheduler.yield()` satisfies that check on
-the same footing as `sleep`, which is likewise a scheduler park rather than an I/O wait.
-
-**Targets — the green-thread substrate gate; see `async-scheduler.md`'s *Targets* section for the one
-statement of it.** `Scheduler.yield()` lowers to `__gt_resched`, the scheduler's yield park, so it
-serves the lanes that have a green-thread substrate and is refused with **E3104** on the ones that do not.
+A function that calls `Scheduler.yield()` **yields**: the members of its strand that wait run first, else the
+runnable green threads. `async` accepts such a function, and accepts one that never waits as well (its coroutine
+simply runs when the caller next waits).
 
 ## Tests
 
 <!-- test: scheduler-yield.sibling-runs -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 The discriminating case: a yield really does hand the processor to a SIBLING that would not otherwise run
 first. `spinner` is created FIRST, so it is the member of `main`'s strand that runs first once `main` parks on
-its await; it yields a thousand times and then reports whether `setter` ever ran. `setter` sets the flag as its
+its await; it yields a thousand times and then asks a `Flag` service whether `setter` ever set it. `setter` sends its set as its
 first act, so the only question the exit code answers is whether `spinner`'s yields let it in. `3` (`1` seen +
 `2` acknowledged) means they did; `2` means a thousand yields went by and the sibling never got a turn.
 
 **Creation order is what makes it a test rather than a coincidence.** A strand runs its members in the order
 they were readied, so a spinner created AFTER the setter would find the flag already set whether or not its
 yields did anything, and the case would pass with the yield removed. Checked the only way this claim can be:
-with `__gt_resched` made to return at once, this case reads `2`.
-
-Both spawned functions yield, which is also required rather than decorative: `async` demands a callee that
-can give up the scheduler, so a `setter` without one would be refused by E3073 — the very rule this document
-states above.
+with the thousand yields taken out, this case reads `2`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias FlagCell = SharedValue with Integer
-
-function setter(flag FlagCell) returns Integer
-	flag.publish(1 as Integer)
+service Flag
+	var value as Integer
+	static function create() returns Self
+		return Self{value: 0}
+	end 'create'
+	export function set(mutates self, next Integer)
+		self.value = next
+	end 'set'
+	export function current() returns Integer
+		return self.value
+	end 'current'
+end 'Flag'
+function setter(flag Flag.handle) returns Integer
+	try flag.set(1) otherwise panic("an open mailbox with room takes the send")
 	Scheduler.yield()
 	return 2
 end 'setter'
-
-function spinner(flag FlagCell) returns Integer
+function spinner(flag Flag.handle) returns Integer
 	for _ in 0 upto 1000 'spin'
 		Scheduler.yield()
 	end 'spin'
-	return flag.current()
+	let asked = try flag.current() otherwise panic("an open mailbox with room takes the send")
+	return await asked
 end 'spinner'
-
 function main() returns ExitCode
-	let flag = FlagCell.create(0 as Integer)
-	let p1 = async spinner(flag.clone())
-	let p2 = async setter(flag.clone())
+	let flag = spawn Flag.create()
+	let p1 = async spinner(flag.handle)
+	let p2 = async setter(flag.handle)
 	let seen = await p1
 	let ack = await p2
-	return (seen + ack) as ExitCode
+	flag.handle.shutdown()
+	flag.wait()
+	return try (seen + ack) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -152,31 +151,43 @@ end 'main'
 ```
 
 <!-- test: scheduler-yield.spin-wait-from-main -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 **A spin-wait on the MAIN thread makes progress.** `main` is a green thread like any other, so a yield taken
 there puts it behind its strand's runnable members exactly as a yield from a coroutine does, and `worker`
 gets its turn. This is the case that makes `while not ready { Scheduler.yield() }` usable
 from `main`, and the exit code distinguishes the two outcomes exactly: `8` means the worker ran during the
-spin, `7` means a thousand yields went by without it running once.
+spin, `7` means a thousand yields went by without it running once. The worker reports itself through a `Flag`
+service that `main` asks once the spin is over; with the yields taken out this case reads `7`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ProgressCell = SharedValue with Integer
-
-function worker(progressed ProgressCell) returns Integer
-	progressed.publish(1 as Integer)
+service Flag
+	var value as Integer
+	static function create() returns Self
+		return Self{value: 0}
+	end 'create'
+	export function set(mutates self, next Integer)
+		self.value = next
+	end 'set'
+	export function current() returns Integer
+		return self.value
+	end 'current'
+end 'Flag'
+function worker(progressed Flag.handle) returns Integer
+	try progressed.set(1) otherwise panic("an open mailbox with room takes the send")
 	Scheduler.yield()
 	return 7
 end 'worker'
-
 function main() returns ExitCode
-	let progressed = ProgressCell.create(0 as Integer)
-	let p = async worker(progressed.clone())
+	let progressed = spawn Flag.create()
+	let p = async worker(progressed.handle)
 	for _ in 0 upto 1000 'spin'
 		Scheduler.yield()
 	end 'spin'
-	return (progressed.current() + await p) as ExitCode
+	let asked = try progressed.current() otherwise panic("an open mailbox with room takes the send")
+	let seen = await asked
+	let done = await p
+	progressed.handle.shutdown()
+	progressed.wait()
+	return try (seen + done) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -200,8 +211,7 @@ end 'main'
 
 <!-- test: scheduler-yield.satisfies-async -->
 `Scheduler.yield()` is a yield point, so `async` over a function whose only concession to the scheduler is a
-yield is ACCEPTED — where the same function without it would be refused with E3073 (`async-await.md`'s
-`error.no-yield` pins that refusal). The value still comes back through `await` unchanged.
+yield is ACCEPTED, and the value still comes back through `await` unchanged.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -250,7 +260,6 @@ end 'main'
 ```
 
 <!-- test: scheduler-yield.spin-wait-hands-its-processor-to-a-machine-regaining-one -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- stdin: after "S: reader is in the kernel" -->
 **A SPIN-WAIT THAT YIELDS GIVES ITS PROCESSOR TO A MACHINE WAITING TO REGAIN ONE.** At one processor `reader`
@@ -258,56 +267,69 @@ enters a blocking `stdin` read, the monitor takes its processor and a second mac
 `S: reader is in the kernel` only once `reader` has published that it is about to read, and the harness feeds the
 line only after that print, so the read cannot return before `main` is running on the taken processor. When it
 does return, `reader`'s machine holds a green thread and no processor: it waits to be handed one, and the only
-processor belongs to `main`, which spins on `Scheduler.yield()` until `reader` has answered.
+processor belongs to `main`, which spins on `Scheduler.yield()` until `reader` has answered. `reader` publishes
+through a `Stage` service that `main` asks, and `main` reads `reader`'s own promise with the non-blocking peek, so it never parks.
 
 ⇒ **A yield that came straight back to the same processor would starve `reader` for ever**, because `main` never
-parks and the answer it waits for is `reader`'s to publish: the case would read a timeout, never a wrong number.
+parks and the answer it waits for is `reader`'s to give: the case would read a timeout, never a wrong number.
 `Scheduler.yield()` therefore hands the processor over, and `main`'s next turn comes round after `reader` has
-published `answered`.
+answered.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias StageCell = SharedValue with Integer
-
 let reading = 1 as Integer
-
-let answered = 2 as Integer
-
 function textOf(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives ""
 	end 'read'
 end 'textOf'
-
+service Stage
+	var value as Integer
+	static function create() returns Self
+		return Self{value: 0}
+	end 'create'
+	export function set(mutates self, next Integer)
+		self.value = next
+	end 'set'
+	export function current() returns Integer
+		return self.value
+	end 'current'
+end 'Stage'
 service Reader
 	var id as Integer
-
 	static function create() returns Self
 		return Self{id: 0}
 	end 'create'
-
-	export function read(stage StageCell) returns Integer
-		stage.publish(reading)
-		let line = textOf(try Console.stdin().readLine() otherwise LineOrEnd.ended)
-		stage.publish(answered)
+	export function read(stage Stage.handle) returns Integer
+		try stage.set(reading) otherwise panic("an open mailbox with room takes the send")
+		var input = Console.stdin()
+		let line = textOf(try input.readLine() otherwise LineOrEnd.ended)
 		return line.count()
 	end 'read'
 end 'Reader'
-
+function stageNow(stage Stage.handle) returns Integer
+	let asked = try stage.current() otherwise panic("an open mailbox with room takes the send")
+	while not asked.isComplete() 'wait'
+		Scheduler.yield()
+	end 'wait'
+	return await asked
+end 'stageNow'
 function main() returns ExitCode
-	let stage = StageCell.create(0 as Integer)
+	let stage = spawn Stage.create()
 	let reader = spawn Reader.create()
-	let answer = try reader.read(stage.clone()) otherwise panic("an open mailbox with room takes the send")
-	while stage.current() < reading 'untilReading'
+	let answer = try reader.read(stage.handle) otherwise panic("an open mailbox with room takes the send")
+	while stageNow(stage.handle) < reading 'untilReading'
 		Scheduler.yield()
 	end 'untilReading'
 	print("S: reader is in the kernel\n")
-	while stage.current() < answered 'untilAnswered'
+	while not answer.isComplete() 'untilAnswered'
 		Scheduler.yield()
 	end 'untilAnswered'
 	let n = await answer
+	stage.handle.shutdown()
+	stage.wait()
+	reader.handle.shutdown()
+	reader.wait()
 	print("answered {n}\n")
 	return 0
 end 'main'
@@ -321,66 +343,78 @@ answered 5
 ```
 
 <!-- test: scheduler-yield.spin-wait-with-a-sibling-hands-its-processor-over -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- stdin: after "S: reader is in the kernel" -->
 The previous case with a sibling in the spinner's strand: `main` and the coroutine it starts both spin on
 `Scheduler.yield()`, so each yield finds a runnable sibling and would keep the processor within the strand
 for as long as the pair keeps yielding. A machine waiting to regain a processor takes it at the next yield all
-the same, and `reader` answers.
+the same, and `reader` answers. The coroutine and `main` ask a `Stage` service that `reader` sets, yielding while an answer is outstanding.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias StageCell = SharedValue with Integer
-
 let reading = 1 as Integer
-
 let answered = 2 as Integer
-
 function textOf(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives ""
 	end 'read'
 end 'textOf'
-
+service Stage
+	var value as Integer
+	static function create() returns Self
+		return Self{value: 0}
+	end 'create'
+	export function set(mutates self, next Integer)
+		self.value = next
+	end 'set'
+	export function current() returns Integer
+		return self.value
+	end 'current'
+end 'Stage'
 service Reader
 	var id as Integer
-
 	static function create() returns Self
 		return Self{id: 0}
 	end 'create'
-
-	export function read(stage StageCell) returns Integer
-		stage.publish(reading)
-		let line = textOf(try Console.stdin().readLine() otherwise LineOrEnd.ended)
-		stage.publish(answered)
+	export function read(stage Stage.handle) returns Integer
+		try stage.set(reading) otherwise panic("an open mailbox with room takes the send")
+		var input = Console.stdin()
+		let line = textOf(try input.readLine() otherwise LineOrEnd.ended)
+		try stage.set(answered) otherwise panic("an open mailbox with room takes the send")
 		return line.count()
 	end 'read'
 end 'Reader'
-
-function spinner(stage StageCell) returns Integer
-	while stage.current() < answered 'spin'
+function stageNow(stage Stage.handle) returns Integer
+	let asked = try stage.current() otherwise panic("an open mailbox with room takes the send")
+	while not asked.isComplete() 'wait'
+		Scheduler.yield()
+	end 'wait'
+	return await asked
+end 'stageNow'
+function spinner(stage Stage.handle) returns Integer
+	while stageNow(stage) < answered 'spin'
 		Scheduler.yield()
 	end 'spin'
-	return stage.current()
+	return stageNow(stage)
 end 'spinner'
-
 function main() returns ExitCode
-	let stage = StageCell.create(0 as Integer)
+	let stage = spawn Stage.create()
 	let reader = spawn Reader.create()
-	let answer = try reader.read(stage.clone()) otherwise panic("an open mailbox with room takes the send")
-	let sibling = async spinner(stage.clone())
-	while stage.current() < reading 'untilReading'
+	let answer = try reader.read(stage.handle) otherwise panic("an open mailbox with room takes the send")
+	let sibling = async spinner(stage.handle)
+	while stageNow(stage.handle) < reading 'untilReading'
 		Scheduler.yield()
 	end 'untilReading'
 	print("S: reader is in the kernel\n")
-	while stage.current() < answered 'untilAnswered'
+	while not answer.isComplete() 'untilAnswered'
 		Scheduler.yield()
 	end 'untilAnswered'
 	let seen = await sibling
 	let n = await answer
+	stage.handle.shutdown()
+	stage.wait()
+	reader.handle.shutdown()
+	reader.wait()
 	print("answered {n} seen {seen}\n")
 	return 0
 end 'main'
@@ -394,59 +428,75 @@ answered 5 seen 2
 ```
 
 <!-- test: scheduler-yield.a-preempted-spin-hands-its-processor-to-a-machine-regaining-one -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- stdin: after "S: reader is in the kernel" -->
-The same shape with no yield in the wait at all: `main` busy-waits on the cell, and the monitor's preemption is what
+The same shape with no yield in the wait at all: `main` busy-waits on the peek of a `Stage` service's answer and then of `reader`'s promise, and the monitor's preemption is what
 takes its processor, so it is a preemption that has to hand the processor to the machine regaining one.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias StageCell = SharedValue with Integer
-
+typealias AnswerPromise = Promise with Integer
 let reading = 1 as Integer
-
-let answered = 2 as Integer
-
 function textOf(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives ""
 	end 'read'
 end 'textOf'
-
+service Stage
+	var value as Integer
+	static function create() returns Self
+		return Self{value: 0}
+	end 'create'
+	export function set(mutates self, next Integer)
+		self.value = next
+	end 'set'
+	export function current() returns Integer
+		return self.value
+	end 'current'
+end 'Stage'
 service Reader
 	var id as Integer
-
 	static function create() returns Self
 		return Self{id: 0}
 	end 'create'
-
-	export function read(stage StageCell) returns Integer
-		stage.publish(reading)
-		let line = textOf(try Console.stdin().readLine() otherwise LineOrEnd.ended)
-		stage.publish(answered)
+	export function read(stage Stage.handle) returns Integer
+		try stage.set(reading) otherwise panic("an open mailbox with room takes the send")
+		var input = Console.stdin()
+		let line = textOf(try input.readLine() otherwise LineOrEnd.ended)
 		return line.count()
 	end 'read'
 end 'Reader'
-
-function busyUntil(stage StageCell, target Integer) returns Integer
+function busyUntilReading(stage Stage.handle) returns Integer
+	var seen = 0 as Integer
 	var polls = 0 as Integer
-	while stage.current() < target 'busy'
-		polls = polls + 1
+	while seen < reading 'ask'
+		let asked = try stage.current() otherwise panic("an open mailbox with room takes the send")
+		while not asked.isComplete() 'busy'
+			polls = try polls + 1 otherwise panic("out of range")
+		end 'busy'
+		seen = await asked
+	end 'ask'
+	return polls
+end 'busyUntilReading'
+function busyUntilAnswered(answer AnswerPromise) returns Integer
+	var polls = 0 as Integer
+	while not answer.isComplete() 'busy'
+		polls = try polls + 1 otherwise panic("out of range")
 	end 'busy'
 	return polls
-end 'busyUntil'
-
+end 'busyUntilAnswered'
 function main() returns ExitCode
-	let stage = StageCell.create(0 as Integer)
+	let stage = spawn Stage.create()
 	let reader = spawn Reader.create()
-	let answer = try reader.read(stage.clone()) otherwise panic("an open mailbox with room takes the send")
-	_ = busyUntil(stage, target: reading)
+	let answer = try reader.read(stage.handle) otherwise panic("an open mailbox with room takes the send")
+	_ = busyUntilReading(stage.handle)
 	print("S: reader is in the kernel\n")
-	_ = busyUntil(stage, target: answered)
+	_ = busyUntilAnswered(answer)
 	let n = await answer
+	stage.handle.shutdown()
+	stage.wait()
+	reader.handle.shutdown()
+	reader.wait()
 	print("answered {n}\n")
 	return 0
 end 'main'

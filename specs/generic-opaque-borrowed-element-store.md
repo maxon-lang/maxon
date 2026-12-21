@@ -1,7 +1,7 @@
 ---
 feature: generic-opaque-borrowed-element-store
 status: stable
-keywords: [generics, type-parameter, ownership, layout-descriptor, retain, array, container]
+keywords: [generics, type-parameter, ownership, clone, array, container]
 category: type-system
 ---
 
@@ -9,36 +9,17 @@ category: type-system
 
 ## Documentation
 
-A store into a container has to hand the container a reference the container OWNS — the container's
-own element walk (`__managed_decref` through the layout descriptor's `destroyFunc@40`) releases exactly
-one per slot. A shared generic body has two ways to supply that reference: **give up the one it
-holds** (a move), or **take a new one** through the enclosing instance's descriptor
-(`__retain_type_param` reading `retainFunc@64`).
+A store into a container hands the container a value it owns. A value the frame owns (a parameter the method `consumes`, a
+fresh value) is moved in. A borrowed value, an element read from another container, a field read or a `for` element, is
+not the frame's to give up, so the store takes its `clone()`, which a shared generic body may call only under the bound
+`where Element implements Copyable`. The borrow's owner still owns and releases the original, and the container releases
+the copy: the source may be dropped first, the container may be dropped first, and a loop may take N of them.
 
-When the element is a BORROW the first way does not exist — there is nothing this frame may give up
-— so the second is the only one, and it is the one that is taken. `items.push(try other.get(i) …)`,
-`items.push(self.saved)` and a `for` element pushed into a second container are all this shape.
+A trivial instantiation pays nothing for the copy.
 
-**The arithmetic is the argument.** The borrow's owner still owns it and still releases it once. The
-store takes one reference; the container releases one when it is destroyed. Neither side depends on
-the other's lifetime, so the source may be dropped first, the container may be dropped first, and a
-loop may take N of them.
-
-**A trivial instantiation pays nothing.** `retainFunc@64` is the zero word for a type argument that
-owns no record, so `__retain_type_param` loads it, skips the indirect call and hands back exactly the
-value it was given — and `destroyFunc@40` is zero with it, so the container's walk releases nothing.
-The two words are stamped from one `typeParamOwnershipProtocol` answer and are therefore non-zero
-together.
-
-**A consumed feed parameter is NOT this shape.** It is a value the frame OWNS, and it discharges by
-moving (or, across a loop back edge, by taking a reference of its own —
-`generic-opaque-element-loop-store`). The distinction is the frame's ownership of the value, not the
-spelling of the store.
-
-**A borrowed value of a CONCRETE type is refused, and that refusal is about TYPES.** The reference
-would be taken through a descriptor written for whatever type the caller chose, and a shared body has
-no caller frame to check a literal against — so `items.push("text")` stays a positioned error rather
-than becoming a `Bag with Int` storing a String record through a zero retain word.
+A borrowed value of a CONCRETE type stored into an `Array with <type parameter>` in a shared generic body is refused
+(E3005). The body is checked once for every instantiation, so a concrete type named there is claimed of every one of them,
+and `items.push("text")` stays a positioned error rather than becoming a `Bag with Int` storing a String.
 
 ## Tests
 
@@ -436,14 +417,11 @@ an outliving string long enough to force a heap allocation
 
 ### A borrowed CONCRETE value is refused
 
-The one borrowed store this door still refuses, and it is refused as a TYPE answer rather than an
-ownership one. `requireContainerElementType` declines to check an opaque element because the
-instantiation's argument is checked where it is concrete — in the CALLER's frame — and a literal
-written inside the shared body has no such frame. Accepted, a `Bag with Int` would store a String
-record and release it through a zero word; refused, the program gets a position.
+A concrete value stored into the container of a shared body is refused as a TYPE answer rather than an
+ownership one: the body is checked once for every instantiation, so the String literal written in it is claimed of every
+`Bag`, though a `Bag with Int` would store it.
 
 <!-- test: error.a-borrowed-concrete-value-is-refused -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 typealias Idx = int(0 to u64.max)
 
@@ -469,9 +447,9 @@ typealias StrBag = Bag with String
 function main() returns ExitCode
 	var b = StrBag.create()
 	b.pushLiteral()
-	return b.count() as ExitCode
+	return try b.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:17:14: Unsupported: storing a borrowed value of a CONCRETE type into an `Array with <type parameter>` in a shared generic body — the body compiles once for every instantiation, so nothing here can check the value against the element type the caller chose, and the reference the container needs would be taken through a descriptor written for a different type. Store a value of the element's own type parameter (a `get`/`first`/`last` read, an opaque field read, a `for` element, or a parameter the method consumes), or write the store in a method of a concrete instantiation
+error E3005: <fragment>:17:9: argument type mismatch for 'value': expected 'Element', got 'String': one body serves every instantiation, so a concrete type named here is claimed of every 'with' in the program — true of at most one of them. Pass a value of the parameter's own type, or make the call from a concrete instantiation, where the type argument is known
 ```

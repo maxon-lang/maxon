@@ -1,7 +1,7 @@
 ---
 feature: union-managed-payload
 status: experimental
-keywords: [union, enum, payload, String, struct, ownership, move, drop, decref]
+keywords: [union, enum, payload, String, struct, ownership, move, drop, borrow]
 category: ownership
 ---
 
@@ -9,119 +9,39 @@ category: ownership
 
 ## Documentation
 
-A `union`/`enum` case may carry a **managed** associated value — a `String` or a
-`struct`. A union stays a heap box (`8 + maxArity*8`, i64 tag at offset 0,
-payload slot `i` at `8 + i*8`) unless it is a single-record-case word union
-(`specs/union-unboxed.md`); a managed payload slot holds an owned heap
-pointer.
+A `union`/`enum` case may carry a **managed** associated value, a `String` or a `struct`, and the union owns it.
+Ownership is single-owner, exactly as for a `String` or a struct binding:
 
-Ownership is static single-owner, exactly as for a `String` or a struct binding:
+- **Construct gives the payload slot its OWN value.** `U.case(s)` over a literal or an owned temporary moves it in; over a
+  value the caller still holds, it takes a copy (`s.clone()`) or the value itself (`consumes`), and the compiler
+  names the fix (`E3900`) when a lent value would be stored. The caller's `s` stays readable when a copy was stored.
+- **A `match` LENDS the union.** It never consumes it, so a second `match` of the same union, in a sibling arm, in a
+  nested arm or after the first, reads it again. A payload binding is a borrow of the payload for the arm, and it is
+  released with the arm however the arm ends: falling out, `return`, `break`, `continue`, `throw`, or a `break` out of the
+  match. A discard `_`, an unbound tag-only arm and a payload-free arm bind nothing and leave the box whole.
+- **A payload that leaves its arm is a value of its own.** A `gives` or `return` of a lent payload, or a store of it
+  into a struct field or another union's payload, takes the payload's `clone()`, and the union keeps its own payload,
+  so a write through what escaped never reaches the union.
+- **Drop releases each present payload exactly once.** An owned union dropped at scope exit releases its live
+  case's managed fields, whether a binding took them, a discard skipped them or nothing matched. Under
+  `--count-allocations` a payload released twice or never is a failed run, and a leak is exit 99.
+- **A call may not change what a payload is lent from.** The arm of a `match` on a field binds a payload lent from the
+  box the field holds; a call in that arm that replaces the field, the record that holds it, or the field passed
+  `mutates`, is refused with `E3186`, and the message names the fix: copy the payload out with `.clone()` first.
+- **A fallthrough target may not bind a payload.** An arm that falls through into a payload-binding arm is refused,
+  because the preceding arm matched a different case and the binding would name a payload the value does not have.
 
-- **Construct gives the payload slot its OWN reference.** `U.case(s)` leaves the slot holding exactly one reference, and
-  which act supplies it depends on what `s` is: a borrowed String literal is
-  promoted to an owned heap copy; an owned TEMPORARY has no other owner, so the
-  slot ADOPTS its `+1`; and a live owned BINDING is CO-OWNED — the slot increfs
-  and `s` stays readable, releasing its own reference at scope exit. Either way
-  the box owns a droppable payload and releases exactly what it took.
+A union's payload arguments follow the call-argument rule (the first positional, the rest named, every field given
+once), a payload may be another union but never the type being declared, and a nested union payload admits its own
+union and no other.
 
-  Two sinks for one value each need a reference of their own;
-  `construct-co-owns-string-source` and `construct-co-owns-struct-source` below
-  pin it. **The MOVE-OUT rules below are a different question** — a `match`
-  binding on an IMMUTABLE solely-owned box moves a payload OUT of it, because it
-  nulls the slot rather than adding an owner.
-- **A match binding on a SOLELY-OWNED IMMUTABLE union is a MOVE-OUT.**
-  `let u = U.case(s)` then `match u { case(x) then … }` loads the managed field
-  into `x` (which becomes an owned binding, dropped at its own scope exit) and
-  clears the box slot. After the match `u` is moved-from (a later read is
-  `E3102`). A discard `_`, an unbound tag-only arm, and a payload-free / scalar
-  arm bind nothing and leave the box owned — `u` is dropped at scope exit.
-  A word union is never emptied: the match holds or retains the payload and
-  still consumes a solely-owned immutable scrutinee (`E3102` on a later read).
-  **Sole ownership is the requirement, not ownership**: a freshly-constructed
-  `let u = U.case(s)` qualifies; a box this frame merely holds *a* reference to
-  does not — see the co-owned bullet below.
-- **A match binding on a `var` union is a RETAIN, and the union survives it.** Its
-  payload slot is a place the arms may still write (`specs/mutable-enums.md`),
-  so the binding is a window onto that slot rather than its new owner: the bind
-  increfs, the slot is left intact, the binding drops its own reference at the
-  arm's exit, and a later `match u` is legal. An arm that MUTATES its payload in
-  place (`text.append(" tail")`) never assigns the binding at all, so a move-out
-  would hand the record to a binding that frees it at the arm's exit and leave the
-  box holding a null the author never emptied. Assigning the binding still writes
-  back into the slot, releasing the payload it displaces.
-- **A match binding on a BORROWED union is a RETAIN.** Where the scrutinee is a
-  parameter or a method receiver, the box's owner is the caller's local and
-  survives the call, so ownership cannot be moved out of it. Assigning the
-  binding requires a `mutable` parameter. The bind emits
-  `__mm_incref` on the loaded payload instead (a binding that cannot be written
-  takes the hold described below in its place): the binding owns that *second*
-  reference and drops it at the arm's own exit, and **the box slot is left
-  intact** so the owner keeps its own reference and may re-read the field, match
-  the union again, or move the payload out itself. The refcount balances at
-  exactly one free, and the borrowed union is **not** consumed by the match — a
-  later read of it is legal, not `E3102`. The retain is unconditional (no escape
-  analysis) for a binding that can be written and for a `typeParameter` or
-  `interfaceRef` payload: the binding's release is structural — its scope exit —
-  so a blanket acquire is blanket-balanced.
-- **A match binding that cannot be written takes a HOLD where it would otherwise
-  retain.** That is a payload field declared `let`, or a scrutinee that is neither
-  a `var` nor a fresh temporary. The hold raises the payload's count only where an
-  op between the bind and the arm's exit may release or displace the box that holds
-  it, and is deleted where none can; the binding's release stays structural. The
-  three `a-read-only-payload-outlives-…` cases below are the displacing ops: a call
-  that replaces the global owning the box, a call that overwrites the union field,
-  and a call whose parameter assignment replaces the slot it was handed. A
-  `typeParameter` or `interfaceRef` payload keeps the retain.
-- **A match binding on a CO-OWNED union takes the SAME RETAIN, and co-ownership is
-  the third state the two bullets above do not cover.** A scrutinee can hold an
-  owned reference while something else holds the same box: `let borrowed = h.ty`
-  (a read out of a mutable field, or an array element bound to a `var`, promoted by
-  `__mm_retain`), a payload retained out of a borrowed union and then matched again,
-  a call's owned result (a `return h.ty` promotes its borrow by incref), a caught
-  error box (the thrower may have retained it), and a consumed parameter (the caller
-  may have increfed a borrow to transfer it). Nulling such a box's slot steals it
-  from an owner that is still reading, so the acquisition asks *"is this frame the
-  box's SOLE owner?"* rather than *"does this value own a reference?"* — and, as with
-  a borrowed scrutinee, a retaining match consumes nothing: a later read is legal.
-  Recovering the move-out for a call result needs a whole-program *"does this
-  function's return launder a borrow"* fact, which the compiler does not compute.
-- **A SOLE box may hold a CO-OWNED payload, so soleness is NOT transitive.** The
-  construct co-owns a borrowed argument by `__mm_incref` rather than moving it in, so
-  `Wrap.held(<a borrowed union>)` yields a box this frame really is the only owner of
-  whose *slot* holds a shared reference. Vacating that slot proves the frame now holds
-  the slot's reference; it proves nothing about the allocation. **So a payload moved
-  out of a sole box is itself CO-OWNED**, and a nested `match` on it retains — one
-  refcount pair per nested move-out, against a stolen slot. The same is true of a
-  container element handed back by a `remove`: the container no longer holds it, but
-  whoever co-owned it into the container still does.
-- **Drop is a tag-conditional STATIC cascade.** When an owned managed-payload
-  union is dropped, its `__destruct_<U>` loads the tag, and for the live case
-  drops each still-present managed field through its own type's destructor (a
-  `String` field via `__str_decref`, a `struct` field via `__mm_decref`), then
-  frees the box. A moved-out slot is null and is skipped, so a payload is freed
-  exactly once whether it was moved out, discarded, or left in place.
-
-- **THE RETAIN IS NOT A CONSERVATISM THAT A SINGLE-USE ARM COULD SKIP.** The argument
-  against `retainBorrowedPayload` is that an arm whose body is one call, taking
-  the payload as one argument, borrows it no longer than an anonymous field read does —
-  and the compiler hands `f(obj.managedField)` to a call with no refcount at all. **It is
-  false**: the callee can release the box between receiving the pointer and reading it,
-  and then the payload is gone. `a-borrowed-payload-outlives-a-callee-that-frees-its-box`
-  below is that program, and its control is the same arm with a callee that frees nothing.
-  ⛔ The elision produces a **silent wrong answer at exit 0**, so neither `exitcode` nor a
-  leak check sees it; the rest of the suite stays green with the incref removed. The
-  unconditional retain is the one a writable binding takes; a read-only binding's hold keeps
-  the incref wherever a callee can release the box, and drops it only where none can.
-
-Passing a managed-payload union across a call boundary as a *return value* is
-outside this spec's cross-call ownership rules; passing one as a **parameter** and
-binding its managed payload out is the retain above.
+Passing a managed-payload union across a call boundary as a *return value* is outside this spec's ownership rules;
+passing one as a **parameter** and binding its managed payload out is the lending match above.
 
 ## Tests
 
 <!-- test: struct-payload-drop-leak-free -->
-An owned union with a struct payload, dropped at scope exit without being matched,
-frees its struct payload through the cascade — no leak (a leak is exit 101).
+An owned union with a struct payload, dropped at scope exit without being matched, releases its struct payload with it: nothing is left live (a leak is exit 99).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -153,8 +73,7 @@ solid
 ```
 
 <!-- test: struct-payload-match-consume -->
-Matching an owned struct-payload union binds the struct, reads its field, and
-consumes the union — the struct is freed once (via the binding), the box once.
+Matching an owned struct-payload union binds the struct and reads its field. The struct and the box are each freed once.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -184,8 +103,7 @@ end 'main'
 ```
 
 <!-- test: string-payload-drop-leak-free -->
-An owned union with a String payload, dropped at scope exit without being matched,
-frees its String through `__str_decref` — no leak.
+An owned union with a String payload, dropped at scope exit without being matched, releases its String with it: nothing is left live.
 ```maxon
 
 union Message
@@ -208,8 +126,7 @@ text
 ```
 
 <!-- test: string-payload-match-consume -->
-Matching an owned String-payload union binds the String, prints it, and consumes
-the union. The String is freed once (via the binding), the box once.
+Matching an owned String-payload union binds the String and prints it. The String and the box are each freed once.
 ```maxon
 
 union Message
@@ -292,11 +209,7 @@ end 'main'
 ```
 
 <!-- test: match-borrow-binds-managed-payload -->
-The "IS bound" twin of the case directly above: a match on a BORROWED union (a
-parameter) that DOES bind its managed payload. The payload cannot be moved out — its
-owner is the caller's local — so it is RETAINED (`__mm_incref` at the bind), the
-binding owns that second reference and drops it at the arm's exit, and the box slot is
-left intact. The caller's union is NOT consumed by the call.
+The "IS bound" twin of the case directly above: a match on a union a function was LENT (a parameter) that DOES bind its managed payload. The binding is a borrow for the arm, so the caller's union is intact after the call and is dropped once at the caller's scope exit.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -330,14 +243,7 @@ end 'main'
 ```
 
 <!-- test: borrowed-bind-then-the-owner-moves-it-out -->
-⭐ **THE CASE THAT CATCHES A NULLED SLOT.** A retain must NOT clear the slot the payload
-was loaded from, and the sharpest reader of that slot is the OWNER doing its own
-move-out afterwards: `massOf(s)` binds the struct payload out of a borrowed parameter,
-then `match s` in the caller MOVES the same payload out and reads `b.mass`. A nulling
-implementation loads 0 here and dereferences it. It also pins the refcount: the borrow's
-retained reference is dropped at the callee's arm exit, the moved-out binding drops the
-last one at `main`'s scope exit, and the box's cascade skips the (now genuinely) nulled
-slot — one free, no leak.
+`massOf(s)` binds the struct payload out of a lent parameter and reads it; then the owner, in `main`, matches `s` itself and reads `b.mass`. The callee's binding must leave the union whole for the owner's own match, and the payload is freed once, with no leak.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -376,10 +282,7 @@ end 'main'
 ```
 
 <!-- test: borrowed-bind-in-an-arm-that-returns -->
-A retained payload binding leaves its arm through a TERMINATED exit (`then return`)
-rather than the live fall-through every case above uses, so it drops through
-`emitScopeDrops` down to the arm's floor instead of through `dropArmScopedOwned` —
-the other half of the arm-exit rule, and the half a `gives` arm cannot reach.
+A payload binding leaves its arm through a TERMINATED exit (`then return`) rather than the live fall-through every case above uses, and the payload is still released exactly once.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -409,10 +312,7 @@ a returned-arm payload string, long enough to be a real heap allocation
 ```
 
 <!-- test: borrowed-bind-in-an-arm-that-breaks -->
-The third arm exit: a `break` out of an enclosing loop drops the retained binding
-through the LOOP's floor. An arm is ONE statement, so a `break` cannot also read its
-binding — the arm reads it and falls through to the arm that breaks, which is the same
-exit edge. Nothing but the leak gate can tell the drop happened.
+The third arm exit: a `break` out of an enclosing loop. An arm is ONE statement, so a `break` cannot also read its binding: the arm reads it and falls through to the arm that breaks, which is the same exit edge. Nothing but the leak check can tell the payload was released.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -446,10 +346,7 @@ end 'main'
 ```
 
 <!-- test: borrowed-bind-then-moved-into-another-union -->
-The retained `+1` TRANSFERS: the binding is moved into a second union's payload, so its
-own scope-exit drop is skipped (`movedFrom`) and the new box owns the reference instead.
-The source union still holds its slot and drops the other reference at `main`'s exit —
-two owners, two drops, one free.
+The payload bound out of one union is stored into a second union's payload. The second box takes its own copy, the source union keeps its slot, and each is dropped once at `main`'s exit.
 ```maxon
 union M
 	silent
@@ -486,9 +383,7 @@ a rewrapped payload string, long enough to be a real heap allocation
 ```
 
 <!-- test: three-managed-payloads-out-of-one-borrowed-union -->
-Three String payloads bound out of ONE borrowed union in a single arm: three increfs at
-the bind, three drops at the arm's exit, and one of them escapes as the arm's `gives`
-value. A retain emitted once per ARM rather than once per BINDING would leak two.
+Three String payloads bound out of ONE lent union in a single arm, one of them escaping as the arm's `gives` value: each binding is released with the arm and the escaping one lives on in the result.
 ```maxon
 union R
 	one(a String)
@@ -516,10 +411,7 @@ a first payload string long enough to heap
 ```
 
 <!-- test: returned-alias-of-a-let-union-payload -->
-The retain is an INCREF, not a copy, so a payload that escapes the borrow is a SECOND
-owner of the SAME record. Binding it to a `var` copies a `String` a name does not own, so the
-`append` reaches the copy and the payload of `m` is unchanged.
-
+A payload that escapes the match is returned as a `clone()`, so the `var` bound to it owns a String of its own: the write reaches that copy and the payload of `m` is unchanged.
 ```maxon
 union M
 	silent
@@ -548,49 +440,8 @@ end 'main'
 original payload, long enough to be a real heap allocation|original payload, long enough to be a real heap allocation MUTATED
 ```
 
-<!-- test: returned-alias-of-a-let-struct-union-payload-is-written-through -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The same escape with a STRUCT payload: the returned `Body` is the very box `slot` holds, and a `let` forbids only
-reassigning `slot`, so the `var` bound to it names that box and the write is seen through the payload.
-
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-type Body
-	export var mass as Integer
-
-	static function create(mass Integer) returns Self
-		return Self{mass: mass}
-	end 'create'
-end 'Body'
-
-union Slot
-	empty
-	filled(body Body)
-end 'Slot'
-
-function grab(slot Slot) returns Body
-	return match slot 'k'
-		empty gives Body.create(0)
-		filled(b) gives b
-	end 'k'
-end 'grab'
-
-function main() returns ExitCode
-	let slot = Slot.filled(Body.create(5))
-	let escaped = grab(slot)
-	escaped.mass = 99
-	return grab(slot).mass as ExitCode
-end 'main'
-```
-```exitcode
-99
-```
-
 <!-- test: a-clone-of-a-let-union-payload-may-be-written -->
-The accepted twin of the two cases above: a `clone()` of the returned payload is the caller's own record, so the
-`var` made from it may be written and the payload of `m` is untouched.
-
+The twin of the case above: a `clone()` of the returned payload is the caller's own record, so the `var` made from it may be written and the payload of `m` is untouched.
 ```maxon
 union M
 	silent
@@ -662,10 +513,7 @@ end 'main'
 ```
 
 <!-- test: borrowed-struct-payload-bind-leak-free -->
-⭐ **THE LEAK GATE, struct half.** 300 rounds of binding a STRUCT payload out of a
-borrowed parameter. An unbalanced `incref` leaves the `Body` box's refcount at 300 when
-the union's cascade releases it, so it is never freed and the run exits 101; an
-unbalanced `decref` frees it under the union that still points at it.
+**THE LEAK CHECK, struct half.** 300 rounds of binding a STRUCT payload out of a lent parameter. A payload released twice, or never, fails the run: a leak is exit 99.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -710,15 +558,9 @@ end 'main'
 ```
 
 <!-- test: discard-managed-field -->
-A `_` discard of a managed field binds nothing and does not consume: the union is
-dropped at scope exit and the cascade frees the discarded String.
+A `_` discard of a managed field binds nothing and does not consume: the union is dropped at scope exit and the discarded String is freed with it.
 
-⚠ The discard is PARTIAL (`text(_, tag)`), and it has to be: an all-discard list
-(`text(_)`) is `E3081` — the bare case name is the only spelling of "ignore every
-payload" (`match-payload-discard-bindings.md`), and the bare form is already the case
-directly above. It would also not test THIS: with no binding list there is no discard
-for `declarePayloadBindings` to skip, so the slot that stays in the box for the cascade
-would never be exercised.
+The discard is PARTIAL (`text(_, tag)`), and it has to be: an all-discard list (`text(_)`) is `E3081`, and the bare case name is the only spelling of "ignore every payload" (`match-payload-discard-bindings.md`), which is the case directly above.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -741,11 +583,7 @@ end 'main'
 ```
 
 <!-- test: retained-payload-outlives-its-container -->
-⭐ **THE LIFETIME CASE.** The retained reference outlives the box it came out of: `grab(m)`
-returns the payload, then `m` — the only other owner — dies at `makeAndExtract`'s scope exit and
-its cascade releases the box's reference. The payload must survive on the caller's reference
-alone. Without the retain this is a use-after-free printing freed bytes; with a retain but no
-drop it is exit 101.
+**THE LIFETIME CASE.** `grab(m)` returns a copy of the payload, then `m` dies at `makeAndExtract`'s scope exit and releases its own payload. The returned copy must survive on its own: the program prints it after the union is gone.
 ```maxon
 union M
 	silent
@@ -777,10 +615,7 @@ the payload that must outlive its own container, heap-long
 ```
 
 <!-- test: retained-struct-payload-outlives-its-container -->
-The struct half of the case above, and a sharper detector: the container is gone and then a
-FIELD of the escaped payload is read. A dangling box does not have to crash — it can simply
-answer with whatever the freed memory holds, which is the wrong-answer shape a `print` would
-hide and an exit code will not.
+The struct half of the case above, and a sharper detector: the container is gone and then a FIELD of the escaped payload is read. A dangling record does not have to crash, it can simply answer with whatever the freed memory holds, which is the wrong-answer shape a `print` would hide and an exit code will not.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -819,10 +654,7 @@ end 'main'
 ```
 
 <!-- test: var-container-reassigned-while-a-retained-payload-is-live -->
-The container is a `var` and is REASSIGNED while a payload retained out of it is still live.
-The reassignment drops the OLD box, whose cascade releases its own reference to the first
-payload — the escaped binding holds the other one, so the first string must still read intact
-afterwards, and the second box's payload must be independent of it.
+The container is a `var` and is REASSIGNED while a copy of a payload taken out of it is still live. The reassignment drops the OLD box with its payload, so the escaped copy must still read intact afterwards, and the second box's payload must be independent of it.
 ```maxon
 union M
 	silent
@@ -853,10 +685,7 @@ the FIRST payload string, long enough to be a real heap allocationthe SECOND pay
 ```
 
 <!-- test: owned-move-out-and-borrowed-retain-in-one-function -->
-Both bind paths in ONE function and one `ownedBindings` list: a locally built union is MOVED
-out of (its slot nulled, the union consumed) and a borrowed parameter is RETAINED from (slot
-intact, not consumed), with the two arms' bindings dropping through the same arm-exit machinery.
-A drop-floor that confused the two would double-free one of them.
+Both bind paths in ONE function: a locally built union is matched and bound out of, and a lent parameter is matched and bound out of, with the two arms' bindings released through the same arm exits. A binding released twice or not at all would show in the leak check.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -888,10 +717,7 @@ end 'main'
 ```
 
 <!-- test: discard-on-a-borrowed-union-increfs-nothing -->
-The `_` discard path is unchanged by the retain: a discard binds nothing, so it emits no
-`incref` and leaves its payload in the box for the owner's cascade. Called twice on the same
-borrowed union — an incref with no matching binding to drop it would leak (exit 101), and a
-decref with no incref would free the caller's payload under it.
+The `_` discard path on a lent union: a discard binds nothing and leaves its payload in the box for the owner. Called twice on the same union, so a payload released under the discard would fail the second call, and a payload kept past the owner's drop would leak (exit 99).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -919,9 +745,7 @@ end 'main'
 ```
 
 <!-- test: repeated-borrowed-binds-in-a-loop-with-an-early-return -->
-Five binds of the same borrowed payload inside a loop, with an early `return` reachable from
-inside the loop body. Each iteration's retain must be released on the iteration's own exit
-rather than accumulating to the function's end.
+Five binds of the same lent payload inside a loop, with an early `return` reachable from inside the loop body. Each iteration's binding is released on the iteration's own exit rather than accumulating to the function's end.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -964,9 +788,7 @@ end 'main'
 ```
 
 <!-- test: borrowed-bind-two-levels-deep-then-the-owner-moves-it-out -->
-The container is borrowed by `outer`, bound there, and then handed on to `inner`, which borrows
-and binds it again — two live retains of one payload at different frames — and only afterwards
-does the owner in `main` move it out for itself.
+The container is lent to `outer`, bound there, and then handed on to `inner`, which binds it again: two live bindings of one payload at different frames. Only afterwards does the owner in `main` match it for itself.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1008,9 +830,7 @@ a payload string handed down two borrow levels, heap-long
 ```
 
 <!-- test: retained-give-merged-with-literal-gives -->
-A result phi joining a RETAINED give (`one(a) gives a`) with two freshly built literal gives.
-All three edges must arrive owning their value, or the merged result is freed once too often
-on one path and never on another.
+A result joining a bound payload given by one arm (`one(a) gives a`) with two freshly built literal gives. Every edge must arrive owning its value, or the merged result is freed once too often on one path and never on another.
 ```maxon
 union M
 	one(a String)
@@ -1042,9 +862,7 @@ the retained give, long enough to be a real heap allocationa rebuilt literal giv
 ```
 
 <!-- test: nested-matches-of-two-borrowed-unions -->
-A borrowed union matched INSIDE an arm of another borrowed union's match: two retains live at
-once, in nested arm scopes, dropped in the right order. Called twice, so a consumed scrutinee
-would show as a use-after-move on the second call.
+A lent union matched INSIDE an arm of another lent union's match: two bindings live at once, in nested arm scopes, released in the right order. Called twice, so a consumed scrutinee would fail the second call.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1081,9 +899,7 @@ end 'main'
 ```
 
 <!-- test: the-same-borrowed-container-matched-again-inside-its-own-arm -->
-Re-entrancy: the arm body matches the SAME borrowed container a second time while its own
-retain is still live. Legal exactly because a retain does not consume — the inner match sees
-the tag and the slot unchanged.
+Re-entrancy: the arm body matches the SAME lent container a second time while its own binding is still live. Legal because a match lends and never consumes: the inner match sees the tag and the payload unchanged.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1112,10 +928,7 @@ end 'main'
 ```
 
 <!-- test: borrowed-bind-out-of-a-temporary-container -->
-The caller's container is a TEMPORARY (`peek(M.text(…))`), so it is owned by no binding and
-dies at the statement's end. The callee still borrows it and retains from it, which is the
-ordinary case — the interesting half is that the temporary's own drop must still happen exactly
-once afterwards.
+The caller's container is a TEMPORARY (`peek(M.text(...))`), so no binding owns it and it dies at the statement's end. The callee binds a payload out of it, and the temporary's own drop must still happen exactly once afterwards.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1140,9 +953,7 @@ end 'main'
 ```
 
 <!-- test: retained-give-routed-through-a-try-channel -->
-The retained payload leaves its function through a `throws` signature and is joined with an
-`otherwise` fallback at the call site — the ok-edge/error-edge phi reconciliation, over a value
-whose `+1` came from a retain rather than from a fresh allocation.
+The bound payload leaves its function through a `throws` signature and is joined with an `otherwise` fallback at the call site: the success edge and the error edge arrive at one value, over a payload that came out of a match rather than from a fresh allocation.
 ```maxon
 union Fail implements Error
 	because(why String)
@@ -1178,10 +989,7 @@ a payload string routed through a try channel, heap-long
 ```
 
 <!-- test: retained-payload-moved-into-a-durable-struct-field -->
-⭐ The hardest lifetime shape in the set: the retained payload is moved into a STRUCT FIELD,
-and the struct outlives both the arm and the union it was bound out of (`m` dies at
-`makeAndWrap`'s exit). The retain's `+1` transfers into the field, the binding's own drop is
-skipped as moved-from, and the union's cascade releases the other reference.
+**The hardest lifetime shape in the set:** the bound payload is stored into a STRUCT FIELD, and the struct outlives both the arm and the union it was bound out of (`m` dies at `makeAndWrap`'s exit). The field holds its own copy, the binding's own drop is skipped, and the union releases its own payload.
 ```maxon
 union M
 	silent
@@ -1222,10 +1030,7 @@ a payload moved into a durable struct field, long enough for the heap
 ```
 
 <!-- test: two-borrowed-unions-a-string-one-and-a-struct-one -->
-Both managed payload classes bound out of borrowed parameters in one call, twice over: a
-`String` payload (dropped through `__str_decref`) and a `struct` payload (dropped through the
-struct's own destructor callee). The retain is emitted the same way for both; only the release
-is tag-routed.
+Both managed payload classes bound out of lent parameters in one call, twice over: a `String` payload and a `struct` payload. Each is released with its own arm, by its own type's drop.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1321,10 +1126,7 @@ bound first string long enough to heap
 ```
 
 <!-- test: fallthrough-out-of-a-binding-arm-into-a-payload-free-one -->
-The POSITIVE control for the three refusals below, and the reason they are narrow: falling
-OUT of a payload-binding arm is fine — the arm's own bindings were established by the case it
-actually matched, and they are dropped on the fallthrough edge like any other live exit. Only
-the arm being fallen INTO may not bind.
+The POSITIVE control for the three refusals below, and the reason they are narrow: falling OUT of a payload-binding arm is fine. The arm's own bindings were established by the case it actually matched, and they are released on the fallthrough exit like any other live exit. Only the arm being fallen INTO may not bind.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1351,9 +1153,7 @@ the falling-through payload, long enough to be a heap string
 ```
 
 <!-- test: a-var-moved-in-a-fallthrough-arm-is-dropped-on-the-dispatch-edge -->
-A value moved in an arm that ends `and fallthrough` is released on the fallen-into arm's own
-dispatch edge, where the move never ran. Here `a`'s body is skipped, so `s` is still live when `b`
-is entered and nothing downstream would ever drop it.
+A value moved in an arm that ends `and fallthrough` is still released when the match enters the fallen-into arm directly. Here `a`'s body is skipped, so `s` is never moved and is still live when `b` is entered: the program must release it once, and the leak check finds nothing live.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1378,8 +1178,7 @@ end 'main'
 ```
 
 <!-- test: a-var-moved-in-a-fallthrough-arm-is-not-dropped-twice -->
-The control for the case above, entered at `a`: the move does run, `t` owns the string, and the
-taken fallthrough edge reaches the body without passing the dispatch edge's drop.
+The control for the case above, entered at `a`: the move does run, `t` owns the string, and the fallthrough into `b` must not release it a second time.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1404,9 +1203,7 @@ end 'main'
 ```
 
 <!-- test: a-var-moved-in-a-fallthrough-arm-is-dropped-on-the-dispatch-edge-beside-a-fresh-arm -->
-A third arm that is entered FRESH sits beside the fallen-into one, so the match's merge also sees
-`s` moved on one reaching path and live on the other — the drop on the dispatch edge and the drop
-the merge places on the fresh arm's edge have to be right together.
+A third arm that is entered FRESH sits beside the fallen-into one, so after the match `s` is moved on one path and live on the other: it is released once on every path.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1433,9 +1230,7 @@ end 'main'
 ```
 
 <!-- test: a-var-moved-in-a-fallthrough-arm-is-dropped-on-the-dispatch-edge-of-a-chain-default -->
-A `String` scrutinee keeps the per-arm compare chain, where the default's body is the last arm's
-fail target. The drop still goes on the edge alone: the default gets a body block of its own and
-that fail target becomes the edge into it.
+A `String` scrutinee is compared arm by arm, and the default's body is reached by falling through from the last arm. The value `s` that the skipped arm would have moved is still released exactly once.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1455,8 +1250,7 @@ end 'main'
 ```
 
 <!-- test: a-var-moved-in-a-fallthrough-arm-into-a-chain-default-is-not-dropped-twice -->
-Its control, entered at `"a"`: the move runs and the fallthrough edge enters the default body
-directly, past the fail edge the drop sits on.
+Its control, entered at `"a"`: the move runs and the fallthrough enters the default body, which must not release the moved value again.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1476,8 +1270,7 @@ end 'main'
 ```
 
 <!-- test: a-var-moved-in-a-fallthrough-arm-is-dropped-on-the-dispatch-edge-of-a-planned-default -->
-The other default shape: an integer scrutinee dispatches through the interval plan, so it is the
-plan's miss edges into the default that are wrapped.
+The other default shape: an integer scrutinee, whose misses go to the default. The value that the skipped arm would have moved is released exactly once.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1497,7 +1290,7 @@ end 'main'
 ```
 
 <!-- test: a-var-moved-in-a-fallthrough-arm-into-a-planned-default-is-not-dropped-twice -->
-Its control, entered at `1`, so the move runs and the fallthrough edge carries it into the default.
+Its control, entered at `1`, so the move runs and the fallthrough carries it into the default, which must not release it again.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1517,8 +1310,7 @@ end 'main'
 ```
 
 <!-- test: a-var-moved-in-a-fallthrough-arm-is-dropped-on-the-dispatch-edge-of-a-chain-pattern-arm -->
-The fallen-into arm of a compare chain is a PATTERN arm here rather than the default, so the drop
-goes on that arm's own match edge — the then-edge of the test that selected it.
+The fallen-into arm of a `String` match is a PATTERN arm here rather than the default: when the match enters it directly, the value the skipped arm would have moved is released exactly once.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1539,8 +1331,7 @@ end 'main'
 ```
 
 <!-- test: a-var-moved-in-a-fallthrough-arm-into-a-chain-pattern-arm-is-not-dropped-twice -->
-Its control, entered at `"a"`: the fallthrough is taken and the match edge carrying the drop is
-never reached.
+Its control, entered at `"a"`: the fallthrough is taken, and the moved value is not released a second time.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1561,8 +1352,7 @@ end 'main'
 ```
 
 <!-- test: a-var-moved-in-a-fallthrough-arm-beside-a-fresh-arm-taken-fresh-drops-once -->
-The third path of the three-arm match: the fresh arm runs alone, `s` was never moved on it, and
-the merge is the one that releases it.
+The third path of the three-arm match: the fresh arm runs alone, `s` was never moved on it, and it is released once after the match.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1589,9 +1379,7 @@ end 'main'
 ```
 
 <!-- test: two-vars-moved-along-a-fallthrough-chain-are-both-dropped-on-the-last-dispatch-edge -->
-Two arms in a row end `and fallthrough`, and the match enters the last of them. A binding stays
-moved once it has been moved, so the state arriving at that arm holds BOTH moves and its one
-dispatch edge owes both drops.
+Two arms in a row end `and fallthrough`, and the match enters the last of them directly. Neither earlier move ran, so both values are still live there and each is released once.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1620,8 +1408,7 @@ end 'main'
 ```
 
 <!-- test: two-vars-moved-along-a-fallthrough-chain-entered-at-the-middle-drop-once-each -->
-The same chain entered in the middle: that arm's dispatch edge drops what the first arm moved, and
-its own move then travels the taken fallthrough edge into the last arm.
+The same chain entered in the middle: the value the first arm would have moved is released, and the middle arm's own move travels into the last arm.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1650,7 +1437,7 @@ end 'main'
 ```
 
 <!-- test: two-vars-moved-along-a-fallthrough-chain-taken-whole-are-not-dropped-twice -->
-The chain's control: entered at the first arm, every move runs and no dispatch edge is on the path.
+The chain's control: entered at the first arm, every move runs and nothing is released twice.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1679,15 +1466,9 @@ end 'main'
 ```
 
 <!-- test: error.fallthrough-into-a-managed-binding-arm -->
-⭐ **A FALLTHROUGH TARGET MAY NOT BIND A PAYLOAD**, and this is the case that makes it a
-refusal rather than a rule on paper: `a(s) … and fallthrough` reaches `b(t)`'s body while the
-union holds an `a`, so `t` destructures a case the value does not have. **Unrefused it is a
-SIGSEGV (exit 139)** — arm `a` moves its payload out and nulls the slot, and `b(t)` then binds
-the null and prints it.
+**A FALLTHROUGH TARGET MAY NOT BIND A PAYLOAD**, and this is the case that makes it a refusal rather than a rule on paper: `a(s) ... and fallthrough` reaches `b(t)`'s body while the union holds an `a`, so `t` would name a payload of a case the value does not have.
 
-It is the `or`-pattern rule (`rejectOrPatternBinding`) one construct over: *a payload binding
-is meaningful only where exactly one case matched*, and a fallthrough edge is precisely an
-arrival from a DIFFERENT case. The refusal takes away no program that works.
+A payload binding is meaningful only where exactly one case matched, as an `or`-pattern's bindings are, and a fallthrough edge is precisely an arrival from a DIFFERENT case. The refusal takes away no program that works.
 ```maxon
 union U
 	a(x String)
@@ -1708,10 +1489,7 @@ error E2015: <fragment>:11:3: Unsupported: `and fallthrough` into the payload-bi
 ```
 
 <!-- test: error.fallthrough-into-a-borrowed-binding-arm -->
-The same refusal on a BORROWED scrutinee, where the payload is retained rather
-than moved so the slot is intact — which makes the failure a silent TYPE CONFUSION instead of
-a crash: `b(n)`'s `Code` binding would read the `String` POINTER arm `a` matched. Unrefused it
-exits 2 (the pointer failing `Code`'s range check).
+The same refusal on a LENT scrutinee: `b(n)`'s `Code` binding would otherwise read the `String` that arm `a` matched, a type confusion rather than a crash.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1738,10 +1516,7 @@ error E2015: <fragment>:12:3: Unsupported: `and fallthrough` into the payload-bi
 ```
 
 <!-- test: error.fallthrough-into-a-scalar-binding-arm -->
-The refusal is about the BINDING, not about ownership: a SCALAR payload has no drop, no
-pointer and no crash, and is therefore the worst of the three — a silently wrong number.
-**Unrefused, the program answers 18** (`m` reads `a`'s `9`, so `t = 9 + 9`) where `b`'s payload
-does not exist at all.
+The refusal is about the BINDING, not about ownership: a SCALAR payload has no drop and no pointer, and is therefore the worst of the three, a silently wrong number. Unrefused, the program would answer 18 (`m` reads `a`'s `9`, so `t = 9 + 9`) where `b`'s payload does not exist at all.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1765,7 +1540,7 @@ error E2015: <fragment>:14:3: Unsupported: `and fallthrough` into the payload-bi
 ```
 
 <!-- test: a-fallthrough-out-of-a-binding-arm-reads-the-scrutinee -->
-The binding arm falls through into one that reads `m`; the bind retained the payload, so `grab` finds it whole.
+The binding arm falls through into one that reads `m`; the match lent the union, so `grab` finds it whole.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1800,10 +1575,7 @@ n=130
 ```
 
 <!-- test: fallthrough-into-a-bare-payload-carrying-arm -->
-The blast-radius guard for `error.fallthrough-into-a-*-binding-arm`: the refusal is about the
-BINDINGS, not about the case. A payload-carrying case named BARE binds nothing, destructures nothing,
-and is a legal fallthrough target — `b` reads no slot at all, so the edge from `a` carries no
-misinterpretation. Answers 10 (`a`'s 9, plus the 1 the fallen-into arm adds).
+The blast-radius guard for `error.fallthrough-into-a-*-binding-arm`: the refusal is about the BINDINGS, not about the case. A payload-carrying case named BARE binds nothing and is a legal fallthrough target: `b` reads no payload at all, so the edge from `a` carries no misinterpretation. Answers 10 (`a`'s 9, plus the 1 the fallen-into arm adds).
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1827,10 +1599,7 @@ end 'main'
 ```
 
 <!-- test: fallthrough-into-an-or-pattern-arm -->
-The other half of that guard: an `or`-pattern arm can never bind (a payload binding on an `or`-pattern
-is `rejectOrPatternBinding`), so it reaches the fallthrough check with an empty binding list and passes
-it. A check that keyed on "does this arm's case carry a payload?" rather than on the bindings in hand
-would have rejected this one too.
+The other half of that guard: an `or`-pattern arm can never bind, so it reaches the fallthrough check with no bindings and passes it. A check keyed on "does this arm's case carry a payload?" rather than on the bindings in hand would have rejected this one too.
 ```maxon
 typealias Code = int(0 to 255)
 
@@ -1856,9 +1625,7 @@ end 'main'
 ```
 
 <!-- test: two-binding-arms-fall-through -->
-Two arms that each bind a managed payload AND fall through: each arm's binding is dropped on ITS OWN
-exit edge, not accumulated for the continuation (where the other arm's value would be garbage). Both
-paths are leak-free and crash-free.
+Two arms that each bind a managed payload AND fall through: each arm's binding is released on ITS OWN exit, not accumulated for the continuation. Both paths are leak-free.
 ```maxon
 
 union U
@@ -1883,9 +1650,7 @@ the taken arm b string, long enough to be a real heap allocation
 ```
 
 <!-- test: var-reassign-after-partial-move -->
-A `var` union survives a binding-match — the bind retains rather than moving out — and a REASSIGNMENT
-between the two matches is the shape this case pins: the old box is dropped at the reassignment, payload
-and all, and the new one at scope exit, both leak-free.
+A `var` union survives a binding match, and a REASSIGNMENT between the two matches is the shape this case pins: the old box is dropped at the reassignment, payload and all, and the new one at scope exit, both leak-free.
 ```maxon
 
 union Message
@@ -1915,10 +1680,7 @@ reassign first payload string long enough to be a real heap allocationreassign s
 ```
 
 <!-- test: construct-co-owns-string-source -->
-Storing a String binding into a union payload CO-OWNS it: the payload slot takes its own
-reference, `msg` stays live, and its scope-exit drop releases the reference it always held. The record is
-freed exactly once, by whichever of the two owners drops last. A durable store takes a reference rather
-than poisoning `msg`.
+Storing a String binding into a union payload copies it: the payload slot holds its own String, `msg` stays live and readable, and each is released once at its own owner's exit.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1948,9 +1710,7 @@ textv1
 ```
 
 <!-- test: construct-co-owns-struct-source -->
-The struct spelling of the case above. `Shape.solid(b)` gives the payload slot its own reference to `b`'s
-box; `b` stays readable and drops its own reference at scope exit, so the box is released once by the
-union's destructor and once by `b` — matching the two references taken.
+The struct spelling of the case above. `Shape.solid(b)` gives the payload its own `Body`; `b` stays readable, and the box is released once by the union's drop and once by `b`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1983,7 +1743,7 @@ solid
 ```
 
 <!-- test: a-lending-match-leaves-the-union-for-a-second-match -->
-A `match` on a plain union lends it and never consumes it (ruling 45), so a second `match` reads it again.
+A `match` on a plain union lends it and never consumes it, so a second `match` reads it again.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2018,7 +1778,7 @@ end 'main'
 ```
 
 <!-- test: a-binding-arm-reads-the-matched-union-again -->
-The arm binds `s` and reads `m` again: where the union is read after the bind, the bind retains the payload instead of emptying the slot, so `grab` finds it whole.
+The arm binds `s` and reads `m` again: the match lends the union, so `grab` finds it whole.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2082,12 +1842,7 @@ r=65
 ```
 
 <!-- test: the-consumed-scrutinee-stays-live-in-a-sibling-arm -->
-⭐ **THE OVER-REJECTION GUARD for the two refusals above.** The arms of a match are MUTUALLY
-EXCLUSIVE, so an arm that moved the payload out says nothing about the arm that did not run: reading
-`m` in a SIBLING arm is legal and must stay legal. Marking the scrutinee consumed and leaving it
-marked for the rest of the loop would reject this — and would do it ORDER-DEPENDENTLY, since swapping
-the two arms makes the same program compile again. Each fresh arm therefore rewinds the bit
-(`beginFreshArm`), exactly as it rewinds `movedFrom`.
+**THE OVER-REJECTION GUARD for the two refusals above.** The arms of a match are MUTUALLY EXCLUSIVE, so an arm that moved the payload out says nothing about the arm that did not run: reading `m` in a SIBLING arm is legal and must stay legal. A check that left the scrutinee marked as moved for the rest of the match would reject this, and would do it ORDER-DEPENDENTLY, since swapping the two arms makes the same program compile again.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2158,9 +1913,7 @@ r=65 after=65
 ```
 
 <!-- test: borrowed-bind-in-an-arm-that-continues -->
-The fourth arm exit, beside the fall-through, the `return` and the `break` already pinned: a
-`continue` drops the retained binding through the LOOP's floor. 200 rounds, so an unbalanced retain is
-exit 101 rather than a coin flip.
+The fourth arm exit, beside the fall-through, the `return` and the `break` already pinned: a `continue` releases the binding. 200 rounds, so a payload not released on that exit fails the leak check (exit 99) rather than passing by luck.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2200,9 +1953,7 @@ n=0
 ```
 
 <!-- test: borrowed-bind-in-an-arm-that-throws -->
-The ERROR channel exit: the arm binds a payload out of the borrowed parameter and then THROWS, so the
-retained reference is released on the propagate path rather than through any of the four normal exits.
-200 rounds through a `try … otherwise`, so a reference leaked on the throw edge is exit 101.
+The ERROR channel exit: the arm binds a payload out of the lent parameter and then THROWS, so the binding is released on the propagate path rather than through any of the four normal exits. 200 rounds through a `try ... otherwise`, so a payload leaked on the throw exit fails the leak check (exit 99).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2242,9 +1993,7 @@ end 'main'
 ```
 
 <!-- test: borrowed-bind-in-an-arm-that-breaks-the-match -->
-A `break` out of the MATCH (not out of a loop) leaves the arm through `MatchContext.breakExits`, whose
-marks are trimmed to the match's owned floor (`moveMarkPrefix`) — the one capture site that is not
-already at its join's height. The retained binding must be dropped on that edge too. 200 rounds.
+A `break` out of the MATCH (not out of a loop) leaves the arm with the binding live, and the binding must be released on that exit too. 200 rounds.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2284,10 +2033,7 @@ n=1400
 ```
 
 <!-- test: borrowed-bind-out-of-a-union-held-in-a-struct-field -->
-The scrutinee is neither a local nor a parameter but a struct FIELD read (`h.m`), which owns nothing —
-so it takes the borrowed/retain path exactly as a parameter does, and the field keeps its own
-reference. 200 rounds over the same field: an unbalanced retain leaves the payload's refcount at 200
-when the struct's cascade releases it (exit 101), and a missing retain frees it under the struct.
+The scrutinee is neither a local nor a parameter but a struct FIELD read (`h.m`), which is lent as a parameter is, and the field keeps its payload. 200 rounds over the same field: a payload released by a round would be gone for the next, and one kept would leak when the struct is dropped (exit 99).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2329,16 +2075,7 @@ n=13800
 ```
 
 <!-- test: union-struct-payload-ranged-alias -->
-The `create` parameter is a RANGED-INT-ALIAS, which adds a name to this file's
-interner and shifts its ids relative to the signatures interner's. The union's
-`BoxA` payload type is minted in the signatures interner; classifying it against
-the file interner without re-interning would let the shift misread it as `int` — a
-wrong `E3005` reject at construct, and (once the construct is allowed) a
-misrouted scope-exit drop that leaks the payload. The payload type is
-ADOPTED into the file interner before it is classified (the `fieldTypeOf`/
-`adoptType` door the struct side uses), and the drop callee is chosen
-inside `ProgramSignatures` over its own interner, so id and interner always
-agree.
+The `create` parameter is a ranged-int alias, which adds a name to the program alongside the union's `BoxA` payload type. The construct must still read `BoxA` as a struct payload: the alias must not make it a scalar, which would reject the construct with a wrong `E3005` or leak the payload at scope exit.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2368,11 +2105,7 @@ holds
 ```
 
 <!-- test: union-struct-payload-ranged-alias-match -->
-The match-bind path shares the construct path's interner hazard: with the
-ranged-int alias present, the bound payload's `BoxA` type (a signatures id)
-classified against the file interner could be misread as a scalar and never
-moved out — a leak. Binding the payload adopts its type first, so the move-out
-and the scope-exit drop agree on what the payload is.
+The match path shares the construct path's hazard: with the ranged-int alias present, the bound payload's `BoxA` type must still be read as a struct, or it would never be released and would leak.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2400,12 +2133,7 @@ end 'main'
 ```
 
 <!-- test: labeled-payload-args-two-scalar-fields -->
-A two-field case constructed with a labelled second argument
-(`pair(7, column: 13)`) follows the call-argument rule — the first argument is
-positional, the second is named — and slots each value against the payload field
-its label names. So `line` carries 7 and `column` carries 13, and the match sums
-them to 20. The construct is layout-parallel, not source-parallel: the label is
-the destination, exactly as a struct literal's field name is.
+A two-field case constructed with a labelled second argument (`pair(7, column: 13)`) follows the call-argument rule: the first argument is positional, the second is named, and each value goes to the payload field its label names. So `line` carries 7 and `column` carries 13, and the match sums them to 20.
 ```maxon
 typealias Code = int(0 to 100)
 
@@ -2427,9 +2155,7 @@ end 'main'
 ```
 
 <!-- test: error.payload-second-arg-positional -->
-The payload argument list follows the call-argument rule: the second and later
-arguments must be named. A bare second argument (`pair(7, 13)`) is rejected — the
-same `consumeArgLabel` rule a call obeys.
+The payload argument list follows the call-argument rule: the second and later arguments must be named. A bare second argument (`pair(7, 13)`) is rejected, as it is in a call.
 ```maxon
 typealias Code = int(0 to 100)
 
@@ -2448,9 +2174,7 @@ error E2053: <fragment>:10:25: the second and later arguments must be named ('na
 ```
 
 <!-- test: error.payload-first-arg-named -->
-The FIRST payload argument must be positional. A labelled first argument
-(`pair(line: 7, column: 13)`) is rejected — a case's payload is ordered by its
-declaration, so the first slot needs no name to find its place.
+The FIRST payload argument must be positional. A labelled first argument (`pair(line: 7, column: 13)`) is rejected: a case's payload is ordered by its declaration, so the first slot needs no name to find its place.
 ```maxon
 typealias Code = int(0 to 100)
 
@@ -2469,8 +2193,7 @@ error E2052: <fragment>:10:22: the first argument cannot be named because its pa
 ```
 
 <!-- test: error.payload-unknown-label -->
-A named payload argument whose label names no payload field of the case
-(`pair(7, bogus: 9)`) is rejected as an unknown field.
+A named payload argument whose label names no payload field of the case (`pair(7, bogus: 9)`) is rejected as an unknown field.
 ```maxon
 typealias Code = int(0 to 100)
 
@@ -2489,9 +2212,7 @@ error E3144: <fragment>:10:25: case 'pair' of `union LexErr` has no payload name
 ```
 
 <!-- test: error.payload-duplicate-label -->
-Filling the same payload slot twice — here `column` positionally-then-by-name is
-avoided, so a genuine repeat (`pair(7, column: 13, column: 14)`) is rejected as a
-duplicate.
+Filling the same payload slot twice, a genuine repeat (`pair(7, column: 13, column: 14)`), is rejected as a duplicate.
 ```maxon
 typealias Code = int(0 to 100)
 
@@ -2510,8 +2231,7 @@ error E3018: <fragment>:10:37: field 'column' of 'LexErr' is initialized twice b
 ```
 
 <!-- test: error.payload-missing-arg -->
-Every declared payload slot must be given a value; a union payload has no
-defaults. Omitting `column` (`pair(7)`) is rejected as an uninitialized field.
+Every declared payload slot must be given a value; a union payload has no defaults. Omitting `column` (`pair(7)`) is rejected as an uninitialized field.
 ```maxon
 typealias Code = int(0 to 100)
 
@@ -2530,16 +2250,7 @@ error E3086: <fragment>:10:17: field 'column' of 'LexErr' is not initialized by 
 ```
 
 <!-- test: error.recursive-union-payload-is-still-a-cycle -->
-A union payload may be another payload-bearing (boxed) union — that payload is a
-heap pointer whose box carries its own destructor, so nesting costs no codegen at
-any depth. What a payload may NOT be is a reference back to the type being
-declared: the type graph must be acyclic, and boxing is not an exception to that.
-`union Tree { node(left Tree) }` names itself, so the CYCLE guard refuses it, and
-it refuses it BEFORE the payload path ever classifies the slot — which is what
-keeps a legal nested union from legalizing a recursive one. The body CONSTRUCTS
-the recursive case, so the payload path would genuinely be reached: a pin whose
-body were `Tree.leaf` would earn the same E4014 off the declaration alone and
-prove nothing about the ordering this prose claims.
+A union payload may be another payload-bearing union, to any depth. What a payload may NOT be is a reference back to the type being declared: the type graph must be acyclic. `union Tree { node(left Tree) }` names itself, so it is refused (E4014). The body CONSTRUCTS the recursive case, so a legal nested union cannot make a recursive one legal.
 ```maxon
 union Tree
 	node(left Tree)
@@ -2556,14 +2267,7 @@ error E4014: <fragment>:2:7: type 'Tree' contains a reference cycle (via Tree �
 ```
 
 <!-- test: error.wrong-union-in-a-nested-union-payload -->
-A nested boxed-union payload slot admits its OWN union and no other. The check is
-the shared managed door (`requireManagedValueMatches`) over the slot's `named(<union>)`
-IDENTITY, and its second half is what does the work here: a boxed union's value carries
-the `named` tag that every payload-free enum and every ranged-int alias also carries, so
-the tag comparison alone AGREES for any two of them and only the interned NAME separates
-them (`requireSlotAggregateIdentity`). Unchecked, an `Other` box would be stored in an
-`Inner` slot and later released by `Inner`'s destructor. Anchored at the ARGUMENT, not at
-the case name.
+A nested union payload slot admits its OWN union and no other: an `Other` value in an `Inner` slot is a type mismatch, even though both are unions with payloads. The error is anchored at the ARGUMENT, not at the case name.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2591,16 +2295,8 @@ end 'main'
 error E3005: <fragment>:20:30: type mismatch: 'expected Inner, got Other'
 ```
 
-<!-- test: co-owned-container-field-bind-then-the-field-is-read-again -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-⭐⭐ **CO-OWNERSHIP IS THE THIRD STATE, AND A MOVE-OUT OF A CO-OWNED BOX IS A THEFT.** `let borrowed = h.ty`
-reads a union out of a MUTABLE struct field, and a value read out of a rebindable slot is promoted by
-`__mm_retain` — so `borrowed` carries the owned-heap bit while `h.ty` still points at the SAME box.
-The move-out reads that bit and nulls a slot the struct's field is the other owner of; `tyLen(h.ty)` then
-loads a null payload and dereferences it. Neither union here is nested and neither is a parameter, so this
-is the generic shape: the acquisition question is *"is this frame the box's SOLE owner?"*, which is not
-*"does this value own a reference?"*. A co-owned scrutinee takes the RETAIN path, leaves the slot intact,
-and both reads answer 67.
+<!-- test: a-copied-container-field-bind-then-the-field-is-read-again -->
+A union read out of a field is bound as a copy, `let borrowed = h.ty.clone()`, and the field is read again after the match on the copy. The copy owns its own payload, so matching it takes nothing from the field, and both reads answer 67.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2612,7 +2308,7 @@ end 'Ty'
 type Holder
 	export var ty as Ty
 
-	static function create(ty Ty) returns Self
+	static function create(consumes ty Ty) returns Self
 		return Self{ty: ty}
 	end 'create'
 end 'Holder'
@@ -2626,9 +2322,9 @@ end 'tyLen'
 
 function main() returns ExitCode
 	let h = Holder.create(Ty.concrete("a co-owned payload string, long enough to be a real heap allocation"))
-	let borrowed = h.ty
+	let borrowed = h.ty.clone()
 	let first = match borrowed 'b'
-		concrete(name) gives name.byteLength() as ExitCode
+		concrete(name) gives try name.byteLength() as ExitCode otherwise panic("out of range")
 		stringy gives 0
 	end 'b'
 	let second = tyLen(h.ty)
@@ -2644,13 +2340,7 @@ first=67 second=67
 ```
 
 <!-- test: co-owned-nested-payload-bound-inside-a-borrowed-union-s-arm -->
-⭐ **THE SAME RULE ONE LEVEL DOWN, and the route the nested-union payload opens.** `steal(e Expr)` binds
-`ty` out of a BORROWED parameter, so the outer bind is a retain and `ty` is co-owned with the caller's
-box. An INLINE nested `match ty` that read only `ty`'s owned-heap bit would move the String out of a `Ty`
-box the caller still reaches through `e`, so the caller's own re-match would load a nulled slot. The cure is
-the one above and not a nested-union special case: a retained payload is co-owned, so the nested match retains too
-and the refcount balances at one free per allocation (a second free or a leak is exit 101, not a wrong
-number).
+**THE SAME RULE ONE LEVEL DOWN.** `steal(e Expr)` binds `ty` out of a LENT parameter, and an INLINE nested `match ty` reads it. The nested match must leave the `Ty` box the caller still reaches through `e` whole, so the caller's own re-match reads its payload again, and the payload is freed once (a second free or a leak is exit 99, not a wrong number).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2696,12 +2386,7 @@ stolen=65 again=65
 ```
 
 <!-- test: the-same-nested-payload-handed-to-a-helper-instead -->
-⭐⭐ **THE CONTROL FOR THE CASE ABOVE, AND THE CONTRAST IS THE DIAGNOSIS.** The identical program with the
-inline nested match replaced by a HELPER CALL: `tyLen(ty)` hands the co-owned `Ty` box to a callee whose
-own parameter is borrowed, so the callee retains and no destructive move-out is reachable. The hazard
-belongs to the ACQUISITION the inline nested match chooses and never to the nesting, the payload kind, or
-the depth — which is why the rule is a property of the scrutinee's ownership and not a rule about nested
-unions. Pinned so that an acquisition change cannot fix one spelling and leave the other.
+**THE CONTROL FOR THE CASE ABOVE.** The identical program with the inline nested match replaced by a HELPER CALL: `tyLen(ty)` hands the `Ty` to a callee whose own parameter is lent, so the callee only reads it. The two spellings answer the same way, so a change cannot fix one and leave the other.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2748,13 +2433,7 @@ stolen=65 again=65
 ```
 
 <!-- test: co-owned-array-element-bind-then-the-element-is-read-again -->
-⭐ **THE CONTAINER ROUTE, AND IT TURNS ON THE BINDING'S MUTABILITY RATHER THAN ON THE CONTAINER.** An array
-element read is a BORROW the array keeps (`emitContainerElementAccessor(owned: false)`), so `let e = …get(0)`
-is not owned and matches by retain — which is why the `let` spelling of this program is safe. A `var`
-binding promotes its borrowed initializer by `__mm_retain` at the declaration, and THAT reference is co-owned
-with the array's slot: a move-out would null a payload slot `arr.get(0)` reads again. One `var` keyword apart,
-only one of the two could fault, which is what makes the rule a fact about the ACQUISITION and not about
-containers.
+**THE CONTAINER ROUTE.** An array element read is a lend the array keeps, and the `let` bound to it is matched, then the element is read again: the match must leave the element's payload in the array, so the later `arr.get(0)` reads it whole.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2793,13 +2472,7 @@ first=66 second=66
 ```
 
 <!-- test: a-thrown-field-of-a-co-owned-container-is-retained-not-moved-out -->
-⭐ **THE SAME QUESTION IN THE THROW CHANNEL.** A `throw c.e` out of a container the frame merely CO-OWNS
-(`let c = g.inner`, a read out of a mutable field the promotion retained) that nulled the field slot would
-leave `g.inner.e` pointing at a hole, and the caller's `whyLen(g.inner.e)` would dereference it.
-`moveOutThrownField` gates on sole ownership exactly as the match's move-out does, and a co-owned
-container takes `retainBorrowedAggregate` — the box is increfed, the caught reference is consumed by the handler,
-the container drops its own, and the refcount balances at one free (a second free or a leak would be exit 101
-rather than a wrong number).
+**THE SAME QUESTION IN THE THROW CHANNEL.** A `throw c.e` out of a container the frame only holds a copy of (`let c = g.inner`, a read out of a mutable field) must not take the payload out of the field: the caller's `whyLen(g.inner.e)` reads it after the catch, and the payload is freed once (a second free or a leak is exit 99, not a wrong number).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2850,12 +2523,7 @@ first=7 second=64
 ```
 
 <!-- test: a-returned-co-owned-union-is-not-moved-out-of -->
-⭐⭐ **A CALL'S OWNED RESULT IS A CO-OWNER, BECAUSE A `return` PROMOTES A BORROW BY INCREF.** `getTy`'s body is
-`return h.ty`, which `emitOwnedValueReturn` promotes through `__mm_retain` — so the caller's `t` and the
-receiver's field are two owners of one box, and nothing in `getTy`'s signature says so. Matching `t` and moving
-its payload out therefore stole `h.ty`'s slot. Telling a fresh-box return from a co-owning one is a
-whole-program fact the compiler does not compute, so a call result retains; the cost is one refcount pair and the
-answer is right on both reads.
+**A CALL'S RESULT IS ITS OWN VALUE.** `getTy`'s body is `return h.ty`, so the caller's `t` and the receiver's field must not share one box that matching `t` would empty: matching `t` and reading its payload leaves `h.ty` whole, and both reads answer the same.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2903,11 +2571,7 @@ first=53 second=53
 ```
 
 <!-- test: a-caught-retained-error-box-is-not-moved-out-of -->
-⭐ **AND ACROSS THE ERROR CHANNEL, where the transfer the thrower chose is invisible to the catcher.** `throw
-h.e` out of a BORROWED container retains (`retainBorrowedAggregate`), so the box reaching the handler is
-co-owned with `h.e` — but the flag register carries only a pointer, and the catching frame has no way to ask
-which of the two transfers produced it. So a caught box is a co-owner and `match e` in the handler retains its
-payload; claiming otherwise nulled a slot `whyLen(h.e)` read one line later.
+**AND ACROSS THE ERROR CHANNEL.** `throw h.e` out of a lent container hands the handler a value that `match e` reads, and the handler's match must not empty a slot that `whyLen(h.e)` reads one line later.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2954,14 +2618,7 @@ first=51 second=51
 ```
 
 <!-- test: a-co-owned-payload-moved-out-of-a-sole-box-is-still-co-owned -->
-⛔⛔ **A SOLE BOX MAY HOLD A CO-OWNED PAYLOAD, AND THE MOVE-OUT MUST NOT LAUNDER THE ONE FACT INTO THE
-OTHER.** `Wrap.held(inner)` over a BORROWED `inner` does not move the box in — `moveManagedValueInto`'s
-borrowed arm co-owns it by `__mm_incref` — so `w` is genuinely the frame's alone while the `Inner` box in its
-slot has two owners. Nulling `w`'s slot proves the frame now holds *that slot's* reference; it proves nothing
-about the allocation, so stamping the moved-out payload SOLE re-arms exactly the destructive write this file
-exists to disarm, one level down: the INLINE nested `match i` then nulls the CALLER's `Inner` slot and the
-caller's own re-match dereferences the hole. A moved-out payload is therefore CO-OWNED — the box's soleness is
-a fact about the box and is not inherited by what the box points at.
+**A PAYLOAD STORED INTO A BOX IS NOT THE BOX'S ALONE.** `Wrap.held(inner)` over a lent `inner` gives the box its own payload without emptying the caller's `Inner`, so the INLINE nested `match i` over the payload read out of `w` must not null the caller's `Inner` slot: the caller's own re-match reads it whole afterwards.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3000,10 +2657,7 @@ n=62 again=62
 ```
 
 <!-- test: a-co-owned-payload-out-of-a-sole-box-through-a-helper -->
-⭐ **CONTROL ONE FOR THE CASE ABOVE.** The identical program with the inline nested match replaced by a HELPER
-CALL: the callee's parameter is borrowed, so it retains and never reaches the destructive
-write. Pinned so an acquisition change cannot fix one spelling and leave the other — the same pairing
-`the-same-nested-payload-handed-to-a-helper-instead` makes for the outer level.
+**CONTROL ONE FOR THE CASE ABOVE.** The identical program with the inline nested match replaced by a HELPER CALL: the callee's parameter is lent, so it only reads. The same pairing `the-same-nested-payload-handed-to-a-helper-instead` makes for the outer level.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3046,20 +2700,7 @@ n=62 again=62
 ```
 
 <!-- test: a-freshly-built-payload-in-a-sole-box-is-genuinely-sole -->
-⭐⭐ **CONTROL TWO, AND IT IS THE ONE THAT ISOLATES THE DISCRIMINATOR TO MOVE-IN VS CO-OWN-IN.** The same
-sole box and the same inline nested match, but the payload is CONSTRUCTED at the construct site — so it is
-moved in, the frame really is the allocation's only owner, and the program is correct with or without this
-rule. Its answer therefore attributes the fault above to the co-own-in and to nothing about
-nesting, depth, or the inline spelling. It also pins the cost of the cure: this shape gains a refcount pair
-it does not need, which is the price of a box's soleness not being transitive.
-
-⛔ **READ THE NAME AS A CLAIM ABOUT THE PROGRAM, NEVER ABOUT THE EMITTED CODE.** The payload here *is*
-genuinely the allocation's only reference — that is why the case is named so — but the compiler deliberately
-**does not CLAIM `sole` for it**, because proving it would need a per-box "every payload was moved in" bit
-and that would be a third ownership state (see `OwnedHeapExclusivity`). So the `__mm_incref`
-in this case's emitted code is CORRECT AND OWED, not a missed optimization. A future reader who takes the title as a
-codegen claim and removes the retain re-arms the destructive write two cases above — the same inference,
-arriving through a test name instead of through a comment.
+**CONTROL TWO.** The same box and the same inline nested match, but the payload is CONSTRUCTED at the construct site, so the frame really is the payload's only owner and the program is correct either way. Its answer attributes the fault above to storing a value the caller still holds, and to nothing about nesting, depth, or the inline spelling.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3093,11 +2734,7 @@ n=52
 ```
 
 <!-- test: a-list-element-removed-from-its-container-may-still-be-co-owned -->
-⛔ **REMOVING AN ELEMENT PROVES THE CONTAINER NO LONGER HOLDS IT — NOT THAT NOBODY DOES.** `list.append(ty)`
-over a BORROWED `ty` co-owns the box through the same `moveManagedValueInto` arm the construct above takes, so
-`removeFirst()` hands back a reference the CALLER still shares. A compiler-emitted element accessor that
-stamped that result SOLE would have the match null the caller's `Ty` slot. The removal is not the question
-the move-out asks.
+**REMOVING AN ELEMENT PROVES THE CONTAINER NO LONGER HOLDS IT, NOT THAT NOBODY DOES.** `list.append(ty)` over a lent `ty` stores its own copy, so `removeFirst()` hands back a value the caller's `ty` does not share, and matching the result must leave the caller's `Ty` whole.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3134,11 +2771,7 @@ n=56 again=56
 ```
 
 <!-- test: the-array-spelling-of-a-removed-element-was-never-wrong -->
-⭐⭐ **THE CONTROL THAT NAMES THE DOOR.** `Array.remove` is a CORPUS member, so its result arrives
-through `enrolOwnedCallTemp` — the user-call door, which is co-owned because a `return` may launder a borrow.
-`List.removeFirst` is COMPILER-EMITTED and goes through `emitContainerElementAccessor`'s `owned` arm, which
-must not claim sole either. Two spellings of one operation are what locate the hazard at the door and not at
-removal; both answer the same way.
+**THE CONTROL THAT NAMES THE DOOR.** `Array.remove` and `List.removeFirst` are two spellings of one operation: both hand back an element that matching must not use to empty a slot the caller reads, and both answer the same way.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3174,21 +2807,8 @@ end 'main'
 n=56 again=56
 ```
 
-<!-- test: a-borrowed-payload-outlives-a-callee-that-frees-its-box -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-⭐⭐ **THE RETAIN IS LOAD-BEARING, AND THIS IS THE PROGRAM THAT SAYS SO.** `retainBorrowedPayload`'s
-`__mm_incref` is unconditional for the writable binding this `var` scrutinee gives the arm, and the
-question is whether an arm that consumes its payload ONCE —
-as the single argument of the arm's one call — could skip it. **It cannot.** The arm here is
-`filled(s) gives cell.replaceThenMeasure(s)`: one call, one use, nothing else in the arm. The callee reassigns
-`self.slot`, which releases the box `s` was borrowed out of and drives the payload's refcount to zero; the
-`refill` allocation then reuses the freed record through the slab free list and the read comes back garbage.
-The binding's SECOND reference is the whole of what carries it across that call's overwrite of the
-`slot` field.
-⛔ **BOTH WAYS.** With the incref: `measured=62055`. With `retainBorrowedPayload` made a no-op, the same
-source through the same compiler prints `measured=1085102592571149903` **and still exits 0** — a silent wrong
-answer, neither a crash nor a leak, so an `exitcode` pin alone would not catch it. The rest of the suite
-stays green under that elision; this is the case that does not.
+<!-- test: error.a-call-that-replaces-the-owner-of-a-borrowed-payload-is-refused -->
+The arm of a `match` on `cell.slot` binds `s`, a payload lent out of the box the field holds, and makes one call with it: `replaceThenMeasure` is a `mutates self` method that reassigns the field, which would free the box `s` was lent from before the callee reads it. The call is refused where the arm changes `cell` (E3186); the fix the message names is to copy the payload out with `.clone()` first.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3200,21 +2820,21 @@ end 'Slot'
 type Cell
 	export var slot as Slot
 
-	static function create(slot Slot) returns Self
+	static function create(consumes slot Slot) returns Self
 		return Self{slot: slot}
 	end 'create'
 
 	// Frees the box its argument was borrowed out of, BEFORE reading the argument. The
 	// `refill` allocation is what makes the freed record's reuse observable rather than benign.
-	function replaceThenMeasure(borrowed String) returns Integer
+	function replaceThenMeasure(mutates self, borrowed String) returns Integer
 		self.slot = Slot.empty(7)
 		let refill = "a fresh allocation of its own, reusing the freed record"
-		return (borrowed.byteLength() * 1000 + refill.byteLength()) as Integer
+		return try (borrowed.byteLength() * 1000 + refill.byteLength()) as Integer otherwise panic("out of range")
 	end 'replaceThenMeasure'
 end 'Cell'
 
 function main() returns ExitCode
-	let cell = Cell.create(Slot.filled("the borrowed payload, long enough to be a real heap allocation"))
+	var cell = Cell.create(Slot.filled("the borrowed payload, long enough to be a real heap allocation"))
 	let measured = match cell.slot 'm'
 		filled(s) gives cell.replaceThenMeasure(s)
 		empty(n) gives n
@@ -3223,19 +2843,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-measured=62055
+```maxoncstderr
+error E3186: <fragment>:28:19: 'cell' is borrowed by a binding of an enclosing match on 'cell.slot'; copy the payload out with '.clone()' before changing it, or change it after the match
 ```
 
 <!-- test: the-same-arm-with-a-callee-that-frees-nothing -->
-⭐ **THE CONTROL FOR THE CASE ABOVE, AND THE CONTRAST IS THE DIAGNOSIS.** The identical program with the
-field reassignment taken out of the callee prints the same number with the retain and without it, so the
-discriminator is the callee's release of the box — not the arm's shape, not the payload's kind, and not the
-fact that a call is what consumes it. Pinned so that a future elision cannot be justified by *"the binding is
-used once, as an argument"*: that sentence is true of both programs and only one of them survives it.
+**THE CONTROL FOR THE CASE ABOVE.** The identical program with the field reassignment taken out of the callee compiles and prints the same number the refused program would have: the discriminator is the callee's change to the box the payload is lent from, not the arm's shape, not the payload's kind, and not the fact that a call is what receives it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3437,16 +3050,8 @@ end 'main'
 celsius 21.5
 ```
 
-<!-- test: a-read-only-payload-outlives-the-replacement-of-its-owner -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-A payload bound out of a union that no name can write, here a `let` field, is still borrowed from the box that holds
-it, and the box from the record that holds that. `measure` binds `s` and makes one call with it; the call
-replaces the `Holder` a `Shelf` holds, which frees the box and drives the payload's count to zero, and the
-allocations in `reuse` take the freed record before the read. The payload is built at run time, because a literal is an
-immortal record no release can free. The hold the binding takes is lowered to the reference that carries it across
-the call that replaces the holder, as it does across the call that overwrites a union field in
-`a-read-only-payload-outlives-the-overwrite-of-the-union-field-that-holds-it`, so the answer is `68063` and not the
-bytes the freed record became.
+<!-- test: error.a-call-that-replaces-the-holder-of-a-borrowed-payload-is-refused -->
+A payload bound out of a union held by a `let` field is still lent from the box that holds it, and the box from the record that holds that. `measure` binds `s` in a `match` on `shelf.holder.slot` and makes one call that hands `mutates shelf` to a function that replaces `shelf.holder`: the call is refused (E3186), because it would free what `s` was lent from.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3458,7 +3063,7 @@ end 'Slot'
 type Holder
 	export let slot as Slot
 
-	static function create(slot Slot) returns Self
+	static function create(consumes slot Slot) returns Self
 		return Self{slot: slot}
 	end 'create'
 end 'Holder'
@@ -3466,12 +3071,12 @@ end 'Holder'
 type Shelf
 	export var holder as Holder
 
-	static function create(holder Holder) returns Self
+	static function create(consumes holder Holder) returns Self
 		return Self{holder: holder}
 	end 'create'
 end 'Shelf'
 
-function measure(shelf Shelf) returns Integer
+function measure(mutates shelf Shelf) returns Integer
 	return match shelf.holder.slot 'm'
 		filled(s) gives replaceThenMeasure(s, shelf: shelf)
 		empty(n) gives n
@@ -3485,34 +3090,27 @@ end 'text'
 function reuse(borrowed String) returns Integer
 	let refill = "r{borrowed.byteLength()} a fresh allocation of its own, reusing the freed record, yes"
 	let again = "q{refill.byteLength()} another allocation of its own, reusing the freed record, ok"
-	return (borrowed.byteLength() * 1000 + again.byteLength()) as Integer
+	return try (borrowed.byteLength() * 1000 + again.byteLength()) as Integer otherwise panic("out of range")
 end 'reuse'
 
-function replaceThenMeasure(borrowed String, shelf Shelf) returns Integer
+function replaceThenMeasure(borrowed String, mutates shelf Shelf) returns Integer
 	shelf.holder = Holder.create(Slot.empty(7))
 	return reuse(borrowed)
 end 'replaceThenMeasure'
 
 function main() returns ExitCode
-	let shelf = Shelf.create(Holder.create(Slot.filled(text(5))))
+	var shelf = Shelf.create(Holder.create(Slot.filled(text(5))))
 	let measured = measure(shelf)
 	print("measured={measured}")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-measured=68063
+```maxoncstderr
+error E3186: <fragment>:27:48: 'shelf' is borrowed by a binding of an enclosing match on 'shelf.holder.slot'; copy the payload out with '.clone()' before changing it, or change it after the match
 ```
 
-<!-- test: a-read-only-payload-outlives-the-overwrite-of-the-union-field-that-holds-it -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-A `match` on a `var` union field binds a payload nothing can write through, so the binding is borrowed from the box
-the field holds. `measure` binds `s` and makes one call; the call assigns the field, which frees the old box and
-drives the payload's count to zero. `reuse` then reads the payload's length and allocates, so the answer is `68063`
-and not the poisoned bytes the freed record became.
+<!-- test: error.a-call-that-overwrites-the-union-field-that-holds-a-borrowed-payload-is-refused -->
+A `match` on a `var` union field binds a payload lent from the box the field holds. `measure` binds `s` and makes one call, to a `mutates self` method that assigns the field, which would free the box the payload is lent from: the call is refused (E3186), and the message names the fix, to copy the payload out with `.clone()` before changing it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3524,13 +3122,18 @@ end 'LSlot'
 type VarHolder
 	export var slot as LSlot
 
-	static function create(slot LSlot) returns Self
+	static function create(consumes slot LSlot) returns Self
 		return Self{slot: slot}
 	end 'create'
 
-	function measure() returns Integer
+	function resetThenLen(mutates self, s String) returns Integer
+		self.slot = LSlot.lempty(1)
+		return reuse(s)
+	end 'resetThenLen'
+
+	function measure(mutates self) returns Integer
 		return match slot 'm'
-			lfilled(s) gives resetThenLen(self, s: s)
+			lfilled(s) gives self.resetThenLen(s)
 			lempty(n) gives n
 		end 'm'
 	end 'measure'
@@ -3543,34 +3146,22 @@ end 'text'
 function reuse(borrowed String) returns Integer
 	let refill = "r{borrowed.byteLength()} a fresh allocation of its own, reusing the freed record, yes"
 	let again = "q{refill.byteLength()} another allocation of its own, reusing the freed record, ok"
-	return (borrowed.byteLength() * 1000 + again.byteLength()) as Integer
+	return try (borrowed.byteLength() * 1000 + again.byteLength()) as Integer otherwise panic("out of range")
 end 'reuse'
 
-function resetThenLen(h VarHolder, s String) returns Integer
-	h.slot = LSlot.lempty(1)
-	return reuse(s)
-end 'resetThenLen'
-
 function main() returns ExitCode
-	let vh = VarHolder.create(LSlot.lfilled(text(5)))
+	var vh = VarHolder.create(LSlot.lfilled(text(5)))
 	let d = vh.measure()
 	print("d={d}")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-d=68063
+```maxoncstderr
+error E3186: <fragment>:23:21: 'self' is borrowed by a binding of an enclosing match on 'self.slot'; copy the payload out with '.clone()' before changing it, or change it after the match
 ```
 
-<!-- test: a-read-only-payload-outlives-a-reassignment-through-a-by-reference-parameter -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-A `mutable` parameter is handed the caller's storage, not a value, so the callee's store replaces whatever slot the
-argument names. `wipeThenLen` passes `h.slot` to `wipe`, which assigns it, while the arm of the `match` on
-that same field still holds `s`. The binding is counted across the call, so `reuse` reads the payload it bound and the
-answer is `68063`.
+<!-- test: error.a-call-that-reassigns-the-field-passed-by-reference-while-a-payload-is-borrowed-is-refused -->
+A `mutates` parameter is handed the caller's storage, not a value, so the callee's store replaces whatever slot the argument names. `wipeThenLen` is handed `self.slot` and passes it to `wipe`, which assigns it, while the arm of the `match` on that same field still holds `s`: the call is refused (E3186).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3582,13 +3173,13 @@ end 'LSlot'
 type VarHolder
 	export var slot as LSlot
 
-	static function create(slot LSlot) returns Self
+	static function create(consumes slot LSlot) returns Self
 		return Self{slot: slot}
 	end 'create'
 
-	function measure() returns Integer
+	function measure(mutates self) returns Integer
 		return match slot 'm'
-			lfilled(s) gives wipeThenLen(self, s: s)
+			lfilled(s) gives wipeThenLen(self.slot, s: s)
 			lempty(n) gives n
 		end 'm'
 	end 'measure'
@@ -3601,28 +3192,25 @@ end 'text'
 function reuse(borrowed String) returns Integer
 	let refill = "r{borrowed.byteLength()} a fresh allocation of its own, reusing the freed record, yes"
 	let again = "q{refill.byteLength()} another allocation of its own, reusing the freed record, ok"
-	return (borrowed.byteLength() * 1000 + again.byteLength()) as Integer
+	return try (borrowed.byteLength() * 1000 + again.byteLength()) as Integer otherwise panic("out of range")
 end 'reuse'
 
 function wipe(mutates u LSlot)
 	u = LSlot.lempty(1)
 end 'wipe'
 
-function wipeThenLen(h VarHolder, s String) returns Integer
-	wipe(h.slot)
+function wipeThenLen(mutates slot LSlot, s String) returns Integer
+	wipe(slot)
 	return reuse(s)
 end 'wipeThenLen'
 
 function main() returns ExitCode
-	let vh = VarHolder.create(LSlot.lfilled(text(5)))
+	var vh = VarHolder.create(LSlot.lfilled(text(5)))
 	let d = vh.measure()
 	print("d={d}")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-d=68063
+```maxoncstderr
+error E3186: <fragment>:18:38: 'self.slot' is borrowed by a binding of an enclosing match on 'self.slot'; copy the payload out with '.clone()' before changing it, or change it after the match
 ```

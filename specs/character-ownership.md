@@ -7,26 +7,25 @@ category: types
 
 ## Documentation
 
-# A `Character` is MINTED per trip, and dropped per trip
+# A `for` loop over a `String` gives its clusters as lent `String`s
 
-`for c in s` walks a `String`'s extended grapheme clusters (UAX #29). Unlike `for x in <Array>`,
-where the element is a counted reference to a value the array also holds, a String's clusters are
-**stored nowhere** —
-the record holds bytes, and a `Character` is a record — so each trip **allocates** one and this loop
-is its only owner.
+`for c in s` walks a `String`'s extended grapheme clusters (UAX #29). Each cluster `c` is a `String` that views the bytes of
+`s` and is lent to the trip, so no trip allocates: `found = c` is refused (E3900), `found = c.clone()` gives a `String` of
+its own, and `s` is lent for the whole loop, so rebinding or changing it in the body is refused (E3186).
 
 ```text
-for c in "café" 'each'      // 4 trips, 4 Characters minted, 4 dropped
+for c in "café" 'each'      // 4 trips, 4 lent Strings
     print("{c}")
 end 'each'
 ```
 
-Every path out of a trip drops it: the body's fall-through, `continue`, `break`, and a `return` out
-of the loop. A leak on any of them fails the run with exit code 101.
+Every path out of a trip ends the lend: the body's fall-through, `continue`, `break`, and a `return` out of the loop. A leak
+on any of them fails the run with exit code 101.
 
-A `Character` shares its 48-byte record with a `String`, but it is a **distinct type**: `s == c` is a
-type error, `print(c)` is refused (it takes a `String`), and interpolation — `"{c}"` — is how a
-Character reaches stdout.
+A `Character` is a type of its own, the type of a character literal such as `'é'`: it shares its record with a `String` but is
+a **distinct type**, so `s == c` between a `Character` and a `String` is a type error, passing a cluster where a `Character` is
+declared is refused, `print(c)` of a `Character` is refused (it takes a `String`), and interpolation — `"{c}"` — is how a
+`Character` reaches stdout.
 
 ## Tests
 
@@ -278,20 +277,20 @@ end 'main'
 error E3005: specs/character-ownership/print-takes-a-string-not-a-character.maxon:4:2: argument type mismatch for 'text': expected 'String', got 'Character'
 ```
 
-<!-- test: character-parameter-and-equality -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
-### A `Character` is nameable as a declared type
-
+<!-- test: a-loops-cluster-is-a-string-and-is-passed-as-one -->
+### A cluster of a loop is a `String`, nameable as a declared type and compared as one
+`for c in s` gives each grapheme cluster as a `String`, so a function that takes the cluster declares a `String`, and `==`
+compares it with another `String`.
 ```maxon
-function isTarget(c Character, target Character) returns bool
+function isTarget(c String, target String) returns bool
 	return c == target
 end 'isTarget'
 
 function main() returns ExitCode
 	var hits = 0 as Count
 	for c in "héllo wörld" 'each'
-		if isTarget(c, target: 'ö') 'match'
-			hits = hits + 1
+		if isTarget(c, target: "ö") 'match'
+			hits = try hits + 1 otherwise panic("a small count")
 		end 'match'
 	end 'each'
 	print("{hits}\n")
@@ -355,30 +354,48 @@ end 'main'
 50
 ```
 
-<!-- test: loop-element-moves-into-an-outer-var -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
-### Assigning the trip's cluster to an outer `var` MOVES it
+<!-- test: error.a-loops-cluster-is-not-moved-into-an-outer-var -->
+### Assigning the trip's cluster to an outer `var` is refused
+The cluster of a trip is lent by the loop and owned by it, so `found = c` would give `found` a second owner of the same `String`;
+the loop's value is cloned into the outer `var` instead (`a-loops-cluster-is-kept-in-an-outer-var-as-a-clone`).
+```maxon
+function lastOf(s String) returns String
+	var found = "é"
+	for c in s 'each'
+		found = c
+	end 'each'
+	return found
+end 'lastOf'
 
-`found = c` must move the minted cluster into `found` — dropping whatever `found` held — not copy it.
-The element carries its owned-heap provenance; a reassignment that saw a borrow would promote a COPY
-(a second allocation per trip) and leave the original with no owner: exit 101.
+function main() returns ExitCode
+	print("{lastOf("héllö")}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3900: <fragment>:5:11: 'c' is borrowed, not owned, so it cannot be moved into variable 'found'; use 'c.clone()' to give it its own copy
+```
 
+<!-- test: a-loops-cluster-is-kept-in-an-outer-var-as-a-clone -->
+### Keeping the trip's cluster in an outer `var` takes a clone of it
+The cluster of a trip is lent by the loop, so `found = c` is refused (E3900) and `found = c.clone()` gives `found` a
+`String` of its own: the last cluster is still there after the loop, and fifty rounds leave nothing behind.
 ```maxon
 function reassignInLoop(s String) returns Integer
 	var n = 0 as Integer
-	var found = 'é'
+	var found = "é"
 	for c in s 'each'
-		found = c
-		n = n + 1
+		found = c.clone()
+		n = try n + 1 otherwise panic("a small count")
 	end 'each'
-	n = n + 1 if found == found else n
+	n = (try n + 1 otherwise panic("a small count")) if found == found else n
 	return n
 end 'reassignInLoop'
 
-function lastOf(s String) returns Character
-	var found = 'é'
+function lastOf(s String) returns String
+	var found = "é"
 	for c in s 'each'
-		found = c
+		found = c.clone()
 	end 'each'
 	return found
 end 'lastOf'
@@ -388,7 +405,7 @@ function main() returns ExitCode
 	var t = 0 as Integer
 	let word = "héllö"
 	while i < 50 'rep'
-		t = t + reassignInLoop(word)
+		t = try t + reassignInLoop(word) otherwise panic("a small total")
 		print("{lastOf(word)}")
 		i = i + 1
 	end 'rep'
@@ -406,19 +423,15 @@ typealias Integer = int(i64.min to i64.max)
 t=300
 ```
 
-<!-- test: promoting-a-character-keeps-its-type -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
-### A `var` Character stays a Character
-
-A `var`'s managed initializer is promoted to an owned copy at its declaration, and the copy is built
-by the interpolation encoder — whose result is a String. Keeping the source's type is what makes the
-next line legal; typed `String`, `found` would make the assignment E3005.
-
+<!-- test: a-var-string-takes-the-clone-of-a-loops-cluster -->
+### A `var` String takes the clone of a cluster and keeps it
+`found` starts as a `String` and takes a clone of each cluster of the loop, so after the loop it holds the last one and
+its byte length.
 ```maxon
 function main() returns ExitCode
-	var found = 'é'
+	var found = "é"
 	for c in "ab中" 'each'
-		found = c
+		found = c.clone()
 	end 'each'
 	print("{found} {found.byteLength()}\n")
 	return 0
@@ -431,14 +444,11 @@ end 'main'
 中 3
 ```
 
-<!-- test: character-literal-adopts-the-character-type -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
-### A character literal in a Character-expecting position IS a Character
-
-Every character literal IS a `Character`, so no position has to ask for one: `c == 'a'` inside
-`for c in s`, `found = 'z'` into a `Character` var and `return 'a'` from `returns Character` are all the
-literal's own type meeting itself. What the case measures is the behaviour and not the route to it.
-
+<!-- test: a-character-literal-is-a-character-and-a-cluster-compares-with-string-literals -->
+### A character literal is a `Character`, and a cluster of a loop compares with `String` literals
+`return 'a'` from `returns Character` and `found = 'z'` into a `Character` var are the literal's own type meeting itself,
+and `c == "a"` inside `for c in s` is a `String` meeting a `String`. What the case measures is the behaviour and not the
+route to it.
 ```maxon
 function firstAscii() returns Character
 	return 'a'
@@ -447,20 +457,20 @@ end 'firstAscii'
 function main() returns ExitCode
 	var n = 0 as Count
 	for c in "banana" 'scan'
-		if c == 'a' 'hit'
-			n = n + 1
+		if c == "a" 'hit'
+			n = try n + 1 otherwise panic("a small count")
 		end 'hit'
 	end 'scan'
 	var m = 0 as Count
 	for c in "banana" 'scan2'
-		if c != 'a' 'miss'
-			m = m + 1
+		if c != "a" 'miss'
+			m = try m + 1 otherwise panic("a small count")
 		end 'miss'
 	end 'scan2'
 	var w = 0 as Count
 	for c in "héllö théré" 'scan3'
-		if 'é' == c 'lhs'
-			w = w + 1
+		if "é" == c 'lhs'
+			w = try w + 1 otherwise panic("a small count")
 		end 'lhs'
 	end 'scan3'
 	var found = 'é'
@@ -505,10 +515,10 @@ end 'main'
 2 5
 ```
 
-<!-- test: character-literal-at-a-call-argument -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
-### Character literal at a call argument
-
+<!-- test: error.a-loops-cluster-is-not-a-character-argument -->
+### A cluster of a loop is a `String`, so it is not a `Character` argument
+A `for` loop over a `String` gives each grapheme cluster as a `String`, whatever the call it reaches declares: passing
+it where a `Character` is declared is refused at the call, though the literal `'a'` beside it is a `Character`.
 ```maxon
 function isTarget(c Character, target Character) returns bool
 	return c == target
@@ -525,20 +535,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-3
+```maxoncstderr
+error E3005: <fragment>:9:6: argument type mismatch for 'c': expected 'Character', got 'String'
 ```
 
-<!-- test: rebinding-the-iterated-string-walks-the-old-string -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-### Rebinding `s` inside `for c in s` leaves the loop on the string it started on
+<!-- test: error.rebinding-the-iterated-local-string-is-refused -->
+### Rebinding `s` inside `for c in s` is refused at the write
 
-The loop holds its own reference to the string it evaluated on entry, so rebinding the variable in
-the body changes what `s` names and not what the loop walks: all 20 clusters of the old string are
-visited.
+The loop lends the string it walks, so rebinding the variable in the body is refused at the line, wherever in the body it
+stands.
 
 ```maxon
 function main() returns ExitCode
@@ -546,60 +551,24 @@ function main() returns ExitCode
 	var n = 0 as Count
 	var seen = ""
 	for c in s 'each'
-		n = n + 1
+		n = try n + 1 otherwise panic("a small count")
 		if n == 2 'swap'
 			s = "z"
 		end 'swap'
-		seen.append("{c}")
+		seen = "{seen}{c}"
 	end 'each'
 	print("{n} {seen} {s}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-20 abcdefgh ijklmnop 42 z
+```maxoncstderr
+error E3186: <fragment>:9:4: 's' is borrowed by the enclosing loop over 's', which lends its elements while the body runs; loop over a copy: 'for x in s.clone()', or change it after the loop
 ```
 
-<!-- test: appending-to-the-iterated-string-extends-the-iteration -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-### Appending to the iterated String extends the walk
-
-A mutating method changes the record the loop walks, and the loop re-reads its length every step,
-so the two bytes appended in the body are visited too.
-
-```maxon
-function main() returns ExitCode
-	var s = "heap string number {40 + 2} here"
-	var n = 0 as Count
-	var seen = ""
-	for c in s 'each'
-		n = n + 1
-		if s.byteLength() < 28 'grow'
-			s.append("!")
-		end 'grow'
-		seen.append("{c}")
-	end 'each'
-	print("{n} {seen} {s}\n")
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-28 heap string number 42 here!! heap string number 42 here!!
-```
-
-<!-- test: rebinding-a-module-string-in-body-walks-the-old-string -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-### Rebinding a `mutable` String parameter inside a `for` over it
-
-The same rule for a `mutable` parameter: the loop walks the 86-byte string it started on, and `k` totals
-the byte length of every cluster of it.
-
+<!-- test: error.rebinding-a-mutates-string-inside-a-for-over-it-is-refused -->
+### Rebinding a `mutates` String parameter inside a `for` over it is refused
+The loop lends the string it walks while its body runs, so the rebinding `banner = "z"` inside it is refused at the line,
+whatever `k` totals.
 ```maxon
 typealias ByteTally = int(0 to 1000)
 
@@ -608,7 +577,7 @@ function walk(mutates banner String) returns ByteTally
 	var k = 0 as ByteTally
 	for c in banner 'l'
 		banner = "z"
-		k = k + (c.byteLength() as ByteTally)
+		k = try k + (try c.byteLength() as ByteTally otherwise panic("a small length")) otherwise panic("a small total")
 	end 'l'
 	return k
 end 'walk'
@@ -620,30 +589,22 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-86 z
+```maxoncstderr
+error E3186: <fragment>:8:3: 'banner' is borrowed by the enclosing loop over 'banner', which lends its elements while the body runs; loop over a copy: 'for x in banner.clone()', or change it after the loop
 ```
 
-<!-- test: a-character-array-takes-a-borrowed-literal -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
-### An `Array with Character` accepts a literal, exactly as an `Array with String` does
-
-A move into durable storage picks its protocol off the element's RECORD, not off its type: a borrowed
-byte record is COPIED into a fresh owned one. Asked as `tagIsText`, a Character element would take the
-aggregate arm and `a.push('é')` would be refused as *"a struct/union has no `clone`"* — on a value whose
-clone is `__str_clone`, and while the identical literal into a struct FIELD is accepted.
-
+<!-- test: a-character-array-takes-a-literal-per-trip -->
+### An `Array with Character` accepts a literal, once per trip
+`a.push('é')` stores a `Character` literal in the array, as `Array with String` stores a `String` literal, and the loop over
+`s` pushes it once per cluster: 6 per call, 1200 in all.
 ```maxon
 typealias CharArray = Array with Character
 
 function build(s String) returns Integer
-	let a = CharArray.create(0)
+	var a = CharArray.create(0)
 	a.push('é')
-	for c in s 'each'
-		a.push(c)
+	for _ in s 'each'
+		a.push('é')
 	end 'each'
 	return a.count()
 end 'build'
@@ -652,7 +613,7 @@ function main() returns ExitCode
 	var i = 0 as Count
 	var t = 0 as Integer
 	while i < 200 'rep'
-		t = t + build("héllö")
+		t = try t + build("héllö") otherwise panic("a small total")
 		i = i + 1
 	end 'rep'
 	print("{t}\n")
@@ -702,15 +663,11 @@ end 'main'
 ```
 
 <!-- test: panic-takes-a-string-not-a-character -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ### `panic` takes a string literal, and a Character is not one
 
-The near-twin of `print-takes-a-string-not-a-character`. ⚠ **The two doors ask DIFFERENT questions and
-this case does not pin `tagIsText`** — `print` does, but `panic`'s argument must be a string **literal**, not merely a
-value of string type, because its message is baked into `.rdata` at parse time along with the file and
-line the runtime prints. A `'中'` is a character-literal token, so it is refused at the literal door
-before any type tag is consulted — which is why the message names the rule that actually rejected it.
-
+The near-twin of `print-takes-a-string-not-a-character`: `panic`'s argument must be a string **literal**, because its message
+is baked in at parse time along with the file and line the runtime prints. A `'中'` is a character-literal token, so the
+parser stops at it as it stops at any stray word in that place, with its generic error.
 ```maxon
 function main() returns ExitCode
 	let c = '中'
@@ -718,16 +675,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/character-ownership/panic-takes-a-string-not-a-character.maxon:4:8: 'panic' requires a string literal, but its argument is Character
+error E2010: <fragment>:4:8: Expected a string but got 'c'
 ```
 
-<!-- test: an-array-literal-element-is-not-a-character -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-### An array literal infers no element type from a Character
-
-A type-side site of `tagIsText`, and the one whose wrong answer is SILENT: with
-`tagIsText` answering for a Character, `['é']` infers `Array with String` and stores Characters in it.
-
+<!-- test: an-array-literal-of-characters-is-an-array-with-character -->
+### An array literal of `Character`s is an `Array with Character`
+`['é', 'ö']` holds two `Character`s, so the literal is an array of two elements, not an array of `String`s.
 ```maxon
 function main() returns ExitCode
 	let a = ['é', 'ö']
@@ -735,18 +688,17 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/character-ownership/an-array-literal-element-is-not-a-character.maxon:3:11: Unsupported: an array literal element of type 'Character' — a literal's elements are an integer, a float, a bool, a String, a struct, or a boxed union (a bare `[…]` infers the type from the first element)
+```exitcode
+0
+```
+```stdout
+2
 ```
 
-<!-- test: a-single-byte-literal-adopts-on-the-left-too -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
-### The LEFT operand's literal is judged against the RIGHT one
-
-A one-word transposition — the left operand asking its own tag instead of the other side's — leaves every
-other case green: `integerizedOperand` is asked of both operands, each against what the OTHER is, and a
-left operand compared with itself would answer about nothing.
-
+<!-- test: error.a-character-literal-on-the-left-is-not-a-string -->
+### The LEFT operand's literal is a `Character` too, and a cluster is not
+`'a'` on the left of `==` and of `!=` is a `Character`, and the cluster of the loop on the right is a `String`, so each
+comparison is refused.
 ```maxon
 function main() returns ExitCode
 	var n = 0 as Count
@@ -765,11 +717,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-3 3
+```maxoncstderr
+error E3005: <fragment>:5:10: type mismatch: 'cannot compare Character with String'
+error E3005: <fragment>:11:10: type mismatch: 'cannot compare Character with String'
 ```
 
 <!-- test: a-character-literal-receiver-is-not-a-try-block-label -->
@@ -963,12 +913,8 @@ error E3005: specs/character-ownership/a-cluster-has-no-integer-reading.maxon:4:
 ```
 
 <!-- test: an-ascii-array-literal-is-a-character-array-too -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-### `['a', 'b']` infers the same element type `['é', 'ö']` does
-
-The two literals are one kind of array, and the compiler refuses a `Character` array in both — a one-byte
-literal array is not an `Array with integer`.
-
+### `['a', 'b']` is an array of `Character`s as `['é', 'ö']` is
+The two literals are one kind of array: a one-byte literal array is not an `Array with integer`, and holds two elements.
 ```maxon
 function main() returns ExitCode
 	let a = ['a', 'b']
@@ -976,6 +922,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/character-ownership/an-ascii-array-literal-is-a-character-array-too.maxon:3:11: Unsupported: an array literal element of type 'Character' — a literal's elements are an integer, a float, a bool, a String, a struct, or a boxed union (a bare `[…]` infers the type from the first element)
+```exitcode
+0
+```
+```stdout
+2
 ```

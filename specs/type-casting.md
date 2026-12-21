@@ -19,7 +19,7 @@ Only widening casts that never lose data are permitted:
 int -> float      // 64-bit signed to 64-bit double (may lose precision for large values)
 ```
 
-A cast to the type the value already has converts nothing and is refused (E3010, below).
+A cast to the type the value already has converts nothing and is accepted (see "Casts That Convert Nothing", below).
 
 Casts between ranged-int typealiases (e.g. `int(0 to u8.max)` to `int(i64.min to i64.max)`) are
 always permitted, and they are REQUIRED: every `typealias` is a nominally distinct type, and `as` is
@@ -34,7 +34,7 @@ value is checked at run time.
 A cast between two tuple types converts element by element, and each element converts exactly as
 `element as T` would, with every refusal, diagnostic and range check that cast has: an integer fit, an
 integer into a float, a float fit, an interface box, a handle widening, a recovery that fails with
-`CastError`, a function-shape rebrand, and a nested tuple. E3010 is judged once, for the cast as written. An
+`CastError`, a function-shape rebrand, and a nested tuple. An
 element that only rebrands (it denotes the same type) is not converted. A tuple cast takes its operand, as
 `let` does: the source cannot be used after it (E3102), a borrowed tuple cannot be cast (E3900), and a cast
 of a copy, `t.clone() as T`, keeps the source. A cast that can fail checks every element of the whole operand
@@ -366,22 +366,17 @@ end 'main'
 error E3009: specs/type-casting/error.byte-to-bool.maxon:7:12: Cannot cast from Byte to bool
 ```
 
-### Unneeded Casts (Compile Error E3010)
+### Casts That Convert Nothing
 
-A cast whose target names the value's OWN alias is rejected: it converts nothing.
-So is a numeric literal cast to exactly the type its destination already declares — a call
-argument's parameter, a `return`'s declared result, a struct-literal field or a stored field:
-the literal is checked against that type without the cast. So is a literal cast in an untyped
-`let` when every use of the `let` would take the constant it otherwise holds the same way; a
-top-level `let` keeps its cast, and so does one a closure captures.
-A literal cast stays legal where nothing declares the type — an untyped `var`, an operand, an
-array-literal element, a join of `gives`/`if`-`else`/`otherwise` arms, a generic `T` slot, a
-`let` some use of which needs the alias.
+A cast whose target names the value's OWN alias converts nothing, and it is accepted: the value passes
+through. So is a numeric literal cast to exactly the type its destination already declares — a call
+argument's parameter, a `return`'s declared result, a struct-literal field or a stored field — and a
+literal cast in an untyped `let`.
 A cast naming a DIFFERENT alias is real work whichever way the two ranges run — it
-re-declares the value's type and carries the target's range check — so it compiles.
+re-declares the value's type and carries the target's range check.
 
-<!-- test: error.unneeded.same-type-int -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: a-cast-to-the-type-an-integer-has-is-accepted -->
+A cast to the alias the value already has converts nothing, and it is accepted: the value passes through.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -393,52 +388,37 @@ end 'identity'
 function main() returns ExitCode
 	let x = identity(42)
 	let y = x as Integer
-	return y
+	print("{y}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3010: specs/type-casting/error.unneeded.same-type-int.maxon:11:12: unneeded cast: 'Integer' already fits in 'Integer'
+```exitcode
+0
+```
+```stdout
+42
 ```
 
-<!-- test: error.unneeded.same-type-float -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-
-typealias Float = float(f64.min to f64.max)
-
-function identity(x Float) returns Float
-	return x
-end 'identity'
-
-function main() returns ExitCode
-	let f = identity(42.0)
-	let g = f as Float
-	return trunc(g)
-end 'main'
-```
-```maxoncstderr
-error E3010: specs/type-casting/error.unneeded.same-type-float.maxon:11:12: unneeded cast: 'Float' already fits in 'Float'
-```
-
-<!-- test: error.unneeded.same-type-byte -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: a-cast-to-the-type-a-byte-has-is-accepted -->
+The same cast of a `Byte`: accepted, and four casts in a row each pass the value through.
 ```maxon
 
 typealias Byte = int(0 to u8.max)
 
 function main() returns ExitCode
-	let b = 42 as Byte
+	let a = 42 as Byte
+	let b = a as Byte
 	let c = b as Byte
-	return c
+	let d = c as Byte
+	return d
 end 'main'
 ```
-```maxoncstderr
-error E3010: specs/type-casting/error.unneeded.same-type-byte.maxon:7:12: unneeded cast: 'Byte' already fits in 'Byte'
+```exitcode
+42
 ```
 
-<!-- test: error.unneeded.literal-named-argument -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-A literal cast to the type its parameter already declares converts nothing: the argument is range-checked against that type anyway.
+<!-- test: a-literal-cast-to-the-type-of-its-named-parameter-is-accepted -->
+A literal cast to the type its parameter declares is accepted, and the argument is the literal.
 ```maxon
 typealias ByteCount = int(1 to 8)
 
@@ -452,63 +432,14 @@ function readMemory(address Address, bytes ByteCount) returns ByteCount
 end 'readMemory'
 
 function main() returns ExitCode
-	return readMemory(0, bytes: 1 as ByteCount)
+	return readMemory(0, bytes: 3 as ByteCount)
 end 'main'
 ```
-```maxoncstderr
-error E3010: <fragment>:13:32: unneeded cast: the literal 1 already fits in 'ByteCount'
+```exitcode
+3
 ```
 
-<!-- test: error.unneeded.literal-argument-through-interface -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-The same argument reached through an interface-typed receiver: the interface's declared parameter is the destination.
-```maxon
-typealias ByteCount = int(1 to 8)
-
-typealias Address = int(0 to 4096)
-
-interface Backend
-	function readMemory(address Address, bytes ByteCount) returns ByteCount
-end 'Backend'
-
-type Ram implements Backend
-	let base as Address
-
-	static function create() returns Self
-		return Self{base: 0}
-	end 'create'
-
-	function readMemory(address Address, bytes ByteCount) returns ByteCount
-		if address == self.base 'start'
-			return bytes
-		end 'start'
-		return 1
-	end 'readMemory'
-end 'Ram'
-
-type Debugger
-	let backend as Backend
-
-	static function create() returns Self
-		return Self{backend: Ram.create()}
-	end 'create'
-
-	function readByte(address Address) returns ByteCount
-		return self.backend.readMemory(address, bytes: 1 as ByteCount)
-	end 'readByte'
-end 'Debugger'
-
-function main() returns ExitCode
-	let debugger = Debugger.create()
-	return debugger.readByte(0)
-end 'main'
-```
-```maxoncstderr
-error E3010: <fragment>:32:52: unneeded cast: the literal 1 already fits in 'ByteCount'
-```
-
-<!-- test: error.unneeded.literal-positional-argument -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: a-negative-literal-cast-to-the-type-of-its-positional-parameter-is-accepted -->
 A positional argument, and a negative literal: the minus is part of the literal.
 ```maxon
 typealias Delta = int(-10 to 10)
@@ -524,226 +455,48 @@ function main() returns ExitCode
 	return 1
 end 'main'
 ```
-```maxoncstderr
-error E3010: <fragment>:9:14: unneeded cast: the literal -3 already fits in 'Delta'
+```exitcode
+0
 ```
 
-<!-- test: error.unneeded.literal-return -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-typealias Score = int(0 to 100)
-
-function passing() returns Score
-	return 50 as Score
-end 'passing'
-
-function main() returns ExitCode
-	return passing()
-end 'main'
-```
-```maxoncstderr
-error E3010: <fragment>:5:12: unneeded cast: the literal 50 already fits in 'Score'
-```
-
-<!-- test: error.unneeded.literal-struct-field -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-typealias Score = int(0 to 100)
-
-type Result
-	let score as Score
-
-	static function create() returns Self
-		return Self{score: 7 as Score}
-	end 'create'
-
-	function value() returns Score
-		return self.score
-	end 'value'
-end 'Result'
-
-function main() returns ExitCode
-	let result = Result.create()
-	return result.value()
-end 'main'
-```
-```maxoncstderr
-error E3010: <fragment>:8:24: unneeded cast: the literal 7 already fits in 'Score'
-```
-
-<!-- test: error.unneeded.literal-field-store -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-typealias Score = int(0 to 100)
-
-type Counter
-	var score as Score
-
-	static function create() returns Self
-		return Self{score: 0}
-	end 'create'
-
-	function bump()
-		self.score = 9 as Score
-	end 'bump'
-
-	function value() returns Score
-		return self.score
-	end 'value'
-end 'Counter'
-
-function main() returns ExitCode
-	var counter = Counter.create()
-	counter.bump()
-	return counter.value()
-end 'main'
-```
-```maxoncstderr
-error E3010: <fragment>:12:18: unneeded cast: the literal 9 already fits in 'Score'
-```
-
-<!-- test: error.unneeded.literal-float-argument -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: a-float-literal-cast-to-the-type-of-its-parameter-is-accepted -->
+A float literal cast to the type its parameter declares is accepted. A float is checked against a narrower alias at run time, so each cast to `Real` is under a `try`.
 ```maxon
 typealias Real = float(0.0 to 100.0)
 
 function half(x Real) returns Real
-	return x / 2.0
+	return try (x / 2.0) as Real otherwise panic("out of range")
 end 'half'
 
 function main() returns ExitCode
-	if half(2.5 as Real) == 1.25 'halved'
+	if half(try 2.5 as Real otherwise panic("out of range")) == 1.25 'halved'
 		return 0
 	end 'halved'
 	return 1
 end 'main'
 ```
-```maxoncstderr
-error E3010: <fragment>:9:14: unneeded cast: the literal 2.5 already fits in 'Real'
+```exitcode
+0
 ```
 
-<!-- test: error.unneeded.integer-literal-to-float-argument -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-An integer literal meets a float parameter without a cast, so the cast converts nothing here either.
+<!-- test: an-integer-literal-cast-to-a-float-parameter-type-is-accepted -->
+An integer literal meets a float parameter without a cast, and the cast converts it to the same float.
 ```maxon
 typealias Real = float(0.0 to 100.0)
 
 function half(x Real) returns Real
-	return x / 2.0
+	return try (x / 2.0) as Real otherwise panic("out of range")
 end 'half'
 
 function main() returns ExitCode
-	if half(5 as Real) == 2.5 'halved'
+	if half(try 5 as Real otherwise panic("out of range")) == 2.5 'halved'
 		return 0
 	end 'halved'
 	return 1
 end 'main'
 ```
-```maxoncstderr
-error E3010: <fragment>:9:12: unneeded cast: the literal 5 already fits in 'Real'
-```
-
-<!-- test: error.unneeded.literal-cast-to-nested-alias -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-The destination's type may be an alias declared inside an extension body.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias IntegerArray = Array with Integer
-
-extension Array
-	typealias Level = int(0 to 64)
-
-	function topLevel() returns Level
-		return 64 as Level
-	end 'topLevel'
-end 'Array'
-
-function main() returns ExitCode
-	let values = IntegerArray.create(0)
-	return values.topLevel()
-end 'main'
-```
-```maxoncstderr
-error E3010: <fragment>:9:13: unneeded cast: the literal 64 already fits in 'Level'
-```
-
-<!-- test: error.unneeded.literal-float-field-store -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-typealias Real = float(0.0 to 100.0)
-
-type Gauge
-	var level as Real
-
-	static function create() returns Self
-		return Self{level: 0.0}
-	end 'create'
-
-	function fill()
-		self.level = 2.5 as Real
-	end 'fill'
-
-	function value() returns Real
-		return self.level
-	end 'value'
-end 'Gauge'
-
-function main() returns ExitCode
-	var gauge = Gauge.create()
-	gauge.fill()
-	if gauge.value() == 2.5 'filled'
-		return 0
-	end 'filled'
-	return 1
-end 'main'
-```
-```maxoncstderr
-error E3010: <fragment>:12:20: unneeded cast: the literal 2.5 already fits in 'Real'
-```
-
-<!-- test: error.unneeded.literal-arguments-all-reported -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-Every redundant literal cast in one call is reported, not only the first.
-```maxon
-typealias Nib = int(0 to 15)
-
-function pack(a Nib, b Nib) returns Nib
-	if a < b 'ordered'
-		return b
-	end 'ordered'
-	return a
-end 'pack'
-
-function main() returns ExitCode
-	return pack(1 as Nib, b: 2 as Nib)
-end 'main'
-```
-```maxoncstderr
-error E3010: <fragment>:12:16: unneeded cast: the literal 1 already fits in 'Nib'
-error E3010: <fragment>:12:29: unneeded cast: the literal 2 already fits in 'Nib'
-```
-
-<!-- test: error.unneeded.literal-let-every-use-takes-the-constant -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-A literal cast in an untyped `let` converts nothing when the constant the `let` would otherwise be serves every use the same way.
-```maxon
-typealias Real = float(0.0 to 100.0)
-
-function half(x Real) returns Real
-	return x / 2.0
-end 'half'
-
-function main() returns ExitCode
-	let level = 2.5 as Real
-	if half(level) == 1.25 'halved'
-		return 0
-	end 'halved'
-	return 1
-end 'main'
-```
-```maxoncstderr
-error E3010: <fragment>:9:18: unneeded cast: the literal 2.5 already fits every use of 'level'
+```exitcode
+0
 ```
 
 <!-- test: a-top-level-let-keeps-its-cast -->
@@ -784,9 +537,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.unneeded.literal-let-cast-again-to-another-alias -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-A cast of the `let` to another alias converts the constant just as well.
+<!-- test: a-literal-let-cast-again-to-another-alias-is-accepted -->
+A cast of a `let` that holds a cast literal, to another alias, is accepted.
 ```maxon
 typealias Small = int(0 to 9)
 
@@ -795,28 +547,8 @@ function main() returns ExitCode
 	return k as ExitCode
 end 'main'
 ```
-```maxoncstderr
-error E3010: <fragment>:5:12: unneeded cast: the literal 3 already fits every use of 'k'
-```
-
-<!-- test: error.unneeded.literal-let-beside-a-partner-of-its-alias -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-An operand beside a value of the same alias takes the constant as that alias.
-```maxon
-typealias Count = int(0 to 100)
-
-function main() returns ExitCode
-	var total = 4 as Count
-	let step = 3 as Count
-	total = total + step
-	if total == 7 'seven'
-		return 0
-	end 'seven'
-	return 1
-end 'main'
-```
-```maxoncstderr
-error E3010: <fragment>:6:15: unneeded cast: the literal 3 already fits every use of 'step'
+```exitcode
+3
 ```
 
 <!-- test: a-literal-let-cast-whose-derived-value-outgrows-its-destination-is-not-unneeded -->
@@ -924,9 +656,8 @@ end 'main'
 7
 ```
 
-<!-- test: error.unneeded.same-alias-name-with-a-contested-range -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-Two files declaring one alias name with different ranges still leave each file's alias its own, so a cast to it repeats it.
+<!-- test: a-cast-to-the-alias-a-value-has-is-accepted-where-two-files-share-its-name -->
+Two files declaring one alias name with different ranges leave each file's alias its own, and a cast to the alias a value already has is accepted in either. The call of the other file's function is written with its module.
 ```maxon
 // --- file: a.maxon
 typealias Byte = int(0 to 255)
@@ -936,7 +667,7 @@ typealias Bytes = Array with Byte
 function main() returns ExitCode
 	var values = Bytes.create(0)
 	values.push(7)
-	if atLimit() 'limit'
+	if b.atLimit() 'limit'
 		return 1
 	end 'limit'
 	for b in values 'each'
@@ -954,45 +685,8 @@ export function atLimit() returns bool
 	return top == 200
 end 'atLimit'
 ```
-```maxoncstderr
-error E3010: <fragment>:14:13: unneeded cast: 'Byte' already fits in 'Byte'
-```
-
-<!-- test: error.unneeded.same-nested-alias -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-A cast to an alias declared inside an extension body is unneeded when the value already has that alias.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-type Meter
-	let reading as Integer
-
-	static function create() returns Self
-		return Self{reading: 7}
-	end 'create'
-
-	function raw() returns Integer
-		return self.reading
-	end 'raw'
-end 'Meter'
-
-extension Meter
-	typealias Idx = int(0 to 9)
-
-	function index() returns Idx
-		let x = self.raw() as Idx
-		let y = x as Idx
-		return y
-	end 'index'
-end 'Meter'
-
-function main() returns ExitCode
-	let meter = Meter.create()
-	return meter.index()
-end 'main'
-```
-```maxoncstderr
-error E3010: <fragment>:21:13: unneeded cast: 'Idx' already fits in 'Idx'
+```exitcode
+7
 ```
 
 <!-- test: a-cast-between-same-named-aliases-of-two-files-is-not-unneeded -->
@@ -1015,62 +709,6 @@ end 'main'
 ```
 ```exitcode
 5
-```
-
-<!-- test: error.unneeded.same-alias-byte -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-
-typealias Byte = int(0 to u8.max)
-
-function main() returns ExitCode
-	let b = 42 as Byte
-	let c = b as Byte
-	return c
-end 'main'
-```
-```maxoncstderr
-error E3010: specs/type-casting/error.unneeded.same-alias-byte.maxon:7:12: unneeded cast: 'Byte' already fits in 'Byte'
-```
-
-<!-- test: error.unneeded.same-alias-int -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-
-typealias Integer = int(i64.min to i64.max)
-
-function identity(x Integer) returns Integer
-	return x
-end 'identity'
-
-function main() returns ExitCode
-	let x = identity(42)
-	let y = x as Integer
-	return y
-end 'main'
-```
-```maxoncstderr
-error E3010: specs/type-casting/error.unneeded.same-alias-int.maxon:11:12: unneeded cast: 'Integer' already fits in 'Integer'
-```
-
-<!-- test: error.unneeded.same-alias-float -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-
-typealias Float = float(f64.min to f64.max)
-
-function identity(x Float) returns Float
-	return x
-end 'identity'
-
-function main() returns ExitCode
-	let f = identity(42.0)
-	let g = f as Float
-	return trunc(g)
-end 'main'
-```
-```maxoncstderr
-error E3010: specs/type-casting/error.unneeded.same-alias-float.maxon:11:12: unneeded cast: 'Float' already fits in 'Float'
 ```
 
 <!-- test: widening-byte-to-integer-is-a-real-cast -->
@@ -1102,33 +740,9 @@ end 'main'
 
 ### A RANGE-CONTESTED alias is quoted as SOURCE spells it, here as everywhere
 
-`typealias Byte = int(0 to 200)` beside an `Array with Byte` CONTESTS the stdlib's own `Byte`, and a
-contested name is stored under the compiler's mint (`Byte$0_200`) so the two declarations can occupy one
-registry. That spelling names no line the author wrote, so every alias name a diagnostic prints goes
-through `sourceSpelledAliasName` — "quoted as source spells it" is a property of the diagnostic
-VOCABULARY and not of one E-code. E3010 prints both sides of the cast through it.
-
-<!-- test: error.unneeded.contested-alias-quoted-as-source-spells-it -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-
-typealias Byte = int(0 to 200)
-
-typealias Bytes = Array with Byte
-
-function takes(b Bytes) returns Byte
-	return (try b.get(0) otherwise 0) as Byte
-end 'takes'
-
-function main() returns ExitCode
-	var a = Bytes.create(0)
-	a.push(7)
-	return takes(a)
-end 'main'
-```
-```maxoncstderr
-error E3010: specs/type-casting/error.unneeded.contested-alias-quoted-as-source-spells-it.maxon:7:36: unneeded cast: 'Byte' already fits in 'Byte'
-```
+`typealias Byte = int(0 to 200)` beside an `Array with Byte` declares a `Byte` of the program's own beside the
+standard library's, and a diagnostic quotes an alias name as the source spells it: "quoted as source spells it" is a
+property of the diagnostic VOCABULARY and not of one E-code. A cast of an element to that alias is accepted.
 
 <!-- test: a-contested-alias-cast-to-another-alias-is-a-real-cast -->
 The legal twin: the contested `Byte` reaches a `Wide` through the one door there is.
@@ -1176,101 +790,6 @@ end 'main'
 42
 ```
 
-<!-- test: error.unneeded.call-result-same-alias -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-
-typealias Score = int(0 to 100)
-
-function getScore() returns Score
-	return 42
-end 'getScore'
-
-function main() returns ExitCode
-	let result = getScore() as Score
-	return result
-end 'main'
-```
-```maxoncstderr
-error E3010: specs/type-casting/error.unneeded.call-result-same-alias.maxon:10:26: unneeded cast: 'Score' already fits in 'Score'
-```
-
-<!-- test: error.a-redundant-cast-in-an-argument-is-unneeded -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-A rebound `var` keeps its alias, so casting it to that alias in an argument is unneeded, as it is
-everywhere else.
-```maxon
-function main() returns ExitCode
-	let xs = FullRangeIntArray from [4, 5, 6]
-	var i = 0 as ElementIndex
-	var sum = 0 as FullRangeInt
-	while i < xs.count() 'each'
-		sum = sum + (try xs.get(i as ElementIndex) otherwise 0)
-		i = i + 1
-	end 'each'
-	print("{sum}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3010: specs/type-casting/error.a-redundant-cast-in-an-argument-is-unneeded.maxon:7:29: unneeded cast: 'ElementIndex' already fits in 'ElementIndex'
-```
-
-E3010 is a recoverable diagnostic: the parser keeps walking the function so every
-unneeded cast in the file is reported in a single compile, not just the first.
-
-<!-- test: error.unneeded.multiple-in-one-function -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-
-typealias Byte = int(0 to u8.max)
-
-function main() returns ExitCode
-	let a = 1 as Byte
-	let b = a as Byte
-	let c = b as Byte
-	let d = c as Byte
-	return d
-end 'main'
-```
-```maxoncstderr
-error E3010: specs/type-casting/error.unneeded.multiple-in-one-function.maxon:7:12: unneeded cast: 'Byte' already fits in 'Byte'
-error E3010: specs/type-casting/error.unneeded.multiple-in-one-function.maxon:8:12: unneeded cast: 'Byte' already fits in 'Byte'
-error E3010: specs/type-casting/error.unneeded.multiple-in-one-function.maxon:9:12: unneeded cast: 'Byte' already fits in 'Byte'
-```
-
-<!-- test: error.unneeded.multiple-across-functions -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-
-typealias Byte = int(0 to u8.max)
-
-function first(b Byte) returns Byte
-	let x = b as Byte
-	return x
-end 'first'
-
-function second(b Byte) returns Byte
-	let y = b as Byte
-	return y
-end 'second'
-
-function seed() returns Byte
-	return 1
-end 'seed'
-
-function main() returns ExitCode
-	let a = seed()
-	let b = first(a)
-	let c = second(b)
-	return c
-end 'main'
-```
-```maxoncstderr
-error E3010: specs/type-casting/error.unneeded.multiple-across-functions.maxon:6:12: unneeded cast: 'Byte' already fits in 'Byte'
-error E3010: specs/type-casting/error.unneeded.multiple-across-functions.maxon:11:12: unneeded cast: 'Byte' already fits in 'Byte'
-```
-
 ### Cast applied to a control-flow expression
 
 <!-- test: cast-on-ternary-expression -->
@@ -1298,7 +817,7 @@ end 'main'
 2
 ```
 
-### E3010 through a MERGED BINDING — the two joins whose incoming set is complete
+### A cast of a MERGED BINDING — the two joins whose incoming set is complete
 
 ⭐⭐ **A MERGE MAY NOT SPEND ITS DECLARED ALIAS AS A PROOF, BUT IT MUST STILL SPEND IT WHERE EVERY
 EDGE PROVES IT — AND THESE TWO CASES ARE THE DIFFERENCE.** A LOOP HEADER phi is denied the ranged-alias
@@ -1306,87 +825,15 @@ claim because it cannot answer: its back edge is not parsed when it is minted, s
 see what will reach it. An `if` continuation and a `match`'s carried binding are not loop headers — both
 predecessors are branched in one statement after the phi is minted — and withholding there would cost two
 things at once, neither visible in a green suite: the `return` below would grow a range cascade over a
-value the two entry guards already proved, and this E3010 would not be reported at all. The two cases
-below pin that it IS reported, at that line and column.
-
-<!-- test: error.unneeded.if-merged-binding-same-alias -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-typealias Num = int(0 to 1000)
-
-function pick(c bool, a Num, b Num) returns Num
-	var t = a
-	if c 'x'
-		t = b
-	end 'x'
-	return t as Num
-end 'pick'
-
-function main() returns ExitCode
-	return pick(true, a: 1, b: 2)
-end 'main'
-```
-```maxoncstderr
-error E3010: <fragment>:9:11: unneeded cast: 'Num' already fits in 'Num'
-```
-
-<!-- test: error.unneeded.match-carried-binding-same-alias -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-typealias Num = int(0 to 1000)
-
-enum K
-	a
-	b
-end 'K'
-
-function pick(k K, x Num, y Num) returns Num
-	var t = x
-	match k 'm'
-		a then t = y
-		b then break
-	end 'm'
-	return t as Num
-end 'pick'
-
-function main() returns ExitCode
-	return pick(K.a, x: 1, y: 2)
-end 'main'
-```
-```maxoncstderr
-error E3010: <fragment>:15:11: unneeded cast: 'Num' already fits in 'Num'
-```
+value the two entry guards already proved. The two cases below pin a cast to the alias such a join
+carries.
 
 ### The SOURCES that state a declared alias — a field read and a `try` result
 
-⭐⭐ **E3010's gate is "the cast names the value's OWN alias", and the question that gate turns on is
-WHICH EXPRESSIONS STATE ONE.** The cases above all read a local. A struct field states the alias it is
-DECLARED with, and a `try … otherwise` result states its callee's declared return type. Each door is
-pinned twice: the same-alias cast E3010 refuses, and the cross-alias cast through the same door that is
-the one legal way across.
-
-<!-- test: error.unneeded.through-a-struct-field-read -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-typealias Narrow = int(0 to u32.max)
-
-type Segment
-	export let base as Narrow
-
-	static function create(base Narrow) returns Self
-		return Self{base: base}
-	end 'create'
-end 'Segment'
-
-function main() returns ExitCode
-	let seg = Segment.create(7)
-	let w = seg.base as Narrow
-	return w as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3010: specs/type-casting/error.unneeded.through-a-struct-field-read.maxon:14:19: unneeded cast: 'Narrow' already fits in 'Narrow'
-```
+⭐⭐ **A cast to the value's OWN alias is accepted, and the question is WHICH EXPRESSIONS STATE ONE.** The
+cases above all read a local. A struct field states the alias it is DECLARED with, and a `try … otherwise`
+result states its callee's declared return type. Each door is pinned twice: the same-alias cast, and the
+cross-alias cast through the same door that is the one way across.
 
 <!-- test: a-struct-field-read-cast-to-another-alias-is-a-real-cast -->
 ```maxon
@@ -1410,21 +857,6 @@ end 'main'
 ```
 ```exitcode
 7
-```
-
-<!-- test: error.unneeded.through-a-try-otherwise-result -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-`ByteArray.get` returns the stdlib's `Byte`, and the `try … otherwise` result states it.
-```maxon
-function main() returns ExitCode
-	let bytes = b"A"
-	let ch = try bytes.get(0) otherwise panic("get")
-	let w = ch as Byte
-	return (w - 23) as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3010: specs/type-casting/error.unneeded.through-a-try-otherwise-result.maxon:5:13: unneeded cast: 'Byte' already fits in 'Byte'
 ```
 
 <!-- test: a-try-otherwise-result-cast-to-another-alias-is-a-real-cast -->
@@ -1472,7 +904,7 @@ error E3005: specs/type-casting/error.an-int-alias-does-not-reach-a-float-alias-
 <!-- test: an-int-alias-reaches-a-float-alias-parameter-through-as -->
 The legal twin, both kinds of crossing: an `Integer` into a `Ratio` parameter, and a `Narrow` into an
 `Integer` one. The int→float cast converts the value AND re-declares its type; the int→int cast re-declares
-only, and neither is E3010.
+only.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1513,8 +945,8 @@ r=42.0v=7
 
 A cast to another alias of the value's OWN generic instance is a re-brand and costs nothing
 (`nominal-generic-alias.md`). A cast to a DIFFERENT instance is refused, and it cannot be a retagging:
-`Array with int(0 to u64.max)` strides EIGHT bytes per element and `Array with int(0 to 63)` strides ONE
-(`rangedAliasStorageBytes`), so retagging one as the other hands every later read a stride the buffer was not
+`Array with int(0 to u64.max)` strides EIGHT bytes per element and `Array with int(0 to 63)` strides ONE (an element
+is stored in the bytes its range needs), so retagging one as the other hands every later read a stride the buffer was not
 written at — the silent wrong answer `bytearray-element-size.md` measures at length. Converting instead would
 mean a second buffer and a range check per element: a real operation, and not one an `as` should perform in
 silence.
@@ -1546,10 +978,9 @@ error E3131: specs/type-casting/error.a-generic-instance-is-not-a-cast-target.ma
 ```
 
 <!-- test: a-scalar-alias-is-still-a-cast-target -->
-⭐ **THE CONTROL, AND IT IS WHAT SAYS THE REFUSAL DID NOT WIDEN.** The refusal reads the tag the cast TARGET
-denotes, so a ranged alias — the overwhelmingly common `as` target — is untouched, in both directions: the
-narrowing leg (`w as Narrow`) keeps its guard, and the widening leg (`n as Wide`) is a real cast between
-two types and not E3010. Lose this and every `as` in the corpus would be refused with it.
+⭐ **THE CONTROL.** A ranged alias — the overwhelmingly common `as` target — is a cast target in both
+directions: the narrowing leg (`w as Narrow`) keeps its guard, and the widening leg (`n as Wide`) is a real
+cast between two types.
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -1633,8 +1064,8 @@ end 'main'
 error E3005: specs/type-casting/error.a-full-range-cast-names-its-value.maxon:12:2: argument type mismatch for 'o': expected 'Other', got 'Integer' — cast the argument with 'as Other'
 ```
 
-<!-- test: error.a-struct-cast-to-its-own-type-is-unneeded -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: a-struct-cast-to-its-own-type-is-accepted -->
+A cast of a struct value to its own type is accepted.
 ```maxon
 type Gauge
 	export var level = 0 as Count
@@ -1646,46 +1077,19 @@ end 'Gauge'
 
 function main() returns ExitCode
 	let g = Gauge.make() as Gauge
-	return g.level as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3010: specs/type-casting/error.a-struct-cast-to-its-own-type-is-unneeded.maxon:11:23: unneeded cast: 'Gauge' already fits in 'Gauge'
-```
-
-<!-- test: error.an-enum-cast-to-its-own-type-is-unneeded -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-enum Shade
-	light
-	dark
-end 'Shade'
-
-function main() returns ExitCode
-	let s = Shade.dark as Shade
-	print("{s.name}\n")
+	print("{g.level}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3010: specs/type-casting/error.an-enum-cast-to-its-own-type-is-unneeded.maxon:8:21: unneeded cast: 'Shade' already fits in 'Shade'
+```exitcode
+0
+```
+```stdout
+0
 ```
 
-<!-- test: error.a-bool-cast-to-bool-is-unneeded -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-function main() returns ExitCode
-	let b = true as bool
-	print("{b}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3010: specs/type-casting/error.a-bool-cast-to-bool-is-unneeded.maxon:3:15: unneeded cast: 'bool' already fits in 'bool'
-```
-
-<!-- test: error.a-string-cast-to-string-is-unneeded -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: a-string-cast-to-string-is-accepted -->
+A cast of a `String` to `String` is accepted.
 ```maxon
 function main() returns ExitCode
 	let t = "x" as String
@@ -1693,44 +1097,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3010: specs/type-casting/error.a-string-cast-to-string-is-unneeded.maxon:3:14: unneeded cast: 'String' already fits in 'String'
+```exitcode
+0
 ```
-
-<!-- test: error.a-union-cast-to-its-own-type-is-unneeded -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-union Signal
-	idle
-	busy
-end 'Signal'
-
-function main() returns ExitCode
-	let s = Signal.idle as Signal
-	print("{s.name}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3010: specs/type-casting/error.a-union-cast-to-its-own-type-is-unneeded.maxon:8:22: unneeded cast: 'Signal' already fits in 'Signal'
-```
-
-<!-- test: error.a-top-level-cast-to-the-type-a-global-already-has-is-unneeded -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-```maxon
-typealias Tally = int(0 to 1000)
-
-let base = 5 as Tally
-
-let again = base as Tally
-
-function main() returns ExitCode
-	print("{again}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3010: specs/type-casting/error.a-top-level-cast-to-the-type-a-global-already-has-is-unneeded.maxon:5:18: unneeded cast: 'Tally' already fits in 'Tally'
+```stdout
+x
 ```
 
 <!-- test: error.a-cast-of-a-cast-is-refused -->
@@ -1842,37 +1213,3 @@ end 'main'
 error E3005: specs/type-casting/error.a-top-level-negated-constant-is-range-checked-after-the-negation.maxon:6:12: Value -5 is outside the range of 'Small' (int(0 to 100))
 ```
 
-<!-- test: error.unneeded.let-cast-argument-of-a-method -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-A method call's arguments are matched against the method's own parameters, receiver aside: each `let` cast names the alias of the parameter it is passed to, so both casts are unneeded.
-```maxon
-typealias Small = int(0 to 100)
-
-typealias Big = int(0 to 1000)
-
-type Holder
-	var total as Big
-
-	static function create() returns Self
-		return Self{total: 0}
-	end 'create'
-
-	function take(first Small, second Big) returns Big
-		if first > 5 'large'
-			return second
-		end 'large'
-		return self.total
-	end 'take'
-end 'Holder'
-
-function main() returns ExitCode
-	let holder = Holder.create()
-	let a = 10 as Small
-	let b = 500 as Big
-	return holder.take(a, second: b) as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3010: <fragment>:23:13: unneeded cast: the literal 10 already fits every use of 'a'
-error E3010: <fragment>:24:14: unneeded cast: the literal 500 already fits every use of 'b'
-```

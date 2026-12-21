@@ -19,13 +19,6 @@ root `AGENTS.md` says otherwise, this file wins for them.
   error codes, and runtime behaviour such as Win32 calls and command-line splitting. A new difference is a language
   change made on purpose and recorded in `docs/DIFFERENCES.md`, never an accident of implementation. A language change
   gets no shim and no deprecation period.
-- **Until parity, keep the old compiler checked out beside the repository, to read.** One command, run in
-  the checkout: `git worktree add --detach ../maxon-old 3837104a4e348df9326f118d2c2bd5b880d32ef8` (the
-  cutover's parent; a shallow clone runs `git fetch --depth 1 origin` with that id first). It is a
-  reference and nothing else: never edit it, never build or test in it, and bring code across only
-  through `tools/convert/`. Where its behaviour and `docs/DIFFERENCES.md` disagree, the differences file is
-  right. The final survey of skipped specs (#451) ends it: that landing deletes this rule, and each
-  machine runs `git worktree remove ../maxon-old`.
 - **The converter is every agent's to keep working, and so is `maxon fix`.** A conversion is `convert`, then
   `maxon qualify`, then `maxon fix`. An agent whose conversion comes out wrong, or in a form the compiler
   refuses, fixes the tool whose work it is and converts again: `tools/convert/` (with a case in its tests) for a
@@ -33,7 +26,7 @@ root `AGENTS.md` says otherwise, this file wins for them.
   range or an ownership fact, since `tools/convert/` holds no table of types. It never finishes the output by hand
   and reports the gap for someone else: the next conversion would pay for it again. The fix is part of the
   task that met it, whatever that task's area says, and lands before or with the conversion.
-- **Reuse the old compiler's code and tests.** Pull code from the old compiler (git history, the cutover's parent) with the
+- **Reuse the old compiler's code and tests.** Read the old compiler in git history (`git show 3837104a4e:<path>`, the cutover's parent: it is never checked out) and pull its code with the
   converter (`tools/convert/`) wherever it fits rather than writing it again, and regenerate converted files instead of hand-editing them. Conversion is part of implementing a
   file, not an ongoing process: once a converted file is complete in minimaxon it graduates (the word `graduated` ends
   its line of `stdlib/files.txt`), leaves the conversion and is hand-edited from then on, and the regeneration neither
@@ -146,10 +139,9 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   --record-passed --sanitize`), and records them; every other spec file is CI's. `gate specs --record [<file.md>...]` writes the list again (`--record-passed`), of every
   file or of the named ones, every other row as it was: it adds the new passes, each scoped
   to the host that recorded it (`file.md: test @x64-windows`, until every platform that runs it has passed it; docs/COMPILER.md, "Tests"),
-  drops a listed test only where its spec file now skips it, and keeps one that fails. A host is held only to the rows that
+  drops a listed test only where its spec file now holds it out of the run (a skip line, which the runner reads only for a case that waits on a filed issue), and keeps one that fails. A host is held only to the rows that
   are unscoped or name it, and scopes are written by the runner, never by hand. The spec files are edited by hand, as any
-  test is: a language change that makes a listed test wrong edits the test in its spec file (or skips it there, with the
-  reason), never the list.
+  test is: a language change that makes a listed test wrong edits the test in its spec file, never the list.
 - **Determinism.** Never let the iteration order of a map, in the compiler or a generator, reach output, diagnostics,
   or the order in which registers, slots, blocks, strings or symbols are allocated: iterate lists or sorted keys, and
   merge parallel results in source order.

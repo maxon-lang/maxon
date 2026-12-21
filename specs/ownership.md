@@ -1,7 +1,7 @@
 ---
 feature: ownership
 status: experimental
-keywords: [refcount, memory, ownership, scope, cycle, destructor]
+keywords: [memory, ownership, move, scope, cycle, destructor]
 category: memory-safety
 ---
 
@@ -9,26 +9,30 @@ category: memory-safety
 
 ## Documentation
 
-### Refcount-Based Ownership
+### One owner, freed once
 
-Every heap-allocated struct has a reference count. Assigning to a variable increments the count (incref); when a variable goes out of scope the count is decremented (decref). When the count reaches zero the object is freed immediately. No garbage collector or scope frame is involved.
+A record, a union, a `String` or a container has one owner, and it is freed once, when that owner goes. No
+garbage collector and no scope frame is involved.
 
 **Rules summary:**
 
-- `var p = Point{x: 1}` — allocates with rc=1.
-- `let q = p` — same object, rc=2.
-- `p = Point{x: 2}` — old Point decref'd (rc→1 since q holds it), new Point rc=1.
-- Block exit — decref every variable declared in that block.
-- Return — skips the returned variable's decref (ownership transfers to caller).
-- Struct field assignment — decrefs old field value, increfs new.
-- Container push — increfs the element; container holds the reference.
-- Container remove / managed list remove — transfers the container's reference to the caller (no extra incref).
-- Container overwrite (`set`) — decrefs old element, increfs new.
-- `clear()` / container freed at scope exit — decrefs all elements.
+- `var p = Point{x: 1}` — `p` owns the value.
+- `let q = p` — moves the value to `q`; `p` is not read again until it is assigned.
+- `let q = p.clone()` — a second value of its own; each is freed once.
+- `p = Point{x: 2}` — the old Point is dropped at once, and the new one is owned by `p`.
+- Block exit — every variable declared in that block is dropped.
+- Return — the returned value moves to the caller.
+- Struct field assignment — drops the old field value and moves the new one in.
+- Container `push` — moves the element in; the container owns it.
+- Container `remove` or `pop` — moves the element out to the caller.
+- Container overwrite (`set`) — drops the old element and moves the new one in.
+- `clear()` and a container freed at scope exit — drop all elements.
 
-### Cycle Detection
+### Cycles
 
-Reference cycles are a **compile error**. A type may not reference itself directly or indirectly through struct fields, enum associated values, or container element types. The compiler reports `E4014` with the cycle path.
+A value has one owner, so a type may hold itself through a container or an interface value, and a tree of such
+values is freed from its root down. Only a type that contains itself directly, as a struct field, an enum payload
+or a chain of them, can never be built, and the compiler reports `E4014` with the cycle path.
 
 ## Tests
 
@@ -64,7 +68,7 @@ end 'main'
 ```
 
 <!-- test: local-alias -->
-Two variables alias the same object; freed once when both go out of scope.
+A clone is a second value of its own; each of the two is freed once when the scope ends.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -163,7 +167,7 @@ end 'main'
 ```
 
 <!-- test: return-local-struct -->
-Returning a struct transfers ownership to the caller without an extra incref/decref.
+Returning a struct moves it to the caller, which frees it at its own scope exit.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -232,7 +236,7 @@ end 'main'
 ```
 
 <!-- test: return-container-element-remove -->
-Removing and returning an element transfers its refcount to the caller.
+Removing and returning an element moves it to the caller.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -460,7 +464,7 @@ end 'main'
 ```
 
 <!-- test: container-overwrite-decrefs-old -->
-Setting an element at an existing index decrefs the old element.
+Setting an element at an existing index drops the old element.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -491,7 +495,7 @@ end 'main'
 ```
 
 <!-- test: container-freed-decrefs-elements -->
-When a container goes out of scope all its elements are decref'd.
+When a container goes out of scope all its elements are freed.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -527,7 +531,7 @@ end 'main'
 ```
 
 <!-- test: struct-field-assign-incref -->
-Assigning a struct to a field increfs it; both outer and inner live until scope exit.
+Storing a clone of a struct in a field: the outer and the inner are separate values and both live until scope exit.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -562,7 +566,7 @@ end 'main'
 ```
 
 <!-- test: struct-field-overwrite -->
-Overwriting a struct field decrefs the old value and increfs the new value.
+Overwriting a struct field drops the old value and moves the new value in.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -601,9 +605,8 @@ end 'main'
 20
 ```
 
-<!-- test: managed-list-insert-incref -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-Inserting a struct into a managed list increfs the value; the node holds the reference.
+<!-- test: list-prepend-moves-the-value-in -->
+Prepending a struct to a `List` moves it in; the list owns the value and holds one element.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -615,14 +618,14 @@ type Item
 	end 'create'
 end 'Item'
 
-typealias ItemManagedList = __ManagedList with Item
+typealias ItemList = List with Item
 
 function main() returns ExitCode
-	let managedList = ItemManagedList.create()
-	let item = Item.create(99)
-	let node = managedList.insertFirst(item)
-	print("{node.value().value}\n")
-	print("{managedList.count()}\n")
+	var list = ItemList.create()
+	list.prepend(Item.create(99))
+	let first = try list.first() otherwise panic("empty")
+	print("{first.value}\n")
+	print("{list.count()}\n")
 	return 0
 end 'main'
 ```
@@ -634,9 +637,8 @@ end 'main'
 1
 ```
 
-<!-- test: managed-list-remove-decref -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-Removing a node and discarding the result frees the value at scope exit.
+<!-- test: list-remove-and-discard-frees-the-value -->
+Removing an element from a `List` and discarding the result frees the value; the list is empty.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -648,13 +650,13 @@ type Item
 	end 'create'
 end 'Item'
 
-typealias ItemManagedList = __ManagedList with Item
+typealias ItemList = List with Item
 
 function main() returns ExitCode
-	let managedList = ItemManagedList.create()
-	let node = managedList.insertFirst(Item.create(50))
-	managedList.remove(node)
-	print("{managedList.count()}\n")
+	var list = ItemList.create()
+	list.prepend(Item.create(50))
+	_ = try list.removeFirst() otherwise panic("empty")
+	print("{list.count()}\n")
 	return 0
 end 'main'
 ```
@@ -665,9 +667,8 @@ end 'main'
 0
 ```
 
-<!-- test: managed-list-clear-decrefs-all -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-Clearing a managed list decrefs all node values.
+<!-- test: list-clear-drops-all-values -->
+Clearing a `List` drops every element; each value is freed once.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -679,15 +680,15 @@ type Item
 	end 'create'
 end 'Item'
 
-typealias ItemManagedList = __ManagedList with Item
+typealias ItemList = List with Item
 
 function main() returns ExitCode
-	let managedList = ItemManagedList.create()
-	managedList.insertFirst(Item.create(1))
-	managedList.insertLast(Item.create(2))
-	managedList.insertLast(Item.create(3))
-	managedList.clear()
-	print("{managedList.count()}\n")
+	var list = ItemList.create()
+	list.prepend(Item.create(1))
+	list.append(Item.create(2))
+	list.append(Item.create(3))
+	list.clear()
+	print("{list.count()}\n")
 	return 0
 end 'main'
 ```
@@ -699,7 +700,7 @@ end 'main'
 ```
 
 <!-- test: by-reference-container-push-local -->
-Pushing a local struct into a `mutable` container parameter keeps it alive beyond the local scope.
+Pushing a local struct into a `mutates` container parameter keeps it alive beyond the local scope.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -905,7 +906,7 @@ end 'main'
 ```
 
 <!-- test: for-loop-elem-borrow -->
-For-loop element variable is decref'd each iteration; no leaks.
+The for-loop element is lent to the body on each iteration; no leaks.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1050,7 +1051,7 @@ end 'main'
 ```
 
 <!-- test: closure-env-freed -->
-The closure environment block is freed at block exit like any other struct.
+A closure is freed at block exit like any other value, together with what it owns.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1075,7 +1076,7 @@ end 'main'
 ```
 
 <!-- test: closure-captures-borrow -->
-A closure captures a struct variable by address; the original var owns the struct.
+A closure that reads a struct variable it captures; the original var still owns the struct.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1186,9 +1187,8 @@ end 'main'
 2
 ```
 
-<!-- test: no-leak-returned-managed-list -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-Build a managed list in a function, return it to the caller, caller frees it.
+<!-- test: no-leak-returned-list -->
+Build a `List` in a function, return it to the caller, caller frees it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1200,19 +1200,19 @@ type Item
 	end 'create'
 end 'Item'
 
-typealias ItemManagedList = __ManagedList with Item
+typealias ItemList = List with Item
 
-function buildManagedList() returns ItemManagedList
-	let managedList = ItemManagedList.create()
-	managedList.insertLast(Item.create(10))
-	managedList.insertLast(Item.create(20))
-	managedList.insertLast(Item.create(30))
-	return managedList
-end 'buildManagedList'
+function buildList() returns ItemList
+	var list = ItemList.create()
+	list.append(Item.create(10))
+	list.append(Item.create(20))
+	list.append(Item.create(30))
+	return list
+end 'buildList'
 
 function main() returns ExitCode
-	let managedList = buildManagedList()
-	print("{managedList.count()}\n")
+	let list = buildList()
+	print("{list.count()}\n")
 	return 0
 end 'main'
 ```
@@ -1259,23 +1259,37 @@ end 'main'
 error E4014: specs/ownership/cycle-enum-self-ref.maxon:4:7: type 'Link' contains a reference cycle (via Link → link.next: Link); recursive type references are not allowed
 ```
 
-<!-- test: cycle-indirect-via-container -->
-<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (docs/DIFFERENCES.md) -->
-A struct with a container of itself is a compile error.
+<!-- test: a-type-may-hold-itself-through-a-container -->
+A struct with a container of itself is accepted: a value has one owner, so a tree of folders is freed from its
+root down and no cycle can be built. The tree below holds a folder in a folder in a folder.
 ```maxon
 typealias FolderArray = Array with Folder
 
 type Folder
 	export var name as String
 	export var children as FolderArray
+
+	static function create(consumes name String) returns Self
+		return Self{name: name, children: FolderArray.create(0)}
+	end 'create'
 end 'Folder'
 
 function main() returns ExitCode
+	var leaf = Folder.create("leaf")
+	var branch = Folder.create("branch")
+	branch.children.push(leaf)
+	var root = Folder.create("root")
+	root.children.push(branch)
+	let first = root.children.get(0)
+	print("{root.name} {root.children.count()} {first.name} {first.children.count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E4014: specs/ownership/cycle-indirect-via-container.maxon:4:6: type 'Folder' contains a reference cycle (via Folder → children: FolderArray → Folder); recursive type references are not allowed
+```exitcode
+0
+```
+```stdout
+root 1 branch 1
 ```
 
 <!-- test: cycle-mutual-recursion -->
@@ -1297,15 +1311,10 @@ end 'main'
 error E4014: specs/ownership/cycle-mutual-recursion.maxon:2:6: type 'A' contains a reference cycle (via A → b: B → a: A); recursive type references are not allowed
 ```
 
-<!-- test: cycle-through-an-interface -->
-<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (docs/DIFFERENCES.md) -->
-⭐⭐ **AN INTERFACE-TYPED FIELD IS A HOLE IN THE CYCLE CHECK, AND THE RULE ABOVE PROMISES IT IS NOT.**
-Line 31 of this file says a type *"may not reference itself directly or indirectly through struct
-fields"*, and `docs/MEMORY_MANAGEMENT.md` says reference cycles *"are impossible — they are compile-time
-errors"*, which is what buys the language its freedom from weak references and a tracing collector. This
-is `cycle-mutual-recursion` with ONE hop through an interface: `Holder` is the only `Backref` there is,
-so `Cell` reaches `Cell`. ⚠ The refusal is over the DECLARATION, exactly as the four cases above are —
-no program here constructs the cycle, and none needs to.
+<!-- test: a-type-may-reach-itself-through-an-interface-conformer -->
+A conformer of an interface that holds a type holding that interface is accepted: `Holder` is a `Backref` and
+holds a `Cell`, and a `Cell` holds a `Backref`, so a `Cell` reaches a `Cell`. A value has one owner, so
+the chain is finite and is freed from its outermost value in: no program here can close it into a loop.
 ```maxon
 typealias Small = int(0 to 255)
 
@@ -1313,34 +1322,56 @@ interface Backref
 	function tag() returns Small
 end 'Backref'
 
+type Plain implements Backref
+	let mark as Small
+
+	static function create(m Small) returns Self
+		return Self{mark: m}
+	end 'create'
+
+	function tag() returns Small
+		return self.mark
+	end 'tag'
+end 'Plain'
+
 type Cell
-	export var back as Backref
+	var back as Backref
+
+	static function create(consumes b Backref) returns Self
+		return Self{back: b}
+	end 'create'
+
+	function tag() returns Small
+		return self.back.tag()
+	end 'tag'
 end 'Cell'
 
 type Holder implements Backref
-	export var cell as Cell
+	var cell as Cell
+
+	static function create(consumes cell Cell) returns Self
+		return Self{cell: cell}
+	end 'create'
 
 	function tag() returns Small
-		return 1
+		return self.cell.tag()
 	end 'tag'
 end 'Holder'
 
 function main() returns ExitCode
-	return 0
+	let c = Cell.create(Holder.create(Cell.create(Plain.create(6))))
+	return c.tag() as ExitCode
 end 'main'
 ```
-```maxoncstderr
-error E4014: <fragment>:8:6: type 'Cell' contains a reference cycle (via Cell → back: Backref → Holder → cell: Cell); recursive type references are not allowed
+```exitcode
+6
 ```
 
-<!-- test: cycle-through-a-generic-instance-conformer -->
-<!-- skip: language difference: a type may hold itself through a container or an interface value, which maxon refuses as a reference cycle (E4014) and this compiler accepts (docs/DIFFERENCES.md) -->
-⭐⭐ **THE CONFORMER IS THE INSTANCE, NOT THE BASE, AND CREDITING THE BASE LOSES THE CYCLE.** A generic
-base's fields are opaque type parameters, so its node holds nothing and is a SINK; the argument that closes
-the loop lives in the instance. `valueWidensToInterface` reduces `Box with Holder` to `Box` when it asks
-whether the value may be stored, so the cycle graph must reduce the same way when it asks what that value
-HOLDS — two different nodes otherwise, and the reach through the instance goes unseen.
-⚠ The path names `HolderBox`, the author's own `typealias`, rather than the mangled instance symbol.
+<!-- test: error.a-loop-through-a-generic-instance-conformer-cannot-be-closed -->
+A generic base's fields are opaque type parameters, and the argument that would close a loop lives in the
+instance: `HolderBox` is a `Box with Holder`, and a `Holder` holds a `Tagged` that `HolderBox` is. Handing
+the `Holder` to the box moves it, so the statement that would store the box back into the `Holder` it came
+from reads a value that is gone and is refused: no cycle of owned values can be built.
 ```maxon
 typealias Small = int(0 to 255)
 
@@ -1353,7 +1384,7 @@ end 'Tagged'
 type Box uses T implements Tagged
 	var payload as T
 
-	static function create(p T) returns Self
+	static function create(consumes p T) returns Self
 		return Self{payload: p}
 	end 'create'
 
@@ -1365,11 +1396,11 @@ end 'Box'
 type Holder
 	var t as Tagged
 
-	static function create(t Tagged) returns Self
+	static function create(consumes t Tagged) returns Self
 		return Self{t: t}
 	end 'create'
 
-	function retarget(next Tagged)
+	function retarget(mutates self, consumes next Tagged)
 		self.t = next
 	end 'retarget'
 
@@ -1398,14 +1429,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: <fragment>:21:6: type 'Holder' contains a reference cycle (via Holder → t: Tagged → HolderBox → Holder); recursive type references are not allowed
+error E3102: <fragment>:53:2: use of moved value 'h': its ownership moved to parameter 'p'
 ```
 
 <!-- test: an-interface-field-is-legal-when-no-conformer-reaches-back -->
-⚠ **THE CONTROL FOR THE CASE ABOVE, AND THE ONE THAT SAYS THE REFUSAL DID NOT GROW TEETH IT SHOULD NOT
-HAVE.** An interface-typed field is ordinary; what makes one a cycle is a CONFORMER that reaches back to
-the holder. `Plain` reaches nothing, so this must keep compiling and keep answering. A cycle check that
-refuses an interface field on sight would pass its own case and take this one with it.
+An interface-typed field is ordinary, and a conformer that holds the holder's type is accepted too (a value has
+one owner, so the chain is finite): `Plain` reaches nothing, and this must keep compiling and keep answering.
 ```maxon
 typealias Small = int(0 to 255)
 
@@ -1447,11 +1476,10 @@ end 'main'
 ```
 
 <!-- test: local-shadowing-a-consumed-parameter -->
-⛔⛔ **A LOCAL THAT REBINDS A PARAMETER'S NAME TAKES THE NAME WITH IT, AND THE CONSUME ANALYSIS STOPS
-THERE.** The store below moves the LOCAL into the field; the parameter is never moved anywhere, so the
-caller keeps it and drops it at its own scope exit. Reading the store as a consume OF THE PARAMETER is a
-leak in both directions at once — the caller vacates its binding at the call and the callee releases the
-local instead — and the argument's allocation outlives the program (exit **101**, no diagnostic anywhere).
+A local that rebinds a parameter's name takes the name with it: the store below moves the LOCAL into the field,
+so the parameter is never moved, and the caller keeps it and frees it at its own scope exit. Were the store read
+as a move of the parameter, the callee and the caller would each free a different value, and the argument's
+allocation would outlive the program.
 ```maxon
 type Wrap
 	export var v as String
@@ -1472,10 +1500,8 @@ end 'main'
 ```
 
 <!-- test: local-shadowing-a-parameter-ends-with-its-block -->
-The SCOPE half of the rule above, and the reason a rebinding cannot simply end the parameter's claim for
-the rest of the body: the loop variable below shadows `p` only inside the loop, so the store after it
-names the parameter again and IS a consume of it. A rule that let the rebinding reach the whole body would
-refuse this program at the store instead (E2015), the callee never having been enrolled its owner.
+The scope half of the rule above: the loop variable below shadows `p` only inside the loop, so the clone after it
+names the parameter again.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -1502,11 +1528,10 @@ end 'main'
 ```
 
 <!-- test: a-destructuring-binder-takes-a-parameters-name -->
-⭐ **A BINDER LIST TAKES THE NAME EXACTLY AS `let p = …` DOES, AND ITS KEYWORD STANDS IN FRONT OF THE `(`
-RATHER THAN IN FRONT OF EACH NAME.** That predecessor is the whole difference between the destructure
-below and a CALL, whose arguments bind nothing — so the rule is read off the paren and never off the names
-inside it. The store moves the LOCAL `p` into the field; the parameter is never moved anywhere, and the
-caller drops `"the argument"` itself.
+A binder list takes the name exactly as `let p = …` does, and its keyword stands in front of the `(` rather than
+in front of each name. That is the whole difference between the destructure below and a call, whose arguments
+bind nothing. The store moves the LOCAL `p` into the field; the parameter is never moved, and the caller drops
+`"the argument"` itself.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -1534,9 +1559,9 @@ end 'main'
 ```
 
 <!-- test: a-handler-binder-takes-a-parameters-name -->
-A `try … otherwise (e)` handler binder is the fourth keyword that can stand in front of a binder list's
-`(`, and it shadows for its handler BLOCK. `boom` always throws, so the store that runs is the handler's:
-it moves the caught error into `why` and the parameter reaches no consume door at all.
+A `try … otherwise (e)` handler binder is the fourth keyword that can stand in front of a binder list's `(`,
+and it shadows for its handler block. `boom` always throws, so the store that runs is the handler's: it moves
+the caught error into `why`, and the parameter is not touched.
 ```maxon
 enum Fail implements Error
 	nope
@@ -1568,11 +1593,10 @@ end 'main'
 ```
 
 <!-- test: a-match-arm-payload-binds-for-its-line-only -->
-⛔⛔ **AN ARM'S PAYLOAD BINDS FOR ONE LINE, NOT FOR THE `match`'s BLOCK.** `filled(p)` takes the name on
-its own line and gives it back at the newline; the SIBLING arm's `p = "replaced"` is therefore a write to
-the PARAMETER, which `mutable` makes by-reference and what the caller reads back out of `s`. A payload
-carried at the match's own depth would still be shadowing that write, and the compiler refuses the program
-at it — *cannot assign to immutable variable* — rather than dropping it silently.
+An arm's payload binds for its own line, not for the `match`'s block. `filled(p)` takes the name on its own line
+and gives it back at the next, so the sibling arm's `p = "replaced"` is a write to the `mutates` PARAMETER, which
+the caller reads back out of `s`. A payload carried at the match's own depth would still be shadowing that write,
+and the compiler would refuse the program at it.
 ```maxon
 union Slot
 	filled(text String)
@@ -1603,12 +1627,9 @@ end 'main'
 ```
 
 <!-- test: a-parameter-reassigned-then-consumed-releases-each-value-once -->
-⛔⛔ **A PARAMETER THE CALLEE REASSIGNS IS THE CALLER'S CELL, AND A CELL IS NEVER CONSUMED.** Both facts
-hold of `p` below — `mutable` makes it by-reference, the field store makes it consumed — and they decide
-opposite things about who owns what. By-reference wins, because the cell outlives the frame: the caller
-reads what the callee wrote (`s` is `"replaced"` here, so the sum is `8 + 8`) and still drops it. So the
-callee's field store takes its OWN reference off a borrow, the caller transfers nothing at the call, and
-`"outer"` is released exactly once by the rebind that displaced it.
+A `mutates` parameter the callee reassigns is the caller's own variable: the caller reads what the callee wrote
+(`s` is `"replaced"` here, so the sum is `8 + 8`) and still frees it. The field store takes a clone, and
+`"outer"` is freed exactly once by the assignment that displaced it.
 ```maxon
 type Wrap
 	export var v as String
@@ -1630,8 +1651,8 @@ end 'main'
 ```
 
 <!-- test: a-parameter-reassigned-from-another-parameter-then-consumed -->
-The rebind's source is another PARAMETER, so three names end on one record — the cell, the field and the
-caller's `t` — and each owes exactly one release. `"second"` is 6 bytes and all three names spell it.
+The assigned value is a clone of another parameter, so three values end spelling the same text (the caller's `s`,
+the field and the caller's `t`) and each owes exactly one release. `"second"` is 6 bytes and all three spell it.
 ```maxon
 type Wrap
 	export var v as String
@@ -1654,9 +1675,8 @@ end 'main'
 ```
 
 <!-- test: a-parameter-reassigned-in-a-loop-then-consumed -->
-The rebind runs N times, so N-1 intermediate records are displaced and released before the consume ever
-runs — the accounting cannot be settled once at the store's TEXT. `"x"` grows to `"x012"`, which the
-caller sees too.
+The assignment runs N times, so N-1 intermediate values are displaced and freed before the clone is stored, and
+the accounting cannot be settled once at the text of the store. `"x"` grows to `"x012"`, which the caller sees too.
 ```maxon
 type Wrap
 	export var v as String
@@ -1680,9 +1700,9 @@ end 'main'
 ```
 
 <!-- test: a-caller-may-rebind-what-a-consuming-callee-wrote-through-its-cell -->
-⭐ **THE ARGUMENT WAS NOT MOVED, so reading it after the call is not E3102 and rebinding it is an ordinary
-`var` rebind.** The caller still owns the cell's occupant, so the rebind below is what releases
-`"replaced"` — and `w.v`'s own reference is why it is still there to be counted afterwards.
+The argument was not moved, so reading it after the call is not E3102 and assigning it is an ordinary `var`
+assignment. The caller still owns what the callee wrote, so the assignment below is what frees `"replaced"`, and
+`w.v`'s own clone is why its text is still there to be counted afterwards.
 ```maxon
 type Wrap
 	export var v as String
@@ -1705,9 +1725,7 @@ end 'main'
 ```
 
 <!-- test: a-binding-moved-out-of-an-isolated-local-is-readable-after-an-alias -->
-`let a = r` makes `a` a second name for `r`'s record. `let z = h` then moves `h` into `z`: `h` is moved-from and `z`
-owns the record and reads it.
-
+`let a = r` moves `r` into `a`. `let z = h` then moves `h` into `z`, which owns the value and reads it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1736,8 +1754,7 @@ end 'main'
 ```
 
 <!-- test: a-binding-moved-out-of-a-var-is-readable-after-an-alias -->
-The same move from a `var` source: `z` owns the record `h` held.
-
+The same move from a `var` source: `z` owns the value `h` held.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1767,8 +1784,7 @@ end 'main'
 ```
 
 <!-- test: a-discard-moved-out-of-an-isolated-local-after-an-alias-releases-it -->
-`release(h)` moves `h` into a parameter, which releases the record, in a function that also made an alias.
-
+`release(h)` moves `h` into a parameter, which frees the value, in a function that also moved another value into `a`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

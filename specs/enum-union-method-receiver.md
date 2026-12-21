@@ -5,77 +5,40 @@ keywords: [enum, union, method, receiver, self, ownership, borrow, static]
 category: type-system
 ---
 
-# An `enum`/`union` method's RECEIVER
+# An `enum`/`union` method's receiver
 
 ## Documentation
 
-`specs/enum-full.md` defines what a method on an `enum` or a `union` *computes*. This file pins what
-its **receiver** is, which that spec never exercises: an enum's `self` is its i64 tag (payload-free)
-or a pointer to its box (a union with payloads), and it arrives as **parameter 0**, **borrowed** —
-exactly as an `enum`-typed parameter does.
+`specs/enum-full.md` defines what a method on an `enum` or a `union` computes. This file pins what its **receiver** is: `self`
+of a method is the value the method is called on, and it arrives **borrowed**, exactly as an `enum`-typed parameter does. A
+method never consumes it, so the caller keeps its value and drops it once.
 
-Some cases here pin behaviour nothing has broken, and they are worth exactly as much as the rest: only a
-committed case keeps running. The refusals are here because a refusal nobody pinned is a refusal a later
-change deletes by accident.
+The receiver cases carry a payload long enough to force a heap allocation, so the leak check has something to catch:
+`managed-payload-receiver-never-bound` is the shape in which the payload is managed and the method never binds it;
+`two-calls-on-one-managed-receiver` borrows twice and drops once; `self-passed-to-a-free-function` hands `self` on as an
+ordinary borrowed argument.
 
-The three receiver cases each carry a payload long enough to force a heap allocation, so the leak gate
-has something to catch: `managed-payload-receiver-never-bound` is the `TestOutcome` shape (the payload
-is managed and the method never binds it); `two-calls-on-one-managed-receiver` borrows twice and drops
-once, so a receiver consumed by the first call would make the second a use-after-move while a receiver
-INCREF'd per call would leak; `self-passed-to-a-free-function` hands `self` on as an ordinary borrowed
-argument, which is what proves the receiver is parameter 0 and nothing more.
+## Binding the receiver's managed payload
 
-## Binding the receiver's MANAGED PAYLOAD
+A method may bind its receiver's payload with a pattern. The receiver is the caller's value, so the payload is not moved out
+of it: the binding holds its own reference and drops it at the end of the arm, and the receiver keeps its own. The match
+does not consume the receiver, and asking the same receiver again (`receiver-still-owns-its-payload-after-a-bind`) or
+binding it 300 times (`managed-payload-receiver-bind-leak-free`) leaves nothing allocated. See `union-managed-payload.md` for
+the rule in full.
 
-The cases above never bind the payload; the four beside them do, because that is what the harness
-itself wants (`PeReadError.displayReason` reads one, `WorkerRecord.spec` RETURNS one). The receiver is
-the CALLER's box, so the payload cannot be MOVED out of it — it is **RETAINED** at the bind
-(`__mm_incref`), the binding owns that second reference and drops it at the arm's own exit, and **the
-box slot is left intact** so the owner keeps its own reference. The match therefore does not consume
-the receiver. See `union-managed-payload.md`'s Documentation for the rule in full and for the
-borrowed-PARAMETER half of the same mechanism.
+`return self` hands the caller a second reference to the receiver's value: each owner drops its own, and the value is freed
+once (`return-self-from-a-boxed-union`).
 
-Two of the four exist only to catch the two ways a plausible implementation goes wrong, and neither is
-caught by the other cases: `receiver-still-owns-its-payload-after-a-bind` asks the same receiver twice,
-which a slot-nulling implementation fails; `managed-payload-receiver-bind-leak-free` binds 300 times, so
-an unbalanced refcount is a certainty (exit 101) rather than a coin flip.
+A static method on an `enum` or a `union` is called through the type, as on any other type (`a-static-method-on-a-union-is-called-through-the-type`).
 
-⚠ **`return self` CO-OWNS the receiver.** A boxed union's receiver is a pointer the CALLER's binding
-owns, so handing it back untouched would give one box two owners. The *ordinary borrowed-return rule*
-reaching parameter 0 — not an enum-specific check — retains it on the way out
-(`Parser.emitOwnedValueReturn` → `promoteBorrowedToOwned` → `retainBorrowedAggregate`): the caller adopts a second reference, each
-owner drops its own, and the box is freed exactly once (`return-self-from-a-boxed-union`).
+## An enum body has two kinds of member
 
-⚠ **A static method on an `enum` or `union` is refused at its declaration**, with a position, and it
-costs nothing: no `union`/`enum` in `stdlib/` declares one.
-
-## An enum BODY has two kinds of member, and THREE readers walk it
-
-Three separate walks read an `enum`/`union` body, and a method member is what makes them able to
-disagree: the **real parse** (`parseEnumDeclaration`), the **tolerant declaration sweep**
-(`recordScannedEnum`, which builds the whole-program layout and signature index), and the
-**sibling-receiver scan** (`ensureSiblingReceivers`, which resolves a bare `inner()` inside a method).
-Each can go wrong in its own way, and each case below pins one:
-
-- ⚠ **A method's closing `end` carries a LABEL, and the sweep must not read it as a member.** A cursor left
-  on the charLiteral of `end 'bump'` reaches `readEnumCaseInto`, which reports a string-backed case and
-  aborts the scan — so **only the FIRST method of an enum would be scanned**, every case declared after a
-  method would drop silently from the whole-program layout, and the second method's return type would be
-  `unresolved`: `e.weight()` **panics in lowering** (`valueTagToStdType`) when it returns a float, and
-  types its result `unknown` when it returns a String.
-- ⚠ **An enum case may be spelled with a KEYWORD, and a case list is not block structure.** A
-  sibling-receiver scan that counts `end`, `while`, `if` and `match` case names as block openers and
-  closers closes the walk early at a case named `end` (a bare sibling call declared after it reports
-  `E3004 call to undefined function`), and at a case named `while` over-counts, runs PAST the enum's own
-  `end` and adopts a LATER type's method as a sibling. Both refuse legal programs.
-- ⚠ **An `enum`/`union` has no FIELDS, and `self.x` is refused.** `self.reason` on a payload-bearing
-  union — the first thing a reader tries — must not reach `enclosingLayout`, which **panics**, blaming the
-  declaration sweep for a disagreement that never happened. A case's payload is bound by a pattern; the
-  refusal is positioned, and it is one door for both the read and the write.
-
-⚠ **A case declared AFTER a method is ACCEPTED.** The real parse accepts it and the sweep agrees, and the
-permissive direction is deliberate — the two readers agreeing
-matters more than a restriction neither `stdlib/` nor the corpus relies on.
+An `enum` or `union` body holds cases and methods, in any order: a case declared after a method is a case
+(`a-case-declared-after-a-method`), a method's closing `end` carries its own label, and the second method's return type is
+its own (`two-methods-and-the-second-ones-return-type`). A case may be spelled with a keyword (`end`, `while`, `function`,
+`export`), and a method of the enum calls a sibling declared after such a case
+(`sibling-call-past-a-case-named-end`, `keyword-named-cases-interleaved-with-methods`, `a-free-call-beside-a-case-named-while`).
+An `enum` or `union` has no fields, so `self.x` is refused, for a read and for a write alike.
 
 ## Tests
 
@@ -106,12 +69,7 @@ end 'main'
 ```
 
 <!-- test: managed-payload-receiver-is-bound -->
-The "IS bound" twin of the case directly above, and the shape the harness actually wants
-(`PeSectionReader.PeReadError.displayReason`): the method BINDS the managed payload out of its
-borrowed receiver and reads it. The receiver is the CALLER's box, so the payload cannot be moved
-out of it — it is RETAINED instead (`__mm_incref` at the bind), the binding owns that second
-reference and drops it at the arm's exit, and the box slot is left intact for the owner. The
-refcount balances at exactly one free.
+The method binds the managed payload out of its borrowed receiver and reads it. The receiver is the caller's value, so the payload is not moved out of it: the binding holds its own reference and drops it at the end of the arm, and the receiver keeps its own. The count balances at exactly one free.
 ```maxon
 union PathError
 	missing
@@ -139,11 +97,7 @@ cannot open /a/rather/long/path/that/forces/a/real/heap/allocation
 ```
 
 <!-- test: managed-payload-escapes-through-the-receiver -->
-`SpecWorkerPool.WorkerRecord.spec` verbatim in shape: the bound payload is not merely READ inside
-the method, it is RETURNED — so the retained reference outlives the receiver's borrow and the
-caller adopts it. This is the sub-case a borrow-only design could not close, and it is why the bind
-retains rather than borrows. The other two payloads are `_`-discarded and stay in the box, freed by
-the owner's cascade.
+The bound payload is not merely read inside the method, it is returned, so the reference outlives the receiver's borrow and the caller adopts it. The other two payloads are `_`-discarded and stay in the receiver, freed when its owner is.
 ```maxon
 union Record
 	pass(specName String, testName String)
@@ -171,11 +125,7 @@ the spec name, long enough to force a real heap allocation
 ```
 
 <!-- test: receiver-still-owns-its-payload-after-a-bind -->
-⭐ **THE CASE THAT CATCHES A NULLED SLOT.** A retain must NOT clear the box slot the payload was
-loaded from — the container's owner keeps its own reference — so the SAME receiver is asked twice
-and the second call must still see the payload's bytes. A move-out implementation (which nulls the
-slot) passes every other case in this file and fails only here: the second call would interpolate a
-null pointer.
+Binding a payload leaves the receiver's own reference intact, so the same receiver is asked twice and the second call still sees the payload's bytes.
 ```maxon
 union PathError
 	missing
@@ -363,9 +313,7 @@ end 'main'
 ```
 
 <!-- test: return-self-from-a-boxed-union -->
-A boxed union's `self` is a borrowed heap box, and it escapes through the same door a struct's does: the
-receiver is co-owned by an `__mm_retain` before the `ret`, so the caller's `c` and the receiver's own `b`
-each drop it once and the box is freed exactly once.
+A boxed union's `self` is borrowed, and it escapes through the same door a struct's does: returning it gives the caller a second reference, so the caller's `c` and the receiver's own `b` each drop it once and the value is freed exactly once.
 ```maxon
 union Boxed
 	one(v Integer)
@@ -391,9 +339,11 @@ typealias Integer = int(i64.min to i64.max)
 3
 ```
 
-<!-- test: error.static-method-on-a-union -->
-<!-- skip: language difference: an enum and a union take static members as Swift's do, in their body and in an extension (docs/DIFFERENCES.md: Static members follow Swift's rule) -->
+<!-- test: a-static-method-on-a-union-is-called-through-the-type -->
+A static function of a union is called through the type, with no receiver: the program returns what it returns.
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
 union Shape
 	circle(r Integer)
 
@@ -403,18 +353,18 @@ union Shape
 end 'Shape'
 
 function main() returns ExitCode
-	return 0
+	return try Shape.unit() as ExitCode otherwise panic("out of range")
 end 'main'
-
-typealias Integer = int(i64.min to i64.max)
 ```
-```maxoncstderr
-error E2015: <fragment>:5:2: Unsupported: a `static function` on `union Shape` (an INSTANCE method is supported — a static one has no receiver to name the enum through, and no `enum`/`union` in the corpus declares one)
+```exitcode
+1
 ```
 
-<!-- test: error.static-method-on-an-enum -->
-<!-- skip: language difference: an enum and a union take static members as Swift's do, in their body and in an extension (docs/DIFFERENCES.md: Static members follow Swift's rule) -->
+<!-- test: a-static-method-on-an-enum-is-called-through-the-type -->
+A static function of an enum is called through the type, with no receiver: the program returns what it returns.
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
 enum Color
 	red
 
@@ -424,13 +374,11 @@ enum Color
 end 'Color'
 
 function main() returns ExitCode
-	return 0
+	return try Color.best() as ExitCode otherwise panic("out of range")
 end 'main'
-
-typealias Integer = int(i64.min to i64.max)
 ```
-```maxoncstderr
-error E2015: <fragment>:5:2: Unsupported: a `static function` on `enum Color` (an INSTANCE method is supported — a static one has no receiver to name the enum through, and no `enum`/`union` in the corpus declares one)
+```exitcode
+1
 ```
 
 <!-- test: two-methods-and-the-second-ones-return-type -->
@@ -498,7 +446,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: keyword-named-cases-interleaved-with-methods -->
-<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
+Cases named `function`, `end` and `export` interleave with methods, and each case is matched by its own arm: the tags add up to the value the program checks, and the program returns 7.
 ```maxon
 enum Weird
 	alpha
@@ -511,7 +459,6 @@ enum Weird
 		end 'spin'
 		return total
 	end 'mid'
-	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	export
 
@@ -528,7 +475,6 @@ enum Weird
 		return match self 'w'
 			alpha gives 1
 			function gives 2
-			// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 			end gives 3
 			export gives 4
 			omega gives 5
@@ -542,14 +488,15 @@ function main() returns ExitCode
 	let e = Weird.end
 	let x = Weird.export
 	let o = Weird.omega
-	let acc = a.tag() + f.tag() * 10 + e.tag() * 100 + x.tag() * 1000 + o.tag() * 10000
+	let acc = try a.tag() + f.tag() * 10 + e.tag() * 100 + x.tag() * 1000 + o.tag() * 10000 otherwise panic("out of range")
 	if acc != 54321 'bad'
 		return 1
 	end 'bad'
 	if a.mid() != 2 'badMid'
 		return 2
 	end 'badMid'
-	if a.two() + a.three() != 50 'badTwo'
+	let both = try a.two() + a.three() otherwise panic("out of range")
+	if both != 50 'badTwo'
 		return 3
 	end 'badTwo'
 	return 7
@@ -562,16 +509,15 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: sibling-call-past-a-case-named-end -->
-<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
+A case named `end` does not close the enum's body: the method declared after it calls a sibling method, and the program returns 7.
 ```maxon
 enum Sib
 	alpha
-	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	omega
 
 	function outer() returns Integer
-		return inner() + 1
+		return try inner() + 1 otherwise panic("out of range")
 	end 'outer'
 
 	function inner() returns Integer
@@ -581,7 +527,7 @@ end 'Sib'
 
 function main() returns ExitCode
 	let a = Sib.alpha
-	return a.outer() as ExitCode
+	return try a.outer() as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)

@@ -22,8 +22,8 @@ The digests follow FIPS 180-4. A `Digest` gives the one-shot digest of the conca
 the message was split. Using a `Digest` after `finalize()` is a programming error.
 
 SHA-256 compresses on the CPU's SHA instructions where it has them (SHA-NI on x64, the ARMv8 SHA2 extension on
-arm64) and on a portable compression otherwise; the two give the same digests. SHA-384 and SHA-512 always
-use the portable compression.
+arm64) and on a portable compression otherwise; the two give the same digests. SHA-384 and SHA-512 compress
+on arm64's SHA-512 instructions where the processor has them, and on the portable compression otherwise, with the same digests.
 
 The vectors are the NIST CAVP short-message entries at the padding boundaries and the FIPS 180-4 examples, with
 the digests of RFC 6234 section 8.5. Each line prints a vector's id and the digest computed for it.
@@ -342,46 +342,93 @@ Stack trace:
   in mrt_start
 ```
 
-<!-- test: sha2.the-hardware-and-software-compressions-agree -->
-<!-- skip: minimaxon compresses SHA-384 and SHA-512 on arm64's SHA-512 instructions where the processor has them (the README's Where it differs from Maxon), where the test asserts that they have no hardware compression -->
+<!-- test: sha2.sha256-compressions-agree-on-the-fips-vectors -->
 <!-- tier: stdlib -->
 SHA-256 has two compressions: the SHA instructions (SHA-NI on x64, the ARMv8 SHA2 extension on arm64) where
 the CPU has them, and the portable one everywhere else. `Digest.create` takes the hardware one when it can,
 and `Digest.build(algorithm, software: true)` forces the portable one. Both give the FIPS 180-4 digests — the
 empty message, `abc`, the two-block example and a million `a`s fed as a thousand chunks — and agree at every
-length around the block and padding boundaries. SHA-384 and SHA-512 have no hardware compression.
+length around the block and padding boundaries.
 ```maxon
 typealias LengthList = Array with Count
 
 function toHex(bytes ByteArray) returns String
 	var text = ""
+
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
+
 	return text
 end 'toHex'
 
 function letters(count Count) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
+
 	for _ in 0 upto count 'eachLetter'
 		bytes.push(0x61)
 	end 'eachLetter'
+
 	return bytes
 end 'letters'
 
-function digestOf(digest Digest, chunk ByteArray, times Count) returns String
+function digestOf(mutates digest Digest, chunk ByteArray, times Count) returns String
 	for _ in 0 upto times 'eachChunk'
 		digest.update(chunk)
 	end 'eachChunk'
+
 	return toHex(digest.finalize())
 end 'digestOf'
 
 function report(name String, chunk ByteArray, times Count)
-	let hardware = digestOf(Digest.create(HashAlgorithm.sha256), chunk: chunk, times: times)
-	let software = digestOf(Digest.build(HashAlgorithm.sha256, software: true), chunk: chunk, times: times)
+	var hardwareDigest = Digest.create(HashAlgorithm.sha256)
+	var softwareDigest = Digest.build(HashAlgorithm.sha256, software: true)
+	let hardware = digestOf(hardwareDigest, chunk: chunk, times: times)
+	let software = digestOf(softwareDigest, chunk: chunk, times: times)
 	print("{name} [{hardware}] agree: {hardware == software}\n")
 end 'report'
 
+function main() returns ExitCode
+	report("empty", chunk: ByteArray.create(0), times: 1)
+	report("abc", chunk: "abc".toByteArray(), times: 1)
+	report("two-block", chunk: "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".toByteArray(), times: 1)
+	report("million", chunk: letters(1000), times: 1000)
+
+	let lengths = LengthList from [1, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129, 1000]
+	var disagreements = 0 as Count
+
+	for length in lengths 'eachLength'
+		let message = letters(length)
+		var hardwareDigest = Digest.create(HashAlgorithm.sha256)
+		var softwareDigest = Digest.build(HashAlgorithm.sha256, software: true)
+		let hardware = digestOf(hardwareDigest, chunk: message, times: 1)
+		let software = digestOf(softwareDigest, chunk: message, times: 1)
+
+		if hardware != software 'differs'
+			disagreements = try disagreements + 1 otherwise panic("out of range")
+		end 'differs'
+	end 'eachLength'
+
+	print("boundary disagreements={disagreements}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+empty [e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855] agree: true
+abc [ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad] agree: true
+two-block [248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1] agree: true
+million [cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0] agree: true
+boundary disagreements=0
+```
+
+<!-- test: sha2.the-hardware-and-software-compressions-agree -->
+<!-- skip: waits for: Digest.usesHardware() is not provided (maxon-lang/maxon#812) -->
+<!-- tier: stdlib -->
+A SHA-256 `Digest` says whether it compresses on the SHA instructions: `Digest.create` does where the CPU has them, and `Digest.build(algorithm, software: true)` never does.
+```maxon
 function hardwareExpected() returns bool
 	#if arch(x64) or arch(arm64)
 		return __Builtins.cpuHasSha()
@@ -393,23 +440,6 @@ end 'hardwareExpected'
 function main() returns ExitCode
 	print("sha256 hardware as the cpu allows: {Digest.create(HashAlgorithm.sha256).usesHardware() == hardwareExpected()}\n")
 	print("forced software: {not Digest.build(HashAlgorithm.sha256, software: true).usesHardware()}\n")
-	print("sha384 software: {not Digest.create(HashAlgorithm.sha384).usesHardware()}\n")
-	print("sha512 software: {not Digest.create(HashAlgorithm.sha512).usesHardware()}\n")
-	report("empty", chunk: ByteArray.create(0), times: 1)
-	report("abc", chunk: "abc".toByteArray(), times: 1)
-	report("two-block", chunk: "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".toByteArray(), times: 1)
-	report("million", chunk: letters(1000), times: 1000)
-	let lengths = LengthList from [1, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129, 1000]
-	var disagreements = 0 as Count
-	for length in lengths 'eachLength'
-		let message = letters(length)
-		let hardware = digestOf(Digest.create(HashAlgorithm.sha256), chunk: message, times: 1)
-		let software = digestOf(Digest.build(HashAlgorithm.sha256, software: true), chunk: message, times: 1)
-		if hardware != software 'differs'
-			disagreements = disagreements + 1
-		end 'differs'
-	end 'eachLength'
-	print("boundary disagreements={disagreements}\n")
 	return 0
 end 'main'
 ```
@@ -419,11 +449,4 @@ end 'main'
 ```stdout
 sha256 hardware as the cpu allows: true
 forced software: true
-sha384 software: true
-sha512 software: true
-empty [e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855] agree: true
-abc [ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad] agree: true
-two-block [248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1] agree: true
-million [cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0] agree: true
-boundary disagreements=0
 ```

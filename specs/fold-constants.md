@@ -8,106 +8,57 @@ category: codegen
 
 ## Documentation
 
-`foldConstants` is the Std→Std pass that EVALUATES an integer operation — two-operand or one-operand —
-whose operands are all constant and replaces it with the answer, and that folds a `condBranch` on a
-known condition into an unconditional `branch`. `3 * 31 + 4` stops being `mov`/`imul`/`lea` and becomes
-one `mov rax, 97`; `-K` stops being `mov`/`neg` and becomes one `mov`.
+The fold pass is the optimizer's pass that evaluates an operation whose operands are all constant and
+replaces it with the answer, and that folds a branch on a known condition into a jump. `3 * 31 + 4` stops
+being a multiplication and an addition and becomes the constant 97.
 
-### The expressions it exists for are the ones the PARSER never saw
+The invariant the pass keeps is that **a program that is folded fails exactly where and as it failed
+before.** Arithmetic is checked, and which check fires first, and so which error a `try` sees, is part of
+the program's meaning. A check is removed only where its operands are constants that pass it; where they
+fail it, the failure is taken where it was.
 
-`2 + 3 * 4` written as such is settled by the parser's own constant domain long before this pass, so
-nothing here is written that way. What this pass folds is what INLINING makes constant: `inlineLeaves`
-(EC5) splices a tiny leaf's body into its call site with the caller's literal arguments substituted
-for the parameters, so `scale(3, b: 4)` becomes `const 3 * const 31 + const 4` in the caller —
-three constant expressions that were parameters at parse time.
+### The expressions it exists for are the ones the parser never saw
 
-Every case below therefore hands its literals to a **tiny leaf function** and checks the answer. That
-is not decoration: it is the only spelling that reaches this pass.
+`2 + 3 * 4` written as such is a constant of the front end long before this pass. What the pass folds is
+what inlining makes constant: a call of a small function is replaced by a copy of its body with the
+caller's literal arguments for the parameters, so `scale(3, b: 4)` becomes `3 * 31 + 4` in the caller:
+three constant operations that were parameters when the program was parsed.
 
-### ⭐ A WRONG FOLD IS A WRONG EXIT CODE, NOT A SILENT PASS
+Every case below therefore hands its literals to a **small function** and checks the answer. That is not
+decoration: it is the spelling that reaches this pass.
 
-Each case compares the folded answer against the value the *instruction* produces and returns a
-distinct non-zero code when the two disagree, so a fold that computed the wrong number picks the arm
-that fails rather than passing quietly.
+### A wrong fold is a wrong exit code, not a silent pass
 
-⭐ **AND THE COMPARISON ITSELF IS NOT FOLDED, WHICH IS WHY THESE CASES STILL RUN.** A call's result
-arrives in the caller as a BLOCK ARG of the inliner's continuation block (`__il_cont`), and this pass
-reads only what a `const` op materializes — it does not look through a phi. So the emitted code
-(`--emit-ir`) shows the folded literal being materialized and then COMPARED at run time
-(`movRegImm rax, 9223372036854775805` … `cmpRegReg`), which is exactly the shape that makes a wrong
-constant an observable wrong answer instead of a compile-time tautology.
+Each case compares the folded answer against the value the operation produces and returns a distinct
+non-zero code when the two disagree, so a fold that computed the wrong number picks the arm that fails
+rather than passing quietly.
 
-### What it must NOT fold, and why each is separate
+### What it must not answer for, and why each is separate
 
-- **`div` and `mod` TRAP.** They are not `binOp`s at all — integer division has its own `StdOp.div`
-  and `StdOp.mod` carrying `isPure: false`, because x64 `idiv` faults on a zero divisor and on
-  `i64.min / -1`. A folder that answered for `10 / 0` would replace a catchable throw with a number.
-- **Overflow must WRAP, exactly as the hardware wraps.** A fold that saturated, widened or panicked
-  where `add`/`imul` wrap is a wrong answer, and it is invisible on every input but the edges.
-- **A SHIFT COUNT outside `0..63` is left alone.** Inside that window the hardware's mask is a no-op
-  and the fold, the imm8 form and the `cl` form provably agree. Outside it the parser has already
-  emitted a saturation cascade (`Parser.emitGuardedShift`), whose answer this pass must not
-  second-guess — so both readings appear below and must agree.
-- **A RANGE CHECK still runs.** Folding produces a value; it does not decide whether that value meets
-  a ranged typealias, and the guard `insertRangeChecks` emitted must still fire, at the same line and
-  with the same message.
+- **`/` and `mod` by zero fail.** A folder that answered for `10 / 0` would replace a catchable failure with
+  a number; the division stays, and its failure is `divisionByZero`.
+- **Overflow fails.** Signed arithmetic does not wrap, saturate or widen: `i64.max + 1` is past the
+  range of its type and fails with `overflow`, and a fold that answered `i64.min` would be a wrong answer
+  that is invisible on every input but the edges.
+- **A shift whose result is past its type fails, and a negative count fails as `negativeShift`.** Inside the
+  type, the answer is the shift's own. A negative count has no answer to fold.
+- **A range check still runs.** Folding produces a value; it does not decide whether that value meets a
+  ranged typealias, and the failure of the cast must still come at the same place.
 
-### FLOATS FOLD, and the rule is HOST BITS == INSTRUCTION BITS OR NOTHING
+### Floats fold, and a fold answers what the instruction answers
 
-A float constant is a `FullRangeInt` holding the double's IEEE-754 BITS on the same `StdOp.const` an
-integer uses, so folding one is the same rewrite — what is different is the argument that the answer
-the compiling host computes is the answer the *target's* instruction would have computed, bit for
-bit. Where that argument holds the operation folds; where it does not, the operation keeps its
-instruction, which is this pass's standing rule and not a float exception to it.
+A float operation on constants is evaluated to the bits the instruction would produce: `+ - * /`,
+the comparisons, `min` and `max`, `abs`, `sqrt` and the rounding functions, and the conversions between
+integers and floats. A float division by zero does not fail: it answers the signed infinity, `inf` for
+`+0.0` and `-inf` for `-0.0`. An operation that passes the largest float answers infinity, and the sign of
+a zero is kept (`-0.0 + 0.0` is `+0.0`, and a negation flips the sign bit). A truncation whose answer is no `i64`, of a
+NaN, an infinity or a magnitude at or above `2^63`, answers `i64.min` on every target, which is what the instruction
+answers there too (`a-truncation-past-the-i64-range-answers-the-least-word`).
 
-It holds for `+ - * /`, `min`/`max`, every comparison, `floor`/`ceil`/`round`/`sqrt`/`abs`/`-x`, and
-the int↔float conversions and reinterpretations: IEEE-754 fixes each of those to a single correctly
-rounded answer, and the compiler emits that one answer on all three targets (`round` is ties-to-even —
-`roundsd 0`, `frintn`, `f64.nearest` — and `min`/`max` are the compare-and-select
-`StdBinOpcode` defines, which is why a fold may never swap their operands).
+### The constant `if` costs nothing
 
-**Two things are declined, each for its own reason, and a third is answered, not declined:**
-
-- **A DIVISION BY A CONSTANT ZERO**, `+0.0` and `-0.0` alike — the emitted divide throws on both, and
-  a constant has no run time to throw in.
-- **A COMPUTED ANSWER THAT IS A NaN.** A generated NaN's PAYLOAD is the machine's to choose — x64's
-  indefinite is `0xFFF8…`, arm64's default is `0x7FF8…`, and wasm leaves it nondeterministic — so
-  baking the compiling host's payload into a cross-compiled binary would disagree with the
-  instruction it replaced, and `float.hash` and `"{x}"` can both see the difference. `inf - inf` and
-  `sqrt(-4.0)` therefore keep their instructions. (`min`/`max` and the sign operations only ever hand
-  back an OPERAND's pattern, so they could fold a NaN safely; they are declined with the rest because
-  no program can spell a NaN CONSTANT to reach them with, and one rule is worth more than the case.)
-- **A TRUNCATION WHOSE ANSWER IS NOT AN `i64`** — `trunc` of a NaN, an infinity, or a magnitude at or
-  above `2^63` — **IS FOLDED, AND THE IR GIVES IT ONE ANSWER ON EVERY TARGET: `i64.min`.** `FloatToInt` is a total
-  operation (`ir/evaluate.maxon`'s `floatToInt`), x64's `cvttsd2si` answers that word as its indefinite integer, and
-  the wasm emitter selects it in place of the trap of `i64.trunc_f64_s`, so the folded number is the number the
-  instruction gives and no target traps.
-
-⛔ **ONE OF THOSE DECLINES HAS NO CASE IN THIS FILE, AND SAYING SO IS THE POINT.** Removing
-it LEAVES THE WHOLE SUITE GREEN, on this lane and on wasm, because the compiler here runs on an x64 host and on x64 the folded answer and the emitted
-instruction's answer are the same number:
-
-- **The NaN decline** is visible only in `a-computed-nan-keeps-its-instruction`'s emitted code (`--emit-ir`),
-  where removing it deletes the `subsd`. It CANNOT be reached by a runtime assertion: no user door
-  spells a NaN *constant* (there is no NaN literal, and `__Builtins.bitsToFloat` is library-tier, E3185), and every
-  program that can make one prints `nan` and answers `y != y` true whichever payload it holds. The
-  divergence is between two MACHINES, and one host's suite cannot stage it.
-- **The `fpToSi` answer past the `i64` range** is observable on every target and is pinned by
-  `a-truncation-past-the-i64-range-answers-the-least-word`: `trunc(1.0e300)` prints `-9223372036854775808` and
-  exits 0 on x64, and on `wasm32-wasi` too, where the emitter does not leave `i64.trunc_f64_s` to trap (a wasm trap
-  ends the run with wasmtime's own abort status, which no case here depends on: 134 on Unix hosts).
-
-⚠ **The float control below pins the fold.** A sabotage one field along discriminates it: mint the folded float's `const` at `FoldedArithType` (i64) instead of `FoldedFloatType` and the
-x64 emitter dies with *"rax is in the gpr register file where the xmm file is required"* while the
-wasm module fails validation on the local's class.
-
-### The constant `if` costs nothing at all
-
-Folding a `condBranch` orphans the arm it did not take, and the pass removes that arm itself (see
-`FoldConstants.dropUnreachableBlocks` for the register-allocator invariant that makes this the pass's
-own job rather than a later one's). What survives is the taken arm's ops with no compare, no
-conditional jump and no merge phi — which the emitted code (`--emit-ir`) for
-`a-constant-condition-costs-nothing` shows.
+A branch on a known condition becomes a jump and the arm that is not taken is removed. The program does
+what the taken arm does; a fold that picked the wrong arm returns another exit code.
 
 ## Tests
 
@@ -138,39 +89,49 @@ end 'main'
 0
 ```
 
-<!-- test: overflow-wraps-exactly-as-the-instruction-does -->
-<!-- skip: language difference: signed arithmetic whose result is past the range of its type fails with overflow even at the full word, where maxon's wraps as the instruction does (docs/DIFFERENCES.md: Signed arithmetic does not wrap) -->
-The four edges. A fold that saturated at `i64.max`, widened to a bigger type, or refused the
-operation outright would disagree with `lea`/`sub`/`imul` on exactly these inputs and on no others.
-`i64.max * 3` is the one that is neither a saturation nor a sign flip — it wraps twice.
+<!-- test: overflow-at-the-word-edges-fails-exactly-where-the-operation-does -->
+The four edges. Signed arithmetic does not wrap: a result past `i64.max` or below `i64.min` fails with
+`overflow`, even at the full word. A fold that wrapped (`i64.max + 1` as `i64.min`), saturated at
+`i64.max`, or widened to a bigger type would answer where the operation fails, and the `otherwise` arm
+would stop firing. `i64.max * 3` is the one that is neither a saturation nor a sign flip. The three
+operations just inside each edge still answer.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
-function add(a Word, b Word) returns Word
-	return a + b
+function add(a Word, b Word) returns Word throws ArithmeticError
+	return try a + b
 end 'add'
 
-function sub(a Word, b Word) returns Word
-	return a - b
+function sub(a Word, b Word) returns Word throws ArithmeticError
+	return try a - b
 end 'sub'
 
-function mul(a Word, b Word) returns Word
-	return a * b
+function mul(a Word, b Word) returns Word throws ArithmeticError
+	return try a * b
 end 'mul'
 
 function main() returns ExitCode
-	if add(i64.max, b: 1) != i64.min 'addWrapsToMin'
+	if (try add(i64.max, b: 1) otherwise -77) != -77 'addPastTheMaximumFails'
 		return 1
-	end 'addWrapsToMin'
-	if sub(i64.min, b: 1) != i64.max 'subWrapsToMax'
+	end 'addPastTheMaximumFails'
+	if (try sub(i64.min, b: 1) otherwise -77) != -77 'subPastTheMinimumFails'
 		return 2
-	end 'subWrapsToMax'
-	if mul(i64.min, b: -1) != i64.min 'negateMinIsMin'
+	end 'subPastTheMinimumFails'
+	if (try mul(i64.min, b: -1) otherwise -77) != -77 'negateMinFails'
 		return 3
-	end 'negateMinIsMin'
-	if mul(i64.max, b: 3) != 9223372036854775805 'mulWrapsTwice'
+	end 'negateMinFails'
+	if (try mul(i64.max, b: 3) otherwise -77) != -77 'mulPastTheMaximumFails'
 		return 4
-	end 'mulWrapsTwice'
+	end 'mulPastTheMaximumFails'
+	if (try add(9223372036854775806, b: 1) otherwise -77) != i64.max 'addToTheMaximumAnswers'
+		return 5
+	end 'addToTheMaximumAnswers'
+	if (try sub(-9223372036854775807, b: 1) otherwise -77) != i64.min 'subToTheMinimumAnswers'
+		return 6
+	end 'subToTheMinimumAnswers'
+	if (try mul(3074457345618258602, b: 3) otherwise -77) != 9223372036854775806 'mulJustInsideAnswers'
+		return 7
+	end 'mulJustInsideAnswers'
 	return 0
 end 'main'
 ```
@@ -179,18 +140,15 @@ end 'main'
 ```
 
 <!-- test: a-negation-of-a-constant-is-evaluated -->
-<!-- skip: language difference: signed arithmetic whose result is past the range of its type fails with overflow even at the full word, where maxon's wraps as the instruction does (docs/DIFFERENCES.md: Signed arithmetic does not wrap) -->
-`-a` and `not a` are the ONE-operand shapes, and they reach this pass the way the two-operand ones
-do: a parameter a leaf negates becomes `neg (const)` once `inlineLeaves` has substituted the caller's
-literal. So a `-K` over an inlined (or top-level) constant keeps no `neg` instruction, exactly as the
-same value spelled `0 - K` keeps no `sub`. The
-evaluator is the parser's own (`foldIntUnaryOp`, reached through `maxonUnaryOpOfStdOpcode`), so
-`i64.min` negated is `i64.min` — the wrap the instruction computes, folded to the same bits.
+`-a` and `not a` are the one-operand shapes: a parameter that a small function negates becomes a
+constant once the call is inlined with the caller's literal. The answer is the operation's own, so
+`-42` is `-42` and `not 0` is `-1`. `i64.min` negated is past `i64.max` and fails with `overflow`, as
+the operation does, where a wrapping fold would answer `i64.min`.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
-function negate(a Word) returns Word
-	return -a
+function negate(a Word) returns Word throws ArithmeticError
+	return try -a
 end 'negate'
 
 function complement(a Word) returns Word
@@ -198,12 +156,12 @@ function complement(a Word) returns Word
 end 'complement'
 
 function main() returns ExitCode
-	if negate(42) != -42 'negative'
+	if (try negate(42) otherwise 77) != -42 'negative'
 		return 1
 	end 'negative'
-	if negate(-9223372036854775808) != -9223372036854775808 'wraps'
+	if (try negate(-9223372036854775808) otherwise 77) != 77 'minimumFails'
 		return 2
-	end 'wraps'
+	end 'minimumFails'
 	if complement(0) != -1 'allOnes'
 		return 3
 	end 'allOnes'
@@ -214,56 +172,52 @@ end 'main'
 0
 ```
 
-<!-- test: a-shift-folds-inside-the-window-and-is-left-alone-outside-it -->
-<!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
-The two readings of THE SHIFT RULE, in one program. Counts 62 and 63 are inside the window the
-instruction takes as written, so they FOLD; 64 and 100 are outside it, so the fold declines and the
-saturation cascade the parser emitted computes the answer at run time. **Both must give the same
-number** — that is the whole reason the window is asked rather than assumed, and `1 shl 63` is the
-count where an unmasked fold and a masked instruction would first part company.
+<!-- test: a-shift-gives-its-value-inside-its-range-and-fails-outside-it -->
+The two readings of a shift, in one program. Counts 62 and 63 are inside the 64-bit word, but `1 shl 62`
+is the last result that `Word` holds: `1 shl 63` is past `i64.max` and fails with `overflow`, as do
+the counts 64 and 100, where a wrapping or a masking fold would answer `i64.min` or `0`. **The fold and the
+shift at run time must give the same answer**: every failure below is the failure of the operation.
 
-The right shifts are the sign-filling direction, where saturation is a CLAMP of the count rather than
-a zeroed result: `-8 shr 70` is the sign, `-1`.
+The right shifts fill with the sign: `-8 shr 70` is the sign, `-1`, and `8 shr 70` is `0`. A count past
+the width never fails there.
 
-⭐⭐ **THE NEGATIVE COUNT IS THE CHECK THAT DISCRIMINATES, AND IT LIVES IN THE SIBLING CASE BELOW.**
-With `FoldConstants.evaluateIntBinOp`'s `shiftCountIsUnguarded` gate removed, every
-POSITIVE count here stays green — `evalShift` saturates to the same answer the emitted cascade computes, so
-folding one would be correct. What the gate actually stands in front of is a count the folder refuses
-to answer for at all: a negative literal reaches this pass as a single `const` once `inlineLeaves` has
-substituted it for the parameter, and `evalShift` PANICS on one (`negative count -1 — a negative count is
-E2054 and must never reach the folder`), taking the whole compiler down. That check cannot share a case with
-these, because a negative count ABORTS THE PROGRAM — see
-`a-negative-count-is-not-folded-and-panics-at-run-time`.
+The negative count is the check that discriminates, and it lives in the sibling case below, since a
+negative count is a failure of its own (`negativeShift`) and not an overflow.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
-function shiftLeft(v Word, n Word) returns Word
-	return v shl n
+typealias ShiftCount = int(0 to 200)
+
+function shiftLeft(v Word, n ShiftCount) returns Word throws ArithmeticError
+	return try v shl n
 end 'shiftLeft'
 
-function shiftRight(v Word, n Word) returns Word
+function shiftRight(v Word, n ShiftCount) returns Word
 	return v shr n
 end 'shiftRight'
 
 function main() returns ExitCode
-	if shiftLeft(1, n: 62) != 4611686018427387904 'inWindow'
+	if (try shiftLeft(1, n: 62) otherwise 77) != 4611686018427387904 'inRange'
 		return 1
-	end 'inWindow'
-	if shiftLeft(1, n: 63) != i64.min 'atTheTopOfTheWindow'
+	end 'inRange'
+	if (try shiftLeft(1, n: 63) otherwise 77) != 77 'pastTheMaximumFails'
 		return 2
-	end 'atTheTopOfTheWindow'
-	if shiftLeft(1, n: 64) != 0 'firstCountPastTheWindow'
+	end 'pastTheMaximumFails'
+	if (try shiftLeft(1, n: 64) otherwise 77) != 77 'firstCountPastTheWidthFails'
 		return 3
-	end 'firstCountPastTheWindow'
-	if shiftLeft(1, n: 100) != 0 'wellPastTheWindow'
+	end 'firstCountPastTheWidthFails'
+	if (try shiftLeft(1, n: 100) otherwise 77) != 77 'wellPastTheWidthFails'
 		return 4
-	end 'wellPastTheWindow'
+	end 'wellPastTheWidthFails'
 	if shiftRight(-8, n: 1) != -4 'signFillingInWindow'
 		return 5
 	end 'signFillingInWindow'
-	if shiftRight(-8, n: 70) != -1 'signFillingPastTheWindow'
+	if shiftRight(-8, n: 70) != -1 'signFillingPastTheWidth'
 		return 6
-	end 'signFillingPastTheWindow'
+	end 'signFillingPastTheWidth'
+	if shiftRight(8, n: 70) != 0 'zeroFillingPastTheWidth'
+		return 7
+	end 'zeroFillingPastTheWidth'
 	return 0
 end 'main'
 ```
@@ -271,37 +225,36 @@ end 'main'
 0
 ```
 
-<!-- test: a-negative-count-is-not-folded-and-panics-at-run-time -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-⭐⭐ **THE OTHER HALF OF `shiftCountIsUnguarded`'s GATE, AND THE DISCRIMINATION IS THAT THIS PROGRAM
-COMPILES AT ALL.** A negative literal reaches `FoldConstants` as a single `const` once `inlineLeaves` has
-substituted it for the parameter, and `evalShift` PANICS on one rather than inventing an answer — so a
-folder that took this shift would take the COMPILER down, at compile time, with `negative count -1 — a
-negative count is E2054 and must never reach the folder`. A clean compile is therefore the evidence the gate
-held; the run-time abort below is the language's own rule (`emitNegativeShiftCountGuard`) arriving after it.
-
-⚠ The two facts are independent and both are needed: the fold gate says the compiler survives, and the
-panic says the program does not.
+<!-- test: a-negative-count-is-not-folded-and-fails-at-run-time -->
+The other half of the shift rule, and the discrimination is that this program compiles at all. A
+negative literal becomes a constant once the call is inlined, and a folder must not answer for it: the
+shift by `-1` fails with `negativeShift`, which a `try` block hands to its handler. The handler names
+the failure, so an `overflow` or a computed answer would print another line.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
-function shiftLeft(v Word, n Word) returns Word
-	return v shl n
+function shiftLeft(v Word, n Word) returns Word throws ArithmeticError
+	return try v shl n
 end 'shiftLeft'
 
 function main() returns ExitCode
-	return shiftLeft(1, n: -1) as ExitCode
+	try 'shift'
+		print("{shiftLeft(1, n: -1)}\n")
+	end 'shift' otherwise (e) 'failed'
+		match e 'why'
+			overflow then print("overflow\n")
+			divisionByZero then print("division by zero\n")
+			negativeShift then print("negative shift\n")
+		end 'why'
+	end 'failed'
+	return 0
 end 'main'
 ```
-```stderr
-panic at a-negative-count-is-not-folded-and-panics-at-run-time.test:5: negative shift count
-Stack trace:
-  in shiftLeft
-  in main
-  in mrt_start
-```
 ```exitcode
-2
+0
+```
+```stdout
+negative shift
 ```
 
 <!-- test: a-division-by-a-constant-zero-is-not-folded -->
@@ -512,15 +465,13 @@ end 'main'
 0
 ```
 
-<!-- test: a-float-division-by-a-constant-zero-is-not-folded -->
-<!-- skip: language difference: a float division by 0 is IEEE's, infinity or NaN, where maxon's throws divisionByZero (docs/DIFFERENCES.md: Floats) -->
-⭐ **THE FLOAT TRAP CASE, AND IT DISCRIMINATES ON BOTH ZEROS.** After `pickF` inlines, both operands
-of each divide are constants, so a folder that answered for `1.0 / 0.0` would replace a catchable
-throw with `inf` and the `otherwise` arm would stop firing. `-0.0` is the second half and is not a
-duplicate: a bit test for a zero divisor reads the negative zero as the ordinary number
-`i64.min` and would let it through, which is why the fold declines by riding the host's own divide
-rather than by inspecting the pattern. The third check is the control on the control — an ordinary
-divisor still folds.
+<!-- test: a-float-division-by-a-constant-zero-answers-the-signed-infinity -->
+A float division by zero is IEEE's and does not fail: `1.0 / 0.0` is `inf` and `1.0 / -0.0` is `-inf`.
+After `pickF` inlines, both operands of each divide are constants, so a folder that answered with
+anything else (a finite number, or the same infinity for both zeros) would be a wrong answer. `-0.0`
+is the second half and is not a duplicate: a bit test for a zero divisor reads the negative zero as the
+ordinary number `i64.min` and would let it through as a divisor. The third check is the control on the
+control: an ordinary divisor divides.
 ```maxon
 typealias Real = float(f64.min to f64.max)
 
@@ -530,15 +481,15 @@ end 'pickF'
 
 function main() returns ExitCode
 	let one = pickF(1.0)
-	if (try (one / pickF(0.0)) otherwise -77.0) != -77.0 'positiveZeroStillThrows'
+	if "{one / pickF(0.0)}" != "inf" 'positiveZeroAnswersInfinity'
 		return 1
-	end 'positiveZeroStillThrows'
-	if (try (one / pickF(-0.0)) otherwise -78.0) != -78.0 'negativeZeroStillThrows'
+	end 'positiveZeroAnswersInfinity'
+	if "{one / pickF(-0.0)}" != "-inf" 'negativeZeroAnswersNegativeInfinity'
 		return 2
-	end 'negativeZeroStillThrows'
-	if (try (one / pickF(4.0)) otherwise -79.0) != 0.25 'anOrdinaryDivisionStillFolds'
+	end 'negativeZeroAnswersNegativeInfinity'
+	if one / pickF(4.0) != 0.25 'anOrdinaryDivisionDivides'
 		return 3
-	end 'anOrdinaryDivisionStillFolds'
+	end 'anOrdinaryDivisionDivides'
 	return 0
 end 'main'
 ```
@@ -547,8 +498,8 @@ end 'main'
 ```
 
 <!-- test: an-overflowing-float-fold-answers-infinity -->
-The float edge that the integer `overflow-wraps-exactly-as-the-instruction-does` is the twin of:
-where an integer `add` WRAPS, a float `mul` past `f64.max` goes to `+inf` and stays there. A folder
+The float edge that the integer `overflow-at-the-word-edges-fails-exactly-where-the-operation-does` is the twin of:
+where an integer `add` past the word fails with `overflow`, a float `mul` past `f64.max` goes to `+inf` and stays there. A folder
 that refused the operation, saturated at `f64.max`, or computed in a wider format would disagree with
 `mulsd` on exactly this input. The emitted code (`--emit-ir`) shows the answer arriving as a `.rdata` load of
 the infinity pattern, which is also what says the constant pool can NAME a value no literal spells.
@@ -882,38 +833,31 @@ end 'main'
 ```
 
 <!-- test: a-folded-value-still-meets-its-range-check -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-Folding produces a VALUE; it does not decide whether that value meets a ranged typealias. `50 * 4`
-is 200 and `Small` stops at 100, so the guard `insertRangeChecks` emitted before this pass ever ran
-must still fire — at its own line, with its own message, and after the `print` that precedes it, so
-the check is still at the POSITION the value comes to rest at rather than hoisted to the top.
+Folding produces a value; it does not decide whether that value meets a ranged typealias. `50 * 4`
+is 200 and `Small` stops at 100, so the cast fails with `overflow` at its own line, after the `print`
+that precedes it, so the check is still at the position the value comes to rest at rather than
+hoisted to the top. The handler returns there, and the `print` of the value after it never runs.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
 typealias Small = int(0 to 100)
 
 function scale(a Word, b Word) returns Word
-	return a * b
+	return try a * b otherwise panic("out of range")
 end 'scale'
 
 function main() returns ExitCode
 	print("before\n")
-	let v = scale(50, b: 4) as Small
+	let v = try scale(50, b: 4) as Small otherwise return 0
 	print("{v}\n")
-	return 0
+	return 1
 end 'main'
 ```
 ```stdout
 before
 ```
 ```exitcode
-2
-```
-```stderr
-panic at a-folded-value-still-meets-its-range-check.test:11: Range check failed: value outside typealias 'Small'
-Stack trace:
-  in main
-  in mrt_start
+0
 ```
 
 <!-- test: a-folded-value-inside-its-range-passes-the-check -->

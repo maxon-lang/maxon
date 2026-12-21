@@ -3718,7 +3718,6 @@ connected=false drained=0
 ```
 
 <!-- test: tls-handshake-server.a-configuration-the-machine-refuses -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 <!-- tier: stdlib/net/tls -->
 A server needs a certificate chain and a 32-byte random, and refuses to be built without them (`internalError`). A CertificateRequest cannot list only RSA PKCS #1 schemes, which TLS 1.3 forbids: a configuration that would send one fails when it answers the ClientHello, with the alert it sends. Enabling TLS 1.3 alone changes nothing about a TLS 1.3 handshake.
 ```maxon
@@ -3726,18 +3725,18 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -3761,14 +3760,15 @@ function ready() returns TlsServerConfig
 end 'ready'
 
 function bytes(count Count) returns ByteArray
-	let filled = ByteArray.create(0)
+	var filled = ByteArray.create(0)
 	filled.resize(count)
 	return filled
 end 'bytes'
 
 function created(label String, config TlsServerConfig, random ByteArray)
 	let entropy = TlsServerEntropy.create(random, keySecrets: TlsKeySecretArray.create(0), pssSalt: bytes(64))
-	if let server = try TlsServerHandshake.create(config, entropy: entropy, peer: peer()) 'made'
+	if let created = try TlsServerHandshake.create(config, entropy: entropy, peer: peer()) 'made'
+		var server = created
 		print("{label} created connected={server.session().isConnected()}\n")
 	end 'made' else (failure) 'refused'
 		print("{label} {failure}\n")
@@ -3777,7 +3777,7 @@ end 'created'
 
 function answered(label String, config TlsServerConfig)
 	let entropy = try TlsServerEntropy.fresh(config) otherwise panic("no entropy")
-	let server = try TlsServerHandshake.create(config, entropy: entropy, peer: peer()) otherwise panic("no server")
+	var server = try TlsServerHandshake.create(config, entropy: entropy, peer: peer()) otherwise panic("no server")
 	try server.receive(fromHex("16030100e6010000e203030a4f33a445360c0a6bd954acf36ba3c0af37a5f472a11ebfef047b3b72bb5513208a1c619b434f1a7596cfb37bffa2b819a95fbd4cf30691a396bb9ccad1deb0600012130313011302cca9cca8c02bc02fc02cc0300100008700000010000e00000b6578616d706c652e636f6d00170000ff01000100000a00060004001d0017000b00020100000d001400120403080408070503080508060401050106010010000b000908687474702f312e31003300260024001d0020570ee01e8453c58a5cf67c5806b7a8eefec379e149e017a921dfb64709a93120002b00050403040303")) otherwise (failure) 'refused'
 		print("{label} {failure} records={server.session().takeRecords().count()}\n")
 		return
@@ -3786,12 +3786,12 @@ function answered(label String, config TlsServerConfig)
 end 'answered'
 
 function main() returns ExitCode
-	let requesting = TlsServerConfig.defaults(chain(), key: key())
+	var requesting = TlsServerConfig.defaults(chain(), key: key())
 	requesting.clientAuthentication = TlsClientAuthentication.request
-	let pkcs1Only = TlsServerConfig.defaults(chain(), key: key())
+	var pkcs1Only = TlsServerConfig.defaults(chain(), key: key())
 	pkcs1Only.clientAuthentication = TlsClientAuthentication.request
 	pkcs1Only.clientSignatureAlgorithms = TlsSignatureSchemeCodeArray from [0x0401, 0x0501, 0x0601]
-	let onlyTls13 = TlsServerConfig.defaults(chain(), key: key())
+	var onlyTls13 = TlsServerConfig.defaults(chain(), key: key())
 	onlyTls13.protocols = TlsProtocolArray from [TlsProtocol.tls13]
 	created("a-complete-configuration", config: ready(), random: bytes(32))
 	created("no-certificate-chain", config: TlsServerConfig.defaults(ByteArrays.create(0), key: key()), random: bytes(32))

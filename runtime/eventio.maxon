@@ -119,17 +119,23 @@
 			return __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: length)
 		end 'transferSystemCall'
 
+		// pollNow asks ppoll what has come of fd for a read, with a timeout of 0, which never blocks and is safe in a signal's handler,
+		// in block, a zeroed room of pollProbeBytes that the caller owns: ppoll's answer, with the events that came in the block.
+		function pollNow(fd Count, block Count) returns Count
+			__Raw.storeWord32(block, offset: 0, value: fd)
+			__Raw.storeWord16(block, offset: linuxPollFdEventsOffset, value: linuxPollIn)
+			return __Raw.syscall5(linuxSysPpoll, arg1: block, arg2: 1, arg3: fieldAt(block, offset: linuxPollFdBytes), arg4: 0, arg5: linuxSignalMaskBytes)
+		end 'pollNow'
+
 		// pipeProbe looks at the read end of a pipe without waiting: the count of the bytes it holds that no read has taken (FIONREAD), or
 		// where it holds none, pipeEnded once no process holds its write end (POLLHUP) and pipeHeld while one does. The poll comes before
 		// the count: a writer that writes and closes between them leaves bytes, which the count gives. Go's internal/poll has no such
 		// look: its Cmd.Wait closes the pipes after WaitDelay whatever holds them, where a run asks the pipe whether a writer lives.
 		function pipeProbe(fd Count) returns Count
 			let block = allocUncounted(pollProbeBytes)
-			__Raw.storeWord32(block, offset: 0, value: fd)
-			__Raw.storeWord16(block, offset: linuxPollFdEventsOffset, value: linuxPollIn)
-			var ready = __Raw.syscall5(linuxSysPpoll, arg1: block, arg2: 1, arg3: fieldAt(block, offset: linuxPollFdBytes), arg4: 0, arg5: linuxSignalMaskBytes)
+			var ready = pollNow(fd, block: block)
 			while interrupted(ready) 'again'
-				ready = __Raw.syscall5(linuxSysPpoll, arg1: block, arg2: 1, arg3: fieldAt(block, offset: linuxPollFdBytes), arg4: 0, arg5: linuxSignalMaskBytes)
+				ready = pollNow(fd, block: block)
 			end 'again'
 			let hungUp = (__Raw.loadWord16(block, offset: linuxPollFdReventsOffset) and linuxPollHup) != 0
 			freeUncounted(block)

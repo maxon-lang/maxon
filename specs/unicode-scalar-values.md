@@ -66,7 +66,7 @@ error E1004: <fragment>:4:14: Malformed UTF-8 in string interpolation: a surroga
 ```
 
 <!-- test: the-scalar-values-beside-the-surrogate-block-are-literals -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- tier: stdlib -->
 ### U+D7FF and U+E000 are the last and first scalar values beside the block
 
 ```maxon
@@ -92,7 +92,7 @@ last: 128512 4 true
 ```
 
 <!-- test: advance-by-steps-over-the-surrogate-block -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- tier: stdlib -->
 ### `advanceBy` counts scalar values, in either direction
 
 ```maxon
@@ -135,7 +135,7 @@ a +1: 98 1 true
 ```
 
 <!-- test: a-character-range-skips-the-surrogate-block -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- tier: stdlib -->
 ### A character range over the block visits scalar values only
 
 ```maxon
@@ -151,7 +151,7 @@ function main() returns ExitCode
 	var trips = 0 as Count
 	var wellFormed = true
 	for c in '\u0000' to '\uFFFF' 'basicPlane'
-		trips = trips + 1
+		trips = try trips + 1 otherwise panic("out of range")
 		if not utf8IsWellFormed("{c}".toByteArray()) 'malformed'
 			wellFormed = false
 		end 'malformed'
@@ -170,7 +170,7 @@ end 'main'
 ```
 
 <!-- test: json-refuses-a-lone-surrogate-escape -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- tier: stdlib -->
 ### A JSON `\u` escape is a scalar value or half of a surrogate pair
 
 ```maxon
@@ -179,7 +179,7 @@ function show(label String, text String)
 		print("{label}: refused\n")
 		return
 	end 'refused'
-	let value = doc.get(doc.root).stringValue
+	let value = doc.get(doc.root).stringValue.clone()
 	print("{label}: {value.byteLength()} {utf8IsWellFormed(value.toByteArray())}\n")
 end 'show'
 
@@ -208,22 +208,22 @@ first after block: 3 true
 ```
 
 <!-- test: utf8-append-codepoint-refuses-a-surrogate -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 ### Encoding a surrogate codepoint panics
 
 ```maxon
 function main() returns ExitCode
-	let out = ByteArray.create(0)
+	var out = ByteArray.create(0)
 	utf8AppendCodepoint(65, out: out)
 	utf8AppendCodepoint(55296, out: out)
-	return out.count()
+	print("{out.count()}\n")
+	return 0
 end 'main'
 ```
 ```exitcode
 2
 ```
 ```stderr
-panic at utf8.maxon:226: utf8AppendCodepoint: a surrogate (U+D800 to U+DFFF) is not a Unicode scalar value
+panic at utf8.maxon:169: utf8AppendCodepoint: a surrogate (U+D800 to U+DFFF) is not a Unicode scalar value
 Stack trace:
   in utf8AppendCodepoint
   in main

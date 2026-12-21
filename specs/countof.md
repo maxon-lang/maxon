@@ -18,49 +18,35 @@ a coordinate of its type, so `countof` of one is refused; ask the value for its 
 ### Two outcomes, decided by whether the operand states a count
 
 - **An instance that states one** — `FixedArray with 3 Int`, and every alias for it — is a
-  COMPILE-TIME CONSTANT, folded to a literal where the instance registry lives.
-- **The sized container's own `Self`** states none, deliberately: `Self` inside
-  `type FixedArray uses Element` is the declaration's own instance, interned at `NoFixedSize` so
-  that ONE shared body serves every size. There the count is a fact about the RECEIVER, and
-  the expression reads it out of a hidden parameter every call site fills in.
+  COMPILE-TIME CONSTANT, an integer literal.
+- **The sized container's own `Self`** states none, deliberately: inside `extension FixedArray`
+  `Self` is the declaration's own instance, so that ONE shared body serves every size. There the count is a fact about the RECEIVER, and
+  the expression reads it out of a hidden argument every call site passes.
 
-### Why the count travels in its own hidden parameter
+### Why the count travels as a hidden argument
 
-the compiler does not monomorphize. A generic body compiles once and learns about its concrete
-instance at run time from a hidden trailing LAYOUT DESCRIPTOR — a `.rdata` blob carrying the
-type ARGUMENT's size, its copy thunk, its destructor and its retain thunk. A count is not a
-fact about the argument, and that difference is load-bearing rather than pedantic: when a
-callee's instance is written over the CALLER's own type parameters, the caller FORWARDS its
-own descriptor blocks instead of minting a blob, which is sound precisely because every word
-in them describes the argument, and the run makes the argument identical on both sides.
+A body of an `extension FixedArray` is written once and serves every size, so its `Self` cannot state the count. The count is a
+compile-time constant at every call site, so the call site passes it. A method's `countof(Self)` is its receiver's count. A
+`static function` that reads `countof(Self)`, builds `Self{}` or calls such a static through `Self` takes the count first, before
+its parameters, and a static that reads none takes none. The call site fills the argument from what it states: the instance
+that a call through a sized alias (`Vec3.blank()`) names, the receiver's count for a call through `Self` in a method, the
+static's own for one in a static. A closure carries the count of the function it is written in.
 
-A count word in that blob would be read through the forward and answer the CALLER's count.
-`FixedArray with 4 Element` inside `type Holder uses Element` states 4 whatever `Element` turns
-out to be, while `Holder`'s own blob states no count at all — so the shared body would read
-0 where 4 is the answer. Nor can the forward simply be refused in favour of minting: the forward fires
-only when the instance's first type argument IS a type parameter, and minting a blob for such
-an instance is impossible — the blob would have to carry that parameter's SIZE, which is
-itself a descriptor read.
-
-A parameter has none of that, because **the count is a compile-time constant at every call
-site**: the receiver's instance states it, a static's RESULT instance or the instance its call
-names states it, and a
-`FixedArray` method calling a sibling on `self` forwards the slot its own caller filled. It also
-costs the descriptor nothing — a body that reads only `countof(Self)` reserves no descriptor
-at all, so it can be called from a frame that carries none.
+A call that has no count to give is refused (E2015): a call through a runtime-sized alias, or through `FixedArray` from a
+function with no count to forward.
 
 ### `countof` in a `static`
 
 A `static function` has no receiver, so its count comes from the CALL SITE: the instance a
 `static function … returns Self` builds, or the instance the call names. That is the whole
 reason this expression exists, since a fixed-size container's `create()` is a static and its
-answer IS the size. `sizeof(T)` in a static reads the layout descriptor from the same places.
+answer IS the size.
 
 ## Tests
 
 <!-- test: a-stated-count-folds-to-a-literal -->
 An operand that states its own count is a compile-time constant, exactly as a concrete
-`sizeof` is. No descriptor, no parameter, no instance — the type alone is the answer.
+`sizeof` is. No argument and no instance — the type alone is the answer.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -102,9 +88,7 @@ end 'main'
 
 <!-- test: the-containers-own-name-means-the-same-as-Self -->
 `FixedArray` written inside `FixedArray`'s own body denotes exactly what `Self` denotes there, so it
-is the same operand and reads the same slot. The token pre-scan that reserves that slot
-matches BOTH spellings, because a check filed against one of them would be narrower than the
-fact it is about.
+is the same operand and reads the same count.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -126,8 +110,8 @@ end 'main'
 ```
 
 <!-- test: a-static-reads-the-count -->
-`counted()` is a `static function` — no receiver, no `self`,
-no `__self` in scope — and it reads its own instance's count once per element. Called through
+`counted()` is a `static function` — no receiver, no `self` —
+and it reads its own instance's count once per element. Called through
 two different sizes it walks 3 trips and then 5, which is what the global counter shows: the
 count reached a receiverless body, and it was the right one both times.
 
@@ -322,7 +306,7 @@ error E2015: specs/countof/error.a-static-reading-the-count-through-a-bare-conta
 ```
 
 <!-- test: sizeof-of-a-type-parameter-in-a-static-reads-the-call-sites-descriptor -->
-`sizeof` of the type parameter in a `static function` is read from the layout descriptor the call site hands the static, the way `countof` reads the count it is handed. `elementBytes` returns `Self`, so the instance it builds supplies both.
+`sizeof` of the type parameter in a `static function` is the size of the instance the call site names, the way `countof` reads the count the call site hands the static. `elementBytes` returns `Self`, so the instance it builds supplies both.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -355,18 +339,11 @@ end 'main'
 ```
 
 <!-- test: a-sized-field-of-another-generic-answers-its-own-count -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 ⭐⭐ **THE CASE THAT DECIDES WHERE THE COUNT TRAVELS.** `Holder`'s field is a
 `FixedArray with 4 Element` — a sized instance written over the ENCLOSING generic's own type
-parameter, which is the one shape whose layout descriptor is FORWARDED rather than minted. A
-count carried in that descriptor would be read out of `Holder`'s blob, which states none, and
-answer **0 where 4 is the answer.** Carried in its own parameter it is filled in from the instance
-the call site actually holds, and answers 4.
-
-⚠ It also compiles at all, which a descriptor route could not manage here: `Holder.size()`
-carries NO layout descriptor — no edge in the descriptor-need fixpoint gives a `FixedArray` method
-call one — so a `capacity()` that reserved a descriptor would abort the compiler in
-`emitInstanceDescriptorAddr`. A count-only body reserves nothing to forward.
+parameter, which is the one shape whose count `Holder` itself does not state. `capacity()` reads `countof(Self)` of the
+instance the call site actually holds and answers 4, where a count read from `Holder` would answer **0**.
+`create(value:)` writes every slot, so the shared body needs no zero for `Element`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -382,8 +359,8 @@ type Holder uses Element
 	typealias Slot = FixedArray with 4 Element
 	var slot as Slot
 
-	static function create() returns Self
-		return Self{slot: Slot.create()}
+	static function create(seed Element) returns Self where Element implements Copyable
+		return Self{slot: Slot.create(value: seed.clone())}
 	end 'create'
 
 	function size() returns Int
@@ -392,8 +369,8 @@ type Holder uses Element
 end 'Holder'
 
 function main() returns ExitCode
-	let h = IntHolder.create()
-	return h.size()
+	let h = IntHolder.create(0)
+	return try h.size() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -490,11 +467,9 @@ error E2015: specs/countof/error.an-extension-alias-stating-no-count-is-a-runtim
 ```
 
 <!-- test: error.a-default-argument-reading-countof-Self-is-refused -->
-⭐ **A POSITIONED REFUSAL WHERE THE MECHANISM WOULD OTHERWISE ABORT.** The hidden count slot
-belongs to the method that reads `countof(Self)`. A default argument is evaluated in a helper function of its
-own, which carries no such slot, so a `countof(Self)` written there reaches the READ with nothing to read it
-from — and rather than discovering the missing slot two passes later with no source position, the parse
-refuses it here, naming the line and the cure.
+⭐ **A POSITIONED REFUSAL.** The hidden count belongs to the method that reads `countof(Self)`. A default argument is
+evaluated in a helper function of its own, which holds no such argument, so a `countof(Self)` written there has
+nothing to read: it is refused at its position, naming the line and the cure.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -516,11 +491,9 @@ error E2015: specs/countof/error.a-default-argument-reading-countof-Self-is-refu
 ```
 
 <!-- test: error.an-ordinary-generics-static-is-refused-for-the-right-reason -->
-⭐ **THE NARROWING THIS CASE EXISTS TO PIN.** The token pre-scan that reserves the hidden count
-slot asks first whether the enclosing declaration IS the sized container. Without that
-question it would reserve a slot here too, and this program would reach that slot's machinery
-rather than being refused for the thing that is actually wrong with it. The narrowing cannot go the other way and hide a real read: `Self`
-denotes a countable instance for exactly the declarations it admits.
+⭐ **THE REFUSAL IS FOR WHAT IS ACTUALLY WRONG.** `Self` inside an ordinary generic's static is that declaration's own type, which
+states no element count, so `countof(Self)` there is refused as a `countof` of a type with no count, and not as a read of the hidden
+count of the sized container. `Self` denotes a countable instance for exactly the declarations that admit it.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -548,15 +521,11 @@ error E2015: specs/countof/error.an-ordinary-generics-static-is-refused-for-the-
 ```
 
 <!-- test: the-count-reaches-a-Self-typed-parameter -->
-The count travels the same edge `sizeof`'s descriptor does — see
+The count reaches a callee through a `Self`-typed parameter as it does through the receiver — see
 [sizeof](sizeof.md)'s `through-a-Self-typed-parameter`. `other Self` binds to the very instance
 the receiver is (a countless `Self` adopts the receiver's count, and a differently-sized
-argument is refused outright), so forwarding the caller's own slot is the exact answer rather
+argument is refused outright), so forwarding the caller's own count is the exact answer rather
 than an approximation.
-
-⚠ Without the edge this ABORTED THE COMPILER rather than being refused: the guard that catches
-the shape for a declared generic tests for a `structRef` receiver, and a container whose record
-the compiler owns has a `genericInstance` `Self`, which that test walks straight past.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -612,17 +581,8 @@ end 'main'
 
 <!-- test: the-count-reaches-a-chained-call -->
 ⭐ **AN UNNAMED RECEIVER.** `self.dup()` hands back a value of the enclosing type with no
-binding to hold it, so neither of the fixpoint's precise self-call columns can see the
-`.capacity()` that chains onto it — one keys on `self`, the other on a local bound to a
-`Self{…}`. A missing edge in that fixpoint is not a wrong answer but a COMPILER ABORT:
-`caller 'FixedArray.chained' has no fixed-element-count parameter to forward to 'FixedArray.capacity'`.
-
-⛔ **THE RECORDED SHAPE IS `) . <member> (`, NOT EVERY `.<member>(`, and that difference is not
-stylistic.** A receiver-blind arm would read `FixedArrayIter.create(managed)` inside `createIterator` as a
-call to `FixedArray.create`, whose `Self{}` seeds a DESCRIPTOR need, and every `for … in` over a fixed array would
-grow a `lea` of its `__layout_*` blob. A
-receiver spelled as a NAME is already covered by a precise column; the only receiver they cannot
-see is a call's RESULT, and a call's result is what the `)` identifies.
+binding to hold it, and the `.capacity()` that chains onto it reads that value's count, so the caller
+forwards its own count to it.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -653,17 +613,12 @@ end 'main'
 
 
 <!-- test: a-local-bound-to-a-Self-returning-call-reaches-the-count -->
-⭐⭐ **THE SEED REACHES THIS CALLER THROUGH THE CALLEE'S BODY, NOT THROUGH A TOKEN SHAPE.** The
-pre-scan cannot see that `dup()` returns `Self` — `selfTypedLocalBoundAt` admits `= Self{…}` and
-`= Self.<static>(` because those two spellings NAME the type, while `= self.dup()` names a METHOD.
-What serves `var other = self.dup()` is `dup`'s own body: `Self{}` inside the sized container BUILDS a
-record whose slots are published, so that literal reserves the count slot itself
-(`Parser.ownRecordLiteralOfTheSizedContainerAt`). `dup` is therefore count-needing, `self.dup()` is an
-ordinary self-call edge, and the fixpoint gives `twice` the slot it had nothing to forward from.
+⭐⭐ **A LOCAL BOUND TO A CALL THAT RETURNS `Self` HAS THE RECEIVER'S COUNT.** `var other = self.dup()` binds the value
+that `dup` builds with `Self{}`, whose count is the receiver's, so `other.capacity()` reads that count and `twice` forwards the count its
+own caller handed it.
 
-⚠ **THE REFUSAL NEXT TO IT IS REAL** — the two cases below pin it. A shape the fixpoint CAN reach is
-served; one it cannot is refused with a line. That difference is the whole design: the seed reaches the
-caller because the callee genuinely needs the count, not because a spelling was whitelisted.
+⚠ **THE REFUSAL NEXT TO IT IS REAL** — the two cases below pin it. A call whose count the caller holds is served;
+one whose caller has no count to forward is refused with a line.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -693,12 +648,10 @@ end 'main'
 3
 ```
 
-<!-- test: error.an-alias-of-a-Self-typed-parameter-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-The same gap one alias further out. `other Self` IS a shape the pre-scan reads
-(`selfTypedParamDeclaredAt`), so `other.capacity()` is served — but a plain `var same = other`
-re-binds the value under a name nothing recorded, and the edge stops there. It is refused at its
-position, naming the reach that works.
+<!-- test: an-alias-of-a-Self-typed-parameter-answers-its-own-count -->
+The same reach one alias further out. `other Self` is a parameter whose count the call site holds, and a plain
+`var same = other.clone()` re-binds a copy of the value under a name of the body's own: the count it answers is still the
+count of the instance, 3.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -709,8 +662,8 @@ extension FixedArray
 		return countof(Self)
 	end 'capacity'
 
-	function pairWith(other Self) returns Int
-		var same = other
+	function pairWith(other Self) returns Int where Element implements Copyable
+		var same = other.clone()
 		return same.capacity()
 	end 'pairWith'
 end 'FixedArray'
@@ -718,11 +671,11 @@ end 'FixedArray'
 function main() returns ExitCode
 	var a = Vec3.create()
 	var b = Vec3.create()
-	return a.pairWith(b)
+	return try a.pairWith(b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:12:15: Unsupported: calling 'capacity' (which reads `countof` of the sized container's own `Self`) on a receiver whose type states no element count, from a function that carries no fixed-element-count parameter of its own to forward — the count reaches a shared body through a hidden argument every call site fills in from the instance it holds. Reach it through `self`, through a local bound to a `Self{…}` or a `Self.<static>()`, by chaining the call directly onto the expression that produced the receiver, or through a concrete sized instance
+```exitcode
+3
 ```
 
 <!-- test: a-count-reading-call-from-inside-a-closure-is-served -->
@@ -754,9 +707,9 @@ end 'main'
 3
 ```
 
-<!-- test: error.countof-is-a-count -->
-<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (docs/DIFFERENCES.md: sizeof and countof) -->
-`countof` answers a `Count`, the alias of a number of elements, so adding it to a value of another alias is the mismatch two aliases always are.
+<!-- test: countof-adds-to-a-value-of-another-alias-with-no-cast -->
+`countof` of a concrete type is an integer constant, as a literal is, so adding it to a value of another alias is the sum
+it computes, and fits where the sum fits: `5 + 3` over `Small` is 8.
 ```maxon
 typealias Small = int(0 to 100)
 
@@ -768,8 +721,8 @@ function main() returns ExitCode
 	return (base + size) as ExitCode
 end 'main'
 ```
-```maxoncstderr
-error E3005: <fragment>:8:15: operator '+' requires both operands to be the same type: 'Small' and 'Count' are different typealiases — cast one side with 'as'
+```exitcode
+8
 ```
 
 <!-- test: countof-is-a-count-that-indexes -->
@@ -881,9 +834,9 @@ end 'main'
 error E2015: specs/countof/error.a-top-level-countof-of-a-growable-array.maxon:6:9: Unsupported: countof of a type that states no element count — only a fixed-size container type has one (`FixedArray with 3 Int`, or `Self` inside the sized container's own body). A growable `Array`'s length is a runtime field of the record, not part of its type, so ask it for its `count()`
 ```
 
-<!-- test: error.a-file-scope-fold-adds-countof-to-another-alias-only-through-a-cast -->
-<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (docs/DIFFERENCES.md: sizeof and countof) -->
-A file-scope initializer that adds a `countof` to a constant of another alias meets the same mismatch, since the folded `countof` is a `Count` there too.
+<!-- test: a-file-scope-fold-adds-countof-to-another-alias-with-no-cast -->
+A file-scope initializer that adds a `countof` to a constant of another alias meets no mismatch either, since the folded
+`countof` is a constant there too: `total` is 8.
 ```maxon
 typealias Small = int(0 to 100)
 
@@ -899,13 +852,13 @@ function main() returns ExitCode
 	return total as ExitCode
 end 'main'
 ```
-```maxoncstderr
-error E3005: <fragment>:7:18: operator '+' requires both operands to be the same type: 'Small' and 'Count' are different typealiases — cast one side with 'as'
+```exitcode
+8
 ```
 
-<!-- test: error.a-top-level-countof-is-a-count -->
-<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (docs/DIFFERENCES.md: sizeof and countof) -->
-A file-scope `countof` is a `Count` as it is in a body, so a top-level `let` bound to it adds to another alias only through a cast, and the mismatch is the one `error.countof-is-a-count` reports.
+<!-- test: a-top-level-countof-adds-to-another-alias-with-no-cast -->
+A file-scope `countof` is a constant as it is in a body, so a top-level `let` bound to it adds to another alias with no
+cast, as `countof-adds-to-a-value-of-another-alias-with-no-cast` does.
 ```maxon
 typealias Small = int(0 to 100)
 
@@ -918,8 +871,8 @@ function main() returns ExitCode
 	return (base + size) as ExitCode
 end 'main'
 ```
-```maxoncstderr
-error E3005: <fragment>:9:15: operator '+' requires both operands to be the same type: 'Small' and 'Count' are different typealiases — cast one side with 'as'
+```exitcode
+8
 ```
 
 <!-- test: a-body-countof-is-the-librarys-count-beside-a-user-count -->

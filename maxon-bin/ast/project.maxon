@@ -1436,13 +1436,16 @@ export function isLibraryModule(p Project, modID diag.ModuleID) returns bool
 	return moduleWithId(p, modID: modID).tier.isLibrary
 end 'isLibraryModule'
 
-// typeSpellingIn is the type t as the code of module modIdx writes it: its declared name, which a library type that the module
-// declares a type of the same name beside is written with `stdlib`, as maxon names it.
+// typeSpellingIn is the type t as the code of module modIdx writes it: its declared name, which a type of the library (or one
+// that no declaration made) that a module outside the library declares a type of the same name beside is written with `stdlib`,
+// as maxon names it.
 export function typeSpellingIn(p Project, ms ModuleState, modIdx Count, t TypeID) returns String
 	let origin = originOf(ms.types, reads: p.types, t: t)
 	let name = typeName(ms.types, reads: p.types, t: origin)
-	let module = typeEntry(ms.types, reads: p.types, t: origin).decl.module
-	if module != diag.stdlibID and p.moduleAt(modIndex(module)).tier.isLibrary and p.moduleAt(modIdx).names.has(name) 'shadowed'
+	if ms.module == diag.stdlibID then return name
+	let entry = typeEntry(ms.types, reads: p.types, t: origin)
+	let ofLibrary = not entry.hasDecl or entry.decl.module == diag.stdlibID or p.moduleAt(modIndex(entry.decl.module)).tier.isLibrary
+	if ofLibrary and not p.moduleAt(modIdx).tier.isLibrary and p.moduleAt(modIdx).names.has(name) 'shadowed'
 		return "{stdlibQualifier}.{name}"
 	end 'shadowed'
 	return name
@@ -1519,11 +1522,24 @@ end 'declaredIn'
 
 // declarationNamed is declaredIn as a reference to the declaration.
 export function declarationNamed(p Project, module diag.ModuleID, name String) returns Option with DeclRef
-	return match consumes declaredIn(p, module: module, name: name) 'declared'
-		some(ordinal) gives Option.some(DeclRef.make(module, ordinal: ordinal))
-		none gives Option.none
-	end 'declared'
+	return declRefIn(module, ordinal: declaredIn(p, module: module, name: name))
 end 'declarationNamed'
+
+// declRefIn is the declaration of module at ordinal, where a lookup found one.
+function declRefIn(module diag.ModuleID, consumes ordinal Option with DeclOrdinal) returns Option with DeclRef
+	return match consumes ordinal 'found'
+		some(o) gives Option.some(DeclRef.make(module, ordinal: o))
+		none gives Option.none
+	end 'found'
+end 'declRefIn'
+
+// declaredBare is the declaration that a name written bare in module finds among the module's own: a top-level one, or a
+// typealias that the body of a type declares for the module's files (indexFileScopeMembers).
+export function declaredBare(p Project, module diag.ModuleID, name String) returns Option with DeclRef
+	let own = declarationNamed(p, module: module, name: name)
+	if own.isSome() then return own
+	return declRefIn(module, ordinal: p.moduleAt(modIndex(module)).fileScopeMembers.copied(name))
+end 'declaredBare'
 
 // constValueNode is the expression that the constant ref is declared with.
 export function constValueNode(p Project, ref DeclRef) returns NodeID
@@ -1812,8 +1828,11 @@ export function describeModule(p Project, modID diag.ModuleID) returns String
 	return describeModuleOf(p.moduleAt(modIndex(modID)))
 end 'describeModule'
 
-// describeModuleOf names the module m in a sentence.
+// describeModuleOf names the module m in a sentence: a module staged in the library tier by the place it is staged in, which is
+// where its names are seen from.
 function describeModuleOf(m Module) returns String
+	if m.tier.stagedInLibrary and m.tier.stagedModule == "" then return "the program staged at the library's root"
+	if m.tier.stagedInLibrary then return "the program staged in module {m.tier.stagedModule}"
 	if m.path == "" then return "the project root"
 	return "module {m.display()}"
 end 'describeModuleOf'
@@ -1824,7 +1843,10 @@ end 'describeModuleOf'
 // sees that module's unmarked declarations too. An `export` of a library module reaches the whole library and
 // never the program: a group directory only names the modules below it and is no parent for visibility (docs/COMPILER.md, "Modules").
 export function isVisibleFrom(p Project, v Visibility, owner diag.ModuleID, from diag.ModuleID) returns bool
-	if from != diag.stdlibID and owner != diag.stdlibID and p.moduleAt(modIndex(from)).tier.testsRuntime and p.moduleAt(modIndex(owner)).tier.isRuntimeSource() then return true
+	if from != diag.stdlibID and owner != diag.stdlibID 'modules'
+		if seesUnexported(p.moduleAt(modIndex(owner)), from: p.moduleAt(modIndex(from))) then return true
+		if v == Visibility.unexported then return false
+	end 'modules'
 	if owner != diag.stdlibID and p.moduleAt(modIndex(owner)).tier.isLibrary 'library'
 		let inside = from != diag.stdlibID and p.moduleAt(modIndex(from)).tier.isLibrary
 		let staged = from != diag.stdlibID and p.moduleAt(modIndex(from)).tier.stagedInLibrary
@@ -1833,11 +1855,18 @@ export function isVisibleFrom(p Project, v Visibility, owner diag.ModuleID, from
 		return match v 'v'
 			everyone gives true
 			exported gives (inside or staged) and isWithin(fromPath, under: stdlibQualifier)
-			unexported gives owner == from or staged and stagedModuleOf(p, module: from) == modulePath(p, modID: owner)
+			unexported gives owner == from
 		end 'v'
 	end 'library'
 	return isVisible(v, owner: owner, ownerPath: modulePath(p, modID: owner), from: from, fromPath: modulePath(p, modID: from))
 end 'isVisibleFrom'
+
+// seesUnexported is whether the module from sees every declaration of the module owner, its unmarked ones too (isVisibleFrom): its
+// own, a module of the runtime's source from a test of the runtime, and a module of the library from a module staged in it.
+export function seesUnexported(owner Module, from Module) returns bool
+	if owner.id == from.id or from.tier.testsRuntime and owner.tier.isRuntimeSource() then return true
+	return owner.tier.isLibrary and from.tier.stagedInLibrary and from.tier.stagedModule == owner.path
+end 'seesUnexported'
 
 // declVisibleFrom is whether the module from can name the declaration ref.
 export function declVisibleFrom(p Project, ref DeclRef, from diag.ModuleID) returns bool
@@ -1862,13 +1891,6 @@ export function libraryHider(p Project, name String, from diag.ModuleID) returns
 end 'libraryHider'
 
 export typealias DeclRefList = Array with DeclRef
-
-// stagedModuleOf is the path of the library module that the module of the program is staged in (ModuleTier.stagedModule), "" for
-// none.
-function stagedModuleOf(p Project, module diag.ModuleID) returns String
-	if module == diag.stdlibID then return ""
-	return moduleWithId(p, modID: module).tier.stagedModule.clone()
-end 'stagedModuleOf'
 
 // qualifierRoot is the module that a qualified name written in module starts from: the library's root for a module of the
 // standard library, the scriptlib's for a scriptlib package, so that a package names no module of the program, and the
@@ -1958,13 +1980,26 @@ end 'firstName'
 export function notVisible(p Project, name String, v Visibility, owner diag.ModuleID, from diag.ModuleID) returns String
 	var tree = parentPath(modulePath(p, modID: owner)).clone()
 	if owner != diag.stdlibID and p.moduleAt(modIndex(owner)).tier.isLibrary then tree = stdlibQualifier.clone()
-	return notVisibleText(name, v: v, ownerWord: describeModule(p, modID: owner), tree: tree, fromWord: describeModule(p, modID: from))
+	let below = owner != diag.stdlibID and from != diag.stdlibID and not p.moduleAt(modIndex(owner)).tier.isLibrary and isWithin(modulePath(p, modID: from), under: modulePath(p, modID: owner))
+	return notVisibleText(name, v: v, ownerWord: describeModule(p, modID: owner), tree: tree, below: below, fromWord: describeModule(p, modID: from))
 end 'notVisible'
+
+// notVisibleDecl is notVisible for the declaration ref. A member of a type that the module from names by its bare name in an
+// extension of the type (bare) outranks the module's own declaration of that name, so the message says so where there is one.
+export function notVisibleDecl(p Project, ref DeclRef, from diag.ModuleID, bare bool) returns String
+	let name = declName(p, ref: ref)
+	let why = notVisible(p, name: name, v: declLevel(p, ref: ref), owner: ref.module, from: from)
+	let member = nestedAliasMember(name)
+	if not bare or from == diag.stdlibID or not declaredBare(p, module: from, name: member).isSome() then return why
+	let qualifier = qualifierOf(p, m: p.moduleAt(modIndex(from)))
+	return "{why}; the bare name '{member}' means that member, which outranks {describeModule(p, modID: from)}'s own '{member}': rename the module's declaration, or write it '{qualifier}.{member}'"
+end 'notVisibleDecl'
 
 // notVisibleText says that the declaration name, of the visibility v in the module ownerWord, whose export reaches the
 // modules under tree, cannot be named from the module fromWord, and which modifier would reach it.
-function notVisibleText(name String, v Visibility, ownerWord String, tree String, fromWord String) returns String
+function notVisibleText(name String, v Visibility, ownerWord String, tree String, below bool, fromWord String) returns String
 	if v == Visibility.unexported 'priv'
+		if below then return "'{name}' is not exported from {ownerWord}: mark it 'public' to use it from {fromWord}, which lies under {ownerWord}'s directory: an 'export' that only a module there names is unused (E3092)"
 		return "'{name}' is not exported from {ownerWord}: mark it 'export' to use it from {fromWord}"
 	end 'priv'
 	return "'{name}' is exported only to module {tree} and the modules under it: mark it 'public' to use it from {fromWord}"

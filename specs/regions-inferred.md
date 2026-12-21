@@ -1,24 +1,26 @@
 ---
 feature: regions-inferred
 status: experimental
-keywords: [capability, inferred, parameter, receiver, immutable self, may yield, may wait, modify]
+keywords: [frozen, consumes, mutates, lend, move, conditional, match, loop, E3005, E2028, E3197, E2013, E3900, E3102]
 category: semantics
 ---
 
-# Inferred parameter capabilities and the may-wait and may-yield facts
+# What a parameter and a result may hold: plain, frozen, lent and consumed values
 
 ## Documentation
 
-An unmarked parameter, or an omitted receiver, takes one of three classes from how the body uses it: any
-capability when the body only reads it, mutable only when it writes through it, stores it or passes it to a
-mutable-only parameter, and immutable only when it sends it or passes it to an `immutable` parameter. A body
-that needs both is refused. A result reached from a parameter takes that argument's capability when every
-return path fits it. An argument whose capability the class refuses is refused at the call, naming the use.
+A parameter is lent, `mutates` or `consumes`, and its declared type says whether it is plain or `frozen with T`. A frozen
+value is another type than the plain one: it is not passed to a `mutates` parameter, assigned to a plain variable or field,
+joined with a plain value in a conditional or a `match`, or returned where a plain result is declared (E3005, E2028), and a
+plain value does not go where `frozen with T` is declared. A frozen value does not go to a `consumes` parameter either: that
+parameter would keep or change what is shared (E3197).
 
-Two more facts are inferred per function, with no marker: whether it may wait on another party (a message
-reply, an `acquire`), and whether it may yield (it awaits a coroutine, or calls something that may yield or
-wait). A call to either is refused inside a `modify` block, because another coroutine could run while the
-region is open.
+A value lent to a function stays with its owner: it is not moved into a field, a variable, a payload or the result (E3900),
+and a binding of a lend, such as an element `get` lends or the result of a `borrowed` return, is not changed (E2013).
+`clone()` gives the copy that may leave. A `consumes` parameter and a local are owned: they are returned whole, joined in a
+conditional, assigned to a variable or stored by a factory or a method. A local passed to a `consumes` parameter, through a
+function value or an interface requirement as through a direct call, is not named again (E3102); a variable assigned a
+fresh value after the move is usable on the next lap of a loop.
 
 ## Tests
 
@@ -72,13 +74,10 @@ end 'main'
 2
 ```
 
-<!-- test: writer-on-frozen-receiver-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`add` writes its receiver, which the call site's frozen table cannot allow.
-
+<!-- test: a-method-that-mutates-self-is-refused-on-a-frozen-receiver -->
+`add` takes its receiver `mutates`, and the contents of a frozen value are immutable, so `frozen.add(1)` is refused (E3197).
 ```maxon
 typealias Tally = int(0 to u64.max)
-
 typealias TallyArray = Array with Tally
 
 type Table
@@ -92,7 +91,7 @@ type Table
 		return self.rows.count()
 	end 'count'
 
-	function add(n Tally)
+	function add(mutates self, n Tally)
 		self.rows.push(n)
 	end 'add'
 end 'Table'
@@ -105,16 +104,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:23:2: 'add' writes its receiver (line 17: `self.rows.push(n)`); 'frozen' is immutable
+error E3197: <fragment>:23:9: 'add' takes its receiver as mutates, and the contents of a frozen value are immutable and owned by it; call it on a copy: 'thaw(x).add(...)' gives an owned value
 ```
 
-<!-- test: transitive-writer-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`stamp` writes `table` only by calling `add`, and the refusal still names the chain.
-
+<!-- test: a-frozen-value-is-not-passed-to-a-mutates-parameter -->
+`stamp` writes `table` through `add`, so it takes the table `mutates`, and the frozen `Table`'s contents are immutable and shared (E3197).
 ```maxon
 typealias Tally = int(0 to u64.max)
-
 typealias TallyArray = Array with Tally
 
 type Table
@@ -128,12 +124,12 @@ type Table
 		return self.rows.count()
 	end 'count'
 
-	function add(n Tally)
+	function add(mutates self, n Tally)
 		self.rows.push(n)
 	end 'add'
 end 'Table'
 
-function stamp(table Table)
+function stamp(mutates table Table)
 	table.add(9)
 end 'stamp'
 
@@ -145,16 +141,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:27:8: 'stamp' writes 'table' (it calls 'add', which writes its receiver); 'frozen' is immutable
+error E3197: specs/regions-inferred/a-frozen-value-is-not-passed-to-a-mutates-parameter.maxon:27:8: the mutates parameter 'table' of 'stamp' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
-<!-- test: immutable-only-param-given-mutable -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`relay` sends `t` to a service whose message takes `immutable Table`, so `t` is immutable only and a mutable argument is refused.
-
+<!-- test: a-plain-value-is-refused-by-a-frozen-message-parameter -->
+`check` takes `frozen with Table`, so `relay` cannot send it a plain `Table` that it holds (E3005).
 ```maxon
 typealias Tally = int(0 to u64.max)
-
 typealias TallyArray = Array with Tally
 
 type Table
@@ -168,7 +161,7 @@ type Table
 		return self.rows.count()
 	end 'count'
 
-	function add(n Tally)
+	function add(mutates self, n Tally)
 		self.rows.push(n)
 	end 'add'
 end 'Table'
@@ -178,12 +171,12 @@ service Auditor
 		return Self{}
 	end 'create'
 
-	export function check(table frozen with Table)
+	export function check(consumes table frozen with Table)
 		print("audited {table.count()} rows\n")
 	end 'check'
 end 'Auditor'
 
-function relay(t Table, auditor Auditor.handle)
+function relay(consumes t Table, auditor Auditor.handle)
 	try auditor.check(t) otherwise ignore
 end 'relay'
 
@@ -192,20 +185,18 @@ function main() returns ExitCode
 	var live = Table.create()
 	live.add(1)
 	relay(live, auditor: a)
+	a.shutdown()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:39:8: 'relay' needs 't' frozen (line 32: `try auditor.check(t)`); 'live' is mutable. Freeze it first
+error E3005: <fragment>:32:14: argument type mismatch for 'table': expected 'frozen with Table', got 'Table'
 ```
 
-<!-- test: param-needed-both-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`both` writes `t` and also hands it to a parameter declared `immutable`, so no single capability fits the parameter.
-
+<!-- test: a-mutates-parameter-handed-to-a-frozen-parameter-is-refused -->
+`both` changes `t` and hands it to `audit`, whose parameter is `frozen with Table`: a plain `Table` is not a frozen one (E3005).
 ```maxon
 typealias Tally = int(0 to u64.max)
-
 typealias TallyArray = Array with Tally
 
 type Table
@@ -219,7 +210,7 @@ type Table
 		return self.rows.count()
 	end 'count'
 
-	function add(n Tally)
+	function add(mutates self, n Tally)
 		self.rows.push(n)
 	end 'add'
 end 'Table'
@@ -228,7 +219,7 @@ function audit(table frozen with Table)
 	print("audited {table.count()} rows\n")
 end 'audit'
 
-function both(t Table)
+function both(mutates t Table)
 	t.add(1)
 	audit(t)
 end 'both'
@@ -240,23 +231,21 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3206: <fragment>:25:17: parameter 't' is used as mutable (it calls 'add', which writes its receiver) and as immutable at line 27; a parameter cannot be both
+error E3005: <fragment>:27:2: argument type mismatch for 'table': expected 'frozen with Table', got 'Table'
 ```
 
-<!-- test: pick-classes-disagree -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`pick` returns `a` or `b`, so a call must give both the same capability, and `mine` is mutable while `frozen` is not.
-
+<!-- test: a-conditional-of-a-plain-and-a-frozen-parameter-is-a-type-mismatch -->
+`pick` returns `a` or `b`, one plain and one frozen, so the two arms of the conditional have different types (E2028).
 ```maxon
 type Row
 	export var text as String
 
-	static function create(text String) returns Self
+	static function create(consumes text String) returns Self
 		return Self{text: text}
 	end 'create'
 end 'Row'
 
-function pick(a Row, b Row, first bool) returns Row
+function pick(consumes a Row, consumes b frozen with Row, first bool) returns Row
 	return a if first else b
 end 'pick'
 
@@ -270,23 +259,21 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3208: <fragment>:18:15: 'pick' returns 'a' or 'b'; they must both be mutable or both immutable here
+error E2028: <fragment>:11:11: ternary expression type mismatch: true branch is 'Row' but false branch is 'frozen with Row'
 ```
 
-<!-- test: result-path-disagrees -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The declared result is `immutable Row`; the first return gives a fresh mutable row, so that path does not fit it.
-
+<!-- test: a-plain-value-is-refused-by-a-frozen-result -->
+The declared result is `frozen with Row`, and the first return gives a plain `Row` (E3005).
 ```maxon
 type Row
 	export var text as String
 
-	static function create(text String) returns Self
+	static function create(consumes text String) returns Self
 		return Self{text: text}
 	end 'create'
 end 'Row'
 
-function settle(text String, fresh bool) returns frozen with Row
+function settle(consumes text String, fresh bool) returns frozen with Row
 	if fresh 'fresh'
 		return Row.create(text)
 	end 'fresh'
@@ -300,120 +287,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3209: <fragment>:12:10: a return does not fit the declared result: 'Row.create(text)' is mutable, the result is immutable; freeze it
+error E3005: <fragment>:12:3: Cannot return 'Row' from function declared to return 'frozen with Row'
 ```
 
-<!-- test: immutable-self-on-mutable-refused -->
-<!-- skip: receiver capability 'immutable self' is not supported in minimaxon -->
-`reported` is declared `immutable self`, so it exists only on frozen values and `live` is mutable.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Scale
-	var reading as Tally
-
-	static function create(reading Tally) returns Self
-		return Self{reading: reading}
-	end 'create'
-
-	function bump(by Tally)
-		self.reading = self.reading + by
-	end 'bump'
-
-	// TODO: receiver capability 'immutable self' is not supported in minimaxon
-	function reported(immutable self) returns Tally
-		return self.reading
-	end 'reported'
-end 'Scale'
-
-function main() returns ExitCode
-	var live = Scale.create(4)
-	live.bump(1)
-	let n = live.reported()
-	print("{n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:23:10: 'reported' is declared `immutable self`; 'live' is mutable. Freeze it first
-```
-
-<!-- test: may-yield-call-inside-modify-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`settle` awaits a coroutine, so it may yield, and a yield inside the block could run a sibling that reaches `batch`.
-
-```maxon
-typealias LineArray = Array with String
-
-typealias Tally = int(0 to u64.max)
-
-function work() returns Tally
-	sleep(1)
-	return 5
-end 'work'
-
-function settle() returns Tally
-	let pending = async work()
-	return await pending
-end 'settle'
-
-function main() returns ExitCode
-	var batch = LineArray.create(0) as LineArray
-	// TODO: modify blocks are not supported in minimaxon
-	modify batch 'fill'
-		let n = settle()
-		batch.push("{n}")
-	end 'fill'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3205: <fragment>:19:11: cannot call 'settle' inside 'fill'; it may yield (it awaits a coroutine at line 12). Call it before or after the block
-```
-
-<!-- test: may-wait-call-inside-modify-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`ask` awaits a message reply, so it may wait on another party, which no call inside the block may do.
-
-```maxon
-typealias LineArray = Array with String
-
-typealias Tally = int(0 to u64.max)
-
-service Oracle
-	static function create() returns Self
-		return Self{}
-	end 'create'
-
-	export function answer() returns Tally
-		return 42
-	end 'answer'
-end 'Oracle'
-
-function ask(oracle Oracle.handle) returns Tally
-	return try await oracle.answer() otherwise 0
-end 'ask'
-
-function main() returns ExitCode
-	let oracle = spawn Oracle.create()
-	var batch = LineArray.create(0) as LineArray
-	// TODO: modify blocks are not supported in minimaxon
-	modify batch 'fill'
-		let n = ask(oracle)
-		batch.push("{n}")
-	end 'fill'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3205: <fragment>:24:11: cannot call 'ask' inside 'fill'; it may wait (it awaits a reply from 'Oracle' at line 16). Call it before or after the block
-```
-
-<!-- test: result-of-a-call-returning-its-parameter-keeps-the-argument-capability -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`same` returns its parameter, so `c` is the frozen `b` and the write through it is refused.
-
+<!-- test: a-frozen-parameter-lent-by-a-call-is-not-written-through-the-result -->
+`same` returns its parameter as a borrowed result, so `c` borrows part of what the call lends and cannot be changed (E2013).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -425,7 +303,7 @@ type Box
 	end 'create'
 end 'Box'
 
-function same(b Box) returns Box
+function same(b frozen with Box) returns borrowed Box
 	return b
 end 'same'
 
@@ -435,24 +313,22 @@ function poke(b frozen with Box)
 end 'poke'
 
 function main() returns ExitCode
-	var pinned = freeze(Box.create(1))
+	let pinned = freeze(Box.create(1))
 	poke(pinned)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:18:2: cannot write 'n' through 'c', which is immutable
+error E2013: <fragment>:18:2: 'c' borrows part of what the call it is bound to lends from and cannot be changed; change the subject itself instead of a binding of it, or copy it into a var first: 'var x = c.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: element-read-of-a-frozen-array-is-frozen -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`rows.get(0)` hands back an element of the frozen array, so `first` is frozen and the write through it is refused.
-
+<!-- test: an-element-of-a-frozen-array-parameter-is-not-written-through-its-binding -->
+`rows.get(0)` lends an element of the frozen array, so the `var first` that binds it cannot be changed (E2013).
 ```maxon
 type Row
 	export var text as String
 
-	static function create(text String) returns Self
+	static function create(consumes text String) returns Self
 		return Self{text: text}
 	end 'create'
 end 'Row'
@@ -471,18 +347,16 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:14:2: cannot write 'text' through 'first', which is immutable
+error E2013: <fragment>:14:2: 'first' borrows part of what the call it is bound to lends from and cannot be changed; change the subject itself instead of a binding of it, or copy it into a var first: 'var x = first.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: writer-through-an-element-read-needs-a-mutable-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`rewrite` writes the element it read from `rows`, so `rows` is mutable only and the frozen array is refused at the call.
-
+<!-- test: an-element-of-an-array-parameter-is-not-written-through-its-binding -->
+`rewrite` binds an element `get` lends from its array parameter and writes it, which a binding of a lend does not allow (E2013).
 ```maxon
 type Row
 	export var text as String
 
-	static function create(text String) returns Self
+	static function create(consumes text String) returns Self
 		return Self{text: text}
 	end 'create'
 end 'Row'
@@ -501,13 +375,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:19:10: 'rewrite' writes 'rows' (line 14: `first.text = "x"`); 'frozen' is immutable
+error E2013: <fragment>:14:2: 'first' borrows part of what the call it is bound to lends from and cannot be changed; change the subject itself instead of a binding of it, or copy it into a var first: 'var x = first.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: writer-through-a-returned-parameter-needs-a-mutable-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`edit` writes the record `same` handed back, which is its own parameter `b`, so `b` is mutable only and the frozen box is refused.
-
+<!-- test: a-mutates-parameter-lent-by-a-call-is-not-written-through-the-result -->
+`same` lends its parameter, so `c` in `edit` cannot be changed, and the frozen `pinned`, whose contents are immutable and shared, cannot go to the `mutates` parameter of `edit` (E2013, E3197).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -519,11 +391,11 @@ type Box
 	end 'create'
 end 'Box'
 
-function same(b Box) returns Box
+function same(b Box) returns borrowed Box
 	return b
 end 'same'
 
-function edit(b Box)
+function edit(mutates b Box)
 	var c = same(b)
 	c.n = 5
 end 'edit'
@@ -535,67 +407,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:23:7: 'edit' writes 'b'; 'pinned' is immutable
+error E2013: specs/regions-inferred/a-mutates-parameter-lent-by-a-call-is-not-written-through-the-result.maxon:18:2: 'c' borrows part of what the call it is bound to lends from and cannot be changed; change the subject itself instead of a binding of it, or copy it into a var first: 'var x = c.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3197: specs/regions-inferred/a-mutates-parameter-lent-by-a-call-is-not-written-through-the-result.maxon:23:7: the mutates parameter 'b' of 'edit' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
-<!-- test: call-that-only-spawns-a-waiting-factory-reports-the-chain -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`start` waits only through the factory it spawns, and no call that may wait runs inside the block. The factory
-is also refused where it is declared, because a factory never waits.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-typealias LineArray = Array with String
-
-service Oracle
-	static function create() returns Self
-		return Self{}
-	end 'create'
-
-	export function answer() returns Tally
-		return 42
-	end 'answer'
-end 'Oracle'
-
-service Relay
-	var seen as Tally
-
-	static function create() returns Self
-		let oracle = spawn Oracle.create()
-		let n = try await oracle.answer() otherwise 0
-		return Self{seen: n}
-	end 'create'
-
-	export function seenSoFar() returns Tally
-		return self.seen
-	end 'seenSoFar'
-end 'Relay'
-
-function start() returns Relay.handle
-	let relay = spawn Relay.create()
-	return relay.handle
-end 'start'
-
-function main() returns ExitCode
-	var batch = LineArray.create(0) as LineArray
-	// TODO: modify blocks are not supported in minimaxon
-	modify batch 'fill'
-		_ = start()
-		batch.push("started")
-	end 'fill'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3221: <fragment>:18:18: the spawn factory 'create' may wait (it awaits a reply from 'Oracle' at line 20) while holding its own service; send the request with this service's handle and handle the reply in another message
-error E3205: <fragment>:37:7: cannot call 'start' inside 'fill'; it may wait (it spawns 'create', which awaits a reply from 'Oracle' at line 20). Call it before or after the block
-```
-
-<!-- test: write-through-a-returned-parameter-of-a-frozen-local-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`same` returns its parameter, so `c` is the frozen box `pinned` and the write through it is refused.
-
+<!-- test: a-frozen-local-lent-by-a-call-is-not-written-through-the-result -->
+`same(pinned)` lends the frozen local through its borrowed result, so the `var c` that binds it cannot be changed (E2013).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -607,30 +424,28 @@ type Box
 	end 'create'
 end 'Box'
 
-function same(b Box) returns Box
+function same(b Box) returns borrowed Box
 	return b
 end 'same'
 
 function main() returns ExitCode
-	var pinned = freeze(Box.create(1))
+	let pinned = freeze(Box.create(1))
 	var c = same(pinned)
 	c.n = 5
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:19:2: cannot write 'n' through 'c', which is immutable
+error E2013: <fragment>:19:2: 'c' borrows part of what the call it is bound to lends from and cannot be changed; change the subject itself instead of a binding of it, or copy it into a var first: 'var x = c.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: write-through-an-element-of-a-frozen-local-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`frozen.get(0)` hands back an element of the frozen array, so `first` is frozen and the write through it is refused.
-
+<!-- test: an-element-of-a-frozen-local-array-is-not-written-through-its-binding -->
+`frozen.get(0)` lends an element of the frozen local, so the `var first` that binds it cannot be changed (E2013).
 ```maxon
 type Row
 	export var text as String
 
-	static function create(text String) returns Self
+	static function create(consumes text String) returns Self
 		return Self{text: text}
 	end 'create'
 end 'Row'
@@ -645,13 +460,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:15:2: cannot write 'text' through 'first', which is immutable
+error E2013: <fragment>:15:2: 'first' borrows part of what the call it is bound to lends from and cannot be changed; change the subject itself instead of a binding of it, or copy it into a var first: 'var x = first.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: try-otherwise-joining-an-element-of-a-frozen-array-with-a-fresh-value-is-read-only -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-`frozen.get(0)` is data of a frozen array and the `otherwise` value is a fresh mutable box, so the merge is read-only and the write through it is refused.
-
+<!-- test: a-binding-that-joins-a-frozen-element-with-a-fresh-value-is-not-written-through -->
+`try frozen.get(0) otherwise Box.create(0)` binds a lent element, so `e` cannot be changed (E2013).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -673,13 +486,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:16:2: cannot write 'n' through 'e', which is read-only, as it joins immutable and mutable data
+error E2013: <fragment>:17:2: 'e' borrows part of what the call it is bound to lends from and cannot be changed; change the subject itself instead of a binding of it, or copy it into a var first: 'var x = e.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: ternary-joining-frozen-and-fresh-data-is-read-only -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-`pinned if flag else Box.create(0)` joins frozen data with a fresh mutable box, so the merge is read-only and the write through it is refused.
-
+<!-- test: a-conditional-of-frozen-and-plain-data-is-a-type-mismatch -->
+`pinned if flag else Box.create(0)` has a frozen arm and a plain arm, which are two types (E2028).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -703,13 +514,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:14:2: cannot write 'n' through 'e', which is read-only, as it joins immutable and mutable data
+error E2028: <fragment>:13:17: ternary expression type mismatch: true branch is 'frozen with Box' but false branch is 'Box'
 ```
 
-<!-- test: match-joining-frozen-and-fresh-data-is-read-only -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-A `match` giving frozen data in one arm and a fresh mutable box in another is read-only afterwards, and the write through its result is refused.
-
+<!-- test: a-match-giving-frozen-and-plain-data-is-a-type-mismatch -->
+The arms of the `match` give a plain `Box` and a frozen one, which are two types (E3005).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -736,7 +545,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:18:2: cannot write 'n' through 'e', which is read-only, as it joins immutable and mutable data
+error E3005: <fragment>:13:10: match arms give incompatible types: 'Box' vs 'frozen with Box'
 ```
 
 <!-- test: ternary-joining-two-frozen-values-stays-immutable -->
@@ -769,10 +578,8 @@ end 'main'
 error E3197: specs/regions-inferred/ternary-joining-two-frozen-values-stays-immutable.maxon:14:2: 'e.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
 ```
 
-<!-- test: var-assigned-frozen-data-in-one-branch-is-read-only-after-the-merge -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-`e` holds a fresh box and one branch assigns it frozen data, so after the merge `e` is read-only and the write through it is refused.
-
+<!-- test: a-variable-assigned-frozen-data-in-one-branch-is-a-type-mismatch -->
+`e` holds a plain `Box`, and one branch assigns it the frozen `pinned`, which is another type (E3005).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -799,13 +606,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:19:2: cannot write 'n' through 'e', which is read-only, as it joins immutable and mutable data
+error E3005: <fragment>:15:3: cannot assign a value of type 'frozen with Box' to variable 'e', which holds 'Box'
 ```
 
-<!-- test: var-reassigned-frozen-data-is-immutable -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-`e = pinned` rebinds `e` to frozen data, so the write through it is refused.
-
+<!-- test: a-variable-reassigned-frozen-data-is-a-type-mismatch -->
+`e` holds a plain `Box`, and the reassignment gives it the frozen `pinned`, which is another type (E3005).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -830,13 +635,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:15:2: cannot write 'n' through 'e', which is immutable
+error E3005: <fragment>:14:2: cannot assign a value of type 'frozen with Box' to variable 'e', which holds 'Box'
 ```
 
-<!-- test: ternary-joining-isolated-data-with-mutable-data-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`a` is isolated and `b` is mutable data of this region, so a ternary over them has no one capability.
-
+<!-- test: a-conditional-of-a-consumed-parameter-and-a-local-joins-them-whole -->
+`pick` takes `a` whole and joins it with the local `b` in a conditional: the result is whichever box the flag chooses, and `pick` prints the 1 of `a`.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -860,8 +663,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:14:12: a join of an isolated value with data that is not isolated is refused: every arm must be isolated, or a fresh value
+```stdout
+1
+```
+```exitcode
+0
 ```
 
 <!-- test: ternary-joining-two-isolated-values-is-isolated -->
@@ -1069,45 +875,8 @@ end 'main'
 error E3102: specs/regions-inferred/match-over-two-isolated-locals-consumes-both.maxon:19:14: use of moved value 'a': its ownership moved to the result of a conditional or match
 ```
 
-<!-- test: loop-body-write-through-a-variable-the-back-edge-assigns-frozen-data -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-The first trip writes through the fresh box, but `e = pinned` hands the next trip frozen data, so at the loop header `e` joins immutable and mutable data and the write through it is refused.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function edit(pinned frozen with Box, rounds Tally)
-	var e = Box.create(0)
-	var i = 0 as Tally
-	while i < rounds 'again'
-		e.n = 1
-		e = pinned
-		i = i + 1
-	end 'again'
-end 'edit'
-
-function main() returns ExitCode
-	var pinned = freeze(Box.create(1))
-	edit(pinned, rounds: 2)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:17:3: cannot write 'n' through 'e', which is read-only, as it joins immutable and mutable data
-```
-
-<!-- test: for-body-write-through-a-variable-the-back-edge-assigns-frozen-data -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-The same refusal in a `for` loop: the counter advances through the step block, and the back edge still carries `e = pinned` to the header.
-
+<!-- test: a-for-loop-assigning-frozen-data-to-a-plain-variable-is-a-type-mismatch -->
+`e = pinned` in the body of a `for` loop gives the plain `e` a frozen box, which is another type (E3005).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -1134,56 +903,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:16:3: cannot write 'n' through 'e', which is read-only, as it joins immutable and mutable data
+error E3005: <fragment>:16:3: cannot assign a value of type 'frozen with Box' to variable 'e', which holds 'Box'
 ```
 
-<!-- test: loop-write-through-a-field-path-of-a-variable-the-back-edge-assigns-frozen-data -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-The write goes through `h.box`, a field read of the carried `h`, so it is judged against the header join of `h` and not the fresh holder the first trip sees.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Holder
-	export var box as Box
-
-	static function create(n Tally) returns Self
-		return Self{box: Box.create(n)}
-	end 'create'
-end 'Holder'
-
-function edit(pinned frozen with Holder, rounds Tally)
-	var h = Holder.create(0)
-	var i = 0 as Tally
-	while i < rounds 'again'
-		h.box.n = 1
-		h = pinned
-		i = i + 1
-	end 'again'
-end 'edit'
-
-function main() returns ExitCode
-	var pinned = freeze(Holder.create(1))
-	edit(pinned, rounds: 2)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:25:3: cannot write 'n' through 'h.box', which is read-only, as it joins immutable and mutable data
-```
-
-<!-- test: nested-loop-write-through-a-variable-the-outer-back-edge-assigns-frozen-data -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-The inner loop assigns nothing, but the outer loop's back edge carries `e = pinned` to the outer header, which the inner header inherits.
-
+<!-- test: a-nested-loop-assigning-frozen-data-to-a-plain-variable-is-a-type-mismatch -->
+`e = pinned` after the inner loop of a nested loop gives the plain `e` a frozen box, which is another type (E3005).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -1216,128 +940,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:20:4: cannot write 'n' through 'e', which is read-only, as it joins immutable and mutable data
-```
-
-<!-- test: loop-body-merge-of-a-variable-the-back-edge-assigns-frozen-data -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-`e` is replaced by a fresh box on the first trip only, so after the `if` it joins that box with the carried `e`, which the back edge makes read-only.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function edit(pinned frozen with Box, rounds Tally)
-	var e = Box.create(0)
-	var i = 0 as Tally
-	while i < rounds 'again'
-		if i == 0 'first'
-			e = Box.create(5)
-		end 'first'
-		e.n = 1
-		e = pinned
-		i = i + 1
-	end 'again'
-end 'edit'
-
-function main() returns ExitCode
-	var pinned = freeze(Box.create(1))
-	edit(pinned, rounds: 2)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:21:3: cannot write 'n' through 'e', which is read-only, as it joins immutable and mutable data
-```
-
-<!-- test: loop-store-of-a-variable-the-back-edge-assigns-frozen-data -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`h.box = e` stores the carried `e` into a mutable field, and the next trip stores frozen data there, so the store is judged against the header join of `e`.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Holder
-	export var box as Box
-
-	static function create(n Tally) returns Self
-		return Self{box: Box.create(n)}
-	end 'create'
-end 'Holder'
-
-function edit(pinned frozen with Box, rounds Tally)
-	var e = Box.create(0)
-	var h = Holder.create(0)
-	var i = 0 as Tally
-	while i < rounds 'again'
-		h.box = e
-		e = pinned
-		i = i + 1
-	end 'again'
-end 'edit'
-
-function main() returns ExitCode
-	var pinned = freeze(Box.create(1))
-	edit(pinned, rounds: 2)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:26:11: cannot store a read-only 'Box' into 'box', as it joins immutable and mutable data; store a copy
-```
-
-<!-- test: loop-call-of-a-writer-on-a-variable-the-back-edge-assigns-frozen-data -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`e.bump()` writes its receiver, and the next trip's receiver is the frozen box, so the call is refused.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-
-	function bump()
-		self.n = self.n + 1
-	end 'bump'
-end 'Box'
-
-function edit(pinned frozen with Box, rounds Tally)
-	var e = Box.create(0)
-	var i = 0 as Tally
-	while i < rounds 'again'
-		e.bump()
-		e = pinned
-		i = i + 1
-	end 'again'
-end 'edit'
-
-function main() returns ExitCode
-	var pinned = freeze(Box.create(1))
-	edit(pinned, rounds: 2)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:21:3: 'bump' writes its receiver (line 12: `self.n = self.n + 1`); 'e' is read-only
+error E3005: <fragment>:21:3: cannot assign a value of type 'frozen with Box' to variable 'e', which holds 'Box'
 ```
 
 <!-- test: loop-write-through-a-variable-reassigned-fresh-data-stays-writable -->
@@ -1520,10 +1123,8 @@ end 'main'
 7 7
 ```
 
-<!-- test: mutable-isolated-parameter-leaves-the-callers-variable-usable -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A `mutable isolated` parameter is by reference and is re-isolated after the call, so the caller keeps its region and reads it after both calls.
-
+<!-- test: a-mutates-parameter-leaves-the-callers-variable-usable -->
+`bump` changes its `mutates` parameter, so the caller keeps `a` and reads it after both calls.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -1536,31 +1137,26 @@ type Box
 end 'Box'
 
 function bump(mutates box Box)
-	// TODO: modify blocks are not supported in minimaxon
-	modify box 'edit'
-		box.n = box.n + 10
-	end 'edit'
+	box.n = try box.n + 10 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
-	var a = Box.create(1) as Box
+	var a = Box.create(1)
 	bump(a)
 	bump(a)
 	print("{a.n}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
 ```stdout
 21
 ```
+```exitcode
+0
+```
 
-<!-- test: isolated-local-passed-twice-in-one-call-is-refused -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-The first position takes the region out of `a`, so naming `a` again in the same call is a use of a moved value.
-
+<!-- test: a-local-given-to-two-consumes-parameters-of-one-call-is-moved-once -->
+The first position takes `a` whole, so naming `a` again in the same call uses a moved value (E3102).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -1573,17 +1169,17 @@ type Box
 end 'Box'
 
 function both(consumes first Box, consumes second Box) returns Tally
-	return first.n + second.n
+	return try first.n + second.n otherwise 0
 end 'both'
 
 function main() returns ExitCode
-	let a = Box.create(1) as Box
+	let a = Box.create(1)
 	print("{both(a, second: a)}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:18:18: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:18:26: use of moved value 'a': its ownership moved to parameter 'first'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: isolated-local-stored-by-a-factory-parameter-is-moved -->
@@ -1665,10 +1261,8 @@ end 'main'
 3 4
 ```
 
-<!-- test: isolated-local-passed-through-a-function-type-is-moved -->
-<!-- skip: language difference: the convention of a parameter is part of a function type, so a function that takes a parameter consumes does not stand where one that borrows it is expected (docs/DIFFERENCES.md) -->
-`Take` declares its parameter isolated, so calling it with `a` takes the region from `a` whichever function it names.
-
+<!-- test: a-local-handed-to-a-function-value-that-consumes-it-is-not-read-afterwards -->
+`Take` declares a `consumes` parameter, so calling it with `a` moves `a` whichever function it names, and the read after it uses a moved value (E3102).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -1680,17 +1274,17 @@ type Box
 	end 'create'
 end 'Box'
 
-typealias Take = function(Box) returns Tally
+typealias Take = function(consumes Box) returns Tally
 
 function consume(consumes box Box) returns Tally
 	return box.n
 end 'consume'
 
 function feed(take Take) returns Tally
-	var a = Box.create(4) as Box
+	var a = Box.create(4)
 	let taken = take(a)
 	let again = a.n
-	return taken + again
+	return try taken + again otherwise 0
 end 'feed'
 
 function main() returns ExitCode
@@ -1699,13 +1293,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:21:14: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:21:14: use of moved value 'a': its ownership moved to parameter '1'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: isolated-argument-through-a-function-type-is-dropped-once -->
-<!-- skip: language difference: the convention of a parameter is part of a function type, so a function that takes a parameter consumes does not stand where one that borrows it is expected (docs/DIFFERENCES.md) -->
-Whichever declared function the function value names takes the isolated region it is called with, from a local and from a fresh call result alike, and releases it once.
-
+<!-- test: a-function-value-with-a-consumes-parameter-takes-a-local-and-a-fresh-result -->
+Whichever declared function the function value names takes the `Box` it is called with, from a local and from a fresh call result alike, and releases it once.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -1717,19 +1309,21 @@ type Box
 	end 'create'
 end 'Box'
 
-typealias Take = function(Box) returns Tally
+typealias Take = function(consumes Box) returns Tally
 
 function consume(consumes box Box) returns Tally
 	return box.n
 end 'consume'
 
 function bumped(consumes box Box) returns Tally
-	return box.n + 1
+	return try box.n + 1 otherwise panic("out of range")
 end 'bumped'
 
 function feed(take Take, n Tally) returns Tally
-	let a = Box.create(n) as Box
-	return take(a) + take(Box.create(n + 1))
+	let a = Box.create(n)
+	let first = take(a)
+	let second = take(Box.create(try n + 1 otherwise panic("out of range")))
+	return try first + second otherwise panic("out of range")
 end 'feed'
 
 function main() returns ExitCode
@@ -1737,11 +1331,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
 ```stdout
 9 23
+```
+```exitcode
+0
 ```
 
 <!-- test: let-of-an-isolated-parameter-moves-it -->
@@ -2001,10 +1595,8 @@ end 'main'
 7 2
 ```
 
-<!-- test: loop-merge-of-an-isolated-variable-the-back-edge-assigns-data -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The first trip merges the isolated region out of `e`, but `e = fresh` assigns mutable data of this region to a variable that holds an isolated region, which is refused where it is assigned.
-
+<!-- test: a-variable-moved-in-a-loop-and-reassigned-is-usable-on-the-next-lap -->
+Each lap hands `e` to a `consumes` parameter and then assigns it a fresh box, so the next lap reads a value that is there; the program prints the fresh boxes and the sum.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -2016,17 +1608,16 @@ type Box
 	end 'create'
 end 'Box'
 
-function size(box Box) returns Tally
+function size(consumes box Box) returns Tally
 	return box.n
 end 'size'
 
 function drain(rounds Tally) returns Tally
-	var e = Box.create(0) as Box
+	var e = Box.create(0)
 	var sum = 0 as Tally
 	var i = 0 as Tally
 	while i < rounds 'again'
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		sum = sum + size(merge e)
+		sum = try sum + size(e) otherwise panic("out of range")
 		let fresh = Box.create(i)
 		print("{fresh.n}\n")
 		e = fresh
@@ -2036,18 +1627,22 @@ function drain(rounds Tally) returns Tally
 end 'drain'
 
 function main() returns ExitCode
-	print("{drain(2)}\n")
+	print("{drain(3)}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:25:7: 'fresh' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; declare it `as isolated Box`, or store a copy
+```stdout
+0
+1
+2
+1
+```
+```exitcode
+0
 ```
 
-<!-- test: loop-freeze-of-an-isolated-variable-the-back-edge-assigns-data -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`freeze e` needs an isolated region on every trip, but `e = fresh` assigns mutable data of this region to a variable that holds an isolated region, which is refused where it is assigned.
-
+<!-- test: a-variable-frozen-in-a-loop-and-reassigned-is-usable-on-the-next-lap -->
+Each lap freezes `e`, which moves it, and then assigns it a fresh box, so the next lap freezes a value that is there; the program prints the fresh boxes and the sum.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -2064,11 +1659,11 @@ function read(box frozen with Box) returns Tally
 end 'read'
 
 function drain(rounds Tally) returns Tally
-	var e = Box.create(0) as Box
+	var e = Box.create(0)
 	var sum = 0 as Tally
 	var i = 0 as Tally
 	while i < rounds 'again'
-		sum = sum + read(freeze(e))
+		sum = try sum + read(freeze(e)) otherwise panic("out of range")
 		let fresh = Box.create(i)
 		print("{fresh.n}\n")
 		e = fresh
@@ -2078,58 +1673,22 @@ function drain(rounds Tally) returns Tally
 end 'drain'
 
 function main() returns ExitCode
-	print("{drain(2)}\n")
+	print("{drain(3)}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:25:7: 'fresh' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; declare it `as isolated Box`, or store a copy
+```stdout
+0
+1
+2
+1
+```
+```exitcode
+0
 ```
 
-<!-- test: loop-modify-of-an-isolated-variable-the-back-edge-assigns-data -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`modify e` opens an isolated region on every trip, but `e = fresh` assigns mutable data of this region to a variable that holds an isolated region, which is refused where it is assigned.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function drain(rounds Tally) returns Tally
-	var e = Box.create(0) as Box
-	var i = 0 as Tally
-	while i < rounds 'again'
-		// TODO: modify blocks are not supported in minimaxon
-		modify e 'edit'
-			e.n = e.n + 1
-		end 'edit'
-		let fresh = Box.create(i)
-		print("{fresh.n}\n")
-		e = fresh
-		i = i + 1
-	end 'again'
-	return i
-end 'drain'
-
-function main() returns ExitCode
-	print("{drain(2)}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:23:7: 'fresh' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; declare it `as isolated Box`, or store a copy
-```
-
-<!-- test: branch-assigning-data-to-an-isolated-variable-is-refused-at-the-assignment -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`var e = a` holds an isolated region, and one branch assigns mutable data to it, which is refused where it is assigned.
-
+<!-- test: a-variable-assigned-a-local-in-one-branch-holds-it-after-the-branch -->
+`var e = a` takes `a`, and one branch assigns it `spare`, so after the branch `e` holds `spare` when the flag is set and `pick` returns its 5.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -2157,8 +1716,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:19:7: 'spare' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; declare it `as isolated Box`, or store a copy
+```stdout
+5
+5
+```
+```exitcode
+0
 ```
 
 <!-- test: loop-reassigning-an-isolated-variable-a-fresh-call-stays-isolated -->
@@ -2257,10 +1820,8 @@ end 'main'
 1
 ```
 
-<!-- test: returning-an-isolated-parameter-as-a-plain-result-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`pass` declares no `isolated` result, so `return box` would hand a closed region to the caller as ordinary mutable data; it is merged where it is returned.
-
+<!-- test: a-consumed-parameter-is-returned-whole-and-the-result-is-written -->
+`pass` takes `box` whole and returns it, so the caller's `plain` is the box `a` named and is written by the caller.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -2284,14 +1845,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3209: <fragment>:13:9: a return does not fit the declared result: 'box' is isolated, the result is not `isolated`; return `merge box`, or declare the result `isolated`
+```stdout
+4
+```
+```exitcode
+0
 ```
 
-<!-- test: returning-an-isolated-local-as-a-plain-result-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same for an `isolated` local: the result is ordinary data of the caller's region, so the region is merged first.
-
+<!-- test: a-local-is-returned-whole-and-the-result-is-written -->
+`make` returns its local `a`, so the caller's `plain` is that box and is written by the caller.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -2315,49 +1877,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3209: <fragment>:14:9: a return does not fit the declared result: 'a' is isolated, the result is not `isolated`; return `merge a`, or declare the result `isolated`
-```
-
-<!-- test: returning-a-merged-isolated-parameter-as-a-plain-result-runs -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-`return merge box` moves the region into the caller's, where the result is ordinary mutable data.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function pass(consumes box Box) returns Box
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	return merge box
-end 'pass'
-
-function main() returns ExitCode
-	let a = Box.create(1) as Box
-	let plain = pass(a)
-	plain.n = 4
-	print("{plain.n}\n")
-	return 0
-end 'main'
+```stdout
+4
 ```
 ```exitcode
 0
 ```
-```stdout
-4
-```
 
-<!-- test: isolated-local-passed-through-an-interface-requirement-is-moved -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`Sink.take` declares its parameter isolated, so a call through the requirement takes the region from `a` whichever conformer is behind it.
-
+<!-- test: a-local-passed-through-an-interface-requirement-is-moved -->
+`Sink.take` declares a `consumes` parameter, so a call through the requirement moves `a` whichever conformer is behind it, and the read after it uses a moved value (E3102).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -2380,9 +1908,8 @@ type Counter implements Sink
 		return Self{total: 0}
 	end 'create'
 
-	function take(consumes box Box)
-		let added = box.n
-		self.total = self.total + added
+	function take(mutates self, consumes box Box)
+		self.total = box.n
 	end 'take'
 
 	function size() returns Tally
@@ -2393,32 +1920,29 @@ end 'Counter'
 type Feeder
 	var sink as Sink
 
-	static function create(sink Sink) returns Self
+	static function create(consumes sink Sink) returns Self
 		return Self{sink: sink}
 	end 'create'
 
-	function feed() returns Tally
-		var a = Box.create(3) as Box
+	function feed(mutates self) returns Tally
+		var a = Box.create(3)
 		self.sink.take(a)
 		return a.n
 	end 'feed'
 end 'Feeder'
 
 function main() returns ExitCode
-	var counter = Counter.create()
-	var feeder = Feeder.create(counter)
-	print("{feeder.feed()} {counter.size()}\n")
+	var feeder = Feeder.create(Counter.create())
+	print("{feeder.feed()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:43:10: use of moved value 'a': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:42:10: use of moved value 'a': its ownership moved to parameter 'box'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: isolated-argument-through-an-interface-requirement-is-dropped-once -->
-<!-- skip: language difference: a mutates parameter of an interface type takes only an interface value, never a value of a conforming type (docs/DIFFERENCES.md) -->
-A conformer takes the isolated region it is called with, from a local and from a fresh call result alike, whether the call names the interface-typed parameter or a stored interface value, and releases it once.
-
+<!-- test: a-conformer-takes-what-it-is-called-with-through-a-requirement-and-releases-it-once -->
+A conformer takes the `Box` it is called with, from a local and from a fresh call result alike, whether the call names the interface-typed parameter or a stored interface value, and releases it once.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -2432,6 +1956,7 @@ end 'Box'
 
 interface Sink
 	function take(mutates self, consumes box Box)
+	function size() returns Tally
 end 'Sink'
 
 type Counter implements Sink
@@ -2441,9 +1966,8 @@ type Counter implements Sink
 		return Self{total: 0}
 	end 'create'
 
-	function take(consumes box Box)
-		let added = box.n
-		self.total = self.total + added
+	function take(mutates self, consumes box Box)
+		self.total = try self.total + box.n otherwise panic("out of range")
 	end 'take'
 
 	function size() returns Tally
@@ -2454,37 +1978,39 @@ end 'Counter'
 type Feeder
 	var sink as Sink
 
-	static function create(sink Sink) returns Self
+	static function create(consumes sink Sink) returns Self
 		return Self{sink: sink}
 	end 'create'
 
-	function feed()
-		let a = Box.create(3) as Box
+	function feed(mutates self) returns Tally
+		let a = Box.create(3)
 		self.sink.take(a)
 		self.sink.take(Box.create(4))
+		return self.sink.size()
 	end 'feed'
 end 'Feeder'
 
-function feedDirect(sink Sink)
-	let a = Box.create(30) as Box
+function feedDirect(mutates sink Sink) returns Tally
+	let a = Box.create(30)
 	sink.take(a)
 	sink.take(Box.create(40))
+	return sink.size()
 end 'feedDirect'
 
 function main() returns ExitCode
-	let counter = Counter.create()
-	let feeder = Feeder.create(counter)
-	feeder.feed()
-	feedDirect(counter)
-	print("{counter.size()}\n")
+	var counter = Counter.create() as Sink
+	let direct = feedDirect(counter)
+	var feeder = Feeder.create(Counter.create())
+	let stored = feeder.feed()
+	print("{direct} {stored}\n")
 	return 0
 end 'main'
 ```
+```stdout
+70 7
+```
 ```exitcode
 0
-```
-```stdout
-77
 ```
 
 <!-- test: isolated-local-passed-to-an-async-call-is-moved -->
@@ -2661,10 +2187,8 @@ end 'main'
 error E3102: <fragment>:14:10: use of moved value 'a': its ownership moved to the closure that captures it
 ```
 
-<!-- test: mutable-isolated-requirement-parameter-leaves-the-callers-variable-usable -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`Sink.grow` declares its parameter `mutable isolated`, so a call through the requirement borrows the caller's region exactly as a call to a function does, and the caller reads it afterwards.
-
+<!-- test: a-mutates-requirement-parameter-leaves-the-callers-variable-usable -->
+`Sink.grow` declares a `mutates` parameter, so a call through the requirement changes the caller's box in place and the caller reads it afterwards.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -2678,6 +2202,7 @@ end 'Box'
 
 interface Sink
 	function grow(mutates self, mutates box Box)
+	function size() returns Tally
 end 'Sink'
 
 type Counter implements Sink
@@ -2687,12 +2212,9 @@ type Counter implements Sink
 		return Self{calls: 0}
 	end 'create'
 
-	function grow(mutates box Box)
-		self.calls = self.calls + 1
-		// TODO: modify blocks are not supported in minimaxon
-		modify box 'edit'
-			box.n = box.n + 10
-		end 'edit'
+	function grow(mutates self, mutates box Box)
+		self.calls = try self.calls + 1 otherwise panic("out of range")
+		box.n = try box.n + 10 otherwise panic("out of range")
 	end 'grow'
 
 	function size() returns Tally
@@ -2700,24 +2222,25 @@ type Counter implements Sink
 	end 'size'
 end 'Counter'
 
-function feed(sink Sink) returns Tally
-	var a = Box.create(1) as Box
+function feed(mutates sink Sink) returns Tally
+	var a = Box.create(1)
 	sink.grow(a)
 	sink.grow(a)
 	return a.n
 end 'feed'
 
 function main() returns ExitCode
-	let counter = Counter.create()
-	print("{feed(counter)} {counter.size()}\n")
+	var counter = Counter.create() as Sink
+	let grown = feed(counter)
+	print("{grown} {counter.size()}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
 ```stdout
 21 2
+```
+```exitcode
+0
 ```
 
 <!-- test: isolated-argument-of-a-message-is-moved-and-dropped-once -->
@@ -2810,13 +2333,10 @@ end 'main'
 error E3102: specs/regions-inferred/isolated-local-sent-in-a-message-is-moved.maxon:29:10: use of moved value 'a': its ownership moved to parameter 'box'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: mutable-isolated-function-type-parameter-leaves-the-callers-variable-usable -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`Grow` declares its parameter `mutable isolated`, so a call through the function value borrows the caller's region exactly as a call to the function does, and the caller reads it afterwards.
-
+<!-- test: a-mutates-function-type-parameter-leaves-the-callers-variable-usable -->
+`Grow` declares a `mutates` parameter, so a call through the function value changes the caller's box in place and the caller reads it afterwards.
 ```maxon
 typealias Tally = int(0 to u64.max)
-
 typealias Grow = function(mutates Box)
 
 type Box
@@ -2828,14 +2348,11 @@ type Box
 end 'Box'
 
 function bump(mutates box Box)
-	// TODO: modify blocks are not supported in minimaxon
-	modify box 'edit'
-		box.n = box.n + 10
-	end 'edit'
+	box.n = try box.n + 10 otherwise panic("out of range")
 end 'bump'
 
 function feed(grow Grow) returns Tally
-	var a = Box.create(1) as Box
+	var a = Box.create(1)
 	grow(a)
 	grow(a)
 	return a.n
@@ -2846,11 +2363,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
 ```stdout
 21
+```
+```exitcode
+0
 ```
 
 <!-- test: frozen-local-handed-to-a-factory-parameter-that-stores-it-runs -->
@@ -2889,10 +2406,8 @@ end 'main'
 1 1
 ```
 
-<!-- test: immutable-parameter-stored-into-a-mutable-field-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`create` declares `held` `immutable`, but the field is an ordinary mutable `Box`, so storing it would let `h.held.n = 7` write the frozen record `pinned` names.
-
+<!-- test: a-frozen-parameter-is-refused-by-a-plain-field -->
+`Holder.create` takes a frozen `Box` and stores it in the plain `held` field, which is another type (E3005).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -2907,7 +2422,7 @@ end 'Box'
 type Holder
 	export var held as Box
 
-	static function create(held frozen with Box) returns Self
+	static function create(consumes held frozen with Box) returns Self
 		return Self{held: held}
 	end 'create'
 end 'Holder'
@@ -2916,18 +2431,16 @@ function main() returns ExitCode
 	var pinned = freeze(Box.create(1))
 	var h = Holder.create(pinned)
 	h.held.n = 7
-	print("{pinned.n}\n")
+	print("{h.held.n}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3196: <fragment>:16:21: cannot store an immutable 'Box' into 'Holder.held', which holds a mutable 'Box'; declare the field `immutable Box`
+error E3005: <fragment>:16:15: cannot assign a value of type 'frozen with Box' to field 'held' of 'Holder', which holds 'Box'
 ```
 
-<!-- test: frozen-argument-to-a-factory-parameter-that-stores-it-in-a-mutable-field-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`Holder.build` keeps `item` in a mutable field, so `item` is mutable only: it needs no marker, and a frozen record cannot be handed to it, because `h.held.n = 7` would write the record `pinned` names.
-
+<!-- test: a-frozen-argument-is-refused-by-a-consumes-parameter-of-a-factory -->
+`Holder.build` takes `item` `consumes` to keep it in a field, so the frozen `pinned` cannot be handed to it (E3197).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -2942,7 +2455,7 @@ end 'Box'
 type Holder
 	export var held as Box
 
-	static function build(item Box) returns Self
+	static function build(consumes item Box) returns Self
 		return Self{held: item}
 	end 'build'
 end 'Holder'
@@ -2956,13 +2469,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:23:2: cannot write 'n' through 'h.held', which is read-only
+error E3197: <fragment>:22:23: the consumes parameter 'item' of 'Holder.build' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
-<!-- test: frozen-argument-to-a-method-parameter-assigned-to-a-mutable-field-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`adopt` assigns `item` to a mutable field of its receiver, which makes `item` mutable only.
-
+<!-- test: a-frozen-argument-is-refused-by-a-consumes-parameter-of-a-method -->
+`adopt` takes `item` `consumes` to assign it to a field of its receiver, so the frozen `pinned` cannot be handed to it (E3197).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -2981,7 +2492,7 @@ type Holder
 		return Self{held: Box.create(0)}
 	end 'empty'
 
-	function adopt(item Box)
+	function adopt(mutates self, consumes item Box)
 		self.held = item
 	end 'adopt'
 end 'Holder'
@@ -2996,13 +2507,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:27:10: 'adopt' writes 'item' (line 20: `self.held = item`); 'pinned' is immutable
+error E3197: <fragment>:27:10: the consumes parameter 'item' of 'Holder.adopt' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
-<!-- test: frozen-argument-to-a-parameter-that-a-relay-hands-to-a-storing-parameter-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`relay` stores `thing` only by handing it to `Holder.build`, and the refusal names the chain.
-
+<!-- test: a-frozen-argument-is-refused-by-a-consumes-parameter-a-relay-hands-on -->
+`relay` takes `thing` `consumes` and hands it to `Holder.build`, so the frozen `pinned` is refused at the call of `relay` (E3197).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -3017,12 +2526,12 @@ end 'Box'
 type Holder
 	export var held as Box
 
-	static function build(item Box) returns Self
+	static function build(consumes item Box) returns Self
 		return Self{held: item}
 	end 'build'
 end 'Holder'
 
-function relay(thing Box) returns Holder
+function relay(consumes thing Box) returns Holder
 	return Holder.build(thing)
 end 'relay'
 
@@ -3035,16 +2544,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:27:2: cannot write 'n' through 'h.held', which is read-only
+error E3197: <fragment>:26:16: the consumes parameter 'thing' of 'relay' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
-<!-- test: frozen-argument-to-a-parameter-pushed-into-an-array-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`stash` pushes `item` into an array of mutable records, so `item` is mutable only.
-
+<!-- test: a-frozen-argument-is-refused-by-a-consumes-parameter-that-is-pushed -->
+`stash` takes `item` `consumes` to push it into an array, so the frozen `pinned` cannot be handed to it (E3197).
 ```maxon
 typealias Tally = int(0 to u64.max)
-
 typealias BoxArray = Array with Box
 
 type Box
@@ -3055,7 +2561,7 @@ type Box
 	end 'create'
 end 'Box'
 
-function stash(items BoxArray, item Box)
+function stash(mutates items BoxArray, consumes item Box)
 	items.push(item)
 end 'stash'
 
@@ -3068,13 +2574,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:20:15: 'stash' writes 'item' (line 14: `items.push(item)`); 'pinned' is immutable
+error E3197: <fragment>:20:21: the consumes parameter 'item' of 'stash' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
-<!-- test: mutable-argument-to-a-parameter-stored-in-an-immutable-field-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`Shelf.build` keeps `item` in an `immutable` field, which makes `item` immutable only: a mutable record another name may still write cannot be handed to it.
-
+<!-- test: a-plain-parameter-is-refused-by-a-frozen-field -->
+`Shelf.build` stores `item` in a field of type `frozen with Box`, and a plain `Box` is another type (E3005).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -3089,7 +2593,7 @@ end 'Box'
 type Shelf
 	export var held as frozen with Box
 
-	static function build(item Box) returns Self
+	static function build(consumes item Box) returns Self
 		return Self{held: item}
 	end 'build'
 end 'Shelf'
@@ -3097,13 +2601,12 @@ end 'Shelf'
 function main() returns ExitCode
 	var loose = Box.create(1)
 	var s = Shelf.build(loose)
-	loose.n = 9
 	print("{s.held.n}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:22:22: 'build' needs 'item' frozen (line 16: `return Self{held: item}`); 'loose' is mutable. Freeze it first
+error E3005: <fragment>:16:15: cannot assign a value of type 'Box' to field 'held' of 'Shelf', which holds 'frozen with Box'
 ```
 
 <!-- test: frozen-argument-to-a-parameter-stored-in-an-immutable-field-runs -->
@@ -3147,10 +2650,8 @@ end 'main'
 1
 ```
 
-<!-- test: mutable-arguments-to-parameters-that-store-them-run -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A parameter the body stores is mutable only, so the mutable records `loose` and `other` are accepted, the relay passes the class on, and the stores alias them.
-
+<!-- test: consumed-arguments-are-stored-by-a-factory-a-relay-and-a-method -->
+`relay` hands `loose` to `Holder.build`, `adopt` takes `other` into the `held` field, and the write through `h.held` reaches the box `other` named; `frozen` is untouched.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -3165,16 +2666,16 @@ end 'Box'
 type Holder
 	export var held as Box
 
-	static function build(item Box) returns Self
+	static function build(consumes item Box) returns Self
 		return Self{held: item}
 	end 'build'
 
-	function adopt(item Box)
+	function adopt(mutates self, consumes item Box)
 		self.held = item
 	end 'adopt'
 end 'Holder'
 
-function relay(thing Box) returns Holder
+function relay(consumes thing Box) returns Holder
 	return Holder.build(thing)
 end 'relay'
 
@@ -3182,25 +2683,22 @@ function main() returns ExitCode
 	let loose = Box.create(1)
 	let other = Box.create(2)
 	let frozen = freeze(Box.create(3))
-	let h = relay(loose)
+	var h = relay(loose)
 	h.adopt(other)
 	h.held.n = 7
-	other.n = other.n + 1
-	print("{loose.n} {other.n} {h.held.n} {frozen.n}\n")
+	print("{h.held.n} {frozen.n}\n")
 	return 0
 end 'main'
+```
+```stdout
+7 3
 ```
 ```exitcode
 0
 ```
-```stdout
-1 8 8 3
-```
 
-<!-- test: frozen-argument-to-an-async-call-of-a-writer-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The coroutine takes a reference of its own to what it is handed, and that reference is the frozen record `pinned` names, so `bump` writing it is refused as it is at a direct call.
-
+<!-- test: a-frozen-argument-is-refused-by-the-mutates-parameter-of-an-async-call -->
+`bump` takes `item` `mutates`, so the `async` call cannot be given the frozen `pinned`, whose contents are immutable and shared (E3197).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -3212,9 +2710,9 @@ type Box
 	end 'create'
 end 'Box'
 
-function bump(item Box) returns Tally
+function bump(mutates item Box) returns Tally
 	sleep(1)
-	item.n = item.n + 1
+	item.n = try item.n + 1 otherwise 0
 	return item.n
 end 'bump'
 
@@ -3227,13 +2725,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:20:21: 'bump' writes 'item' (line 14: `item.n = item.n + 1`); 'pinned' is immutable
+error E3197: specs/regions-inferred/a-frozen-argument-is-refused-by-the-mutates-parameter-of-an-async-call.maxon:20:21: the mutates parameter 'item' of 'bump' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
-<!-- test: struct-literal-storing-a-mutable-value-into-an-immutable-field-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A struct literal judges each field against its slot as an assignment does: `local` is mutable and `held` is `immutable`.
-
+<!-- test: a-plain-value-in-a-record-literal-is-refused-by-a-frozen-field -->
+The record literal stores the plain `local` in `held`, which holds `frozen with Box` (E3005).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -3262,13 +2758,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3196: <fragment>:18:21: cannot store a mutable 'Box' into 'Wrong.held', which holds an immutable 'Box'; freeze it
+error E3005: <fragment>:18:15: cannot assign a value of type 'Box' to field 'held' of 'Wrong', which holds 'frozen with Box'
 ```
 
-<!-- test: struct-literal-storing-a-parameter-into-an-isolated-field-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A parameter is outer data, which an `isolated` field takes only as a value, immutable data or a moved `isolated` one.
-
+<!-- test: a-lent-parameter-is-not-stored-in-a-field-by-a-record-literal -->
+`item` is only lent to `build`, so the record literal cannot take it into `held` (E3900).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -3291,19 +2785,17 @@ end 'Vault'
 function main() returns ExitCode
 	var shared = Box.create(1)
 	var v = Vault.build(shared)
-	v.held.n = v.held.n + 1
+	v.held.n = 5
 	print("{shared.n}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:16:21: 'item' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; declare it `as isolated Box`, or store a copy
+error E3900: <fragment>:16:21: 'item' is borrowed, not owned, so it cannot be moved into field 'held'; use 'item.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: frozen-value-stored-in-a-union-payload-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A union payload is a mutable slot unless it is declared `immutable`, so a frozen record cannot be built into a plain one.
-
+<!-- test: a-frozen-argument-is-refused-by-a-union-payload-constructor -->
+`Slot.filled` takes its payload `consumes`, so the frozen `pinned` cannot be built into it (E3197).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -3324,21 +2816,18 @@ function main() returns ExitCode
 	var pinned = freeze(Box.create(1))
 	var s = Slot.filled(pinned)
 	match s 'm'
-		filled(b) then b.n = 7
+		filled(b) then print("{b.n}\n")
 		empty then print("empty\n")
 	end 'm'
-	print("{pinned.n}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3196: <fragment>:19:22: cannot store an immutable 'Box' into 'Slot.filled.box', which holds a mutable 'Box'; declare the payload `immutable Box`
+error E3197: <fragment>:19:22: the consumes parameter 'box' of 'Slot.filled' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
-<!-- test: frozen-argument-to-a-parameter-built-into-a-union-payload-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`wrap` keeps `item` in a union payload, which makes `item` mutable only.
-
+<!-- test: a-lent-parameter-is-not-stored-in-a-union-payload -->
+`item` is only lent to `wrap`, so `Slot.filled(item)` cannot take it into the payload (E3900).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -3360,234 +2849,21 @@ function wrap(item Box) returns Slot
 end 'wrap'
 
 function main() returns ExitCode
-	var pinned = freeze(Box.create(1))
-	var s = wrap(pinned)
+	var shared = Box.create(1)
+	var s = wrap(shared)
 	match s 'm'
-		filled(b) then b.n = 7
+		filled(b) then print("{b.n}\n")
 		empty then print("empty\n")
 	end 'm'
-	print("{pinned.n}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:23:15: 'wrap' writes 'item' (line 18: `return Slot.filled(item)`); 'pinned' is immutable
+error E3900: <fragment>:18:21: 'item' is borrowed, not owned, so it cannot be moved into field 'box'; use 'item.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: loop-store-of-a-variable-the-back-edge-assigns-frozen-data-into-a-mutable-array -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`items.push(e)` stores the carried `e` into a mutable-element array, and the next trip stores frozen data there, so the store is judged against the header join of `e`.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-typealias Boxes = Array with Box
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function edit(pinned frozen with Box, rounds Tally)
-	var items = Boxes.create(0)
-	var e = Box.create(0)
-	var i = 0 as Tally
-	while i < rounds 'again'
-		items.push(e)
-		e = pinned
-		i = i + 1
-	end 'again'
-end 'edit'
-
-function main() returns ExitCode
-	var pinned = freeze(Box.create(1))
-	edit(pinned, rounds: 2)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:19:14: cannot store a read-only 'Box' into 'an element of the container push writes', as it joins immutable and mutable data; store a copy
-```
-
-<!-- test: loop-store-of-a-variable-the-back-edge-assigns-frozen-data-into-a-struct-literal -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`Self{box: e}` stores the carried `e` into a mutable field, and the next trip stores frozen data there.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Holder
-	export var box as Box
-
-	static function build(pinned frozen with Box, rounds Tally) returns Self
-		var e = Box.create(0)
-		var h = Self{box: e}
-		var i = 0 as Tally
-		while i < rounds 'again'
-			h = Self{box: e}
-			e = pinned
-			i = i + 1
-		end 'again'
-		return h
-	end 'build'
-end 'Holder'
-
-function main() returns ExitCode
-	var pinned = freeze(Box.create(1))
-	let h = Holder.build(pinned, rounds: 2)
-	print("{h.box.n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:21:18: cannot store a read-only 'Box' into 'Holder.box', as it joins immutable and mutable data; store a copy
-```
-
-<!-- test: loop-store-of-a-variable-the-back-edge-assigns-frozen-data-into-a-tuple-literal -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The tuple `(e, Box.create(1))` types its first item from the first trip's `e`, and the next trip's frozen `e` would sit in a mutable item.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function edit(pinned frozen with Box, rounds Tally)
-	var e = Box.create(0)
-	var pair = (e, Box.create(1))
-	var i = 0 as Tally
-	while i < rounds 'again'
-		pair = (e, Box.create(1))
-		e = pinned
-		i = i + 1
-	end 'again'
-	pair.0.n = 5
-end 'edit'
-
-function main() returns ExitCode
-	var pinned = freeze(Box.create(1))
-	edit(pinned, rounds: 2)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:18:11: cannot store a read-only 'Box' into 'an item of the tuple', as it joins immutable and mutable data; store a copy
-```
-
-<!-- test: loop-store-of-a-variable-the-back-edge-assigns-frozen-data-into-a-map-literal -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`["k": e]` stores the carried `e` as a map value, and the next trip stores frozen data there.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function edit(pinned frozen with Box, rounds Tally)
-	var e = Box.create(0)
-	var m = ["k": e]
-	var i = 0 as Tally
-	while i < rounds 'again'
-		m = ["k": e]
-		e = pinned
-		i = i + 1
-	end 'again'
-	var found = try m.get("k") otherwise panic("missing")
-	found.n = 5
-end 'edit'
-
-function main() returns ExitCode
-	var pinned = freeze(Box.create(1))
-	edit(pinned, rounds: 2)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:18:13: cannot store a read-only 'Box' into 'a value of the map literal', as it joins immutable and mutable data; store a copy
-```
-
-<!-- test: loop-store-of-a-variable-the-back-edge-assigns-frozen-data-into-a-declared-generic -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`stack.push(e)` is a store into the `T` slot of a mutable instance, and the next trip pushes frozen data.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Stack uses T
-	typealias Items = Array with T
-	var items as Items
-
-	static function create() returns Self
-		return Self{items: Items.create(0)}
-	end 'create'
-
-	function push(item T)
-		self.items.push(item)
-	end 'push'
-
-	function size() returns Tally
-		return self.items.count()
-	end 'size'
-end 'Stack'
-
-typealias BoxStack = Stack with Box
-
-function edit(pinned frozen with Box, rounds Tally)
-	var stack = BoxStack.create()
-	var e = Box.create(0)
-	var i = 0 as Tally
-	while i < rounds 'again'
-		stack.push(e)
-		e = pinned
-		i = i + 1
-	end 'again'
-end 'edit'
-
-function main() returns ExitCode
-	var pinned = freeze(Box.create(1))
-	edit(pinned, rounds: 2)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:38:14: cannot store a read-only 'Box' into 'Stack.push.item', as it joins immutable and mutable data; store a copy
-```
-
-<!-- test: a-parameter-joined-with-local-data-and-stored-is-mutable-only -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`c` is `p` on one path and a fresh box on the other, so storing `c` into the mutable field needs `p` writable and the frozen argument is refused at the call.
-
+<!-- test: a-lent-parameter-assigned-to-a-variable-in-a-branch-is-refused -->
+`c = p` in one branch moves the lent `p` into the variable `c`, which the call does not own (E3900).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -3617,58 +2893,19 @@ function bump(p Box, flag bool)
 end 'bump'
 
 function main() returns ExitCode
-	var frozen = freeze(Box.create(1))
-	bump(frozen, flag: true)
+	let shared = Box.create(1)
+	bump(shared, flag: true)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:33:7: 'bump' writes 'p' (line 28: `h.item = c`); 'frozen' is immutable
+error E3900: <fragment>:24:7: 'p' is borrowed, not owned, so it cannot be moved into variable 'c'; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-parameter-joined-with-local-data-and-pushed-is-mutable-only -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same join pushed into a mutable-element array pins `p` mutable-only.
-
+<!-- test: a-lent-parameter-assigned-to-a-variable-in-a-loop-is-refused -->
+`e = p` in the body of a loop moves the lent `p` into the variable `e`, which the call does not own (E3900).
 ```maxon
 typealias Tally = int(0 to u64.max)
-
-typealias Boxes = Array with Box
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function bump(p Box, flag bool)
-	var items = Boxes.create(0)
-	var c = Box.create(1)
-	if flag 'useParameter'
-		c = p
-	end 'useParameter'
-	items.push(c)
-end 'bump'
-
-function main() returns ExitCode
-	var frozen = freeze(Box.create(1))
-	bump(frozen, flag: true)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:26:7: 'bump' writes 'p' (line 21: `items.push(c)`); 'frozen' is immutable
-```
-
-<!-- test: loop-store-of-a-variable-the-back-edge-assigns-a-parameter-pins-it-mutable-only -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The back edge hands `p` to the carried `e`, which `items.push(e)` stores into a mutable-element array on the next trip, so `p` is inferred mutable-only and the frozen argument is refused at the call.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
 typealias Boxes = Array with Box
 
 type Box
@@ -3691,13 +2928,13 @@ function edit(p Box, rounds Tally)
 end 'edit'
 
 function main() returns ExitCode
-	var pinned = freeze(Box.create(1))
-	edit(pinned, rounds: 2)
+	let shared = Box.create(1)
+	edit(shared, rounds: 2)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:27:7: 'edit' writes 'p' (line 19: `items.push(e)`); 'pinned' is immutable
+error E3900: <fragment>:19:7: 'p' is borrowed, not owned, so it cannot be moved into variable 'e'; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-parameter-returned-on-one-path-and-fresh-data-on-another-accepts-a-frozen-argument-for-reading -->
@@ -3735,10 +2972,8 @@ end 'main'
 0
 ```
 
-<!-- test: write-through-a-mixed-return-of-a-frozen-argument-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The result of `pick` may be `frozen` itself, so writing through it is refused.
-
+<!-- test: a-lent-parameter-returned-in-a-branch-is-refused -->
+`return p` in one branch moves the lent `p` into the result, which `pick` does not own (E3900).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -3758,51 +2993,14 @@ function pick(p Box, flag bool) returns Box
 end 'pick'
 
 function main() returns ExitCode
-	let frozen = freeze(Box.create(7))
-	var r = pick(frozen, flag: true)
+	let shared = Box.create(7)
+	var r = pick(shared, flag: true)
 	r.n = 5
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:23:2: cannot write 'n' through 'r', which is read-only
-```
-
-<!-- test: writer-through-a-mixed-return-needs-a-mutable-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`edit` writes the record `pick` may hand back, which may be its own parameter `b`, so `b` is mutable only and the frozen box is refused.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function pick(p Box, flag bool) returns Box
-	if flag 'useParameter'
-		return p
-	end 'useParameter'
-	return Box.create(0)
-end 'pick'
-
-function edit(b Box)
-	var c = pick(b, flag: true)
-	c.n = 5
-end 'edit'
-
-function main() returns ExitCode
-	var frozen = freeze(Box.create(7))
-	edit(frozen)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:27:7: 'edit' writes 'b'; 'frozen' is immutable
+error E3900: <fragment>:14:10: 'p' is borrowed, not owned, so it cannot be moved into the return value; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-parameter-joined-with-local-data-and-only-read-accepts-a-frozen-argument -->
@@ -3907,10 +3105,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-joined-parameter-returned-is-written-through-only-for-a-mutable-argument -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The result of `pick` may be the argument itself, so a mutable argument gives a writable result.
-
+<!-- test: a-consumed-parameter-returned-in-a-conditional-is-written-through-by-the-caller -->
+`pick` takes `p` whole, so the conditional returns it or a fresh box, and the caller writes the result it was handed; `mine` is no longer the caller's to read.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -3922,15 +3118,15 @@ type Box
 	end 'create'
 end 'Box'
 
-function pick(p Box, flag bool) returns Box
+function pick(consumes p Box, flag bool) returns Box
 	return p if flag else Box.create(0)
 end 'pick'
 
 function main() returns ExitCode
 	let mine = Box.create(1)
-	let r = pick(mine, flag: true)
+	var r = pick(mine, flag: true)
 	r.n = 5
-	print("{mine.n}\n")
+	print("{r.n}\n")
 	return 0
 end 'main'
 ```
@@ -3941,10 +3137,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-joined-parameter-returned-is-read-only-for-a-frozen-argument -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The same result, given a frozen argument, may be that frozen box, so writing through it is refused.
-
+<!-- test: a-conditional-of-a-lent-parameter-and-fresh-data-is-not-handed-to-a-writer -->
+`p if flag else Box.create(1)` moves the lent `p` into a conditional result (E3900), and a conditional is not a place for the `mutates` parameter of `grow` (E2013).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -3956,108 +3150,8 @@ type Box
 	end 'create'
 end 'Box'
 
-function pick(p Box, flag bool) returns Box
-	return p if flag else Box.create(0)
-end 'pick'
-
-function main() returns ExitCode
-	let frozen = freeze(Box.create(7))
-	var r = pick(frozen, flag: true)
-	r.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:19:2: cannot write 'n' through 'r', which is read-only
-```
-
-<!-- test: a-parameter-joined-with-local-data-and-written-through-the-join-is-mutable-only -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Writing through the join writes `p` on the path that took it, so `p` is mutable only and the frozen argument is refused at the call.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function bump(p Box, flag bool)
-	var c = Box.create(1)
-	if flag 'useParameter'
-		c = p
-	end 'useParameter'
-	c.n = 5
-end 'bump'
-
-function main() returns ExitCode
-	var frozen = freeze(Box.create(1))
-	bump(frozen, flag: true)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:24:7: 'bump' writes 'p' (line 19: `c.n = 5`); 'frozen' is immutable
-```
-
-<!-- test: a-parameter-joined-with-local-data-and-handed-to-a-writer-is-mutable-only -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`grow` writes the record `c` names, which may be `p`, so `p` is mutable only and the frozen argument is refused at the call.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function grow(b Box)
-	b.n = b.n + 1
-end 'grow'
-
-function bump(p Box, flag bool)
-	var c = Box.create(1)
-	if flag 'useParameter'
-		c = p
-	end 'useParameter'
-	grow(c)
-end 'bump'
-
-function main() returns ExitCode
-	var frozen = freeze(Box.create(1))
-	bump(frozen, flag: true)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:28:7: 'bump' writes 'p' (it calls 'grow', which writes 'b'); 'frozen' is immutable
-```
-
-<!-- test: a-conditional-of-a-parameter-and-fresh-data-handed-to-a-writer-is-mutable-only -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same hand-off with the join spelled as a conditional expression.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function grow(b Box)
-	b.n = b.n + 1
+function grow(mutates b Box)
+	b.n = try b.n + 1 otherwise 0
 end 'grow'
 
 function bump(p Box, flag bool)
@@ -4065,19 +3159,18 @@ function bump(p Box, flag bool)
 end 'bump'
 
 function main() returns ExitCode
-	var frozen = freeze(Box.create(1))
-	bump(frozen, flag: true)
+	var shared = Box.create(1)
+	bump(shared, flag: true)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:22:7: 'bump' writes 'p' (it calls 'grow', which writes 'b'); 'frozen' is immutable
+error E3900: <fragment>:17:7: 'p' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: <fragment>:17:9: the 'mutates' parameter 'b' changes its argument, so pass a variable, or a field or an element of one
 ```
 
-<!-- test: a-parameter-joined-with-local-data-and-returned-then-written-by-the-caller-is-mutable-only -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`edit` writes the record `pick` may hand back, which may be its own parameter `b`, so `b` is mutable only and the frozen box is refused.
-
+<!-- test: a-join-of-two-consumed-parameters-is-returned-whole-and-written-through -->
+`pick` takes both boxes whole and returns the one the flag chooses, and the caller writes what it was handed.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -4089,76 +3182,7 @@ type Box
 	end 'create'
 end 'Box'
 
-function pick(p Box, flag bool) returns Box
-	return p if flag else Box.create(0)
-end 'pick'
-
-function edit(b Box)
-	var c = pick(b, flag: true)
-	c.n = 5
-end 'edit'
-
-function main() returns ExitCode
-	var frozen = freeze(Box.create(7))
-	edit(frozen)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:23:7: 'edit' writes 'b'; 'frozen' is immutable
-```
-
-<!-- test: a-join-of-two-parameters-returned-is-read-only-for-frozen-arguments -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`c` is `a` or `b`, so the result of `pick` may be either frozen box and writing through it is refused.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function pick(a Box, b Box, flag bool) returns Box
-	var c = a
-	if flag 'useSecond'
-		c = b
-	end 'useSecond'
-	return c
-end 'pick'
-
-function main() returns ExitCode
-	let first = freeze(Box.create(1))
-	let second = freeze(Box.create(2))
-	var r = pick(first, b: second, flag: true)
-	r.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:26:2: cannot write 'n' through 'r', which is immutable
-```
-
-<!-- test: a-join-of-two-parameters-returned-is-written-through-for-mutable-arguments -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The same result, given mutable arguments, is writable.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function pick(a Box, b Box, flag bool) returns Box
+function pick(consumes a Box, consumes b Box, flag bool) returns Box
 	var c = a
 	if flag 'useSecond'
 		c = b
@@ -4169,127 +3193,17 @@ end 'pick'
 function main() returns ExitCode
 	let first = Box.create(1)
 	let second = Box.create(2)
-	let r = pick(first, b: second, flag: true)
+	var r = pick(first, b: second, flag: true)
 	r.n = 5
-	print("{first.n} {second.n}\n")
+	print("{r.n}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-1 5
+5
 ```
 ```exitcode
 0
-```
-
-<!-- test: a-join-of-two-parameters-returned-and-written-by-the-caller-is-mutable-only -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`edit` writes the record `pick` may hand back, which may be `x` or `y`, so both are mutable only and the frozen box is refused.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function pick(a Box, b Box, flag bool) returns Box
-	var c = a
-	if flag 'useSecond'
-		c = b
-	end 'useSecond'
-	return c
-end 'pick'
-
-function edit(x Box, y Box)
-	var c = pick(x, b: y, flag: true)
-	c.n = 5
-end 'edit'
-
-function main() returns ExitCode
-	var mine = Box.create(1)
-	var frozen = freeze(Box.create(7))
-	edit(mine, y: frozen)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:30:13: 'edit' writes 'y'; 'frozen' is immutable
-```
-
-<!-- test: a-join-of-two-parameters-written-through-the-join-is-mutable-only -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Writing through the join writes `a` or `b`, so both are mutable only and the frozen argument is refused at the call.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function bump(a Box, b Box, flag bool)
-	var c = a
-	if flag 'useSecond'
-		c = b
-	end 'useSecond'
-	c.n = 5
-end 'bump'
-
-function main() returns ExitCode
-	var mine = Box.create(1)
-	var frozen = freeze(Box.create(7))
-	bump(mine, b: frozen, flag: true)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:25:13: 'bump' writes 'b' (line 19: `c.n = 5`); 'frozen' is immutable
-```
-
-<!-- test: a-loop-join-of-two-parameters-returned-is-read-only-for-frozen-arguments -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The back edge hands `b` to the carried `c`, so the result may be either frozen box.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function pick(a Box, b Box, rounds Tally) returns Box
-	var c = a
-	var i = 0 as Tally
-	while i < rounds 'again'
-		c = b
-		i = i + 1
-	end 'again'
-	return c
-end 'pick'
-
-function main() returns ExitCode
-	let first = freeze(Box.create(1))
-	let second = freeze(Box.create(2))
-	var r = pick(first, b: second, rounds: 1)
-	r.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:28:2: cannot write 'n' through 'r', which is immutable
 ```
 
 <!-- test: a-join-of-two-parameters-only-read-accepts-frozen-arguments -->
@@ -4328,10 +3242,105 @@ end 'main'
 0
 ```
 
-<!-- test: a-join-of-two-parameters-returned-given-one-frozen-argument-is-not-written-through -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`pick` may hand back either box, so one frozen argument makes the result unwritable, whichever argument is mutable.
+<!-- test: a-frozen-value-is-refused-by-an-element-of-a-plain-tuple -->
+The tuple type `(Box, Box)` holds plain records, so assigning a tuple whose first item is the frozen `pinned` is another type (E3005).
+```maxon
+typealias Tally = int(0 to u64.max)
+typealias BoxPair = (Box, Box)
 
+type Box
+	export var n as Tally
+
+	static function create(n Tally) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Box'
+
+function main() returns ExitCode
+	let pinned = freeze(Box.create(1))
+	var pair = (Box.create(0), Box.create(1)) as BoxPair
+	pair = (pinned, Box.create(1))
+	pair.0.n = 5
+	print("{pinned.n}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:16:10: cannot assign a value of type 'frozen with Box' to element 0 of tuple (Box, Box), which holds 'Box'
+```
+
+<!-- test: a-frozen-value-is-refused-by-a-value-of-a-plain-map -->
+The map holds plain `Box` values, so a map literal whose value is the frozen `pinned` is another type (E3005).
+```maxon
+typealias Tally = int(0 to u64.max)
+typealias BoxMap = Map with String, Box
+
+type Box
+	export var n as Tally
+
+	static function create(n Tally) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Box'
+
+function main() returns ExitCode
+	let pinned = freeze(Box.create(1))
+	var m = ["k": Box.create(0)] as BoxMap
+	m = ["k": pinned]
+	print("{pinned.n}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:16:12: argument type mismatch for 'value': expected 'Box', got 'frozen with Box'
+```
+
+<!-- test: a-frozen-argument-is-refused-by-the-consumes-parameter-of-a-generic-push -->
+`Stack.push` takes `item` `consumes` to keep it in its array, so the frozen `pinned` cannot be handed to `BoxStack.push` (E3197).
+```maxon
+typealias Tally = int(0 to u64.max)
+
+type Box
+	export var n as Tally
+
+	static function create(n Tally) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Box'
+
+type Stack uses T
+	typealias Items = Array with T
+	var items as Items
+
+	static function create() returns Self
+		return Self{items: Items.create(0)}
+	end 'create'
+
+	function push(mutates self, consumes item T)
+		self.items.push(item)
+	end 'push'
+
+	function size() returns Tally
+		return self.items.count()
+	end 'size'
+end 'Stack'
+
+typealias BoxStack = Stack with Box
+
+function main() returns ExitCode
+	let pinned = freeze(Box.create(1))
+	var stack = BoxStack.create()
+	stack.push(pinned)
+	print("{stack.size()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3197: <fragment>:34:13: the consumes parameter 'item' of '(Stack with T).push' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
+```
+
+<!-- test: a-join-of-two-lent-parameters-moved-into-a-variable-is-refused -->
+`var c = a` and `c = b` each move a lent parameter into the variable `c`, which `pick` does not own, so neither is returned through it (E3900).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -4352,220 +3361,41 @@ function pick(a Box, b Box, flag bool) returns Box
 end 'pick'
 
 function main() returns ExitCode
-	var mine = Box.create(1)
-	let frozen = freeze(Box.create(7))
-	var r = pick(mine, b: frozen, flag: false)
-	r.n = 5
-	print("{mine.n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3208: <fragment>:25:10: 'pick' returns 'a' or 'b'; they must both be mutable or both immutable here
-error E3197: <fragment>:26:2: cannot write 'n' through 'r', which is immutable
-```
-
-<!-- test: a-conditional-of-two-parameters-returned-given-one-frozen-argument-is-not-written-through -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same result spelled as a conditional expression.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function pick(a Box, b Box, flag bool) returns Box
-	return a if flag else b
-end 'pick'
-
-function main() returns ExitCode
-	var mine = Box.create(1)
-	let frozen = freeze(Box.create(7))
-	var r = pick(mine, b: frozen, flag: false)
-	r.n = 5
-	print("{mine.n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3208: <fragment>:19:10: 'pick' returns 'a' or 'b'; they must both be mutable or both immutable here
-error E3197: <fragment>:20:2: cannot write 'n' through 'r', which is immutable
-```
-
-<!-- test: a-join-of-two-parameters-returned-and-handed-to-a-writer-by-the-caller-is-mutable-only -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`grow` writes the record `pick` may hand back, so both arguments must be mutable.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function pick(a Box, b Box, flag bool) returns Box
-	var c = a
-	if flag 'useSecond'
-		c = b
-	end 'useSecond'
-	return c
-end 'pick'
-
-function grow(box Box)
-	box.n = box.n + 1
-end 'grow'
-
-function edit(x Box, y Box)
-	grow(pick(x, b: y, flag: true))
-end 'edit'
-
-function main() returns ExitCode
-	var mine = Box.create(1)
-	var frozen = freeze(Box.create(7))
-	edit(mine, y: frozen)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:33:13: 'edit' writes 'y' (it calls 'grow', which writes 'box'); 'frozen' is immutable
-```
-
-<!-- test: a-mixed-join-joined-with-immutable-data-is-read -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types, where maxon gives the joined value the read-only side (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-`own` is `p` or a fresh box, and `choose` hands back either `own` or its `immutable` parameter `fixed`, so the result is only ever read.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function choose(p Box, fixed frozen with Box, flag bool) returns Box
-	let own = p if flag else Box.create(1)
-	return own if flag else fixed
-end 'choose'
-
-function main() returns ExitCode
-	let frozen = freeze(Box.create(7))
-	let other = freeze(Box.create(9))
-	print("{choose(frozen, fixed: other, flag: true).n} {choose(frozen, fixed: other, flag: false).n}\n")
-	return 0
-end 'main'
-```
-```stdout
-7 9
-```
-```exitcode
-0
-```
-
-<!-- test: a-mixed-join-joined-with-immutable-data-is-not-written-through -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-The result of `choose` may be `fixed`, so a mutable `p` does not make it writable: a result whose paths mix mutable and `immutable` data is read-only for the caller.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function choose(p Box, fixed frozen with Box, flag bool) returns Box
-	let own = p if flag else Box.create(1)
-	return own if flag else fixed
-end 'choose'
-
-function main() returns ExitCode
-	var mine = Box.create(1)
-	let other = freeze(Box.create(9))
-	var r = choose(mine, fixed: other, flag: true)
+	let first = Box.create(1)
+	let second = Box.create(2)
+	var r = pick(first, b: second, flag: true)
 	r.n = 5
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:22:2: cannot write 'n' through 'r', which is read-only
+error E3900: <fragment>:13:10: 'a' is borrowed, not owned, so it cannot be moved into variable 'c'; use 'a.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:15:7: 'b' is borrowed, not owned, so it cannot be moved into variable 'c'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-mixed-join-joined-with-immutable-data-is-read-only-for-frozen-arguments -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-Given frozen arguments the result of `choose` may be either frozen box, so writing through it is refused.
-
+<!-- test: a-frozen-array-is-refused-by-the-consumes-parameter-a-holder-keeps -->
+`Holder.over` takes `items` `consumes` to keep the array in a field, so the frozen array `frozen` cannot be handed to it, and `bump` never runs on it (E3197).
 ```maxon
 typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function choose(p Box, fixed frozen with Box, flag bool) returns Box
-	let own = p if flag else Box.create(1)
-	return own if flag else fixed
-end 'choose'
-
-function main() returns ExitCode
-	let frozen = freeze(Box.create(7))
-	let other = freeze(Box.create(9))
-	var r = choose(frozen, fixed: other, flag: true)
-	r.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:22:2: cannot write 'n' through 'r', which is read-only
-```
-
-<!-- test: a-holder-method-writing-through-an-element-read-is-refused-for-a-frozen-array -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`bump` writes `.n` through an element of the array `holder` holds, so the frozen array must not be given to the holder.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
 typealias Boxes = Array with Box
+
+type Box
+	export var n as Tally
+
+	static function create(n Tally) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Box'
 
 type Holder
 	var items as Boxes
 
-	static function over(items Boxes) returns Self
+	static function over(consumes items Boxes) returns Self
 		return Self{items: items}
 	end 'over'
 
-	function bump()
-		for box in self.items 'each'
-			box.n = 5
-		end 'each'
+	function bump(mutates self)
+		try self.items.set(0, value: Box.create(5)) otherwise panic("the holder has a box")
 	end 'bump'
 end 'Holder'
 
@@ -4583,90 +3413,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:38:2: 'bump' writes its receiver (line 23: `box.n = 5`); 'holder' is read-only
-```
-
-<!-- test: a-holder-method-reaching-through-a-wrapper-is-refused-for-a-frozen-array -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same write one method deeper: `run` hands the holder to `bump`, which writes through an element.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-typealias Boxes = Array with Box
-
-type Holder
-	var items as Boxes
-
-	static function over(items Boxes) returns Self
-		return Self{items: items}
-	end 'over'
-
-	function bump()
-		for box in self.items 'each'
-			box.n = 5
-		end 'each'
-	end 'bump'
-
-	function run()
-		self.bump()
-	end 'run'
-end 'Holder'
-
-function oneBox() returns Boxes
-	var raw = Boxes.create(0)
-	raw.push(Box.create(1))
-	return raw
-end 'oneBox'
-
-function main() returns ExitCode
-	let frozen = freeze(oneBox())
-	var holder = Holder.over(frozen)
-	holder.run()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:42:2: 'run' writes its receiver (it calls 'bump', which writes its receiver); 'holder' is read-only
-```
-
-<!-- test: a-generic-call-that-may-yield-inside-modify-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`settle` is generic and awaits a coroutine, so the call is to an instance that may yield, and no call inside the block may.
-
-```maxon
-typealias LineArray = Array with String
-
-typealias Tally = int(0 to u64.max)
-
-function work() returns Tally
-	sleep(1)
-	return 5
-end 'work'
-
-function settle(_ T) uses T returns Tally
-	let pending = async work()
-	return await pending
-end 'settle'
-
-function main() returns ExitCode
-	var batch = LineArray.create(0) as LineArray
-	// TODO: modify blocks are not supported in minimaxon
-	modify batch 'fill'
-		let n = settle(1)
-		batch.push("{n}")
-	end 'fill'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3205: <fragment>:20:11: cannot call 'settle' inside 'fill'; it may yield (it awaits a coroutine at line 13). Call it before or after the block
+error E3197: <fragment>:33:27: the consumes parameter 'items' of 'Holder.over' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```

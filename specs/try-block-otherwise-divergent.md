@@ -15,7 +15,7 @@ The multi-call `try 'label' ... end 'label'` block accepts three forms of `other
 2. `otherwise [(binding)] panic("message")` — terminate the program when the body throws.
 3. `otherwise [(binding)] throws ErrorType.case` — re-throw a fixed error to the caller. The enclosing function must declare `throws ErrorType`.
 
-The optional `(binding)` in forms 2 and 3 declares the original error as a typed enum (or synthesized error union, if the body throws multiple distinct error types). When bound, the binding may be referenced inside the panic message's interpolation or inside the throw expression — for example, to wrap the original error as a payload of the new error case. If the binding is declared but never read, the standard unused-variable check (E3012) rejects it.
+The optional `(binding)` in forms 2 and 3 declares the original error as a typed enum (or synthesized error union, if the body throws multiple distinct error types). When bound, the binding may be referenced inside the panic message's interpolation or inside the throw expression — for example, to wrap the original error as a payload of the new error case. A binding that is declared and never read is accepted.
 
 ```maxon
 try 'reading'
@@ -70,7 +70,6 @@ end 'main'
 ```
 
 <!-- test: otherwise-panic.hit -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -91,14 +90,14 @@ function main() returns ExitCode
 		let a = maybeFail(true)
 		total = a
 	end 'work' otherwise panic("call failed")
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 2
 ```
 ```stderr
-panic at otherwise-panic.hit.test:21: call failed
+panic at otherwise-panic.hit.test:20: call failed
 Stack trace:
   in main
   in mrt_start
@@ -215,8 +214,8 @@ end 'main'
 77
 ```
 
-<!-- test: error.unused-binding-panic -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: unused-binding-panic -->
+A binding of a divergent `otherwise` that the panic message never reads is accepted: the body throws, so the panic runs.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -237,9 +236,15 @@ function main() returns ExitCode
 		let a = maybeFail(true)
 		total = a
 	end 'work' otherwise (e) panic("never read e")
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3012: specs/try-block-otherwise-divergent/error.unused-binding-panic.maxon:21:13: unused variable: 'e'
+```exitcode
+2
+```
+```stderr
+panic at unused-binding-panic.test:20: never read e
+Stack trace:
+  in main
+  in mrt_start
 ```

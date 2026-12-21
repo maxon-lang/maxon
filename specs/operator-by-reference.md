@@ -10,12 +10,13 @@ category: type-system
 
 `a == b` and `a != b` dispatch to `equals`, and `a < b`, `a <= b`, `a > b` and `a >= b` to `compare`. A comparison
 never changes what it compares, so a method named `equals` or `compare` that takes one operand besides its
-receiver may not write that operand or its receiver, or keep it where something may write it, directly or by
-handing it to a function that does: that is refused at the method's declaration (`E3187`), whichever type declares it, whichever interface it satisfies and
-whether or not it satisfies one. Operator operands are always read, so a `let`, a `var`, a field or an expression is an equally
+receiver may not write that operand or its receiver, directly or by handing it to a function that does: that is
+refused at the method's declaration (`E3187`), whichever type declares it, whichever interface it satisfies and
+whether or not it satisfies one. A method that stores a clone of its operand or its receiver and writes the clone leaves
+the operand and the receiver as they were. Operator operands are always read, so a `let`, a `var`, a field or an expression is an equally
 good operand.
 
-Any other requirement keeps the direct-call rule, and a position the requirement marks `mutable` is passed by
+Any other requirement keeps the direct-call rule, and a position the requirement marks `mutates` is passed by
 reference (`witness-by-reference.md`).
 
 ## Tests
@@ -50,8 +51,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3187: <fragment>:11:11: 'Tagged.equals' writes its parameter 'other', but a method behind the comparison operators may not modify its operand — `==`, `!=`, `<`, `<=`, `>` and `>=` pass it by value
-error E3210: <fragment>:11:11: 'Tagged.equals' writes its parameter 'other', but 'Equatable.equals' does not declare it `mutable`
+error E3187: specs/operator-by-reference/operator-by-reference.error.a-write-through-a-helper-is-refused.maxon:11:11: 'Tagged.equals' writes its parameter 'other', but a method behind the comparison operators may not modify its operand — `==`, `!=`, `<`, `<=`, `>` and `>=` pass it by value
+error E3210: specs/operator-by-reference/operator-by-reference.error.a-write-through-a-helper-is-refused.maxon:11:11: 'Tagged.equals' writes its parameter 'other', but 'Equatable.equals' does not declare it `mutates`
 ```
 
 <!-- test: operator-by-reference.error.an-enum-conformer-may-not-reassign-its-operand -->
@@ -78,7 +79,7 @@ error E2013: specs/operator-by-reference/operator-by-reference.error.an-enum-con
 ```
 
 <!-- test: operator-by-reference.error.an-enum-conformer-marking-its-operand-mutable-does-not-conform -->
-A `mutable` marker is part of the requirement's signature, and `equals(other Self)` is unmarked, so a conformer that marks its operand does not implement it.
+A `mutates` marker is part of the requirement's signature, and `equals(other Self)` is unmarked, so a conformer that marks its operand does not implement it.
 ```maxon
 enum Shade implements Equatable
 	light
@@ -98,7 +99,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3016: specs/operator-by-reference/operator-by-reference.error.an-enum-conformer-marking-its-operand-mutable-does-not-conform.maxon:2:6: Partial interface implementation: type 'Shade' has 1 method(s) with wrong signature:
-  - equals(other mutable Shade) returns bool (expected equals(other Shade) returns bool)
+  - equals(mutates other Shade) returns bool (expected equals(other Shade) returns bool)
 ```
 
 <!-- test: operator-by-reference.error.a-conformer-through-an-extending-interface-may-not-write-its-operand -->
@@ -134,8 +135,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3187: <fragment>:19:11: 'Tagged.equals' writes its parameter 'other', but a method behind the comparison operators may not modify its operand — `==`, `!=`, `<`, `<=`, `>` and `>=` pass it by value
-error E3210: <fragment>:19:11: 'Tagged.equals' writes its parameter 'other', but 'Equatable.equals' does not declare it `mutable`
+error E3187: specs/operator-by-reference/operator-by-reference.error.a-conformer-through-an-extending-interface-may-not-write-its-operand.maxon:19:11: 'Tagged.equals' writes its parameter 'other', but a method behind the comparison operators may not modify its operand — `==`, `!=`, `<`, `<=`, `>` and `>=` pass it by value
+error E3210: specs/operator-by-reference/operator-by-reference.error.a-conformer-through-an-extending-interface-may-not-write-its-operand.maxon:19:11: 'Tagged.equals' writes its parameter 'other', but 'Equatable.equals' does not declare it `mutates`
 ```
 
 <!-- test: operator-by-reference.error.a-method-named-equals-is-judged-with-or-without-a-conformance -->
@@ -543,13 +544,12 @@ error E3187: <fragment>:15:11: 'Tagged.equals' writes its receiver, but a method
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-reach-a-writing-requirement-through-its-receiver -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so a write that only an instance reaches is not seen in the body and the method is no write by reference (E3187), where maxon follows the conformer's own write in each instance (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-`self.item.reset()` is a witness call whose conformer writes its own receiver, and that receiver lies within `self`.
+`self.item.reset()` is a call through a requirement whose implementation writes its own receiver, and that receiver lies within `self`.
 ```maxon
 typealias Count = int(0 to 1000)
 
 interface Resetter
-	function reset()
+	function reset(mutates self)
 end 'Resetter'
 
 type Cell implements Resetter
@@ -559,7 +559,7 @@ type Cell implements Resetter
 		return Self{n: n}
 	end 'create'
 
-	function reset()
+	function reset(mutates self)
 		n = 0
 	end 'reset'
 end 'Cell'
@@ -567,7 +567,7 @@ end 'Cell'
 type Holder uses T where T implements Resetter
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 
@@ -586,18 +586,16 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: <fragment>:15:11: 'Cell.reset' writes its receiver, but 'Resetter.reset' does not declare `mutable self`
 error E3187: <fragment>:27:11: 'Holder.equals' writes its receiver, but a method behind the comparison operators may not modify its receiver — `==`, `!=`, `<`, `<=`, `>` and `>=` pass it by value
 ```
 
 <!-- test: operator-by-reference.error.a-comparison-method-may-not-reach-a-writing-requirement-through-its-operand -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so a write that only an instance reaches is not seen in the body and the method is no write by reference (E3187), where maxon follows the conformer's own write in each instance (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-`other.item.reset()` is a witness call whose conformer writes its own receiver, and that receiver lies within `other`.
+`other.item.reset()` is a call through a requirement whose implementation writes its own receiver, and that receiver lies within `other`.
 ```maxon
 typealias Count = int(0 to 1000)
 
 interface Resetter
-	function reset()
+	function reset(mutates self)
 end 'Resetter'
 
 type Cell implements Resetter
@@ -607,7 +605,7 @@ type Cell implements Resetter
 		return Self{n: n}
 	end 'create'
 
-	function reset()
+	function reset(mutates self)
 		n = 0
 	end 'reset'
 end 'Cell'
@@ -615,7 +613,7 @@ end 'Cell'
 type Holder uses T where T implements Resetter
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 
@@ -634,7 +632,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: <fragment>:15:11: 'Cell.reset' writes its receiver, but 'Resetter.reset' does not declare `mutable self`
 error E3187: <fragment>:27:11: 'Holder.equals' writes its parameter 'other', but a method behind the comparison operators may not modify its operand — `==`, `!=`, `<`, `<=`, `>` and `>=` pass it by value
 ```
 
@@ -705,9 +702,8 @@ end 'main'
 error E3187: <fragment>:16:11: 'Tagged.equals' writes its receiver, but a method behind the comparison operators may not modify its receiver — `==`, `!=`, `<`, `<=`, `>` and `>=` pass it by value
 ```
 
-<!-- test: operator-by-reference.error.a-comparison-method-may-not-write-its-operand-through-a-holder -->
-<!-- skip: language difference: a value has one owner, so storing a borrowed parameter stores a copy of it, and what writes the copy leaves the parameter as it was, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The operand is stored into a record whose method writes it.
+<!-- test: operator-by-reference.a-comparison-method-writing-a-held-copy-of-its-operand-leaves-the-operand -->
+A comparison method that stores a clone of its operand in a record whose method writes it writes the clone: the operand is as it was, so `a == b` is true and `b.tag` is still 2.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -719,7 +715,109 @@ type Tagged
 		return Self{tag: tag}
 	end 'create'
 
-	function clear() returns Count
+	function clear(mutates self) returns Count
+		tag = 0
+		return 0
+	end 'clear'
+
+	function equals(other Self) returns bool
+		var holder = Holder.create(other.clone())
+		let r = holder.run()
+		return r == 0
+	end 'equals'
+end 'Tagged'
+
+type Holder
+	export var held as Tagged
+
+	static function create(consumes held Tagged) returns Self
+		return Self{held: held}
+	end 'create'
+
+	function run(mutates self) returns Count
+		return self.held.clear()
+	end 'run'
+end 'Holder'
+
+function main() returns ExitCode
+	let a = Tagged.create(2)
+	let b = Tagged.create(2)
+	print("{a == b} {b.tag}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+true 2
+```
+
+<!-- test: operator-by-reference.a-comparison-method-writing-a-held-copy-of-its-receiver-leaves-the-receiver -->
+A comparison method that stores a clone of its receiver in a record whose method writes it writes the clone: the receiver is as it was, so `a == b` is false and `a.tag` is still 2.
+
+```maxon
+typealias Count = int(0 to 1000)
+
+type Tagged
+	export var tag as Count
+
+	static function create(tag Count) returns Self
+		return Self{tag: tag}
+	end 'create'
+
+	function clear(mutates self) returns Count
+		tag = 0
+		return 0
+	end 'clear'
+
+	function equals(other Self) returns bool
+		var holder = Holder.create(self.clone())
+		let r = holder.run()
+		return r == other.tag
+	end 'equals'
+end 'Tagged'
+
+type Holder
+	export var held as Tagged
+
+	static function create(consumes held Tagged) returns Self
+		return Self{held: held}
+	end 'create'
+
+	function run(mutates self) returns Count
+		return self.held.clear()
+	end 'run'
+end 'Holder'
+
+function main() returns ExitCode
+	let a = Tagged.create(2)
+	let b = Tagged.create(2)
+	print("{a == b} {a.tag}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+false 2
+```
+
+<!-- test: operator-by-reference.error.a-comparison-method-may-not-store-its-operand-in-a-holder -->
+A comparison method cannot hand its operand to a record whose method writes it: the operand is borrowed, so storing it is a move out of a borrow, and the write could not reach the caller's value.
+
+```maxon
+typealias Count = int(0 to 1000)
+
+type Tagged
+	export var tag as Count
+
+	static function create(tag Count) returns Self
+		return Self{tag: tag}
+	end 'create'
+
+	function clear(mutates self) returns Count
 		tag = 0
 		return 0
 	end 'clear'
@@ -734,28 +832,28 @@ end 'Tagged'
 type Holder
 	export var held as Tagged
 
-	static function create(held Tagged) returns Self
+	static function create(consumes held Tagged) returns Self
 		return Self{held: held}
 	end 'create'
 
-	function run() returns Count
+	function run(mutates self) returns Count
 		return self.held.clear()
 	end 'run'
 end 'Holder'
 
 function main() returns ExitCode
 	let a = Tagged.create(2)
-	print("{a.tag}\n")
+	let b = Tagged.create(2)
+	print("{a == b} {b.tag}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3187: <fragment>:16:11: 'Tagged.equals' writes its parameter 'other', but a method behind the comparison operators may not modify its operand — `==`, `!=`, `<`, `<=`, `>` and `>=` pass it by value
+error E3900: <fragment>:17:30: 'other' is borrowed, not owned, so it cannot be moved into parameter 'held'; use 'other.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: operator-by-reference.error.a-comparison-method-may-not-write-its-receiver-through-a-holder -->
-<!-- skip: language difference: a value has one owner, so storing a borrowed parameter stores a copy of it, and what writes the copy leaves the parameter as it was, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The receiver is stored into a record whose method writes it.
+<!-- test: operator-by-reference.error.a-comparison-method-may-not-store-its-receiver-in-a-holder -->
+A comparison method cannot hand its receiver to a record whose method writes it: the receiver is borrowed, so storing it is a move out of a borrow, and the write could not reach the caller's value.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -767,7 +865,7 @@ type Tagged
 		return Self{tag: tag}
 	end 'create'
 
-	function clear() returns Count
+	function clear(mutates self) returns Count
 		tag = 0
 		return 0
 	end 'clear'
@@ -782,21 +880,22 @@ end 'Tagged'
 type Holder
 	export var held as Tagged
 
-	static function create(held Tagged) returns Self
+	static function create(consumes held Tagged) returns Self
 		return Self{held: held}
 	end 'create'
 
-	function run() returns Count
+	function run(mutates self) returns Count
 		return self.held.clear()
 	end 'run'
 end 'Holder'
 
 function main() returns ExitCode
 	let a = Tagged.create(2)
-	print("{a.tag}\n")
+	let b = Tagged.create(2)
+	print("{a == b} {a.tag}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3187: <fragment>:16:11: 'Tagged.equals' writes its receiver, but a method behind the comparison operators may not modify its receiver — `==`, `!=`, `<`, `<=`, `>` and `>=` pass it by value
+error E3900: <fragment>:17:30: 'self' is borrowed, not owned, so it cannot be moved into parameter 'held'; use 'self.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```

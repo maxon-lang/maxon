@@ -1,7 +1,7 @@
 ---
 feature: builtin-type-checking
 status: experimental
-keywords: [builtin, type-checking, __ManagedFile, __ManagedMemory, __ManagedDirectory, __ManagedSocket]
+keywords: [builtin, type-checking, __ManagedFile, __ManagedMemory, __ManagedSocket]
 category: type-system
 ---
 
@@ -11,7 +11,7 @@ category: type-system
 
 ### Overview
 
-Compiler builtin methods on `__ManagedFile`, `__ManagedSocket`, `__ManagedDirectory`, `__ManagedMemory`, `__ManagedList`, and `__ManagedListNode` validate argument types at compile time, just like regular function calls.
+Compiler builtin methods on `__ManagedFile`, `__ManagedSocket` and `__ManagedMemory` validate argument types at compile time, just like regular function calls.
 
 The same type-checking applies to `__Builtins.*` runtime intrinsics: every
 parameter is declared with a concrete type (`i64`, `cstring`,
@@ -38,6 +38,18 @@ end 'main'
 ```
 ```maxoncstderr
 error E3005: specs/builtin-type-checking/builtin-type-checking.error-managed-file-open-read-int.maxon:3:29: argument type mismatch for 'path': expected '__ManagedMemory with Byte', got 'int'
+```
+
+<!-- test: builtin-type-checking.error-managed-directory-resolve-int -->
+<!-- tier: stdlib -->
+```maxon
+function main() returns ExitCode
+	let result = __ManagedDirectory.resolve(0)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:3:34: argument type mismatch for 'path': expected '__ManagedMemory with Byte', got 'int'
 ```
 
 <!-- test: builtin-type-checking.error-managed-file-write-int -->
@@ -68,45 +80,34 @@ end 'main'
 error E3005: specs/builtin-type-checking/builtin-type-checking.error-managed-file-write-int.maxon:19:27: argument type mismatch for 'managed': expected '__ManagedMemory with Byte', got 'int'
 ```
 
-<!-- test: builtin-type-checking.error-managed-directory-open-search-int -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-```maxon
-function main() returns ExitCode
-	let result = __ManagedDirectory.openSearch(0)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3005: specs/builtin-type-checking/builtin-type-checking.error-managed-directory-open-search-int.maxon:3:34: argument type mismatch for 'path': expected '__ManagedMemory', got 'int'
-```
-
 <!-- test: builtin-type-checking.error-managed-memory-set-length-string -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
+typealias ByteMemory = __ManagedMemory with Byte
+
 function main() returns ExitCode
-	var managed = try __ManagedMemory.create(10, 8) otherwise panic("create failed")
+	var managed = try ByteMemory.create(10, 1) otherwise panic("create failed")
 	managed.setLength("hello")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/builtin-type-checking/builtin-type-checking.error-managed-memory-set-length-string.maxon:4:10: argument type mismatch for 'newLength': expected 'int', got 'String'
+error E3005: <fragment>:6:10: argument type mismatch for 'newLength': expected 'ElementIndex', got 'String'
 ```
 
 <!-- test: builtin-type-checking.error-managed-memory-append-int -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
+typealias ByteMemory = __ManagedMemory with Byte
+
 function main() returns ExitCode
-	var managed = try __ManagedMemory.create(10, 8) otherwise panic("create failed")
+	var managed = try ByteMemory.create(10, 1) otherwise panic("create failed")
 	managed.append(42)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/builtin-type-checking/builtin-type-checking.error-managed-memory-append-int.maxon:4:10: argument type mismatch for 'other': expected '__ManagedMemory', got 'int'
+error E3005: <fragment>:6:10: argument type mismatch for 'other': expected 'ByteMemory', got 'int'
 ```
 
 <!-- test: builtin-type-checking.error-managed-socket-tcp-connect-int -->

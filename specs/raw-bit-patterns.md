@@ -14,7 +14,7 @@ that happens to order unsigned. The two are the same VALUE SET and the same eigh
 differ in exactly one thing — **what a door does with a value that arrived from a SIGNED domain.**
 
 - A quantity's door **refuses** it. A negative is not a quantity, whatever its bits would be read as,
-  so `opaque(-1) as Count` panics rather than becoming 18446744073709551615.
+  so `opaque(-1) as Count` fails (a cast that can fail needs a `try`) rather than becoming 18446744073709551615.
 - A pattern's door **admits** it, because at 64 bits there is nothing to test. An address, a hash, a
   mask and a wrapped relocation displacement all legitimately set bit 63.
 
@@ -24,9 +24,10 @@ two spellings are separate and each says which it is.
 
 ### The legal widths are 1, 2, 4, 8, 16, 32 and 64 — and they are not an arbitrary list
 
-They are exactly the widths a slot or a sub-byte packed field can hold: 8/16/32/64 are the 1/2/4/8-byte
-slots the storage ladder produces, and 1/2/4 are the packed widths that DIVIDE a byte, so a field never
-straddles one. A width outside that set has nowhere to be stored, and is **E3148**.
+They are exactly the widths a slot or a sub-byte field can hold: 8/16/32/64 are the 1/2/4/8-byte
+slots, and 1/2/4 are the widths that DIVIDE a byte. A width outside that set is **E3148**. An array of a
+pattern holds one byte to an element when its values fit a byte (widths 1 to 8) and a word otherwise;
+it is not packed narrower than a byte.
 
 ### `bits` is an ordinary identifier, not a keyword
 
@@ -34,12 +35,13 @@ The lexer is untouched — `bits` and `word` stay usable as variable names throu
 makes a declaration a raw pattern is the name followed by `(`, so a nominal `typealias X = bits` is
 read as a name and refused as one.
 
-### ⚠ The two casts that are deliberately silent
+### ⚠ The cast that is deliberately silent
 
-`bits(64) as Integer` reinterprets: a bit-63 pattern READS as a negative number and no guard fires.
+`bits(64) as Integer` reinterprets: a bit-63 pattern READS as a negative number and nothing fails.
 This is a decision, not a gap — the bits do not move, every 64-bit pattern is a legal signed number,
-and a guard would have nothing to reject. The same holds in reverse for `Count as Integer`. Both are
-pinned below so the decision is on the record.
+and a check would have nothing to reject. A quantity is different: `Count as Integer` is a checked cast, for
+a value above `i64.max` is not an `Integer`, so it needs a `try` (`E3057`). Both are pinned below so the
+decision is on the record.
 
 ## Tests
 
@@ -68,11 +70,9 @@ end 'main'
 7
 ```
 
-<!-- test: an-unsigned-quantity-cast-to-a-signed-alias-reinterprets -->
-<!-- skip: language difference: a cast between a signed and an unsigned integer type is checked and fails with overflow where the value is outside the target, where maxon's reinterprets the bits (docs/DIFFERENCES.md: Signed arithmetic does not wrap) -->
-### `int(0 to u64.max) as Integer` reinterprets too
-Unsigned → signed crosses no guard in either spelling: the target admits every pattern, so there is
-nothing a check could refuse.
+<!-- test: error.an-unsigned-quantity-cast-to-a-signed-alias-is-refused-unless-it-fits -->
+### `int(0 to u64.max) as Integer` is a checked cast
+A quantity is not a pattern: `Integer` does not hold every value of `Count` (those above `i64.max`), so the cast may fail and needs a `try` (`E3057`), where `bits(64) as Integer` above reinterprets.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -84,12 +84,12 @@ end 'opaque'
 
 function main() returns ExitCode
 	let c = u64.max as Count
-	let minusOne = opaque(0) - 1
+	let minusOne = try opaque(0) - 1 otherwise panic("out of range")
 	return 7 if (c as Integer) == minusOne else 1
 end 'main'
 ```
-```exitcode
-7
+```maxoncstderr
+error E3057: <fragment>:13:17: the value may not fit Integer (-9223372036854775808 to 9223372036854775807); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: a-whole-word-pattern-reaches-an-unsigned-quantity-unguarded -->
@@ -117,7 +117,7 @@ end 'main'
 <!-- test: a-signed-negative-reaches-a-whole-word-pattern-unguarded -->
 ### `Integer as bits(64)` is free, and keeps the pattern
 The direction that separates a pattern from a quantity most sharply: the SAME `-1` this file's next
-case panics on is admitted here, because every pattern is one of `bits(64)`'s values.
+case fails on is admitted here, because every pattern is one of `bits(64)`'s values.
 ```maxon
 typealias Word = bits(64)
 
@@ -137,12 +137,9 @@ end 'main'
 7
 ```
 
-<!-- test: a-signed-negative-into-an-unsigned-quantity-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-### ⭐ THE THESIS — a signed negative into an unsigned QUANTITY panics
-The same value, the same value set, the same eight bytes as the case above, and the opposite verdict —
-because `Count` says it holds a QUANTITY. `opaque` launders the `-1` past the compile-time refusal so
-the RUNTIME door is what answers.
+<!-- test: a-signed-negative-into-an-unsigned-quantity-fails -->
+### ⭐ THE THESIS — a signed negative into an unsigned QUANTITY fails
+The same value, the same value set, the same eight bytes as the case above, and the opposite verdict — because `Count` says it holds a QUANTITY. `opaque` launders the `-1` past the compile-time refusal so the cast is what answers: it fails into its `otherwise`.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -153,19 +150,19 @@ function opaque(n Integer) returns Integer
 end 'opaque'
 
 function main() returns ExitCode
-	let c = opaque(-1) as Count
+	let c = try opaque(-1) as Count otherwise 'refused'
+		print("refused\n")
+		return 0
+	end 'refused'
 	print("{c}\n")
 	return 0
 end 'main'
 ```
 ```exitcode
-2
+0
 ```
-```stderr
-panic at a-signed-negative-into-an-unsigned-quantity-panics.test:10: Range check failed: value outside typealias 'Count'
-Stack trace:
-  in main
-  in mrt_start
+```stdout
+refused
 ```
 
 <!-- test: a-narrow-pattern-widens-with-no-check -->
@@ -192,9 +189,8 @@ end 'main'
 3735928559
 ```
 
-<!-- test: a-whole-word-pattern-narrowed-to-32-bits-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-### `bits(64) as bits(32)` panics — the WIDTH is the door
+<!-- test: a-whole-word-pattern-narrowed-to-32-bits-fails -->
+### `bits(64) as bits(32)` fails — the WIDTH is the door
 Truncation is never implicit. A caller who wants the low 32 bits writes the mask.
 ⚠ The pattern is laundered through `opaque` so the value arrives at RUN TIME: a folded one is refused
 before the program runs, which is a different rule (E3005) reported by a different case.
@@ -210,26 +206,26 @@ function opaque(n Integer) returns Integer
 end 'opaque'
 
 function main() returns ExitCode
-	let w = (opaque(0) - 1) as Word
-	print("{w as Half}\n")
+	let minusOne = try opaque(0) - 1 otherwise panic("out of range")
+	let w = minusOne as Word
+	let h = try w as Half otherwise 'refused'
+		print("refused\n")
+		return 0
+	end 'refused'
+	print("{h}\n")
 	return 0
 end 'main'
 ```
 ```exitcode
-2
+0
 ```
-```stderr
-panic at a-whole-word-pattern-narrowed-to-32-bits-panics.test:12: Range check failed: value outside typealias 'Half'
-Stack trace:
-  in main
-  in mrt_start
+```stdout
+refused
 ```
 
-<!-- test: a-signed-negative-into-a-narrow-pattern-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-### `Integer as bits(32)` panics — `-1` does not fit 32 bits
-A pattern narrower than a word is guarded like any other narrow range, so the unguardedness of
-`bits(64)` is a property of the WIDTH and not of the spelling.
+<!-- test: a-signed-negative-into-a-narrow-pattern-fails -->
+### `Integer as bits(32)` fails — `-1` does not fit 32 bits
+A pattern narrower than a word is checked like any other narrow range, so the freedom of `bits(64)` is a property of the WIDTH and not of the spelling.
 ```maxon
 typealias Half = bits(32)
 
@@ -240,26 +236,24 @@ function opaque(n Integer) returns Integer
 end 'opaque'
 
 function main() returns ExitCode
-	let h = opaque(-1) as Half
+	let h = try opaque(-1) as Half otherwise 'refused'
+		print("refused\n")
+		return 0
+	end 'refused'
 	print("{h}\n")
 	return 0
 end 'main'
 ```
 ```exitcode
-2
+0
 ```
-```stderr
-panic at a-signed-negative-into-a-narrow-pattern-panics.test:10: Range check failed: value outside typealias 'Half'
-Stack trace:
-  in main
-  in mrt_start
+```stdout
+refused
 ```
 
-<!-- test: a-whole-word-pattern-into-a-signed-nonnegative-alias-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-### `bits(64)` into a range that stops at `i64.max` panics on bit 63
-The control that a pattern is not waved into every target: `Small` genuinely excludes the value, and
-the ordinary containment check is what refuses it.
+<!-- test: a-whole-word-pattern-into-a-signed-nonnegative-alias-fails -->
+### `bits(64)` into a range that stops at `i64.max` fails on bit 63
+The control that a pattern is not waved into every target: `Small` genuinely excludes the value, and the ordinary containment check is what refuses it.
 ```maxon
 typealias Word = bits(64)
 
@@ -272,19 +266,21 @@ function opaque(n Integer) returns Integer
 end 'opaque'
 
 function main() returns ExitCode
-	let w = (opaque(0) - 1) as Word
-	print("{w as Small}\n")
+	let minusOne = try opaque(0) - 1 otherwise panic("out of range")
+	let w = minusOne as Word
+	let s = try w as Small otherwise 'refused'
+		print("refused\n")
+		return 0
+	end 'refused'
+	print("{s}\n")
 	return 0
 end 'main'
 ```
 ```exitcode
-2
+0
 ```
-```stderr
-panic at a-whole-word-pattern-into-a-signed-nonnegative-alias-panics.test:12: Range check failed: value outside typealias 'Small'
-Stack trace:
-  in main
-  in mrt_start
+```stdout
+refused
 ```
 
 <!-- test: an-unsigned-quantity-parameter-admits-an-unsigned-bit-63-value -->
@@ -391,9 +387,9 @@ end 'main'
 error E3011: specs/raw-bit-patterns/error.bare-bits-is-not-a-type.maxon:3:12: Unknown type 'bits'
 ```
 
-<!-- test: error.a-cast-to-a-values-own-pattern-alias-is-unneeded -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-### E3010 is unchanged — a pattern is an alias like any other
+<!-- test: a-cast-to-a-values-own-pattern-alias-is-accepted -->
+### A cast to a value's own pattern alias is accepted
+The compiler checks only the rules the generated code depends on, so a cast to the type the value already has (`E3010`) is accepted, for a pattern as for any alias.
 ```maxon
 typealias Word = bits(64)
 
@@ -403,17 +399,17 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3010: specs/raw-bit-patterns/error.a-cast-to-a-values-own-pattern-alias-is-unneeded.maxon:6:12: unneeded cast: 'Word' already fits in 'Word'
+```exitcode
+0
+```
+```stdout
+1
 ```
 
-<!-- test: every-width-rides-the-storage-ladder -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
+<!-- test: a-width-up-to-eight-takes-a-byte-and-a-wider-one-a-word -->
 <!-- tier: stdlib -->
-### Storage is the existing ladder — 8/4/2/1 bytes, then 4/2/1 packed bits
-`bits(n)` adds no storage rule of its own: it lands on the same ladder a ranged `int` of the same
-value set does. A negative `elementSize` is the ladder's spelling for a SUB-BYTE packed element,
-and it is why the legal widths divide a byte.
+### Storage follows the value set — one byte up to 8 bits, a word above
+`bits(n)` adds no storage rule of its own: it lands where a ranged `int` of the same value set does. An element whose values fit a byte takes one byte (widths 1 to 8) and every other element takes a word (16, 32 and 64); no element is packed narrower than a byte, so `elementSize()` is never negative.
 ```maxon
 typealias W64 = bits(64)
 
@@ -460,16 +456,14 @@ end 'main'
 0
 ```
 ```stdout
-8 4 2 1
--4 -2 -1
+8 8 8 1
+1 1 1
 ```
 
 <!-- test: a-pattern-and-the-range-with-its-value-set-share-a-slot -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 <!-- tier: stdlib -->
 ### `bits(4)` and `int(0 to 15)` are one slot
-The control for the case above: the ladder is asked about the VALUE SET, so the two spellings cannot
-drift apart in layout. What separates them is the door, and nothing else.
+The control for the case above: the layout is asked about the VALUE SET, so the two spellings cannot drift apart. What separates them is the door, and nothing else.
 ```maxon
 typealias W4 = bits(4)
 
@@ -490,27 +484,19 @@ end 'main'
 0
 ```
 ```stdout
--4 -4
+1 1
 ```
 
 <!-- test: a-compiler-minted-machine-word-reaches-an-unsigned-quantity-unguarded -->
-<!-- skip: language difference: the runtime is written on a __Raw of minimaxon's own and is a module whose names are always qualified, where maxon's runtime tier has a row for each OS operation, MachineWord, a scratch area and its own refusals of managed values and of visible declarations (E3153, E3154) (docs/DIFFERENCES.md: The runtime's source is written on a `__Raw` of minimaxon's own) -->
 ### A word the COMPILER minted crosses the same door as one the SOURCE named
 `bits(64) as int(0 to u64.max)` is free, and the case above pins it for a word a program declared. This
 case asks it of the other kind of word: one no source line gave a type to, minted by the compiler as the
 result of a `__Raw` machine-word operation. Pattern → quantity crosses no signed domain and no width
-whichever end minted the value, so the quantity's door has nothing to test in either case, and a sign-bit
-test plus an `__rc_panic` on this one would be a guard on an address- or bitmap-shaped word that can set
-bit 63 in the ordinary course of its work — in a tier body that has no caller to report a panic to.
+whichever end minted the value, so the quantity's door has nothing to test in either case.
 
 `__Raw` may only be spelled inside a runtime-tier file, so the probe is staged as one; `main` is an
-ordinary program and does not call it.
-
-⚠ **WHAT THIS CASE CAN AND CANNOT SAY.** Nothing reaches `probeLoadedCount`, so dead-function elimination
-drops it and no instruction of it survives into the binary. The case therefore measures that the program
-PARSES and LOWERS — that the cast is accepted at all — and it passes whether or not the guard is
-emitted. It is not the evidence for the guard's absence. **The emitted code is**: the emitted
-sequence for this probe is where a sign-bit test and an `__rc_panic` are either present or gone.
+ordinary program and does not call it. Nothing reaches `probeLoadedCount`, so the case measures that the
+program COMPILES: that the cast is accepted at all.
 ```maxon
 // --- runtime-file: Probe.maxon
 typealias ProbeCount = int(0 to u64.max)
@@ -518,8 +504,8 @@ typealias ProbeCount = int(0 to u64.max)
 let ProbeScratchBytes = 8
 
 function probeLoadedCount() returns ProbeCount
-	let addr = __Raw.scratch(ProbeScratchBytes)
-	__Raw.storeWord(addr, offset: 0, value: 7 as MachineWord)
+	let addr = __Raw.frameBuffer(ProbeScratchBytes)
+	__Raw.storeWord(addr, offset: 0, value: 7)
 	return __Raw.loadWord(addr, offset: 0) as ProbeCount
 end 'probeLoadedCount'
 // --- file: main.maxon
@@ -678,7 +664,7 @@ end 'main'
 
 <!-- test: a-dynamic-shift-count-carries-an-unsigned-quantity-into-bit-63 -->
 ### A shift by a count the compiler cannot fold still lands an unsigned quantity in bit 63
-The count is a parameter, so the shift is emitted behind the saturating mask — and the result's domain
+The count is a parameter, so the shift is one `shl.u` that fails where the count leaves the type — and the result's domain
 is the LEFT operand's, which the count cannot change.
 ```maxon
 typealias Word = int(0 to u64.max)
@@ -787,11 +773,10 @@ end 'main'
 cc07060504030201
 ```
 
-<!-- test: a-shift-past-a-narrower-unsigned-ceiling-is-still-refused -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-### A shift past a narrower unsigned ceiling is still refused
+<!-- test: error.a-shift-past-a-narrower-unsigned-ceiling-is-refused -->
+### A shift past a narrower unsigned ceiling is refused
 The admission is the FULL-unsigned range's alone. An alias with a real upper bound keeps both of its
-checks, whichever operation produced the value.
+checks, whichever operation produced the value: the shift may be above `Mask`'s maximum, so it is refused where it is written (`E3057`).
 ```maxon
 typealias Mask = int(0 to 65535)
 
@@ -804,22 +789,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-shift-past-a-narrower-unsigned-ceiling-is-still-refused.test:5: Range check failed: value outside typealias 'Mask'
-Stack trace:
-  in shifted
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:5:15: the result of 'shl' may be above the maximum of Mask, 65535; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
-<!-- test: a-loop-carried-signed-accumulator-is-still-refused-at-an-unsigned-quantity-return -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-### A loop-carried SIGNED accumulator is still refused at an unsigned-quantity return
-What the merge admits is decided by the domain it was DECLARED over, so a signed accumulator keeps its
-underflow check however many times the loop turns.
+<!-- test: error.a-loop-carried-signed-accumulator-returned-as-an-unsigned-quantity-is-refused -->
+### A loop-carried SIGNED accumulator is refused at an unsigned-quantity return
+What the merge admits is decided by the domain it was DECLARED over, so a signed accumulator is refused at the return however many times the loop turns (`E3057`).
 ```maxon
 typealias Word = int(0 to u64.max)
 
@@ -830,7 +806,7 @@ typealias Lap = int(0 to 4)
 function drained(seed Counter, laps Lap) returns Word
 	var total = seed
 	for _ in 0 upto laps 'eachLap'
-		total = total - 1
+		total = try total - 1 otherwise panic("out of range")
 	end 'eachLap'
 	return total
 end 'drained'
@@ -840,15 +816,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-loop-carried-signed-accumulator-is-still-refused-at-an-unsigned-quantity-return.test:13: Range check failed: value outside typealias 'Word'
-Stack trace:
-  in drained
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:13:9: the value may not fit Word (0 to 18446744073709551615); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: a-signed-counter-argument-to-an-unsigned-quantity-parameter-is-refused -->
@@ -896,34 +865,6 @@ end 'main'
 error E3005: specs/raw-bit-patterns/a-signed-counter-through-a-function-value-to-an-unsigned-quantity-parameter-is-refused.maxon:11:12: Value -2 is outside the range of 'Count' (int(0 to 18446744073709551615)) — 'Count' does not hold every value of 'int(-2 to 0)': cast it with 'as Count', which fails or converts a value outside 'Count', or give it a type that 'Count' holds
 ```
 
-<!-- test: a-count-difference-through-a-function-value-panics-at-the-call -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-### …and the run-time twin: the call site checks a difference it cannot evaluate
-The `Count` difference is unknown to the compiler, so the call through a function value checks it at the call, where the argument's domain is known, before the callee's entry takes a sign test that would refuse a large unsigned word.
-```maxon
-typealias Count = int(0 to u64.max)
-
-function show(c Count) returns Count
-	return c
-end 'show'
-
-function main() returns ExitCode
-	let f = show
-	let n = CommandLine.args().count() as Count
-	print("{f(n - 2)}\n")
-	return 0
-end 'main'
-```
-```exitcode
-2
-```
-```stderr
-panic at a-count-difference-through-a-function-value-panics-at-the-call.test:11: Range check failed: value outside typealias 'Count'
-Stack trace:
-  in main
-  in mrt_start
-```
-
 <!-- test: a-narrower-unsigned-topped-parameter-still-refuses-below-its-floor -->
 ### A narrower unsigned-topped range still refuses below its floor
 ```maxon
@@ -945,10 +886,9 @@ end 'main'
 error E3005: specs/raw-bit-patterns/a-narrower-unsigned-topped-parameter-still-refuses-below-its-floor.maxon:11:11: Value 5 is outside the range of 'AboveTen' (int(10 to 18446744073709551615)) — 'AboveTen' does not hold every value of 'int(5 to 5)': cast it with 'as AboveTen', which fails or converts a value outside 'AboveTen', or give it a type that 'AboveTen' holds
 ```
 
-<!-- test: a-narrower-unsigned-topped-parameter-keeps-its-entry-guard -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-### A narrower unsigned-topped range keeps its entry guard for a value that wears it without proving it
-`a - a` is a difference of `AboveTen`s, so it wears the alias and proves nothing about it; here it is `0`, below the floor. No cast stands at the call, so the guard that refuses it is `show`'s own, at its entry.
+<!-- test: error.a-difference-of-an-unsigned-topped-range-with-a-floor-is-refused-at-the-call -->
+### A narrower unsigned-topped range refuses a difference that wears it without proving it
+`a - a` is a difference of `AboveTen`s, so it wears the alias and proves nothing about it; here it is `0`, below the floor. The call is refused where it is written (`E3057`), at the subtraction.
 ```maxon
 typealias AboveTen = int(10 to u64.max)
 
@@ -957,52 +897,13 @@ function show(c AboveTen) returns AboveTen
 end 'show'
 
 function main() returns ExitCode
-	let a = (CommandLine.args().count() + 9) as AboveTen
+	let a = try (CommandLine.args().count() + 9) as AboveTen otherwise panic("out of range")
 	print("{show(a - a)}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-narrower-unsigned-topped-parameter-keeps-its-entry-guard.test:4: Range check failed: value outside typealias 'AboveTen'
-Stack trace:
-  in show
-  in main
-  in mrt_start
-```
-
-<!-- test: a-subtraction-on-an-unsigned-quantity-argument-panics-at-the-call -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-### A subtraction on an unsigned quantity can go below 0, so it is checked at the call
-`c - 5` wears `Count`, but a subtraction is not a source that cannot go negative. Only an unsigned value
-itself, or a shift, `and`, `or`, `+` or `*` of such values, reaches a full-unsigned quantity unchecked.
-```maxon
-typealias Count = int(0 to u64.max)
-
-function show(c Count) returns Count
-	return c
-end 'show'
-
-function lessFive(c Count) returns Count
-	return show(c - 5)
-end 'lessFive'
-
-function main() returns ExitCode
-	print("{lessFive(3)}\n")
-	return 0
-end 'main'
-```
-```exitcode
-2
-```
-```stderr
-panic at a-subtraction-on-an-unsigned-quantity-argument-panics-at-the-call.test:9: Range check failed: value outside typealias 'Count'
-Stack trace:
-  in lessFive
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:10:17: the result of '-' may be below the minimum of AboveTen, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: a-signed-counter-through-an-interface-to-an-unsigned-quantity-parameter-is-refused -->
@@ -1043,9 +944,8 @@ end 'main'
 error E3005: specs/raw-bit-patterns/a-signed-counter-through-an-interface-to-an-unsigned-quantity-parameter-is-refused.maxon:24:13: Value -2 is outside the range of 'Count' (int(0 to 18446744073709551615)) — 'Count' does not hold every value of 'int(-2 to 0)': cast it with 'as Count', which fails or converts a value outside 'Count', or give it a type that 'Count' holds
 ```
 
-<!-- test: a-count-difference-through-an-interface-panics-at-the-call -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-### …and the run-time twin: the call through an interface checks a difference it cannot evaluate
+<!-- test: error.a-count-difference-through-an-interface-is-refused-at-the-call -->
+### …and the call through an interface refuses a difference it cannot evaluate
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -1063,7 +963,7 @@ end 'Plain'
 
 extension Plain implements Shower
 	function show(c Count) returns Count
-		return c + self.tag
+		return try c + self.tag otherwise panic("out of range")
 	end 'show'
 end 'Plain'
 
@@ -1077,15 +977,8 @@ function main() returns ExitCode
 	return drive(Plain.create())
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-count-difference-through-an-interface-panics-at-the-call.test:24: Range check failed: value outside typealias 'Count'
-Stack trace:
-  in drive
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:24:19: the result of '-' may be below the minimum of Count, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: a-signed-counter-into-an-async-unsigned-quantity-parameter-is-refused -->
@@ -1114,9 +1007,9 @@ end 'main'
 error E3005: specs/raw-bit-patterns/a-signed-counter-into-an-async-unsigned-quantity-parameter-is-refused.maxon:13:17: Value -2 is outside the range of 'Count' (int(0 to 18446744073709551615)) — 'Count' does not hold every value of 'int(-2 to 0)': cast it with 'as Count', which fails or converts a value outside 'Count', or give it a type that 'Count' holds
 ```
 
-<!-- test: a-signed-counter-through-an-associated-type-to-an-unsigned-quantity-parameter-panics -->
-<!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-### …and at a call through an interface whose formal is an ASSOCIATED TYPE, where the conformer keeps its entry guard
+<!-- test: error.a-signed-counter-through-an-associated-type-to-an-unsigned-quantity-parameter-is-refused -->
+### …and at a call through an interface whose formal is an ASSOCIATED TYPE
+The value is held at `Shower with Count`, which says what `Shown` is, so the call takes a `Count` and the signed counter is refused where it is written.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -1132,11 +1025,11 @@ type Plain implements Shower with Count
 	end 'create'
 
 	function show(c Count) returns Count
-		return c + self.tag
+		return try c + self.tag otherwise panic("out of range")
 	end 'show'
 end 'Plain'
 
-function drive(s Shower) returns ExitCode
+function drive(s Shower with Count) returns ExitCode
 	for i in -2 upto 1 'each'
 		print("{s.show(i)}\n")
 	end 'each'
@@ -1147,23 +1040,14 @@ function main() returns ExitCode
 	return drive(Plain.create())
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-signed-counter-through-an-associated-type-to-an-unsigned-quantity-parameter-panics.test:15: Range check failed: value outside typealias 'Count'
-Stack trace:
-  in Plain.show
-  in drive
-  in main
-  in mrt_start
+```maxoncstderr
+error E3005: <fragment>:22:13: Value -2 is outside the range of 'Count' (int(0 to 18446744073709551615)) — 'Count' does not hold every value of 'int(-2 to 0)': cast it with 'as Count', which fails or converts a value outside 'Count', or give it a type that 'Count' holds
 ```
 
-<!-- test: a-folded-negative-argument-to-an-unsigned-quantity-parameter-panics-at-the-call -->
-<!-- skip: language difference: a folded constant that no integer type of its use holds, a negative into an unsigned quantity, is refused at compile time (E3005) where maxon panics at run time (docs/DIFFERENCES.md: a folded constant that does not fit) -->
+<!-- test: error.a-folded-negative-argument-to-an-unsigned-quantity-parameter-is-refused-at-the-call -->
 ### A folded negative is a signed source, refused at the call
 `0 - 1` folds to a constant, and a subtraction can go below 0, so the constant is the negative
-number it denotes rather than the pattern `u64.max`.
+number it denotes rather than the pattern `u64.max`: refused where it is written (`E3005`).
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -1176,18 +1060,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-folded-negative-argument-to-an-unsigned-quantity-parameter-panics-at-the-call.test:9: Range check failed: value outside typealias 'Count'
-Stack trace:
-  in main
-  in mrt_start
+```maxoncstderr
+error E3005: <fragment>:9:10: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615))
 ```
 
-<!-- test: a-folded-negative-from-a-local-to-an-unsigned-quantity-parameter-panics-at-the-call -->
-<!-- skip: language difference: a folded constant that no integer type of its use holds, a negative into an unsigned quantity, is refused at compile time (E3005) where maxon panics at run time (docs/DIFFERENCES.md: a folded constant that does not fit) -->
+<!-- test: error.a-folded-negative-from-a-local-to-an-unsigned-quantity-parameter-is-refused-at-the-call -->
 ### …and so is one folded through a local
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -1202,18 +1079,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-folded-negative-from-a-local-to-an-unsigned-quantity-parameter-panics-at-the-call.test:10: Range check failed: value outside typealias 'Count'
-Stack trace:
-  in main
-  in mrt_start
+```maxoncstderr
+error E3005: <fragment>:10:10: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615))
 ```
 
-<!-- test: a-folded-negative-returned-as-an-unsigned-quantity-panics -->
-<!-- skip: language difference: a folded constant that no integer type of its use holds, a negative into an unsigned quantity, is refused at compile time (E3005) where maxon panics at run time (docs/DIFFERENCES.md: a folded constant that does not fit) -->
+<!-- test: error.a-folded-negative-returned-as-an-unsigned-quantity-is-refused -->
 ### …and at a return
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -1228,19 +1098,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-folded-negative-returned-as-an-unsigned-quantity-panics.test:6: Range check failed: value outside typealias 'Count'
-Stack trace:
-  in below
-  in main
-  in mrt_start
+```maxoncstderr
+error E3005: <fragment>:6:2: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615))
 ```
 
-<!-- test: a-folded-negative-stored-as-an-unsigned-quantity-panics -->
-<!-- skip: language difference: a folded constant that no integer type of its use holds, a negative into an unsigned quantity, is refused at compile time (E3005) where maxon panics at run time (docs/DIFFERENCES.md: a folded constant that does not fit) -->
+<!-- test: error.a-folded-negative-stored-as-an-unsigned-quantity-is-refused -->
 ### …and at a store
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -1259,19 +1121,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-folded-negative-stored-as-an-unsigned-quantity-panics.test:9: Range check failed: value outside typealias 'Count'
-Stack trace:
-  in Tally.create
-  in main
-  in mrt_start
+```maxoncstderr
+error E3005: <fragment>:9:15: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615))
 ```
 
-<!-- test: a-folded-negative-into-an-async-unsigned-quantity-parameter-panics-at-the-call -->
-<!-- skip: language difference: a folded constant that no integer type of its use holds, a negative into an unsigned quantity, is refused at compile time (E3005) where maxon panics at run time (docs/DIFFERENCES.md: a folded constant that does not fit) -->
+<!-- test: error.a-folded-negative-into-an-async-unsigned-quantity-parameter-is-refused-at-the-call -->
 ### …and at an `async` call, where the call site refuses it
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -1280,7 +1134,7 @@ typealias Integer = int(i64.min to i64.max)
 
 function half(n Count) returns Integer
 	sleep(1)
-	return (n shr 1) as Integer
+	return try (n shr 1) as Integer otherwise panic("out of range")
 end 'half'
 
 function main() returns ExitCode
@@ -1289,14 +1143,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-folded-negative-into-an-async-unsigned-quantity-parameter-panics-at-the-call.test:11: Range check failed: value outside typealias 'Count'
-Stack trace:
-  in main
-  in mrt_start
+```maxoncstderr
+error E3005: <fragment>:12:16: Value -1 is outside the range of 'Count' (int(0 to 18446744073709551615))
 ```
 
 <!-- test: folded-unsigned-constants-reach-an-unsigned-quantity-parameter -->
@@ -1449,11 +1297,9 @@ end 'main'
 9223372036854775809
 ```
 
-<!-- test: a-bare-literal-product-that-wraps-reaches-an-unsigned-quantity-parameter -->
-<!-- skip: language difference: signed arithmetic whose result is past the range of its type fails with overflow even at the full word, where maxon's wraps as the instruction does (docs/DIFFERENCES.md: Signed arithmetic does not wrap) -->
-### A product of two bare literals wraps as signed arithmetic, and the wrapped value reaches the parameter
-`0x100000000 * 0x100000000` is signed arithmetic over bare literals: it wraps (two's complement) to 0, and a fold
-agrees with what the running program computes.
+<!-- test: error.a-bare-literal-product-that-wraps-is-refused-at-an-unsigned-quantity-parameter -->
+### A product of two bare literals past the word is refused
+`0x100000000 * 0x100000000` is signed arithmetic over bare literals, and signed arithmetic does not wrap: the product is past the 64-bit word, so the constant is refused where it is written (`E3005`).
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -1466,11 +1312,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-0
+```maxoncstderr
+error E3005: <fragment>:9:27: the constant expression overflows 64 bits
 ```
 
 <!-- test: error.a-wrapping-unsigned-fold-is-refused -->
@@ -1520,10 +1363,9 @@ end 'main'
 0
 ```
 
-<!-- test: a-signed-overflow-fold-is-refused-at-an-unsigned-quantity-parameter -->
-<!-- skip: language difference: an arithmetic result keeps the range it computes and an alias applies where the program names it, where maxon gives the result an alias, or folds it in a signed word, and range-checks it to a panic (docs/DIFFERENCES.md: A range that names no alias is a type) -->
-### Two signed operands overflow into a negative, and the fold refuses it
-`i64.max + 1` is signed arithmetic that wraps to `i64.min`, a negative number, not the unsigned 2^63.
+<!-- test: a-signed-sum-past-i64-max-keeps-its-range-at-an-unsigned-quantity-parameter -->
+### Two signed operands past `i64.max` make a value the unsigned parameter holds
+`i64.max + 1` is signed arithmetic that does not wrap: it is the number 2^63, which `Count` holds, so the parameter takes it and the program prints it.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -1537,13 +1379,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-2
+0
 ```
-```stderr
-panic at a-signed-overflow-fold-is-refused-at-an-unsigned-quantity-parameter.test:9: Range check failed: value outside typealias 'Count'
-Stack trace:
-  in main
-  in mrt_start
+```stdout
+9223372036854775808
 ```
 
 <!-- test: error.a-top-bit-literal-in-arithmetic-needs-an-alias -->
@@ -1611,8 +1450,7 @@ end 'main'
 18446744073709551614
 ```
 
-<!-- test: an-unsigned-subtraction-that-borrows-is-refused-at-a-return -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- test: error.an-unsigned-subtraction-that-borrows-is-refused-at-a-return -->
 ### …and a real borrow is refused, at a return
 ```maxon
 typealias Count = int(0 to u64.max)
@@ -1626,20 +1464,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at an-unsigned-subtraction-that-borrows-is-refused-at-a-return.test:5: Range check failed: value outside typealias 'Count'
-Stack trace:
-  in lessFive
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:5:11: the result of '-' may be below the minimum of Count, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
-<!-- test: an-unsigned-subtraction-that-borrows-is-refused-at-a-store -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-### …and at a store
+
+<!-- test: error.an-unsigned-subtraction-that-borrows-is-refused-at-a-store -->
+### …and a real borrow is refused, at a store
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -1647,7 +1478,7 @@ type Tally
 	export var total as Count
 
 	static function create(c Count) returns Tally
-		let t = Self{total: 0}
+		var t = Self{total: 0}
 		t.total = c - 5
 		return t
 	end 'create'
@@ -1658,15 +1489,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at an-unsigned-subtraction-that-borrows-is-refused-at-a-store.test:9: Range check failed: value outside typealias 'Count'
-Stack trace:
-  in Tally.create
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:9:15: the result of '-' may be below the minimum of Count, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: an-unsigned-difference-without-a-borrow-is-admitted-folded-and-at-run-time -->
@@ -1712,36 +1536,6 @@ end 'main'
 ```
 ```maxoncstderr
 error E3005: specs/raw-bit-patterns/an-unsigned-difference-that-borrows-is-refused-when-folded.maxon:9:28: The result of 0 - 1 is outside the range of 'Count' (int(0 to 18446744073709551615))
-```
-
-<!-- test: an-unsigned-difference-that-borrows-is-refused-at-run-time -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-### …and at run time
-```maxon
-typealias Count = int(0 to u64.max)
-
-function take(c Count) returns Count
-	return c
-end 'take'
-
-function difference(a Count, b Count) returns Count
-	return take(a - b)
-end 'difference'
-
-function main() returns ExitCode
-	print("{difference(0, b: 1)}\n")
-	return 0
-end 'main'
-```
-```exitcode
-2
-```
-```stderr
-panic at an-unsigned-difference-that-borrows-is-refused-at-run-time.test:9: Range check failed: value outside typealias 'Count'
-Stack trace:
-  in difference
-  in main
-  in mrt_start
 ```
 
 ### A comparison that reads a pattern as a signed word says nothing of its number

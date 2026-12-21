@@ -1,7 +1,7 @@
 ---
 feature: parsable-interface
 status: stable
-keywords: [Parsable, interface, fromString, parsing, error, throws, static, int, float, bool, byte]
+keywords: [Parsable, interface, fromString, parsing, error, throws, static, int, float, bool]
 category: interfaces
 ---
 
@@ -11,11 +11,11 @@ category: interfaces
 
 ### Overview
 
-The `Parsable` interface provides a standardized way for types to be constructed from string input. Types implementing `Parsable` provide a static `fromString` method that can throw parsing errors.
+The `Parsable` interface provides a standardized way for types to be constructed from string input. Types implementing `Parsable` provide a static `fromString` method that throws `ParseError` when the text is not a value of the type.
 
 ### Builtin Type Parsing
 
-Builtin types (`int`, `float`, `bool`, `byte`) support `fromString` as static methods. These throw `ParseError.invalidFormat` on invalid input.
+Builtin types (`int`, `float`, `bool`) support `fromString` as static methods. These throw `ParseError.invalidFormat` on invalid input, and `ParseError.outOfRange` when the text is a number the type cannot hold.
 
 ```maxon
 let n = try int.fromString("42") otherwise 0
@@ -23,8 +23,6 @@ let n = try int.fromString("42") otherwise 0
 let f = try float.fromString("3.14") otherwise 0.0
 
 let b = try bool.fromString("true") otherwise false
-
-let y = try byte.fromString("255") otherwise 0
 ```
 
 ### Implementing Parsable
@@ -32,25 +30,22 @@ let y = try byte.fromString("255") otherwise 0
 User-defined types implement `Parsable` by providing a static `fromString` method that:
 - Takes a `String` input
 - Returns `Self` (the implementing type)
-- Throws a specific error type on parse failure
+- Throws `ParseError`, the library's enum with the members `invalidFormat` and `outOfRange`
+
+A `fromString` that throws any other error does not implement `Parsable` (E3016).
 
 ```maxon
 typealias Amount = int(i64.min to i64.max)
 
-enum MoneyParseError implements Error
-	InvalidFormat = 1
-	NegativeValue = 2
-end 'MoneyParseError'
-
 type Money implements Parsable
 	var cents as Amount
 
-	static function fromString(input String) returns Self throws MoneyParseError
+	static function fromString(input String) returns Self throws ParseError
 		if input.byteLength() == 0 'empty'
-			throw MoneyParseError.InvalidFormat
+			throw ParseError.invalidFormat
 		end 'empty'
 		if input.startsWith("-") 'negative'
-			throw MoneyParseError.NegativeValue
+			throw ParseError.outOfRange
 		end 'negative'
 		return Money{cents: input.byteLength()}
 	end 'fromString'
@@ -70,6 +65,8 @@ end 'err'
 
 ## Tests
 
+## Tests
+
 <!-- test: parsable.interface-definition -->
 ```maxon
 // Parsable interface can be defined
@@ -82,16 +79,11 @@ end 'main'
 ```
 
 <!-- test: parsable.type-implements-parsable -->
-<!-- skip: language difference: the library's Parsable has fromString throw its own ParseError, where maxon's throws Error, and a throws of an interface is E3113, so a type of the program implements it by throwing the library's ParseError (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
 // Type can implement Parsable with throwing static method
-public enum ParseError implements Error
-	Invalid = 1
-end 'ParseError'
-
 public type Value implements Parsable
 	var n as Integer
 
@@ -109,16 +101,11 @@ end 'main'
 ```
 
 <!-- test: parsable.successful-parse -->
-<!-- skip: language difference: the library's Parsable has fromString throw its own ParseError, where maxon's throws Error, and a throws of an interface is E3113, so a type of the program implements it by throwing the library's ParseError (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
 // Parsable.fromString returns struct on success
-enum ParseError implements Error
-	Invalid = 1
-end 'ParseError'
-
 type Value implements Parsable
 	export var n as Integer
 
@@ -131,7 +118,7 @@ function main() returns ExitCode
 	let v = try Value.fromString("hello") otherwise 'err'
 		return 0
 	end 'err'
-	return v.n
+	return try v.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -139,22 +126,17 @@ end 'main'
 ```
 
 <!-- test: parsable.throws-on-invalid-input -->
-<!-- skip: language difference: the library's Parsable has fromString throw its own ParseError, where maxon's throws Error, and a throws of an interface is E3113, so a type of the program implements it by throwing the library's ParseError (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
 // Parsable.fromString throws error on invalid input
-enum ParseError implements Error
-	Empty = 1
-end 'ParseError'
-
 type Value implements Parsable
 	export var n as Integer
 
 	static function fromString(input String) returns Self throws ParseError
 		if input.byteLength() == 0 'check'
-			throw ParseError.Empty
+			throw ParseError.invalidFormat
 		end 'check'
 		return Value{n: input.byteLength() as Integer}
 	end 'fromString'
@@ -164,7 +146,7 @@ function main() returns ExitCode
 	let v = try Value.fromString("") otherwise 'err'
 		return 42
 	end 'err'
-	return v.n
+	return try v.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -172,26 +154,20 @@ end 'main'
 ```
 
 <!-- test: parsable.multiple-error-conditions -->
-<!-- skip: language difference: the library's Parsable has fromString throw its own ParseError, where maxon's throws Error, and a throws of an interface is E3113, so a type of the program implements it by throwing the library's ParseError (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
 // Parsable can throw different errors for different conditions
-enum MoneyParseError implements Error
-	InvalidFormat = 1
-	NegativeValue = 2
-end 'MoneyParseError'
-
 type Money implements Parsable
 	export var cents as Integer
 
-	static function fromString(input String) returns Self throws MoneyParseError
+	static function fromString(input String) returns Self throws ParseError
 		if input.byteLength() == 0 'empty'
-			throw MoneyParseError.InvalidFormat
+			throw ParseError.invalidFormat
 		end 'empty'
 		if input.startsWith("-") 'negative'
-			throw MoneyParseError.NegativeValue
+			throw ParseError.outOfRange
 		end 'negative'
 		return Money{cents: input.byteLength() as Integer}
 	end 'fromString'
@@ -201,7 +177,7 @@ function main() returns ExitCode
 	let price = try Money.fromString("-50") otherwise 'err'
 		return 99
 	end 'err'
-	return price.cents
+	return try price.cents as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -209,22 +185,17 @@ end 'main'
 ```
 
 <!-- test: parsable.otherwise-fallthrough -->
-<!-- skip: language difference: the library's Parsable has fromString throw its own ParseError, where maxon's throws Error, and a throws of an interface is E3113, so a type of the program implements it by throwing the library's ParseError (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
 // otherwise blocks execute code when error occurs, then continue execution
-enum ParseError implements Error
-	Invalid = 1
-end 'ParseError'
-
 type Value implements Parsable
 	export var n as Integer
 
 	static function fromString(input String) returns Self throws ParseError
 		if input.startsWith("x") 'check'
-			throw ParseError.Invalid
+			throw ParseError.invalidFormat
 		end 'check'
 		return Value{n: input.byteLength() as Integer}
 	end 'fromString'
@@ -241,11 +212,11 @@ function main() returns ExitCode
 	result = result + v.n // adds 5
 	// Second call fails - use default value
 	let v2 = try Value.fromString("xbad") otherwise Value.create(0)
-	result = result + v2.n // adds 0
+	result = try result + v2.n otherwise panic("out of range") // adds 0
 	// Third call succeeds
 	let v3 = try Value.fromString("world") otherwise Value.create(0)
-	result = result + v3.n // adds 5
-	return result
+	result = try result + v3.n otherwise panic("out of range") // adds 5
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -302,18 +273,8 @@ error E3016: specs/parsable-interface/error.throws-non-error-type.maxon:10:6: Pa
   - static fromString(input String) returns Value throws NotAnError (expected static fromString(input String) returns Value throws ParseError)
 ```
 
-<!-- test: parsable.throws-a-compiler-synthesized-error-enum -->
-<!-- skip: language difference: the library's Parsable has fromString throw its own ParseError, where maxon's throws Error, and a throws of an interface is E3113, so a type of the program implements it by throwing the library's ParseError (docs/DIFFERENCES.md: A throws names an enum or a union, so the library's Parsable has fromString throw ParseError) -->
-The POSITIVE control for the case above, and it is not a formality: an impl may narrow an abstract
-`throws Error` to `ArrayError` — the error every throwing `Array` accessor throws, which four committed
-cases already propagate. The compiler SYNTHESIZES that enum rather than reading it, because `stdlib/Array.maxon` is
-not a listed module, and **a synthesized seed owes every clause the declaration it stands in for writes**:
-`stdlib/Array.maxon:6` is `export enum ArrayError implements Error`, so the synthesized seed carries
-`conformingInterfaces: ["Error"]` explicitly.
-
-The program is legal and exits 5. A seed that left the list empty would have the conformance check refuse
-it with `E3016: … throws 'ArrayError' which does not conform to Error` — a legal program rejected by the
-very rule that exists to reject an illegal one. `__DivisionByZeroError` is the same shape and is seeded the same way.
+<!-- test: error.a-fromstring-throwing-another-error-does-not-implement-parsable -->
+A `fromString` that throws `ArrayError` does not implement `Parsable`, whose `fromString` throws `ParseError` (E3016). The error is a library enum that conforms to `Error` and every throwing `Array` accessor throws it, so the signature, not the error, is what is refused.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -333,11 +294,12 @@ end 'Value'
 
 function main() returns ExitCode
 	let v = try Value.fromString("x") otherwise panic("fromString cannot fail on a one-element array")
-	return v.n as ExitCode
+	return try v.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-5
+```maxoncstderr
+error E3016: <fragment>:7:6: Partial interface implementation: type 'Value' has 1 method(s) with wrong signature:
+  - static fromString(input String) returns Value throws ArrayError (expected static fromString(input String) returns Value throws ParseError)
 ```
 
 <!-- test: parsable.int-fromstring -->
@@ -405,17 +367,7 @@ end 'main'
 from. These two cases pin that, and each fails against a naive `intPart + Σ digit/10^k` reader.
 
 <!-- test: parsable.float-fromstring-round-trips-interpolation -->
-Print a float, parse the text back, print it again. The shortest-round-trip printer emits the
-shortest decimal that reads back as the SAME double — a claim only an exact reader can honour, so
-the two lines being identical and `a == b` being true is the whole convergence in one program.
-
-⚠ **THE VALUE IS ONE A NAIVE READER GETS WRONG.** Most 17-digit decimals round-trip through a naive
-`Σ digit/10^k` too, so most of them pin nothing: `3.14159`, `0.30000000000000004`,
-`0.12345678901234567`, `0.9999999999999999` and `2.2250738585072014` all read back exactly that way.
-`1.7976931348623157` — `f64.max`'s significand — is one that does not: the naive accumulation
-lands on `1.7976931348623155`, one ULP low. The LITERAL is read by the compiler's own copy of the
-exact reader either way, so `a` is fixed and `b` alone moves, which is what makes this a test of
-the READER rather than of the printer.
+A float printed, parsed back and printed again gives two identical lines, and `a == b` is true: the printer emits the shortest decimal that reads back as the same double, and `float.fromString` reads that decimal exactly. `1.7976931348623157`, the significand of the largest float, is a value a reader that sums digit by digit gets one unit in the last place wrong, so it tests the reader, which alone makes `b` move.
 ```maxon
 function main() returns ExitCode
 	let a = 1.7976931348623157
@@ -438,14 +390,7 @@ end 'main'
 ```
 
 <!-- test: parsable.float-fromstring-past-the-i64-integer-part -->
-An integer part wider than an i64. The replaced reader accumulated it in an `int` and WRAPPED —
-`18446744073709551617` is 2^64 + 1, so its naive `intPart` came back as 1 and the answer was `1.0`.
-The exact reader builds the magnitude in limbs and rounds it to the nearest double, 2^64.
-
-⚠ The printed digits are `18446744073709552` followed by zeros, NOT 2^64's exact expansion
-`…551616`. Both name the same double and the printer answers with the SHORTEST decimal that reads
-back as it (17 significant digits here) — so this line also pins that the two ends agree about which
-double is meant rather than about which digits spell it.
+`float.fromString` of an integer part wider than an i64: `18446744073709551617` is 2^64 + 1, and the answer is the nearest double, 2^64, not a wrapped small number. The printed digits are `18446744073709552` followed by zeros, not 2^64's exact expansion: the printer gives the shortest decimal that reads back as the same double.
 ```maxon
 function main() returns ExitCode
 	let f = try float.fromString("18446744073709551617.0") otherwise 0.0
@@ -489,17 +434,12 @@ end 'main'
 ```
 
 <!-- test: parsable.byte-fromstring -->
-<!-- skip: language difference: there is no byte type, so byte names nothing here and a member read after it is an undefined name (docs/DIFFERENCES.md: sizeof) -->
-**THE SECOND DOOR.** `byte` is not a keyword in
-the compiler — there is no `TokenKind.byte` at all — so `byte.fromString(…)` needs no `parsePrimary` arm and
-flows through the ordinary qualified-call path. The mangled callee there, `byte.fromString`, is declared by
-no file, and reading it that way would be `E3004: call to undefined function 'byte.fromString'`, a WRONG
-ANSWER rather than a missing feature. Recognizing the primitive TYPE NAME rather than its token kind is
-what makes one rule serve both doors.
+`Byte` is a library alias, named by an identifier like any type, so `Byte.fromString("41")` goes through the ordinary qualified-call path and parses the text, as `int.fromString` does.
 ```maxon
 function main() returns ExitCode
-	let n = try byte.fromString("41") otherwise 0
-	return n + 1
+	let n = try Byte.fromString("41") otherwise 0
+	let next = n + 1
+	return try next as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -507,14 +447,7 @@ end 'main'
 ```
 
 <!-- test: parsable.byte-user-type-outranks-primitive -->
-**A USER DECLARATION OUTRANKS THE PRIMITIVE READING, and this is the case that makes the clause
-load-bearing.** `type int` is refused at its own name (`E2010: Expected identifier but got 'int'`), so
-`int.`/`float.`/`bool.` can never be contested — but `byte` is an ordinary identifier here, and a `type
-byte` with its own `static function fromString` is a working program.
-Minting `__byte_fromString` ahead of it would silently re-point its call at the stdlib
-body: a wrong answer with no diagnostic, which no exit code in the rest of this file could see. The
-precedence is asked as `declaresCallee` of the same mangled name the ordinary path builds, so the two
-readings of one call site cannot come to disagree about what "the user declared it" means.
+A user's own `type byte` with a `static function fromString` is an ordinary type: `byte.fromString("41")` calls the user's function, which returns 7, and not the library's parser.
 ```maxon
 type byte
 	export let n as Integer
@@ -534,35 +467,34 @@ typealias Integer = int(i64.min to i64.max)
 7
 ```
 
-<!-- test: another-files-bare-byte-is-the-library-byte-past-a-file-private-author-byte -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-A declaration a file cannot see never counts in its name resolution, so `b/`'s bare `byte` is the library's while `a/` keeps its own unmarked `type byte`.
+<!-- test: another-files-bare-byte-alias-is-the-library-alias-past-a-file-private-author-type -->
+A declaration a file cannot see never counts in its name resolution, so `b/`'s bare `Byte` is the library's alias while `a/` keeps its own unmarked `type Byte`.
 ```maxon
 // --- file: a/a.maxon
 typealias Integer = int(i64.min to i64.max)
 
-type byte
+type Byte
 	export let n as Integer
 
 	static function fromString(_ String) returns Integer
 		return 7
 	end 'fromString'
-end 'byte'
+end 'Byte'
 
 export function runA()
-	print("a {byte.fromString("41")}\n")
+	print("a {Byte.fromString("41")}\n")
 end 'runA'
 
 // --- file: b/b.maxon
 export function runB()
-	let n = try byte.fromString("41") otherwise 0
+	let n = try Byte.fromString("41") otherwise 0
 	print("b {n}\n")
 end 'runB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	runA()
-	runB()
+	a.runA()
+	b.runB()
 	return 0
 end 'main'
 ```
@@ -575,20 +507,7 @@ b 41
 ```
 
 <!-- test: parsable.bound-keyword-outranks-primitive-static -->
-**AND THE KEYWORD QUALIFIERS HAVE THE SAME CONTEST AFTER ALL — NOT THROUGH A `type`, THROUGH A BINDING.**
-The case above turns on `byte` being an identifier, and the reason `int`/`float`/`bool`
-look uncontestable is that no user TYPE may be declared under a keyword. That argument covers
-declarations and not bindings: the language admits a keyword-named PARAMETER, so `function f(float Box)` puts a VALUE
-in scope under the name `float`, and `float.fromString(…)` is then a method call on that value — the
-identical token shape `primitiveStaticCallAt` claims.
-
-⚠ **THE ARM ORDER IS WHAT DECIDES IT, AND NOTHING ELSE DOES.** Both readings route to `parseDottedPrimary`,
-which asks the scope BEFORE the type reading — so the binding wins, and the primitive arm changes no answer here.
-That is a property of an ORDERING inside one routine, which is exactly the kind a green suite cannot see:
-hoist the primitive test above the scope test and this call silently stops calling the user's method and
-starts calling `stdlib/Builtins.maxon`'s parser, with no diagnostic anywhere. Pinned as an exit code so the
-re-point is loud. (Either way of getting it wrong fails: the primitive reading of `float.fromString` is
-THROWING, so it cannot even be written without `try`.)
+A parameter may be named for a primitive type, so `function f(float Box)` puts a value in scope under the name `float`. `float.fromString("9")` is then a method call on that value, which returns its `n`, and not the library's parser.
 ```maxon
 type Box
 	export let n as Integer
@@ -617,20 +536,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.unknown-primitive-static -->
-**AN UNKNOWN STATIC ON A PRIMITIVE NAMES WHAT THE AUTHOR WROTE — NEVER THE MANGLED SYMBOL.** Rewriting
-unconditionally reports `E2004: Undefined function '__int_frobnicate'`, naming a symbol the author never
-typed. The compiler rules that class out, so the check that decides whether to rewrite is the same check
-that keeps the author's spelling in the message.
-
-⚠ **IT IS THE PARSER'S REFUSAL AND IT HAS TO BE.**
-`isBuiltinConformanceImplName` declares every callee under `int.`/`float.`/`bool.` to be the compiler's own.
-Remove this refusal and the RESERVED-CALLEE gate catches the call instead, telling an author who wrote
-`int.frobnicate` that *"the `__` prefix names a compiler intrinsic"* — the right code, describing a program
-they do not have. Narrow that gate to the `__` prefix as well and there is no diagnostic at all: the same
-qualifier makes `int.frobnicate` an `isSignaturelessCompilerCallee`, `SemanticCheck.validateCall` returns
-for exactly those before its E3004, and `let n = int.frobnicate("41")` reaches the backend —
-`panic … resolveCallFixups: call to unknown function 'int.frobnicate'`. See the `byte` twin below for what
-happens where none of that applies.
+An unknown static on a primitive type, here `int.frobnicate`, is E2073 in the author's own words: a primitive's statics come from extensions on it, and none of that name exists.
 ```maxon
 function main() returns ExitCode
 	let n = try int.frobnicate("41") otherwise 0
@@ -642,23 +548,19 @@ error E2073: <fragment>:3:18: 'int' has no static method named 'frobnicate' — 
 ```
 
 <!-- test: error.unknown-byte-static-is-refused-like-the-other-primitives -->
-<!-- skip: language difference: there is no byte type, so byte names nothing here and a member read after it is an undefined name (docs/DIFFERENCES.md: sizeof) -->
-**THE `byte` TWIN: ONE WORDING AND ONE CODE FOR EVERY PRIMITIVE.** `byte` is an ordinary identifier, not a
-keyword, but the compiler's primitive name all the same, so an unresolved member of it is refused in the
-primitives' own words and not left to `SemanticCheck`'s E3004.
+An unknown static on `Byte`, which is a library alias and no primitive type's name, is an undefined function (`E3004`), where `int.frobnicate` is `E2073`.
 ```maxon
 function main() returns ExitCode
-	let n = try byte.frobnicate("41") otherwise 0
+	let n = try Byte.frobnicate("41") otherwise 0
 	return n
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:3:19: 'byte' has no static method named 'frobnicate' — a primitive type's statics come from `extension` declarations on it, and none of that name exists
+error E3004: <fragment>:3:19: call to undefined function 'Byte.frobnicate'
 ```
 
 <!-- test: error.unknown-static-of-a-user-type-named-byte-is-an-ordinary-undefined-function -->
-**THE CONTROL: A USER'S `type byte` STAYS ANSWERABLE IN ITS OWN TERMS.** A declaration outranks the primitive
-reading, so a member that user type lacks is the authority's "no such function", not the primitive refusal.
+A user's `type byte` is answered in its own terms: a member it lacks is an undefined function.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -679,19 +581,7 @@ error E3004: <fragment>:13:14: call to undefined function 'byte.frobnicate'
 ```
 
 <!-- test: error.minted-callee-arity-names-the-source-spelling -->
-**THE MINT MUST NOT REACH THE AUTHOR'S DIAGNOSTICS.** `int.fromString` links
-to `__int_fromString`, so every message that quotes a callee must know the difference or it would
-report the right error code about a program the reader does not have: `'__int_fromString' expects 1
-argument(s) but 0 were provided`.
-
-⚠⚠ **AND THE ANSWER IS THE CALL SITE'S, NEVER THE NAME'S.** `stdlib/Builtins.maxon` declares
-`__int_fromString` AND CALLS it (`__byte_fromString`'s first line) having genuinely written those bytes, so
-a name-keyed rewrite would rename the author's own diagnostic in their own file. `MaxonOp.call`/`tryCall`
-therefore carry a `CalleeMint`, and `SemanticCheck`'s `callDiagnosticNoun` reads it. A broken call in that
-stdlib file reports `'__int_fromString' expects 1 argument(s) but 0 were provided` — the mangled
-name, in the file whose author wrote it. That half CANNOT be pinned by a fragment (the exemption is an
-identity compare against the real `<stdlibDir>/Builtins.maxon`, which no spec file can be), so it is
-recorded here rather than tested.
+A call of `int.fromString` with no argument is refused (E3036) as a call with the wrong number of arguments.
 ```maxon
 function main() returns ExitCode
 	let n = try int.fromString() otherwise 0
@@ -699,16 +589,30 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3036: specs/parsable-interface/error.minted-callee-arity-names-the-source-spelling.maxon:3:18: 'Self.fromString' expects 2 argument(s) but 0 were provided
+error E3036: specs/parsable-interface/error.minted-callee-arity-names-the-source-spelling.maxon:3:18: 'int.fromString' expects 1 to 2 argument(s) but 0 were provided
+```
+
+<!-- test: error.a-static-of-an-integer-alias-is-named-as-written-with-the-arguments-the-author-writes -->
+A call of `fromString` on an alias of an integer names the function as the call writes it, never as `Self.fromString`, and
+counts what the author writes: the text, and `base` that may be left out, so the range is 1 to 2.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+typealias Port = int(0 to 65535)
+
+function main() returns ExitCode
+	let a = try Integer.fromString() otherwise 0
+	let b = try Port.fromString("80", base: 10, extra: 1) otherwise 0
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3036: <fragment>:7:22: 'Integer.fromString' expects 1 to 2 argument(s) but 0 were provided
+error E3036: <fragment>:8:19: 'Port.fromString' expects 1 to 2 argument(s) but 3 were provided
 ```
 
 <!-- test: error.minted-callee-missing-try-names-the-source-spelling -->
-**E3057 IS THE SAME LEAK AT THE MISTAKE PEOPLE ACTUALLY MAKE** — forgetting the `try` on a throwing call —
-so it is pinned beside the arity one rather than trusted to share its door. Both nouns come from the single
-`callDiagnosticNoun` door; without it, this would say `throwing function requires try: '__int_fromString'`.
-
-⚠ `byte.fromString` gets the identical treatment through the identical door — it is minted by the same
-routine at the same site — so the two doors cannot diverge on the noun either.
+A call of `int.fromString` without `try` is E3057: the call throws, and the refusal names the function the author wrote.
 ```maxon
 function main() returns ExitCode
 	let n = int.fromString("42")

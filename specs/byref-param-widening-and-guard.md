@@ -4,16 +4,14 @@ keywords: [mutable, byref, param, range, typealias, guard, cell]
 category: memory-safety
 ---
 
-# `mutable` Parameters: What the Entry Guard Reads
+# `mutates` Parameters of a Ranged Alias
 
 ## Documentation
 
-A `mutable` parameter is passed as the address of a cell rather than as a value (`pass-by-reference.md` is
-the feature). Its own ENTRY RANGE GUARD reads one dereference away from the parameter slot. The slot holds
-the cell's ADDRESS, so guarding it compares a heap address against the declared bounds; the value the caller
-actually passed is what the range describes. A full-range alias hides this completely — it is not guarded at
-all — so the symptom is a NARROW alias panicking on every call while the identical program with a wide one
-runs.
+A `mutates` parameter is passed as the address of a cell rather than as a value (`pass-by-reference.md` is
+the feature). The range of its alias describes the value the cell holds, not the address the parameter slot
+holds, so a call with a NARROW alias behaves as one with a wide alias does, and a write through the parameter
+keeps the cell inside the alias: a result that may leave it is covered by a `try`.
 
 ## Tests
 
@@ -59,17 +57,16 @@ end 'main'
 ```
 
 <!-- test: out-of-range-write-through-a-byref-param-still-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Reading the pointee is not the same as not reading anything, and writing through it is a door like any other:
-`bump` doubles the `Small` it was handed by reference, and the sum of two in-range values is refused where it is
-written, on the line of the write. Every door into a `Small` `var` checks what it stores, and a slot nothing wrote
-cannot be made over a `Small`: `resize`, `setLength` and `FixedArray.create` over an element whose range excludes zero
-are **E3106**. So no out-of-range value can arrive at the parameter itself.
+`bump` doubles the `Small` it was handed by reference, and the sum of two in-range values that leaves `Small`
+fails under its `try` where it is written, on the line of the write. Every write into a `Small` `var` is held to
+its range, and a slot nothing wrote cannot be made over a `Small`: `resize`, `setLength` and `FixedArray.create`
+over an element whose range excludes zero are **E3106**. So no out-of-range value can arrive at the parameter itself.
 ```maxon
 typealias Small = int(1 to 100)
 
 function bump(mutates n Small) returns Small
-	n = n + n
+	n = try n + n otherwise panic("out of range")
 	return n
 end 'bump'
 
@@ -82,7 +79,7 @@ end 'main'
 2
 ```
 ```stderr
-panic at out-of-range-write-through-a-byref-param-still-panics.test:5: Range check failed: value outside typealias 'Small'
+panic at out-of-range-write-through-a-byref-param-still-panics.test:5: out of range
 Stack trace:
   in bump
   in main

@@ -9,13 +9,13 @@ category: concurrency
 
 ## Documentation
 
-`await p` parks the caller until **one named** promise completes. A dispatcher holding N of them
-cannot use it: awaiting slot 0 while slot 3 has already answered is head-of-line blocking, and the whole
-point of running N children is that whichever finishes first is served first.
+`await p` parks the caller until **one named** promise completes. A dispatcher holding N of them cannot use it:
+awaiting slot 0 while slot 3 has already answered is head-of-line blocking, and the whole point of running N
+children is that whichever finishes first is served first.
 
-`promises.awaitAny()` is the way out. It is a member of every array whose element type is a
-`Promise with …`: it parks the caller until **some** element has completed, and returns that element's
-**index** as an unnamed `int`, which indexes the array (`get(ready)`) and adds to an `Integer` with no cast.
+`promises.awaitAny()` is the way out. It is a member of every array whose element type is a `Promise with …`: it
+parks the caller until **some** element has completed, and returns that element's index, an `ElementIndex`, which
+indexes the array (`get(ready)`). On an array of anything else it is `E3004`.
 
 ```maxon
 let ready = drains.awaitAny()
@@ -23,13 +23,11 @@ let ready = drains.awaitAny()
 
 ### It returns an INDEX, and it does NOT consume
 
-This is the whole design, and it is why `awaitAny` is a function rather than a `select` statement with an
-`any` arm. An `any` arm would consume an array **slot**, and slot-level linearity is precisely the
-documented gap in `await`'s ownership rule (*"awaiting the same array slot twice is not statically
-caught"*) — so the statement form would replace a hand-rolled poll with a construct whose misuse is a
-runtime double free. `awaitAny` returns a number. The caller then awaits exactly one promise, by the
-ordinary `await`, under the ordinary rules; the primitive is neutral on the existing hole rather than
-widening it. It also needs zero grammar.
+This is the whole design, and it is why `awaitAny` is a function rather than a `select` statement with an `any`
+arm. An `any` arm would take a promise out of the array itself, and a promise leaves an array only by a door that
+removes it (`remove(at)`, `pop`, `swapRemove`, `drain`, a `Slots`'s `take`). `awaitAny` returns a number. The
+caller then takes exactly one promise out at that index and awaits it, by the ordinary `await`, under the
+ordinary rules; the primitive changes none of them. It also needs zero grammar.
 
 ### ⚠ THE LOSERS ARE STILL IN THE ARRAY, AND WHAT YOU DO WITH THEM DECIDES THE EXIT CODE
 
@@ -39,114 +37,52 @@ caller's to finish. Two outcomes, both live in this file:
 | What the program does next | Result |
 |---|---|
 | **awaits the rest** (this file's `leaves-the-others-awaitable`) | correct and **leak-free**, exit 0 |
-| **drops the array with losers still in it** | **leak-free**, exit 0 — the array drops each un-awaited loser |
+| **drops the array with losers still in it** | **leak-free**, exit 0: the array drops each un-awaited loser |
 
-✅ **THE SECOND ROW IS NOT A LEAK.** A container is an OWNER of its promise elements and drops each
-un-awaited one when it dies, so the green-thread live count returns to zero — the case that pins the composition is
-`the-losers-are-dropped-when-the-array-dies`. See
-`async-promise-drop.a-container-drops-its-un-awaited-elements` for the isolated statement of it.
+✅ **THE SECOND ROW IS NOT A LEAK.** A container is an OWNER of its promise elements and drops each un-awaited one
+when it dies, which cancels it. The case that pins the composition is `the-losers-are-dropped-when-the-array-dies`.
+See `async-promise-drop.a-container-drops-its-un-awaited-elements` for the statement of it on its own.
 
-The motivating consumer is unaffected, and that is the point of choosing a primitive that does not
-consume: a worker pool selecting over drains **awaits every drain eventually**.
+The motivating consumer is unaffected, and that is the point of choosing a primitive that does not consume: a
+worker pool selecting over drains **awaits every drain eventually**.
 
 ### A service REPLY is an ordinary promise, so it selects the same way
 
-There is no separate "channel select" in this design. A handler reply is a `Promise`, so it goes into the
-same array and this same primitive picks the first one to answer — `over-service-replies` is that case, and
-it is why the design carries a waiting primitive rather than a mailbox-specific select: a reply is an
-ordinary promise (`specs/services.md`).
-
-The storage names the reply's own error type: `Promise with T` for a message whose handler cannot throw,
-`Promise with (T, E)` with the handler's error type `E` for one that can. A send that cannot be queued fails
-at the send, with the message's own `sendError`, so a reply carries no service error of its own
-(`specs/services.md`).
+There is no separate "channel select" in this design. A handler reply is a `Promise`, so it goes into the same
+array and this same primitive picks the first one to answer: `over-service-replies` is that case. The storage names
+the reply's own error type: `Promise with T` for a message whose handler cannot throw, `Promise with (T, E)` with
+the handler's error type `E` for one that can. A send that cannot be queued fails at the send, so a reply carries
+no service error of its own (`specs/services.md`).
 
 ### A wait registers on EVERY slot, and the first completer readies it once
 
-`__gt_await_any` scans the array first (`__gt_any_completed`) and returns at once if some element has
-already completed, having parked on nothing. Otherwise it parks the caller like every other wait, and the
-registration (`__gt_register_park`'s awaitAny arm) runs on the far side of the switch, holding every
-slot's own promise lock: it scans again, readies the caller at once if a slot completed in between, and
-otherwise stores the caller as the awaiter of every slot — tagged (`AwaitAnyTag`), with its `selectDone`
-word cleared. That is Go's `selectgo`, one registration per case, made under every case's lock at once.
+`awaitAny` scans the array first and returns at once if some element has already completed, having parked on
+nothing. Otherwise it parks the caller and registers it as the waiter of every slot through one selector, as Go's
+`select` shares one waiter among its cases (`selectPromises` in `runtime/green.maxon`). The first slot to complete
+readies the caller, and a second slot completing before the caller runs readies nothing. On waking, the caller
+withdraws from every slot, so no slot keeps a registration once `awaitAny` has returned, and a later plain `await`
+of any element finds none.
 
-A completing slot takes the awaiter word in `__gt_runner_done` under that slot's own lock. Finding the
-tagged awaiter, it claims the select with a compare-and-swap of `selectDone` from pending to readied, and
-the one that wins readies the caller through `__gt_ready_locked` after leaving the lock. A second slot
-completing before the caller runs loses that compare-and-swap and readies nothing, so two slots completing
-at once on two processors, each holding only its own lock, ready the caller exactly once. On waking, the
-caller takes every slot's lock again, clears each awaiter word that still names it, and scans. So no slot
-keeps a registration once `awaitAny` has returned, and a later plain `await` of any element finds the word
-clear.
-
-⚠ **A SLOT HOLDS ONE AWAITER.** The registration refuses a slot whose awaiter word is already taken
-(`schedulerPromiseAwaitedTwice`) rather than overwrite it, because the overwritten waiter would never be
-woken. The front end cannot produce that shape.
-
-### K registrations, K locks, taken in address order
-
-Each promise's awaiter word is guarded by a lock word in the record it names, the lock a plain `await` and
-the completer meet under (Go's `hchan.lock`). A K-way wait must hold all K at once, so the registration and
-the withdrawal gather the array's non-zero slots (a slot a consume has emptied holds `0` and takes no lock), sort them by address, and lock them in ascending order,
-releasing them in the reverse order (`__gt_any_lock`, `__gt_any_unlock`) — Go's `sellock`. Every multi-lock
-holder takes the locks in that one order, and a completer only ever holds its own one, so no two holders can
-each wait on a lock the other has: no deadlock, whatever the array's order and however many selects share a
-promise. Sorting by address rather than by slot index is what makes the order one order across arrays.
-
-⚠ **NO GREEN THREAD HOLDS A PROMISE LOCK ACROSS A PARK.** A promise lock is **recursive on the wrong
-identity** (its owner token is the OS THREAD's own block) while several green threads share one —
-so a green thread parking while holding one would let a different green thread on the same M find its
-own token in the owner slot, step the depth, and enter the hold the parked thread is still inside. Not a
-deadlock; silent corruption. So the registration, the completer's hand-over and the withdrawal each take their locks and release them with no
-switch in between — the registration on a machine's scheduler context after the park's switch, the other
-two in straight-line code.
-
-### What the scan reads, and the one thing the caller owes it
-
-A slot is skipped when it holds `0` — the zero a consume leaves when it moves a promise out of the slot it was read from (`await first` after `arr.get(0)`). Every other slot
-is read as a green-thread handle and its status word compared against `completed`.
-
-⚠ **A promise that has already been AWAITED leaves a stale handle in its slot**, because `await` recycles
-the green-thread struct and nothing writes the slot back. That is the same contract a promise's
-`isComplete()` has — the read asks nothing of its handle beyond it being one
-— and the same slot-level linearity gap named above. A caller that re-selects over an array must
-overwrite a consumed slot, exactly as `Testing/SpecWorkerPool.sendAndDrain` re-arms a drain with `set`.
-The registration writes the awaiter word of every slot it parks on, so a stale handle there is a write
-into a recycled struct, not only a wrong read.
+A slot is skipped when it holds no promise: the empty slot a `Slots`'s `take` leaves. A promise that has already
+been AWAITED is no longer in its container, so a caller that re-selects over a container puts a promise into each
+slot it emptied (`Slots.put`) before the next wait.
 
 ### An array with NO promise to wait for panics at once
 
-Awaiting any of zero promises can never complete, and neither can awaiting any of an array whose every slot a
-take has emptied (the `0` a consume leaves, which the scan skips). Parking would leave the caller with nothing
-that can ever ready it. The deadlock check (`__sched_checkdead`, Go's `checkdead` at `mput`) ends such a park
-only when no machine runs and no timer, child or read is pending, so a service or a pending timer hides the
-deadlock and the program hangs for good. So the wait looks at the slots once, before it parks, and panics —
-**exit 2**, in a message and outside one, in native code and under the interpreter alike — with `awaitAny of an
-array that holds no promise to wait for (empty, or every promise taken); push a promise or do not wait`. The text
-is one row of `maxon-bin/backend/abi.tsv` (`awaitAnyOfNothing`) that the runtime and the interpreter both read. A
-caller that may run out of promises checks `count()` or keeps a promise in the array. `an-empty-array-panics`,
-`an-exhausted-array-panics` and `an-empty-array-panics-while-a-timer-is-pending` pin it.
+Awaiting any of zero promises can never complete, and neither can awaiting any of a `Slots` whose every slot a take
+has emptied. A park there would leave the caller with nothing that can ever ready it, and a service or a pending
+timer hides the deadlock from the scheduler's check, so the wait looks at the slots once, before it parks, and
+panics with exit 2, in a message and outside one, in native code and under the interpreter alike: `awaitAny of an
+array that holds no promise to wait for (empty, or every promise taken); push a promise or do not wait`.
+`an-empty-array-panics`, `an-exhausted-array-panics` and `an-empty-array-panics-while-a-timer-is-pending` pin it.
 
-### Why it is a member the compiler serves
+### A member the compiler serves
 
-`awaitAny` is not an ordinary stdlib declaration, as `sleep(ms)` is `stdlib/Sleep.maxon`'s declaration over
-`__Builtins.sleep`: such a declaration's parameter would be `Array with Promise with T` for a type parameter
-`T`, and the primitive's rule is *"the element type is a `Promise with …`"*, which no type parameter can be
-proven to be. So the compiler serves `awaitAny()` as a member of a promise array, the way it serves
-`isComplete()` on a promise, and lowers it to the runtime intrinsic `__Builtins.awaitAny`. The intrinsic is
-library-tier like every `__Builtins` member (E3185 outside `stdlib/` and `runtime/`); `arity-checked` and
-`error.operand-type` are about the intrinsic's own argument rules, so they compile in the library tier.
-
-### Targets — the lanes with a green-thread substrate, refused by name everywhere else
-
-`__gt_await_any` is the green-thread scheduler. It is named on the `greenThreads` facility's roster beside
-`__gt_sleep` and `__gt_resched`, so a program that calls it on a target whose row denies that facility reads
-**E3104 at the call's own span**, naming the runtime entry — never a panic from inside a backend.
-`error.rejected-on-wasm` pins that attribution. All four native lanes provide it; wasm32-wasi does not.
-
-The two front-end cases (`arity-checked`, `error.operand-type`) reach no substrate at all and carry no target
-marker. Neither does `over-service-replies`: a service runs on every lane with a green-thread substrate,
-and wasm32-wasi refuses `__cown_spawn` with the same E3104, which the harness counts as a SKIP.
+`awaitAny` is a member of a promise array that the compiler serves, as it serves `isComplete()` on a promise: a
+declaration would need a type parameter that is proven to be a `Promise with …`, which no type parameter can be.
+It lowers to the runtime intrinsic `__Builtins.awaitAny`, which is library-tier like every `__Builtins` member
+(`E3185` outside `stdlib/` and `runtime/`); `arity-checked` and `error.operand-type` are about the intrinsic's own
+argument rules, so they compile in the library tier.
 
 ## Tests
 
@@ -197,7 +133,6 @@ end 'main'
 ```
 
 <!-- test: await-any.no-park-when-one-is-already-complete -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 ⭐ **AN ALREADY-COMPLETE SLOT IS ANSWERED BY THE SCAN, BEFORE ANY PARK.** The promise runs to completion
 under `main`'s own `Scheduler.yield()` loop before `awaitAny` is called, and it is the only one in the
 program — so at the moment of the call nothing else is runnable, no timer is pending and no child is
@@ -220,14 +155,14 @@ end 'makeValue'
 
 function main() returns ExitCode
 	let maxSpins = 100
-	let arr = IntPromiseArray.create(0)
+	var arr = IntPromiseArray.create(0)
 	arr.push(async makeValue())
-	let p = try arr.get(0) otherwise panic("the promise was just pushed")
 	var spins = 0 as Integer
 	var done = false
 	while spins < maxSpins and not done 'drive'
 		Scheduler.yield()
-		done = p.isComplete()
+		let seen = arr.get(0)
+		done = seen.isComplete()
 		spins = spins + 1
 	end 'drive'
 	var score = 0 as Integer
@@ -237,6 +172,7 @@ function main() returns ExitCode
 	if arr.awaitAny() == 0 'thecompletedslotisnamed'
 		score = score + 2
 	end 'thecompletedslotisnamed'
+	let p = arr.remove(0)
 	if await p == 42 'stillawaitable'
 		score = score + 4
 	end 'stillawaitable'
@@ -446,20 +382,18 @@ end 'main'
 ```
 
 <!-- test: await-any.a-consumed-slot-is-skipped -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
-⭐ **THE NULL-SLOT GUARD, AND IT IS REACHABLE RATHER THAN DEFENSIVE.** Awaiting a promise read out of an
-array slot (`await first` after `arr.get(0)`) finishes the move out of that slot: the array stops naming the
-thread, and the slot inside `[0, length)` holds `0`. A zero in a promise column is an ABSENCE, not a handle:
-reading a status word through it faults on the null page.
+⭐ **THE EMPTY-SLOT GUARD, AND IT IS REACHABLE RATHER THAN DEFENSIVE.** A promise leaves a `Slots` by `take`,
+which leaves its slot inside `[0, count)` EMPTY: the slot names no thread. An empty slot is an ABSENCE, not a
+handle: reading a status word through it would fault on the null page.
 
-The scan therefore skips a `0` slot and keeps going, so with slots 0 and 1 consumed the answer is `2` — the
+The scan therefore skips an empty slot and keeps going, so with slots 0 and 1 taken and awaited the answer is `2` — the
 only slot still holding a promise — and `2 * 10 + 30` says both halves in one number.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 typealias IntPromise = Promise with Integer
 
-typealias IntPromiseArray = Array with IntPromise
+typealias IntPromiseSlots = Slots with IntPromise
 
 function makeValue(v Integer) returns Integer
 	Scheduler.yield()
@@ -467,17 +401,17 @@ function makeValue(v Integer) returns Integer
 end 'makeValue'
 
 function main() returns ExitCode
-	let arr = IntPromiseArray.create(0)
-	arr.push(async makeValue(10))
-	arr.push(async makeValue(20))
-	arr.push(async makeValue(30))
-	let first = try arr.get(0) otherwise panic("slot 0 is in range")
-	let second = try arr.get(1) otherwise panic("slot 1 is in range")
+	var slots = IntPromiseSlots.create(3)
+	try slots.put(0, value: async makeValue(10)) otherwise panic("slot 0 exists and is empty")
+	try slots.put(1, value: async makeValue(20)) otherwise panic("slot 1 exists and is empty")
+	try slots.put(2, value: async makeValue(30)) otherwise panic("slot 2 exists and is empty")
+	let first = try slots.take(0) otherwise panic("slot 0 holds a promise")
+	let second = try slots.take(1) otherwise panic("slot 1 holds a promise")
 	var consumed = await first
-	consumed = consumed + await second
-	let ready = arr.awaitAny()
-	let p = try arr.get(ready) otherwise panic("awaitAny named a slot that is in range")
-	return ((ready as Integer) * 10 + await p + consumed - 30) as ExitCode
+	consumed = try consumed + await second otherwise panic("out of range")
+	let ready = slots.awaitAny()
+	let p = try slots.take(ready) otherwise panic("awaitAny named a slot that holds a promise")
+	return try ((ready as Integer) * 10 + await p + consumed - 30) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -582,7 +516,6 @@ panic: awaitAny of an array that holds no promise to wait for (empty, or every p
 ```
 
 <!-- test: await-any.the-losers-are-dropped-when-the-array-dies -->
-<!-- skip: language difference: a read of an element lends it, so a promise read out of a collection stays the collection's and is not awaited, moved or stored from the read, where maxon moves it out at run time and aborts at a second read; an element leaves an array by pop, remove(at) or drain (docs/DIFFERENCES.md: A read of an element lends it) -->
 ⭐ The composition: select, serve the winner, and let the array die with the losers still in it. Exit 0
 is what a container that drops its promise elements gives; a container that did not would leave the losers
 live and exit **75**.
@@ -599,11 +532,11 @@ function value(v Integer) returns Integer
 end 'value'
 
 function main() returns ExitCode
-	let arr = IntPromiseArray.create(0)
+	var arr = IntPromiseArray.create(0)
 	arr.push(async value(1))
 	arr.push(async value(2))
 	let ready = arr.awaitAny()
-	let winner = try arr.get(ready) otherwise panic("awaitAny named a slot that is in range")
+	let winner = try arr.remove(ready) otherwise panic("awaitAny named a slot that is in range")
 	_ = await winner
 	return 0
 end 'main'
@@ -613,7 +546,6 @@ end 'main'
 ```
 
 <!-- test: await-any.replies-racing-the-registration-across-many-rounds -->
-<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (docs/DIFFERENCES.md: A promise leaves an array only by a door that removes it) -->
 <!-- procs: 4 -->
 ⭐⭐ **A SELECT WHOSE SLOTS COMPLETE ON OTHER PROCESSORS WHILE IT REGISTERS.** Each round sends one message to
 each of four services and selects over the four replies. At four processors the services answer on their
@@ -650,11 +582,16 @@ service Echo
 		return Self{served: 0}
 	end 'create'
 
-	export function value(v Integer) returns Integer
-		self.served = self.served + 1
+	export function value(mutates self, v Integer) returns Integer
+		self.served = try self.served + 1 otherwise panic("out of range")
 		return v
 	end 'value'
 end 'Echo'
+
+function namedSlotHasCompleted(replies ReplyPromiseArray, slot ElementIndex) returns bool
+	let named = try replies.get(slot) otherwise panic("awaitAny named a slot that is in range")
+	return named.isComplete()
+end 'namedSlotHasCompleted'
 
 function main() returns ExitCode
 	var echoes = EchoHandleArray.create(0)
@@ -665,18 +602,23 @@ function main() returns ExitCode
 	var sum = 0 as Integer
 	var completedPicks = 0 as Integer
 	for r in 0 upto rounds 'eachRound'
-		let replies = ReplyPromiseArray.create(0)
+		var replies = ReplyPromiseArray.create(0)
 		for (slot, echo) in echoes.enumerated() 'sendEach'
-			replies.push(try echo.value((r as Integer) * services + (slot as Integer)) otherwise panic("send value"))
+			let v = try (r as Integer) * services + (slot as Integer) otherwise panic("out of range")
+			replies.push(try echo.value(v) otherwise panic("send value"))
 		end 'sendEach'
 		let ready = replies.awaitAny()
-		for (slot, p) in replies.enumerated() 'drain'
-			if slot == ready and p.isComplete() 'theNamedSlotHadCompleted'
-				completedPicks = completedPicks + 1
-			end 'theNamedSlotHadCompleted'
-			sum = sum + (await p)
+		if namedSlotHasCompleted(replies, slot: ready) 'theNamedSlotHadCompleted'
+			completedPicks = try completedPicks + 1 otherwise panic("out of range")
+		end 'theNamedSlotHadCompleted'
+		for p in replies.drain() 'drain'
+			sum = try sum + (await p) otherwise panic("out of range")
 		end 'drain'
 	end 'eachRound'
+	for echo in echoes.drain() 'stopEach'
+		echo.handle.shutdown()
+		echo.wait()
+	end 'stopEach'
 	print("picks={completedPicks} sum={sum}\n")
 	return 0
 end 'main'
@@ -689,7 +631,6 @@ picks=300 sum=719400
 ```
 
 <!-- test: await-any.replies-racing-the-registration-at-one-processor -->
-<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (docs/DIFFERENCES.md: A promise leaves an array only by a door that removes it) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 **THE ONE-PROCESSOR TWIN OF `replies-racing-the-registration-across-many-rounds`.** With one processor the
@@ -717,11 +658,16 @@ service Echo
 		return Self{served: 0}
 	end 'create'
 
-	export function value(v Integer) returns Integer
-		self.served = self.served + 1
+	export function value(mutates self, v Integer) returns Integer
+		self.served = try self.served + 1 otherwise panic("out of range")
 		return v
 	end 'value'
 end 'Echo'
+
+function namedSlotHasCompleted(replies ReplyPromiseArray, slot ElementIndex) returns bool
+	let named = try replies.get(slot) otherwise panic("awaitAny named a slot that is in range")
+	return named.isComplete()
+end 'namedSlotHasCompleted'
 
 function main() returns ExitCode
 	var echoes = EchoHandleArray.create(0)
@@ -732,18 +678,23 @@ function main() returns ExitCode
 	var sum = 0 as Integer
 	var completedPicks = 0 as Integer
 	for r in 0 upto rounds 'eachRound'
-		let replies = ReplyPromiseArray.create(0)
+		var replies = ReplyPromiseArray.create(0)
 		for (slot, echo) in echoes.enumerated() 'sendEach'
-			replies.push(try echo.value((r as Integer) * services + (slot as Integer)) otherwise panic("send value"))
+			let v = try (r as Integer) * services + (slot as Integer) otherwise panic("out of range")
+			replies.push(try echo.value(v) otherwise panic("send value"))
 		end 'sendEach'
 		let ready = replies.awaitAny()
-		for (slot, p) in replies.enumerated() 'drain'
-			if slot == ready and p.isComplete() 'theNamedSlotHadCompleted'
-				completedPicks = completedPicks + 1
-			end 'theNamedSlotHadCompleted'
-			sum = sum + (await p)
+		if namedSlotHasCompleted(replies, slot: ready) 'theNamedSlotHadCompleted'
+			completedPicks = try completedPicks + 1 otherwise panic("out of range")
+		end 'theNamedSlotHadCompleted'
+		for p in replies.drain() 'drain'
+			sum = try sum + (await p) otherwise panic("out of range")
 		end 'drain'
 	end 'eachRound'
+	for echo in echoes.drain() 'stopEach'
+		echo.handle.shutdown()
+		echo.wait()
+	end 'stopEach'
 	print("picks={completedPicks} sum={sum}\n")
 	return 0
 end 'main'
@@ -756,7 +707,6 @@ picks=300 sum=719400
 ```
 
 <!-- test: await-any.sixteen-replies-completing-out-of-order-across-many-rounds -->
-<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (docs/DIFFERENCES.md: A promise leaves an array only by a door that removes it) -->
 <!-- procs: 4 -->
 ⭐⭐ **A SELECT OVER SIXTEEN SLOTS LOCKS ALL SIXTEEN IN ONE ADDRESS ORDER, WHATEVER ORDER THE ARRAY HOLDS
 THEM IN.** Each round sends one message to each of sixteen services and selects over the sixteen replies.
@@ -799,14 +749,19 @@ service Echo
 		return Self{served: 0}
 	end 'create'
 
-	export function value(v Integer, spins Integer) returns Integer
+	export function value(mutates self, v Integer, spins Integer) returns Integer
 		for _ in 0 upto spins 'dawdle'
 			Scheduler.yield()
 		end 'dawdle'
-		self.served = self.served + 1
+		self.served = try self.served + 1 otherwise panic("out of range")
 		return v
 	end 'value'
 end 'Echo'
+
+function namedSlotHasCompleted(replies ReplyPromiseArray, slot ElementIndex) returns bool
+	let named = try replies.get(slot) otherwise panic("awaitAny named a slot that is in range")
+	return named.isComplete()
+end 'namedSlotHasCompleted'
 
 function main() returns ExitCode
 	var echoes = EchoHandleArray.create(0)
@@ -817,20 +772,25 @@ function main() returns ExitCode
 	var sum = 0 as Integer
 	var completedPicks = 0 as Integer
 	for r in 0 upto rounds 'eachRound'
-		let replies = ReplyPromiseArray.create(0)
+		var replies = ReplyPromiseArray.create(0)
 		for (slot, echo) in echoes.enumerated() 'sendEach'
-			let s = slot as Integer
-			let spins = (s * slotStride + (r as Integer) * roundStride) mod services
-			replies.push(try echo.value((r as Integer) * services + s, spins: spins) otherwise panic("send value"))
+			let s = try slot as Integer otherwise panic("out of range")
+			let spins = try (s * slotStride + (r as Integer) * roundStride) mod services otherwise panic("out of range")
+			let v = try (r as Integer) * services + s otherwise panic("out of range")
+			replies.push(try echo.value(v, spins: spins) otherwise panic("send value"))
 		end 'sendEach'
 		let ready = replies.awaitAny()
-		for (slot, p) in replies.enumerated() 'drain'
-			if slot == ready and p.isComplete() 'theNamedSlotHadCompleted'
-				completedPicks = completedPicks + 1
-			end 'theNamedSlotHadCompleted'
-			sum = sum + (await p)
+		if namedSlotHasCompleted(replies, slot: ready) 'theNamedSlotHadCompleted'
+			completedPicks = try completedPicks + 1 otherwise panic("out of range")
+		end 'theNamedSlotHadCompleted'
+		for p in replies.drain() 'drain'
+			sum = try sum + (await p) otherwise panic("out of range")
 		end 'drain'
 	end 'eachRound'
+	for echo in echoes.drain() 'stopEach'
+		echo.handle.shutdown()
+		echo.wait()
+	end 'stopEach'
 	print("picks={completedPicks} sum={sum}\n")
 	return 0
 end 'main'
@@ -843,7 +803,6 @@ picks=400 sum=20476800
 ```
 
 <!-- test: await-any.sixteen-replies-completing-out-of-order-at-one-processor -->
-<!-- skip: language difference: maxon moves a promise out of an array slot at run time and aborts 118 on a second take; minimaxon has no run-time take, so a promise leaves an array only by pop, remove, swapRemove or drain, or a Slots's take, and a loop the conversion cannot write as a drain is refused (docs/DIFFERENCES.md: A promise leaves an array only by a door that removes it) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 **THE ONE-PROCESSOR TWIN OF `sixteen-replies-completing-out-of-order-across-many-rounds`.** With one
@@ -875,14 +834,19 @@ service Echo
 		return Self{served: 0}
 	end 'create'
 
-	export function value(v Integer, spins Integer) returns Integer
+	export function value(mutates self, v Integer, spins Integer) returns Integer
 		for _ in 0 upto spins 'dawdle'
 			Scheduler.yield()
 		end 'dawdle'
-		self.served = self.served + 1
+		self.served = try self.served + 1 otherwise panic("out of range")
 		return v
 	end 'value'
 end 'Echo'
+
+function namedSlotHasCompleted(replies ReplyPromiseArray, slot ElementIndex) returns bool
+	let named = try replies.get(slot) otherwise panic("awaitAny named a slot that is in range")
+	return named.isComplete()
+end 'namedSlotHasCompleted'
 
 function main() returns ExitCode
 	var echoes = EchoHandleArray.create(0)
@@ -893,20 +857,25 @@ function main() returns ExitCode
 	var sum = 0 as Integer
 	var completedPicks = 0 as Integer
 	for r in 0 upto rounds 'eachRound'
-		let replies = ReplyPromiseArray.create(0)
+		var replies = ReplyPromiseArray.create(0)
 		for (slot, echo) in echoes.enumerated() 'sendEach'
-			let s = slot as Integer
-			let spins = (s * slotStride + (r as Integer) * roundStride) mod services
-			replies.push(try echo.value((r as Integer) * services + s, spins: spins) otherwise panic("send value"))
+			let s = try slot as Integer otherwise panic("out of range")
+			let spins = try (s * slotStride + (r as Integer) * roundStride) mod services otherwise panic("out of range")
+			let v = try (r as Integer) * services + s otherwise panic("out of range")
+			replies.push(try echo.value(v, spins: spins) otherwise panic("send value"))
 		end 'sendEach'
 		let ready = replies.awaitAny()
-		for (slot, p) in replies.enumerated() 'drain'
-			if slot == ready and p.isComplete() 'theNamedSlotHadCompleted'
-				completedPicks = completedPicks + 1
-			end 'theNamedSlotHadCompleted'
-			sum = sum + (await p)
+		if namedSlotHasCompleted(replies, slot: ready) 'theNamedSlotHadCompleted'
+			completedPicks = try completedPicks + 1 otherwise panic("out of range")
+		end 'theNamedSlotHadCompleted'
+		for p in replies.drain() 'drain'
+			sum = try sum + (await p) otherwise panic("out of range")
 		end 'drain'
 	end 'eachRound'
+	for echo in echoes.drain() 'stopEach'
+		echo.handle.shutdown()
+		echo.wait()
+	end 'stopEach'
 	print("picks={completedPicks} sum={sum}\n")
 	return 0
 end 'main'
@@ -955,19 +924,14 @@ error E3005: specs/await-any/await-any.error.operand-type.maxon:9:25: '__Builtin
 ```
 
 <!-- test: await-any.error.rejected-on-wasm -->
-<!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary) -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 A WASI component has no addressable call stack for a context switch to move, so it has no green-thread
 scheduler and a program that selects over promises is refused at its own source span with `E3104` naming
 `rt.async.awaitAny` — never a panic from inside a backend.
 
-⚠ **THE THUNK YIELDS THROUGH `Scheduler.parallelBoundary()` AND NOT `Scheduler.yield()`, WHICH IS THE
-DIFFERENCE BETWEEN PINNING THIS RULE AND PINNING A NEIGHBOUR'S.** A legal `async` needs a callee that can
-suspend (E3073), and `Scheduler.yield` lowers to `rt.yield`, which is on the SAME target roster — so it
-raises its own E3104 four lines earlier and the case would pass against a compiler that had never heard of
-`awaitAny`. The CPU-parallel checkpoint satisfies E3073 and is deliberately NOT on that roster (its body is
-a void return, which lowers everywhere). The `async` spawn is refused on its own line (`rt.async.start`), and
-the `rt.async.awaitAny` line after it is this rule's.
+⚠ **THE `async` SPAWN IS REFUSED ON ITS OWN LINE (`rt.async.start`), AND THE `rt.async.awaitAny` LINE AFTER IT IS THIS RULE'S.** The thunk
+waits for nothing, which `async` accepts, so it needs no yield of its own: a `Scheduler.yield` there would raise its own
+`E3104`, because it lowers to `rt.yield` on the same target roster.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -976,8 +940,6 @@ typealias IntPromise = Promise with Integer
 typealias IntPromiseArray = Array with IntPromise
 
 function value(v Integer) returns Integer
-	// TODO: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary)
-	Scheduler.parallelBoundary()
 	return v
 end 'value'
 
@@ -989,6 +951,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:13:17: an `async` spawn lowers to the runtime entry '__gt_spawn', which has no wasm32-wasi implementation
-error E3104: <fragment>:14:18: this construct lowers to the runtime entry '__gt_await_any', which has no wasm32-wasi implementation
+error E3104: <fragment>:14:17: an `async` spawn lowers to the runtime entry 'rt.async.start', which has no wasm32-wasi implementation
+error E3104: <fragment>:15:18: 'arr.awaitAny' lowers to the runtime entry 'rt.async.awaitAny', which has no wasm32-wasi implementation
 ```

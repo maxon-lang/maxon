@@ -1,6 +1,6 @@
 // A run of fix over spec files fixes each test, and each program given beside them, on the lanes of a parallel loop, so that the
-// run uses every core, as a run of tests does (runner.maxon). What every lane reads is frozen (FixBench): the runtimes, the skip
-// table, the spec files, the jobs and the handle of the board. The board, a service, holds a slot for the result of each job,
+// run uses every core, as a run of tests does (runner.maxon). What every lane reads is frozen (FixBench): the runtimes, the spec
+// files, the jobs and the handle of the board. The board, a service, holds a slot for the result of each job,
 // starts jobs while fewer than the window are under way, gives each lane that asks (take) the next job, and takes each result
 // in once every result before it was taken in: it prints what the fix said, counts it, and writes a spec file when the last of
 // its tests is taken in, so that the output and the files are those of a run of one fix after another at any number of
@@ -25,8 +25,7 @@ type FixSpecJob
 	end 'make'
 end 'FixSpecJob'
 
-// FixFile is a spec file whose tests a run fixes: its path, its name in the output and the skip table, and its text, which
-// its tests are ranges of.
+// FixFile is a spec file whose tests a run fixes: its path, its name in the output, and its text, which its tests are ranges of.
 type FixFile
 	var path as String
 	var display as String
@@ -43,7 +42,6 @@ typealias FixFiles = Array with FixFile
 type FixBench
 	var shared as SharedRuntimes
 	var libraries as FixLibraries
-	var skips as CodeSkips
 	var files as FixFiles
 	var jobs as FixJobs
 	var checkOnly as bool
@@ -56,8 +54,8 @@ type FixBench
 	// checked with, and a project file's runners take their build cache (describedThroughSteps).
 	var options as Options
 
-	static function make(consumes options Options, consumes shared SharedRuntimes, consumes libraries FixLibraries, consumes skips CodeSkips, consumes files FixFiles, consumes jobs FixJobs, checkOnly bool, choices bool, consumes unit String, consumes scratch Scratch, window Count, consumes board FixBoard.handle) returns FixBench
-		return FixBench{options: options, shared: shared, libraries: libraries, skips: skips, files: files, jobs: jobs, checkOnly: checkOnly, choices: choices, unit: unit, scratch: scratch, window: window, board: board}
+	static function make(consumes options Options, consumes shared SharedRuntimes, consumes libraries FixLibraries, consumes files FixFiles, consumes jobs FixJobs, checkOnly bool, choices bool, consumes unit String, consumes scratch Scratch, window Count, consumes board FixBoard.handle) returns FixBench
+		return FixBench{options: options, shared: shared, libraries: libraries, files: files, jobs: jobs, checkOnly: checkOnly, choices: choices, unit: unit, scratch: scratch, window: window, board: board}
 	end 'make'
 end 'FixBench'
 
@@ -228,7 +226,7 @@ function runFixes(paths ast.StringList, checkOnly bool, options Options, choices
 	let scratch = try Scratch.make(options.scratches, store: options.store, kind: "fix", suffix: executableExtension(hostTarget()))
 	let run = scratch.clone()
 	let board = spawn FixBoard.create(jobs.count(), scratch: scratch.clone())
-	let bench = freeze(FixBench.make(options.clone(), shared: prepareSharedRuntimes(needed, given: options), libraries: prepareFixLibraries(checked, programs: jobs.count(), given: options), skips: codeSkipTable(), files: files, jobs: jobs, checkOnly: checkOnly, choices: choices, unit: unit, scratch: scratch, window: window, board: board.handle))
+	let bench = freeze(FixBench.make(options.clone(), shared: prepareSharedRuntimes(needed, given: options), libraries: prepareFixLibraries(checked, programs: jobs.count(), given: options), files: files, jobs: jobs, checkOnly: checkOnly, choices: choices, unit: unit, scratch: scratch, window: window, board: board.handle))
 	try board.start(share(bench)) otherwise panic("fix: the board ended before the run")
 	parallel _ in 0 upto window 'lanes'
 		runFixLane(bench)
@@ -268,7 +266,7 @@ end 'settleFix'
 // fixJob is what the job at index comes to.
 function fixJob(bench frozen with FixBench, index Count) returns FixResult
 	return match (try bench.jobs.get(index) otherwise panic("jobs: index out of range")) 'job'
-		spec(value) gives fixSpecTestAt(bench.shared, libraries: bench.libraries, lanes: CheckLanes.ownLane, given: bench.options, exe: bench.scratch.executableAt(index), skips: bench.skips, display: (try bench.files.get(value.file) otherwise panic("files: index out of range")).display, text: (try bench.files.get(value.file) otherwise panic("files: index out of range")).text, test: value.test, checkOnly: bench.checkOnly, choices: bench.choices)
+		spec(value) gives fixSpecTestAt(bench.shared, libraries: bench.libraries, lanes: CheckLanes.ownLane, given: bench.options, exe: bench.scratch.executableAt(index), display: (try bench.files.get(value.file) otherwise panic("files: index out of range")).display, text: (try bench.files.get(value.file) otherwise panic("files: index out of range")).text, test: value.test, checkOnly: bench.checkOnly, choices: bench.choices)
 		program(path) gives fixProgramAt(path, libraries: bench.libraries, lanes: CheckLanes.ownLane, checkOnly: bench.checkOnly, options: bench.options, choices: bench.choices)
 	end 'job'
 end 'fixJob'
@@ -317,10 +315,9 @@ function fixSpecText(display String, text String, exe String, given Options, cho
 	end 'targets'
 	let shared = prepareSharedRuntimes(needed, given: given)
 	let libraries = prepareFixLibraries(checked, programs: loaded.tests.count(), given: given)
-	let skips = codeSkipTable()
 	var all = FixResult.new()
 	for test in loaded.tests 'tests'
-		var result = fixSpecTestAt(shared, libraries: libraries, lanes: CheckLanes.ownLane, given: given, exe: exe, skips: skips, display: loaded.display, text: loaded.text, test: test, checkOnly: false, choices: choices)
+		var result = fixSpecTestAt(shared, libraries: libraries, lanes: CheckLanes.ownLane, given: given, exe: exe, display: loaded.display, text: loaded.text, test: test, checkOnly: false, choices: choices)
 		all.say(result.out)
 		all.tally.add(result.tally)
 		for edit in result.edits 'edits'

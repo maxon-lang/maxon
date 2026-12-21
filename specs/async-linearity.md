@@ -1,7 +1,7 @@
 ---
 feature: async-linearity
 status: stable
-keywords: [async, await, green-threads, promise, linearity, E3100, ownership]
+keywords: [async, await, coroutine, promise, linearity, E3100, E3142, E3102, ownership]
 category: concurrency
 ---
 
@@ -9,59 +9,39 @@ category: concurrency
 
 ## Documentation
 
-`await` is **linear**: the green thread a promise names is awaited **at most once** on any single flow
-path. The awaited thunk owns its result and hands it over at the await, so a second await of the same
-thread would take a second reference to a payload the thunk only ever owned once — the two releases
-underflow the refcount and free it twice. A second await that is **reachable** from a first is therefore
-a compile error, **E3100** — the double free is made *unrepresentable* rather than survived at runtime.
+`await` is **linear**: a promise is awaited **at most once** on any single flow path. The coroutine hands its
+result over at the await, so a second await of the same promise would take a result the promise no longer holds.
+A second await that is **reachable** from a first is therefore a compile error: the double consume is made
+*unrepresentable* rather than survived at runtime.
 
-Linearity is a property of the **green thread**, not of the identifier text or the promise's SSA value.
-In the compiler the promise's SSA `ValueId` already *is* the stable thread identity: an alias (`let q = p`) binds
-`q` to `p`'s value verbatim, and a cross-block read resolves to that same value — so awaiting through
-either name awaits the one thread. Re-arming a binding (`p = async g()`) mints a **new** thread, so
-awaiting it again is the first await of *that* thread, not a second await of the old one.
+A promise has one owner. `let q = p` moves the promise into `q`, so a use of `p` afterwards is a use of a moved
+value; the coroutine is awaited once, through `q`. Assigning a new `async` call to a binding starts a new
+coroutine, so awaiting that binding again is the first await of the new one.
 
-### Which code speaks — E3142, E3102 and E3100 divide this family, and the division is deliberate
+### Which code speaks: E3142, E3102 and E3100 divide this family
 
-**WRITTEN ONCE, HERE**, because the rule belongs to the rule's own spec and not beside each case that
-reaches it.
+- **E3142: "this promise was already consumed"** is the ordinary answer. The two consumes that hand a promise back
+  (`await` / `try await`, and `.cancel()`) mark the promise consumed, so any later use of its name is refused at
+  the name: a second `await`, a `cancel` after an `await`, and equally a NON-consuming read like `q.isComplete()`.
+- **E3102: "use of moved value"** is for a promise that was handed to another OWNER rather than consumed: bound to
+  another name, passed as a call argument, stored into a container or a union payload.
+- **E3100: "this promise has already been awaited"** is the flow-sensitive backstop for the consume no later use
+  shows: a **single lexical `await` inside a loop**, over a promise started outside it, which consumes the promise
+  on every iteration. There is no second read for a use guard to reject; only reachability across the back edge
+  finds it.
 
-- **E3142 — "this promise was already consumed"** is the ordinary answer, and the one the parser gives. The
-  two consumes that hand the thread back to the RUNTIME (`await` / `try await`, and `.cancel()`) record the
-  consume against the green thread's own identity, so **any later use of any name that spells that thread**
-  is refused at the name — a second `await`, a `cancel` after an `await`, and equally a NON-consuming read
-  like `q.isComplete()`, which no linearity check could ever see. Because it is keyed on the thread and not on a
-  binding, an **alias** (`let q = p`) is covered by the same record as the binding that spawned it.
-- **E3102 — "use of moved value"** stays for a promise that was handed to another OWNER rather than
-  reclaimed: passed as a call argument, stored into a container or a union payload. The thread is alive and
-  someone else has it, which is exactly what that sentence says.
-- **E3100 — "this promise has already been awaited"** stays as the flow-sensitive backstop for the consume
-  the parser cannot see: a **single lexical `await` inside a loop**, over a promise spawned outside it,
-  which consumes one thread on every iteration. There is no second read for a use guard to reject; only
-  reachability across the back edge finds it.
-
-All three refuse the program, and the caret is on the offending line in each — what differs is which
-sentence describes what the author actually wrote.
+All three refuse the program, and the caret is on the offending line in each. What differs is which sentence
+describes what the author wrote.
 
 The check is **flow-sensitive reachability**, not lexical position, and it has to be in both directions:
 
-- two awaits of one promise in **mutually exclusive** branches are each the only await on their own
-  path, and are allowed — neither can reach the other;
-- a **single** `await` sitting in a loop, over a promise spawned **outside** the loop, awaits the same
-  thread on every iteration — the await is reachable from itself across the back-edge, and is refused.
+- two awaits of one promise in **mutually exclusive** branches are each the only await on their own path, and are
+  allowed;
+- a **single** `await` in a loop, over a promise started **outside** the loop, awaits the same promise on every
+  iteration, and is refused.
 
-These cases are **scalar twins** of `specs/async-await.md`'s linearity tests, which gate on `File.exists`;
-the linearity rule is structural and fires identically for a scalar promise.
-
-**Targets — the green-thread substrate gate; see `async-scheduler.md`'s *Targets* section for the one
-statement of it.** These cases spawn and await, so they reach the scheduler's entries, which every native
-lane provides and wasm32-wasi refuses with `E3104`.
-
-⚠⚠ **THE RULE IS TARGET-NEUTRAL, AND SO IS EVERY CASE.** A legal `async` spawn needs a callee that YIELDS
-(`E3073` otherwise), the only yield primitive is `Scheduler.yield()`, and that lowers to `__gt_resched`. So on
-wasm32-wasi the thunk reaches a gated construct no matter how it is written, but `E3104` is reported only when
-the program has no other diagnostic, so the `E3100` a case exists to pin prints alone and no case carries a
-marker.
+These cases are the scalar twins of the linearity tests in `specs/async-await.md`: the rule is structural and
+fires identically for a scalar promise.
 
 ## Tests
 
@@ -115,11 +95,8 @@ typealias Integer = int(i64.min to i64.max)
 error E3100: specs/async-linearity/async-linearity.error.double-await-in-loop.maxon:12:17: this promise has already been awaited: 'await' is linear — a promise is awaited exactly once, because the awaited thunk hands its result over and a second await would release it twice
 ```
 
-<!-- test: async-linearity.error.double-await-through-alias -->
-<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
-Linearity is a property of the GREEN THREAD, not of the identifier text. `let q = p` gives one green
-thread a second name; awaiting through both names awaits it twice. In the compiler `q` and `p` are the SAME SSA
-value, so the second await is refused with no thread-id sidetable — the value IS the thread's identity.
+<!-- test: async-linearity.error.a-promise-moved-to-another-name-is-not-awaited-through-the-first -->
+A promise has one owner. `let q = p` moves the promise into `q`, so awaiting `p` afterwards is a use of a moved value; the coroutine is awaited once, through `q`.
 ```maxon
 function makeValue() returns Integer
 	Scheduler.yield()
@@ -131,20 +108,17 @@ function main() returns ExitCode
 	let q = p
 	let a = await p
 	let b = await q
-	return (a + b) as ExitCode
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3142: <fragment>:11:16: this promise was already consumed by an earlier 'await': a promise owns a green thread, and a green thread has exactly one owner — the consume reclaims the thread's struct, so a later use of any name that spells it reads memory the scheduler has taken back. An alias names the same thread. Re-arm the binding from a fresh `async` spawn to use the name again
+error E3102: <fragment>:10:16: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
 ```
 
-<!-- test: async-linearity.error.double-await-through-alias-in-branch -->
-<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
-The same alias, made in a DIFFERENT block from the `async` that spawned the thread. A cross-block read
-of the promise resolves to the same SSA value it was spawned as (there is no re-tag), so `p` and `q`
-inside the branch name one thread — and awaiting both is the second await it is.
+<!-- test: async-linearity.error.a-promise-moved-to-another-name-in-a-branch-is-not-awaited-through-the-first -->
+The same move, made in a different block from the `async` that started the coroutine: `let q = p` inside the branch moves the promise, and awaiting `p` there is a use of a moved value. The path that skips the branch awaits `p` itself.
 ```maxon
 function makeValue() returns Integer
 	Scheduler.yield()
@@ -161,22 +135,20 @@ function main() returns ExitCode
 		let q = p
 		let a = await p
 		let b = await q
-		return (a + b) as ExitCode
+		return try (a + b) as ExitCode otherwise panic("out of range")
 	end 'branch'
-	return 0 as ExitCode
+	let c = await p
+	return try c as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3142: <fragment>:16:17: this promise was already consumed by an earlier 'await': a promise owns a green thread, and a green thread has exactly one owner — the consume reclaims the thread's struct, so a later use of any name that spells it reads memory the scheduler has taken back. An alias names the same thread. Re-arm the binding from a fresh `async` spawn to use the name again
+error E3102: <fragment>:15:17: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
 ```
 
-<!-- test: async-linearity.error.double-await-alias-outlives-rebind -->
-<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
-Re-arming `p` does NOT end the first thread's life while `q` still names it. The reachability walk stops
-a path only when the promise's DEFINITION is re-passed (a re-arm); reassigning `p` mints a NEW value, so
-`q` still names the first thread when it is awaited — and that await is the second one, refused.
+<!-- test: async-linearity.a-promise-moved-to-another-name-leaves-the-first-name-free-to-start-a-new-coroutine -->
+Moving a promise into `q` leaves `p` free to be assigned a new `async` call. Each coroutine is awaited once: the first through `q`, the second through `p`.
 ```maxon
 function makeValue() returns Integer
 	Scheduler.yield()
@@ -186,17 +158,16 @@ end 'makeValue'
 function main() returns ExitCode
 	var p = async makeValue()
 	let q = p
-	let a = await p
 	p = async makeValue()
-	let b = await q
-	let c = await p
-	return (a + b + c) as ExitCode
+	let a = await q
+	let b = await p
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```maxoncstderr
-error E3142: <fragment>:12:16: this promise was already consumed by an earlier 'await': a promise owns a green thread, and a green thread has exactly one owner — the consume reclaims the thread's struct, so a later use of any name that spells it reads memory the scheduler has taken back. An alias names the same thread. Re-arm the binding from a fresh `async` spawn to use the name again
+```exitcode
+42
 ```
 
 <!-- test: async-linearity.error.double-await-after-ternary-arm -->
@@ -370,13 +341,8 @@ typealias Integer = int(i64.min to i64.max)
 22
 ```
 
-<!-- test: async-linearity.await-aliased-in-ternary-arms -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The same, through an ALIAS: `p` and `q` are one green thread under two names, and the two arms await it
-through different names. Linearity keys on the THREAD, so it sees one thread awaited in each of two
-exclusive arms — one await per path, and legal. This is the intersection of the two facts that must both
-hold: the alias must UNIFY (or `await p; await q` in sequence would double-free), and the arms must stay
-EXCLUSIVE (or unifying them would reject this).
+<!-- test: async-linearity.a-promise-moved-to-another-name-is-awaited-through-the-new-name-in-both-ternary-arms -->
+The alias half of the previous case: after `let q = p` the owner is `q`, and the two exclusive arms of a conditional expression each await it, which is one await per path. Only the arm taken runs, so the coroutine is awaited once whichever arm that is.
 ```maxon
 function makeValue() returns Integer
 	Scheduler.yield()
@@ -390,53 +356,48 @@ end 'no'
 function main() returns ExitCode
 	let p = async makeValue()
 	let q = p
-	let v = (await p) if no() else (await q)
-	return (v + 1) as ExitCode
+	let v = (await q) if no() else (await q)
+	print("{try v + 1 otherwise panic("out of range")}\n")
+	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```exitcode
+```stdout
 22
 ```
+```exitcode
+0
+```
 
-<!-- test: async-linearity.error.use-after-await-through-alias -->
-<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
-⭐ **A CONSUME POISONS EVERY NAME THAT SPELLS THE THREAD, NOT ONLY THE ONE THAT OWNS IT.** `let q = p`
-enrols no second owner — `q` simply reads `p`'s value — so a consume that poisoned only the owned-set
-entry would leave `q` fully live over a green thread the runtime has already reclaimed, and
-`isComplete()` would answer off a GT struct already back on the scheduler's free list — no diagnostic, no
-crash. That is the shape a peek gives an ownership defect: a plausible number.
-
-⚠ The peek is what makes this observable at all. `q` could not be awaited a second time — E3100 catches
-that — but `q.isComplete()` is a NON-consuming read, and no linearity check exists that can see one.
+<!-- test: async-linearity.error.a-promise-moved-to-another-name-is-not-awaited-through-the-first-in-a-conditional-arm -->
+The same move, then an await of `p` in an arm of a conditional expression: that is a use of a moved value in the arm, whichever arm is taken. `q` is awaited after it.
 ```maxon
 function makeValue() returns Integer
 	Scheduler.yield()
-	return 42
+	return 21
 end 'makeValue'
+
+function no() returns bool
+	return false
+end 'no'
 
 function main() returns ExitCode
 	let p = async makeValue()
 	let q = p
-	let a = await p
-	let done = 1 if q.isComplete() else 0
-	return (a + done) as ExitCode
+	let v = (await p) if no() else 0
+	let w = await q
+	return try (v + w) as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3142: <fragment>:11:18: this promise was already consumed by an earlier 'await': a promise owns a green thread, and a green thread has exactly one owner — the consume reclaims the thread's struct, so a later use of any name that spells it reads memory the scheduler has taken back. An alias names the same thread. Re-arm the binding from a fresh `async` spawn to use the name again
+error E3102: <fragment>:14:17: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
 ```
 
-<!-- test: async-linearity.error.use-after-cancel-through-alias -->
-<!-- skip: language difference: a value has one owner, so binding a promise to another name moves it and a later use of the first name is a use of a moved value, where maxon's second name is an alias of the same green thread (docs/DIFFERENCES.md: A value has one owner) -->
-The same hole down the `cancel` road, and it is the same hole because `cancel` reaches the same consume
-door (`consumePromiseThread`) that `await` does, and the struct it would read is the one
-`__gt_promise_drop` reclaims. `cancel` is not a
-weaker consume than `await`; it renounces the result instead of taking it, and the thread is equally
-gone.
+<!-- test: async-linearity.error.a-moved-promise-is-not-read-through-its-first-name -->
+A promise has one owner, so `let q = p` leaves `p` without one. Awaiting `q` and then reading `p.isComplete()`, a read that consumes nothing, is a use of a moved value: no name of a coroutine that has been awaited is read.
 ```maxon
 function makeValue() returns Integer
 	Scheduler.yield()
@@ -446,20 +407,63 @@ end 'makeValue'
 function main() returns ExitCode
 	let p = async makeValue()
 	let q = p
+	let a = await q
+	let done = 1 if p.isComplete() else 0
+	return try (a + done) as ExitCode otherwise panic("out of range")
+end 'main'
+
+typealias Integer = int(i64.min to i64.max)
+```
+```maxoncstderr
+error E3102: <fragment>:11:18: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
+```
+
+<!-- test: async-linearity.error.a-moved-promise-is-not-read-after-its-new-name-cancels -->
+The same hole down the `cancel` road: `let q = p` leaves `p` without an owner, `q.cancel()` renounces the coroutine, and reading `p.isComplete()` afterwards is a use of a moved value whichever way the coroutine ended. `cancel` is not a weaker consume than `await`: the coroutine is gone either way.
+```maxon
+function makeValue() returns Integer
+	Scheduler.yield()
+	return 42
+end 'makeValue'
+
+function main() returns ExitCode
+	let p = async makeValue()
+	let q = p
+	q.cancel()
+	let done = 1 if p.isComplete() else 0
+	return try (7 + done) as ExitCode otherwise panic("out of range")
+end 'main'
+
+typealias Integer = int(i64.min to i64.max)
+```
+```maxoncstderr
+error E3102: <fragment>:11:18: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
+```
+
+<!-- test: async-linearity.error.a-promise-is-not-read-after-its-cancel -->
+A cancelled promise is consumed: `cancel` renounces the coroutine and gives its thread back, so reading `p.isComplete()` afterwards, a read that consumes nothing, still reads a thread that is no longer there.
+```maxon
+function makeValue() returns Integer
+	Scheduler.yield()
+	return 42
+end 'makeValue'
+
+function main() returns ExitCode
+	let p = async makeValue()
 	p.cancel()
-	let done = 1 if q.isComplete() else 0
-	return (7 + done) as ExitCode
+	let done = 1 if p.isComplete() else 0
+	return try (7 + done) as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3142: <fragment>:11:18: this promise was already consumed by an earlier 'cancel': a promise owns a green thread, and a green thread has exactly one owner — the consume reclaims the thread's struct, so a later use of any name that spells it reads memory the scheduler has taken back. An alias names the same thread. Re-arm the binding from a fresh `async` spawn to use the name again
+error E3142: <fragment>:10:18: this promise was already consumed by an earlier 'cancel': a promise owns a green thread, and a green thread has exactly one owner — the consume reclaims the thread's struct, so a later use of any name that spells it reads memory the scheduler has taken back. An alias names the same thread. Re-arm the binding from a fresh `async` spawn to use the name again
 ```
 
 <!-- test: async-linearity.error.cancel-twice -->
-`cancel` is linear for the reason `await` is: it routes to `__gt_promise_drop`, which reclaims the GT
-struct and returns it to the free list, so a second one hands the allocator a slot it has already taken
+`cancel` is linear for the reason `await` is: it renounces the coroutine and its record goes back to the
+free list (`asyncCancel`, `putFreeGreen`), so a second one hands the allocator a slot it has already taken
 back.
 ```maxon
 function makeValue() returns Integer

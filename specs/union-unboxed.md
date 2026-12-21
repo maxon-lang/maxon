@@ -964,9 +964,8 @@ end 'main'
 0
 ```
 
-<!-- test: payload-free-cases-past-the-seventh-key-are-built-and-matched-without-a-box -->
-<!-- MmTrace -->
-`Wide` has seven cases that carry a payload and four that carry none. Only the payload cases count against the seven tags, so it is a word: building the four payload-free cases through a call and matching them allocates nothing, and the empty trace below is what says so. A box would show a `Wide` allocation per call.
+<!-- test: payload-free-cases-past-the-seventh-key-are-built-and-matched-without-an-allocation -->
+`Wide` has seven cases that carry a payload and four that carry none, declared among them. Building the four payload-free cases through a call and matching them allocates nothing: a case that carries nothing has nothing to build, so the four calls stand between two readings of the allocation count and the count does not move. A case built anew at each call would count one allocation per call.
 ```maxon
 typealias Weight = int(0 to 1000)
 
@@ -1019,19 +1018,21 @@ function weigh(w Wide) returns Weight
 end 'weigh'
 
 function main() returns ExitCode
-	return (weigh(pick(2)) + weigh(pick(0)) + weigh(pick(3)) + weigh(pick(1))) as ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
+	let total = weigh(pick(2)) + weigh(pick(0)) + weigh(pick(3)) + weigh(pick(1))
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	if allocs != 0 'built'
+		return 99
+	end 'built'
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 91
 ```
-```mm-trace
-
-```
 
 <!-- test: every-case-of-a-wide-union-binds-its-own-payload -->
-<!-- MmTrace -->
-The values are built out of declaration order, so a binding that read the wrong key's payload, or a payload-free case that read as a payload one, would hand the arm a misaligned pointer or the wrong weight. Each of the eleven cases is matched, and `main` counts the ones that answered wrongly.
+The values are built out of declaration order, so a binding that read the wrong key's payload, or a payload-free case that read as a payload one, would hand the arm a misaligned pointer or the wrong weight. Each of the eleven cases is matched, and `failuresOfEveryCase` counts the ones that answered wrongly. Every payload it builds is freed when it returns: the frees counted across the call equal the allocations.
 ```maxon
 typealias Weight = int(0 to 1000)
 
@@ -1078,7 +1079,7 @@ function expect(actual Weight, wanted Weight, failures ExitCode) returns ExitCod
 	return failures if actual == wanted else (try failures + 1 otherwise panic("out of range"))
 end 'expect'
 
-function main() returns ExitCode
+function failuresOfEveryCase() returns ExitCode
 	let spot = Wide.spot(Point.create(7, label: "p"))
 	let blob = Wide.blob(ByteArray.create(11))
 	let failed = Wide.failed
@@ -1103,62 +1104,26 @@ function main() returns ExitCode
 	failures = expect(weigh(done), wanted: 20, failures: failures)
 	failures = expect(weigh(other), wanted: 502, failures: failures)
 	return failures
+end 'failuresOfEveryCase'
+
+function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
+	let freesBefore = HeapStats.threadFrees()
+	let failures = failuresOfEveryCase()
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	let frees = try HeapStats.threadFrees() - freesBefore otherwise panic("a counter falls")
+	if allocs == 0 or frees != allocs 'released'
+		return 99
+	end 'released'
+	return failures
 end 'main'
 ```
 ```exitcode
 0
 ```
-```mm-trace
-mm_alloc StringRecord #1 size=58
-mm_alloc Point #2 size=16
-mm_incref StringRecord #1 rc=2
-mm_alloc StringRecord #3 size=58
-mm_decref StringRecord #1 rc=1
-mm_decref StringRecord #1 rc=0
-mm_free StringRecord #1
-mm_alloc ArrayRecord #4 size=75
-mm_alloc StringRecord #5 size=59
-mm_alloc StringRecord #6 size=62
-mm_alloc StringRecord #7 size=58
-mm_alloc Point #8 size=16
-mm_incref StringRecord #7 rc=2
-mm_alloc StringRecord #9 size=58
-mm_decref StringRecord #7 rc=1
-mm_decref StringRecord #7 rc=0
-mm_free StringRecord #7
-mm_alloc ArrayRecord #10 size=70
-mm_alloc StringRecord #11 size=58
-mm_alloc Point #12 size=16
-mm_incref StringRecord #11 rc=2
-mm_alloc StringRecord #13 size=58
-mm_decref StringRecord #11 rc=1
-mm_decref StringRecord #11 rc=0
-mm_free StringRecord #11
-mm_decref Point #12 rc=0
-mm_decref StringRecord #13 rc=0
-mm_free StringRecord #13
-mm_free Point #12
-mm_decref ArrayRecord #10 rc=0
-mm_free ArrayRecord #10
-mm_decref Point #8 rc=0
-mm_decref StringRecord #9 rc=0
-mm_free StringRecord #9
-mm_free Point #8
-mm_decref StringRecord #6 rc=0
-mm_free StringRecord #6
-mm_decref StringRecord #5 rc=0
-mm_free StringRecord #5
-mm_decref ArrayRecord #4 rc=0
-mm_free ArrayRecord #4
-mm_decref Point #2 rc=0
-mm_decref StringRecord #3 rc=0
-mm_free StringRecord #3
-mm_free Point #2
-```
 
 <!-- test: ordinal-and-name-read-every-case-of-a-union-with-payload-free-keys -->
-<!-- MmTrace -->
-`Mixed` declares its payload-free cases around its two payload cases, so the keys differ from the declaration order and the payload-free cases past the seventh key are stored apart from the tag bits. `.ordinal` and `.name` answer the declaration position and the declared name for every case.
+`Mixed` declares its eight payload-free cases around its two payload cases, some of them past the seventh case. `.ordinal` and `.name` answer the declaration position and the declared name for every case, whatever cases are declared around it.
 ```maxon
 typealias Weight = int(0 to 1000)
 
@@ -1217,86 +1182,9 @@ end 'main'
 5 fifth
 4 fourth
 ```
-```mm-trace
-mm_alloc InterpolationScratch #1 size=20
-mm_alloc StringRecord #2 size=66
-mm_decref InterpolationScratch #1 rc=0
-mm_free InterpolationScratch #1
-mm_decref StringRecord #2 rc=0
-mm_free StringRecord #2
-mm_alloc StringRecord #3 size=58
-mm_alloc Point #4 size=16
-mm_incref StringRecord #3 rc=2
-mm_alloc StringRecord #5 size=58
-mm_decref StringRecord #3 rc=1
-mm_decref StringRecord #3 rc=0
-mm_free StringRecord #3
-mm_alloc InterpolationScratch #6 size=20
-mm_alloc StringRecord #7 size=64
-mm_decref InterpolationScratch #6 rc=0
-mm_free InterpolationScratch #6
-mm_decref StringRecord #7 rc=0
-mm_free StringRecord #7
-mm_decref Point #4 rc=0
-mm_decref StringRecord #5 rc=0
-mm_free StringRecord #5
-mm_free Point #4
-mm_alloc InterpolationScratch #8 size=20
-mm_alloc StringRecord #9 size=65
-mm_decref InterpolationScratch #8 rc=0
-mm_free InterpolationScratch #8
-mm_decref StringRecord #9 rc=0
-mm_free StringRecord #9
-mm_alloc InterpolationScratch #10 size=20
-mm_alloc StringRecord #11 size=65
-mm_decref InterpolationScratch #10 rc=0
-mm_free InterpolationScratch #10
-mm_decref StringRecord #11 rc=0
-mm_free StringRecord #11
-mm_alloc InterpolationScratch #12 size=20
-mm_alloc StringRecord #13 size=65
-mm_decref InterpolationScratch #12 rc=0
-mm_free InterpolationScratch #12
-mm_decref StringRecord #13 rc=0
-mm_free StringRecord #13
-mm_alloc StringRecord #14 size=58
-mm_alloc InterpolationScratch #15 size=20
-mm_alloc StringRecord #16 size=64
-mm_decref InterpolationScratch #15 rc=0
-mm_free InterpolationScratch #15
-mm_decref StringRecord #16 rc=0
-mm_free StringRecord #16
-mm_decref StringRecord #14 rc=0
-mm_free StringRecord #14
-mm_alloc InterpolationScratch #17 size=20
-mm_alloc StringRecord #18 size=67
-mm_decref InterpolationScratch #17 rc=0
-mm_free InterpolationScratch #17
-mm_decref StringRecord #18 rc=0
-mm_free StringRecord #18
-mm_alloc InterpolationScratch #19 size=20
-mm_alloc StringRecord #20 size=66
-mm_decref InterpolationScratch #19 rc=0
-mm_free InterpolationScratch #19
-mm_decref StringRecord #20 rc=0
-mm_free StringRecord #20
-mm_alloc InterpolationScratch #21 size=20
-mm_alloc StringRecord #22 size=65
-mm_decref InterpolationScratch #21 rc=0
-mm_free InterpolationScratch #21
-mm_decref StringRecord #22 rc=0
-mm_free StringRecord #22
-mm_alloc InterpolationScratch #23 size=20
-mm_alloc StringRecord #24 size=66
-mm_decref InterpolationScratch #23 rc=0
-mm_free InterpolationScratch #23
-mm_decref StringRecord #24 rc=0
-mm_free StringRecord #24
-```
 
 <!-- test: a-wide-union-var-is-reassigned -->
-<!-- MmTrace -->
-A `var` moves between payload cases, payload-free cases of both storages, and back, each assignment releasing what the old value held.
+A `var` moves between payload cases, payload-free cases, and back, each assignment releasing what the old value held. It ends on `done`, which holds nothing, so while `w` is still in scope every allocation its values made has been freed: the frees counted since before its first value equal the allocations.
 ```maxon
 typealias Weight = int(0 to 1000)
 
@@ -1340,6 +1228,8 @@ function weigh(w Wide) returns Weight
 end 'weigh'
 
 function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
+	let freesBefore = HeapStats.threadFrees()
 	var w = Wide.text("one")
 	w = Wide.point(Point.create(2, label: "p"))
 	w = Wide.idle
@@ -1350,41 +1240,21 @@ function main() returns ExitCode
 	w = Wide.bytes(ByteArray.create(9))
 	let grown = weigh(w)
 	w = Wide.done
-	return (grown + weigh(w)) as ExitCode
+	let last = weigh(w)
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	let frees = try HeapStats.threadFrees() - freesBefore otherwise panic("a counter falls")
+	if allocs == 0 or frees != allocs 'released'
+		return 99
+	end 'released'
+	return try (grown + last) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 10
 ```
-```mm-trace
-mm_alloc StringRecord #1 size=60
-mm_alloc StringRecord #2 size=58
-mm_alloc Point #3 size=16
-mm_incref StringRecord #2 rc=2
-mm_alloc StringRecord #4 size=58
-mm_decref StringRecord #2 rc=1
-mm_decref StringRecord #2 rc=0
-mm_free StringRecord #2
-mm_decref StringRecord #1 rc=0
-mm_free StringRecord #1
-mm_decref Point #3 rc=0
-mm_decref StringRecord #4 rc=0
-mm_free StringRecord #4
-mm_free Point #3
-mm_alloc ArrayRecord #5 size=69
-mm_decref ArrayRecord #5 rc=0
-mm_free ArrayRecord #5
-mm_alloc ArrayRecord #6 size=69
-mm_alloc ArrayRecord #7 size=73
-mm_decref ArrayRecord #6 rc=0
-mm_free ArrayRecord #6
-mm_decref ArrayRecord #7 rc=0
-mm_free ArrayRecord #7
-```
 
 <!-- test: or-arms-and-default-over-the-payload-free-cases-of-a-wide-union -->
-<!-- MmTrace -->
-An `or` arm that names payload-free cases of both storages folds into compares of their keys, and a `default throws` keeps the test of the last case it lists: `skipped` and `text` reach the default, `done` and `failed` their arms.
+An `or` arm that names payload-free cases, before and past the seventh, matches each of them, and a `default throws` keeps the test of the last case it lists: `skipped` and `text` reach the default, `done` and `failed` their arms.
 ```maxon
 typealias Weight = int(-1 to 100000)
 
@@ -1448,39 +1318,9 @@ end 'main'
 ```exitcode
 0
 ```
-```mm-trace
-mm_alloc StringRecord #1 size=58
-mm_decref StringRecord #1 rc=0
-mm_free StringRecord #1
-mm_alloc InterpolationScratch #2 size=21
-mm_alloc StringRecord #3 size=62
-mm_decref InterpolationScratch #2 rc=0
-mm_free InterpolationScratch #2
-mm_decref StringRecord #3 rc=0
-mm_free StringRecord #3
-mm_alloc StringRecord #4 size=58
-mm_decref StringRecord #4 rc=0
-mm_free StringRecord #4
-mm_alloc InterpolationScratch #5 size=21
-mm_alloc InterpolationScratch #6 size=21
-mm_alloc InterpolationScratch #7 size=21
-mm_alloc InterpolationScratch #8 size=21
-mm_alloc StringRecord #9 size=69
-mm_decref InterpolationScratch #5 rc=0
-mm_free InterpolationScratch #5
-mm_decref InterpolationScratch #6 rc=0
-mm_free InterpolationScratch #6
-mm_decref InterpolationScratch #7 rc=0
-mm_free InterpolationScratch #7
-mm_decref InterpolationScratch #8 rc=0
-mm_free InterpolationScratch #8
-mm_decref StringRecord #9 rc=0
-mm_free StringRecord #9
-```
 
 <!-- test: from-name-builds-the-payload-free-cases-of-a-wide-union -->
-<!-- MmTrace -->
-`fromName` builds a payload-free case of either storage and refuses the name of a payload case.
+`fromName` builds a payload-free case, before or past the seventh, and refuses the name of a payload case and a name no case has. Neither the cases it builds nor its refusals allocate: the nine lookups stand between two readings of the allocation count and the count does not move.
 ```maxon
 union Wide
 	idle
@@ -1516,20 +1356,21 @@ function lookup(name String) returns ExitCode
 end 'lookup'
 
 function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
 	let sum = lookup("idle") + lookup("done") + lookup("failed") + lookup("skipped") + lookup("eight") + lookup("nine") + lookup("ten") + lookup("text") + lookup("nothing")
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	if allocs != 0 'built'
+		return 99
+	end 'built'
 	return try sum as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 28
 ```
-```mm-trace
-
-```
 
 <!-- test: a-wide-union-in-an-array-is-cloned-and-dropped -->
-<!-- MmTrace -->
-Elements of every storage sit in one array, which is walked, then a payload case and a payload-free case are cloned. The clone of a payload case owns a copy of its payload, and the clone of a payload-free case is the same word.
+Payload cases and payload-free cases, before and past the seventh, sit in one array, which is walked, then a payload case and a payload-free case are cloned. The clone of a payload case owns a copy of its payload, so the clone allocates; the clone of a payload-free case is the same value and allocates nothing.
 ```maxon
 typealias Weight = int(0 to 1000)
 
@@ -1585,72 +1426,28 @@ function main() returns ExitCode
 		total = try total + weigh(w) otherwise panic("out of range")
 	end 'eachWide'
 	let payload = Wide.point(Point.create(11, label: "p"))
+	let allocsBeforeCopy = HeapStats.threadAllocations()
 	let copy = payload.clone()
+	let copyAllocs = try HeapStats.threadAllocations() - allocsBeforeCopy otherwise panic("a counter falls")
 	let bare = Wide.eight
+	let allocsBeforeAgain = HeapStats.threadAllocations()
 	let again = bare.clone()
-	return (total + weigh(copy) + weigh(again)) as ExitCode
+	let againAllocs = try HeapStats.threadAllocations() - allocsBeforeAgain otherwise panic("a counter falls")
+	if copyAllocs == 0 'copiesItsPayload'
+		return 98
+	end 'copiesItsPayload'
+	if againAllocs != 0 'carriesNothing'
+		return 99
+	end 'carriesNothing'
+	return try (total + weigh(copy) + weigh(again)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 56
 ```
-```mm-trace
-mm_alloc ArrayRecord #1 size=48
-mm_alloc ElementBuffer #2 size=32
-mm_alloc StringRecord #3 size=58
-mm_alloc Point #4 size=16
-mm_incref StringRecord #3 rc=2
-mm_alloc StringRecord #5 size=58
-mm_decref StringRecord #3 rc=1
-mm_decref StringRecord #3 rc=0
-mm_free StringRecord #3
-mm_alloc StringRecord #6 size=61
-mm_alloc ElementBuffer #7 size=64
-mm_decref ElementBuffer #2 rc=0
-mm_free ElementBuffer #2
-mm_alloc StringRecord #8 size=58
-mm_alloc Point #9 size=16
-mm_incref StringRecord #8 rc=2
-mm_alloc StringRecord #10 size=58
-mm_decref StringRecord #8 rc=1
-mm_decref StringRecord #8 rc=0
-mm_free StringRecord #8
-mm_alloc StringRecord #11 size=58
-mm_alloc Point #12 size=16
-mm_incref StringRecord #11 rc=2
-mm_alloc StringRecord #13 size=58
-mm_decref StringRecord #11 rc=1
-mm_decref StringRecord #11 rc=0
-mm_free StringRecord #11
-mm_alloc Point #14 size=16
-mm_alloc StringRecord #15 size=58
-mm_decref Point #14 rc=0
-mm_decref StringRecord #15 rc=0
-mm_free StringRecord #15
-mm_free Point #14
-mm_decref Point #12 rc=0
-mm_decref StringRecord #13 rc=0
-mm_free StringRecord #13
-mm_free Point #12
-mm_decref ArrayRecord #1 rc=0
-mm_decref Point #4 rc=0
-mm_decref StringRecord #5 rc=0
-mm_free StringRecord #5
-mm_free Point #4
-mm_decref StringRecord #6 rc=0
-mm_free StringRecord #6
-mm_decref Point #9 rc=0
-mm_decref StringRecord #10 rc=0
-mm_free StringRecord #10
-mm_free Point #9
-mm_decref ElementBuffer #7 rc=0
-mm_free ElementBuffer #7
-mm_free ArrayRecord #1
-```
 
 <!-- test: a-wide-union-with-payload-free-cases-is-shared-with-a-service -->
-<!-- MmTrace -->
-Words of every storage travel to a service: a payload-free case stored past the tag bits owns nothing and is shared as it is, and a payload case is shared and then read by both sides.
+Payload-free cases, before and past the seventh, and payload cases travel to a service: a payload-free case owns nothing and is shared as it is, and a payload case is shared and then read by both sides.
 ```maxon
 typealias Weight = int(0 to 1000)
 
@@ -1724,53 +1521,4 @@ end 'main'
 ```
 ```exitcode
 0
-```
-```mm-trace
-mm_alloc ServiceStartRecord #1 size=8
-mm_alloc Store.handle #2 size=8
-mm_alloc InterpolationScratch #3 size=21
-mm_alloc StringRecord #4 size=60
-mm_decref InterpolationScratch #3 rc=0
-mm_free InterpolationScratch #3
-mm_alloc Point #5 size=16
-mm_incref StringRecord #4 rc=2
-mm_alloc StringRecord #6 size=60
-mm_decref StringRecord #4 rc=1
-mm_decref StringRecord #4 rc=0
-mm_free StringRecord #4
-mm_alloc InterpolationScratch #7 size=21
-mm_alloc StringRecord #8 size=61
-mm_decref InterpolationScratch #7 rc=0
-mm_free InterpolationScratch #7
-mm_alloc Store #9 size=8
-mm_decref ServiceStartRecord #1 rc=0
-mm_free ServiceStartRecord #1
-mm_decref Point #5 rc=0
-mm_decref StringRecord #6 rc=0
-mm_free StringRecord #6
-mm_free Point #5
-mm_decref StringRecord #8 rc=0
-mm_free StringRecord #8
-mm_alloc InterpolationScratch #10 size=20
-mm_alloc InterpolationScratch #11 size=20
-mm_alloc InterpolationScratch #12 size=20
-mm_alloc InterpolationScratch #13 size=20
-mm_alloc InterpolationScratch #14 size=20
-mm_alloc StringRecord #15 size=67
-mm_decref InterpolationScratch #10 rc=0
-mm_free InterpolationScratch #10
-mm_decref InterpolationScratch #11 rc=0
-mm_free InterpolationScratch #11
-mm_decref InterpolationScratch #12 rc=0
-mm_free InterpolationScratch #12
-mm_decref InterpolationScratch #13 rc=0
-mm_free InterpolationScratch #13
-mm_decref InterpolationScratch #14 rc=0
-mm_free InterpolationScratch #14
-mm_decref StringRecord #15 rc=0
-mm_free StringRecord #15
-mm_decref Store.handle #2 rc=0
-mm_free Store.handle #2
-mm_decref Store #9 rc=0
-mm_free Store #9
 ```

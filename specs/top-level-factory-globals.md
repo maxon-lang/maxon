@@ -8,22 +8,23 @@ category: language
 
 ## Documentation
 
-A module-level `let`, and a `static let` in a type, is initialized by a literal. A call in its initializer is
-refused: **E3220** names the call and the binding it initializes. This holds for every kind of callee: a user
-`static` factory, a generic alias's `create()`, a factory of a stdlib module, a factory in another file or
-directory, a factory returning a record, a tuple alias, a generic alias, a boxed union or an interface, and a
-call given arguments.
+A module-level `let`, and a `static let` in a type, is a constant of the program: it is initialized by a literal or
+by a call of a **literal factory**, a static function of a type that is not generic, itself not generic and throwing
+nothing, whose body is one `return` of a record literal over its parameters and constants (`Database.create()` with
+`return Self{n: 7}`). Any other call in its initializer is refused: **E3220** names the call and the binding it
+initializes. This holds for every other kind of callee: a generic type's `create()`, a factory whose body runs code or
+returns a tuple, a generic alias, a boxed union, an interface or a record built by another call, a factory of a stdlib
+module that is no literal factory (`FilePath.separator()`), and a call given arguments that are themselves such calls.
 
-The refusal is a property of the program, not of the callee: the callee's visibility, existence and
-arguments are not reported beside it. The fix is the one the message states: write a literal
-(`X from [..]`, `[..]` and `{..}` are literals, not calls), or build the value where it is used, in a function
+A call the program could not make anywhere is refused first for that: an undefined function is `E3004`, and one that its
+module does not export `E3008`, without an `E3220` beside it. The fix for `E3220` is the one the message states: write a
+literal (`X from [..]`, `[..]` and `{..}` are literals, not calls), or build the value where it is used, in a function
 that returns it.
 
 ## Tests
 
 <!-- test: error.user-generic-instance-factory-at-file-scope -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level or `static` `let` calls `Box.create`, which is no literal factory, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -44,12 +45,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:14:9: the initializer of 'b' calls 'Box.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:14:9: the initializer of 'b' calls 'Box.create': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.user-generic-instance-with-no-create-at-file-scope -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level `let` calls `IntBox.create`, which `Box` does not declare: the program is refused as the same call in a function body is (E3004).
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -70,7 +70,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:14:9: the initializer of 'b' calls 'Box.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3004: <fragment>:14:16: call to undefined function 'Box with Count.create'
 ```
 
 <!-- test: error.user-generic-instance-with-no-create-in-a-function-body -->
@@ -148,8 +148,7 @@ end 'main'
 ```
 
 <!-- test: error.arguments-to-a-generic-instance-create-at-file-scope -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level or `static` `let` calls `Box.create`, which is no literal factory, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -170,7 +169,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:14:9: the initializer of 'b' calls 'Box.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:14:9: the initializer of 'b' calls 'Box.create': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: arguments-to-a-generic-instance-create-in-a-function-body -->
@@ -222,8 +221,7 @@ end 'main'
 ```
 
 <!-- test: error.borrowed-record-argument-is-released -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Counter.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level or `static` `let` calls `Counter.create`, which is no literal factory, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -246,17 +244,16 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:14:9: the initializer of 'c' calls 'Counter.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:16:9: the initializer of 'c' calls 'Counter.create': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.cross-file-file-private-generic-create -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Box.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level `let` in another module calls `api.IntBox.create`, which its module does not export: the program is refused for the call's visibility (E3008), and the initializer is not judged further.
 ```maxon
 // --- file: api/box.maxon
-export typealias Count = int(0 to u64.max)
+public typealias Count = int(0 to u64.max)
 
-export type Box uses T
+public type Box uses T
 	export var n as Count
 
 	static function create() returns Self
@@ -264,17 +261,17 @@ export type Box uses T
 	end 'create'
 end 'Box'
 
-export typealias IntBox = Box with Count
+public typealias IntBox = Box with Count
 
 // --- file: bin/main.maxon
-let b = IntBox.create()
+let b = api.IntBox.create()
 
 function main() returns ExitCode
 	return b.n
 end 'main'
 ```
 ```maxoncstderr
-error E3220: bin/<fragment>:16:9: the initializer of 'b' calls 'Box.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3008: bin/<fragment>:16:20: '(Box with T).create' is not exported from module api: mark it 'export' to use it from module bin
 ```
 
 <!-- test: error.cross-file-file-private-generic-create-in-a-function-body -->
@@ -304,8 +301,7 @@ error E3008: bin/specs/top-level-factory-globals/error.cross-file-file-private-g
 ```
 
 <!-- test: error.consumed-and-borrowed-arguments-in-one-call -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Mixed.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level or `static` `let` calls `Mixed.create`, which is no literal factory, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -318,7 +314,7 @@ type Mixed
 	export var n as Count
 	export var tag as String
 
-	static function create(kept Bytes, seen Bytes, tag String) returns Self
+	static function create(consumes kept Bytes, seen Bytes, consumes tag String) returns Self
 		return Self{kept: kept, n: seen.count() as Count, tag: tag}
 	end 'create'
 end 'Mixed'
@@ -327,16 +323,17 @@ let m = Mixed.create(Bytes.create(0), seen: Bytes.create(0), tag: "hi")
 
 function main() returns ExitCode
 	print("{m.tag}\n")
-	return m.n + (m.kept.count() as Count)
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:16:9: the initializer of 'm' calls 'Mixed.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:18:9: the initializer of 'm' calls 'Mixed.create': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
-<!-- test: error.same-file-file-private-factory -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Database.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: a-literal-factory-fills-a-global -->
+The initializer of a module-level `let` calls `Database.create`, a literal factory: a static function of a type that is
+not generic, whose body is one `return` of a record literal over its parameters and constants. The call is the literal
+with its arguments written in, so the global holds the record.
 ```maxon
 type Database
 	export var n as Integer
@@ -349,18 +346,17 @@ end 'Database'
 let db = Database.create()
 
 function main() returns ExitCode
-	return db.n
+	return try db.n as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```maxoncstderr
-error E3220: <fragment>:10:10: the initializer of 'db' calls 'Database.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```exitcode
+7
 ```
 
 <!-- test: error.factory-returning-a-foreign-record -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Outer.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level or `static` `let` calls `Outer.build`, which is no literal factory, so the program is refused (E3220).
 ```maxon
 type Inner
 	export var v as Integer
@@ -385,12 +381,11 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3220: <fragment>:16:9: the initializer of 'a' calls 'Outer.build': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:16:9: the initializer of 'a' calls 'Outer.build': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.factory-returning-a-foreign-record-that-owns-a-managed-field -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Outer.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level or `static` `let` calls `Outer.build`, which is no literal factory, so the program is refused (E3220).
 ```maxon
 type Inner
 	export var tag as String
@@ -414,44 +409,42 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:16:9: the initializer of 'a' calls 'Outer.build': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:16:9: the initializer of 'a' calls 'Outer.build': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.factory-returning-a-record-declared-in-another-file -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Outer.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level or `static` `let` calls `Outer.build`, which is no literal factory, so the program is refused (E3220).
 ```maxon
 // --- file: api/inner.maxon
-export type Inner
+public type Inner
 	export var v as Integer
 
-	export static function make() returns Self
+	public static function make() returns Self
 		return Self{v: 7}
 	end 'make'
 end 'Inner'
 
-export typealias Integer = int(i64.min to i64.max)
+public typealias Integer = int(i64.min to i64.max)
 // --- file: api/outer.maxon
-export type Outer
-	export static function build() returns Inner
+public type Outer
+	public static function build() returns Inner
 		return Inner.make()
 	end 'build'
 end 'Outer'
 
 // --- file: bin/main.maxon
-let a = Outer.build()
+let a = api.Outer.build()
 
 function main() returns ExitCode
 	return a.v
 end 'main'
 ```
 ```maxoncstderr
-error E3220: bin/<fragment>:20:9: the initializer of 'a' calls 'Outer.build': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: bin/<fragment>:20:9: the initializer of 'a' calls 'Outer.build': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.factory-returning-a-tuple-alias -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Maker.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level or `static` `let` calls `Maker.build`, which is no literal factory, so the program is refused (E3220).
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -471,16 +464,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:11:9: the initializer of 'a' calls 'Maker.build': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:12:9: the initializer of 'a' calls 'Maker.build': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.factory-returning-a-tuple-alias-declared-in-another-file -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Maker.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level or `static` `let` calls `Maker.build`, which is no literal factory, so the program is refused (E3220).
 ```maxon
 // --- file: api/a-maker.maxon
-export type Maker
-	export static function build() returns Pair
+public type Maker
+	public static function build() returns Pair
 		return (11, 22)
 	end 'build'
 end 'Maker'
@@ -488,10 +480,10 @@ end 'Maker'
 // --- file: api/z-pair.maxon
 public typealias Num = int(0 to 1000)
 
-export typealias Pair = (Num, Num)
+public typealias Pair = (Num, Num)
 
 // --- file: bin/main.maxon
-let a = Maker.build()
+let a = api.Maker.build()
 
 function main() returns ExitCode
 	print("{a.0} {a.1}\n")
@@ -499,12 +491,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: bin/<fragment>:14:9: the initializer of 'a' calls 'Maker.build': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: bin/<fragment>:15:9: the initializer of 'a' calls 'Maker.build': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.factory-returning-a-tuple-that-owns-heap -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Maker.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level or `static` `let` calls `Maker.build`, which is no literal factory, so the program is refused (E3220).
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -524,12 +515,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:11:9: the initializer of 'a' calls 'Maker.build': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:12:9: the initializer of 'a' calls 'Maker.build': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.factory-returning-a-tuple-whose-spelling-is-already-canonical -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Maker.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level or `static` `let` calls `Maker.build`, which is no literal factory, so the program is refused (E3220).
 ```maxon
 typealias Both = (String, String)
 
@@ -547,12 +537,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:10:9: the initializer of 'a' calls 'Maker.build': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:10:9: the initializer of 'a' calls 'Maker.build': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.factory-returning-a-generic-alias -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Maker.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level or `static` `let` calls `Maker.build`, which is no literal factory, so the program is refused (E3220).
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -579,7 +568,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:20:9: the initializer of 'a' calls 'Maker.build': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:20:9: the initializer of 'a' calls 'Maker.build': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: factory-returning-a-generic-alias-in-a-function-body -->
@@ -612,8 +601,7 @@ end 'main'
 ```
 
 <!-- test: error.factory-returning-a-boxed-union -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Maker.build`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level or `static` `let` calls `Maker.build`, which is no literal factory, so the program is refused (E3220).
 ```maxon
 union Shape
 	circle(r Integer)
@@ -638,7 +626,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3220: <fragment>:13:9: the initializer of 'a' calls 'Maker.build': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:13:9: the initializer of 'a' calls 'Maker.build': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: factory-returning-a-boxed-union-in-a-function-body -->
@@ -669,11 +657,10 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.cross-file-file-private-factory -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Database.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level `let` in another module calls `api.Database.create`, which its module does not export: the program is refused for the call's visibility (E3008), and the initializer is not judged further.
 ```maxon
 // --- file: api/db.maxon
-export type Database
+public type Database
 	export var n as Integer
 
 	static function create() returns Self
@@ -681,16 +668,16 @@ export type Database
 	end 'create'
 end 'Database'
 
-export typealias Integer = int(i64.min to i64.max)
+public typealias Integer = int(i64.min to i64.max)
 // --- file: bin/main.maxon
-let db = Database.create()
+let db = api.Database.create()
 
 function main() returns ExitCode
 	return db.n
 end 'main'
 ```
 ```maxoncstderr
-error E3220: bin/<fragment>:13:10: the initializer of 'db' calls 'Database.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3008: bin/<fragment>:13:23: 'Database.create' is not exported from module api: mark it 'export' to use it from module bin
 ```
 
 <!-- test: error.cross-file-file-private-factory-in-a-function-body -->
@@ -716,8 +703,7 @@ error E3008: bin/specs/top-level-factory-globals/error.cross-file-file-private-f
 ```
 
 <!-- test: error.stdlib-factory-reached-from-the-initializer -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `FilePath.separator`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level or `static` `let` calls `FilePath.separator`, which is no literal factory, so the program is refused (E3220).
 ```maxon
 let sep = FilePath.separator()
 
@@ -726,26 +712,29 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:2:11: the initializer of 'sep' calls 'FilePath.separator': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:2:11: the initializer of 'sep' calls 'FilePath.separator': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
-<!-- test: error.stdlib-factory-with-arguments-reached-from-the-initializer -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `BuildConfig.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+<!-- test: a-stdlib-literal-factory-fills-a-global -->
+The initializer of a module-level `let` calls `BuildConfig.create` with constant arguments. It is a literal factory of the
+library, so the call is the record with the arguments written in, and the global holds it.
 ```maxon
 let cfg = BuildConfig.create(StringArray.create(0), output: "app.exe", debug_info: false)
 
 function main() returns ExitCode
-	return cfg.sources.count() as ExitCode
+	print("{cfg.output}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:2:11: the initializer of 'cfg' calls 'BuildConfig.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```exitcode
+0
+```
+```stdout
+app.exe
 ```
 
 <!-- test: error.stdlib-generic-create-reached-as-a-factory-argument -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Map.create`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level or `static` `let` calls `Map.create`, which is no literal factory, so the program is refused (E3220).
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -754,7 +743,7 @@ typealias StrMap = Map with (String, Count)
 type Holder
 	export var table as StrMap
 
-	static function create(table StrMap) returns Self
+	static function create(consumes table StrMap) returns Self
 		return Self{table: table}
 	end 'create'
 end 'Holder'
@@ -766,12 +755,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:13:9: the initializer of 'h' calls 'Map.create': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:14:23: the initializer of 'h' calls 'Map.create': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: error.a-factory-returning-an-interface-cannot-fill-a-global -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-The initializer of a module-level or `static` `let` calls `Square.shape`, and a module-level initializer calls nothing, so the program is refused (E3220).
+The initializer of a module-level or `static` `let` calls `Square.shape`, which is no literal factory, so the program is refused (E3220).
 ```maxon
 typealias Side = int(0 to 100)
 
@@ -802,7 +790,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:24:9: the initializer of 'g' calls 'Square.shape': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: <fragment>:24:9: the initializer of 'g' calls 'Square.shape': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
 <!-- test: a-factory-returning-an-interface-is-held-by-a-local -->

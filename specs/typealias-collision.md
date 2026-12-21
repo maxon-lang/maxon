@@ -9,7 +9,7 @@ category: parser-edge-cases
 
 ## Documentation
 
-When two files in different directories both export a typealias with the same bare name, both declarations are accepted at decl time. The collision becomes a **use-site error** when a third file references the bare name without a qualifying namespace prefix:
+When two files in different directories both export a typealias with the same bare name, both declarations are accepted at decl time. A third module never reaches either by its bare name: another module's names are always qualified by its path, so the bare name is refused at its use, and the message names each declaring module:
 
 ```text
 // api/types.maxon and legacy/types.maxon both export `Score`.
@@ -18,23 +18,15 @@ let a = 50 as api.Score
 let b = 100 as legacy.Score
 ```
 
-A bare `Score` reference from `app/main.maxon` triggers **E3063** asking the user to qualify it:
+A bare `Score` reference from `app/main.maxon` is **E3011**, which names the qualified spellings (a `from` head or a static call's base is **E2004** with the same words):
 
 ```text
-error E3063: Ambiguous type name 'Score': more than one visible declaration matches it.
-  Qualify it as one of: api.Score, legacy.Score
+error E3011: Unknown type 'Score': a declaration of another module is named with its module, as 'api.Score' or 'legacy.Score'
 ```
 
 The qualifying namespace is the declaring file's directory (joined with `.` for nested directories — e.g. `lib.fmt.Score` for a file at `lib/fmt/types.maxon`). A declaration at the project root is spelled `export.Score`, and the standard library's is spelled `stdlib.Score`.
 
-A bare type name resolves in this order, and the first step that has a declaration decides:
-
-1. **The reading file's own directory's declaration.** A file that declares an unmarked `Score`, or whose directory declares an exported one, means that one by its bare `Score`, whatever other directories export.
-2. **Else the project root's declaration.** A declaration in a root-level file is what a bare name means in every directory that declares none of its own.
-3. **Else the one visible declaration.** One author declaration the reader may name is the answer.
-4. **Else E3063.** Two or more visible declarations, none in the reader's directory or the root, are ambiguous at the reference.
-
-The rule covers every kind of type name — ranged, function, generic and tuple aliases, and `type`, `enum`, `union` and `interface` declarations, in any mix — and every position a type name is written in, including a static call's base, a `from` head and a top-level constant's cast target. A nested directory's declaration does not outrank its enclosing directory's: each directory is its own scope, so a reader in either means its own.
+A bare type name means the declaration of the reading file's own directory, whether it is unmarked or exported, whatever other directories export. A declaration of another directory is written with its directory path, in every position a type name is written, including a static call's base, a `from` head and a top-level constant's cast target. A nested directory is a module of its own: a reader in `Compiler/` means `Compiler`'s `Tally` by the bare name and the nested one as `Compiler.Coverage.Tally`, and an `export` reaches the tree of its module's parent where `public` reaches every module.
 
 What is NOT a candidate:
 
@@ -45,15 +37,13 @@ What is NOT a candidate:
 
 Two declarations of one name in ONE directory, whatever their visibility, are refused where they are declared (E3061 for two aliases, E3006 otherwise), and so are two in one file, because a top-level name is declared once per directory. A directory whose path cannot be written as a qualifier is refused when the compile starts (E3182): a top-level piece that is `stdlib`, `export`, `runtime` or a keyword, or any piece that is not a name (`my-dir`).
 
-The rule is the same for a FUNCTION typealias (`export typealias Step = function(…) returns …`): two exported declarations of one bare name earn E3063 at the reference, whether or not the two shapes agree.
-
-This mirrors **E3095** for function-name ambiguity — same model, different registry.
+The rule is the same for a FUNCTION typealias (`export typealias Step = function(…) returns …`): a bare name that two other modules export is refused at the reference, whether or not the two shapes agree.
 
 ## Tests
 
-<!-- test: error.exported-typealias-collision -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-Two files in different directories both export `Score`. A bare reference from a third file is rejected with E3063. The diagnostic is emitted at the parse site, with exactly the candidate ordering pinned below.
+<!-- test: error.a-bare-name-two-modules-export-is-refused-naming-both-modules -->
+Two files in different directories both export `Score`. A bare reference from a third module is refused (E3011), and
+the message names each declaring module so the author can qualify it.
 ```maxon
 // --- file: api/types.maxon
 export typealias Score = int(0 to 100)
@@ -68,7 +58,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3063: app/specs/typealias-collision/error.exported-typealias-collision.maxon:10:16: Ambiguous type name 'Score': more than one visible declaration matches it. Qualify it as one of: api.Score, legacy.Score
+error E3011: app/<fragment>:10:13: Unknown type 'Score': a declaration of another module is named with its module, as 'api.Score' or 'legacy.Score'
 ```
 
 
@@ -98,11 +88,12 @@ end 'main'
 
 
 <!-- test: exported-typealias-collision-multi-segment-namespace -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-A collision between a deeply-nested file (`lib/fmt/types.maxon`) and a top-level file (`legacy/types.maxon`) is disambiguated via the full directory chain — `lib.fmt.Score` vs `legacy.Score`. Confirms the parser's dotted-name walk consumes multi-segment qualifiers.
+A collision between a deeply-nested file (`lib/fmt/types.maxon`) and a top-level file (`legacy/types.maxon`) is
+disambiguated by the full directory path, `lib.fmt.Score` against `legacy.Score`. The nested declaration is
+`public`, since an `export` of `lib/fmt` reaches only the tree of `lib`.
 ```maxon
 // --- file: lib/fmt/types.maxon
-export typealias Score = int(0 to 50)
+public typealias Score = int(0 to 50)
 
 // --- file: legacy/types.maxon
 export typealias Score = int(0 to 100)
@@ -114,7 +105,7 @@ end 'seed'
 
 function main() returns ExitCode
 	let b = 65
-	let score = seed() as lib.fmt.Score
+	let score = try seed() as lib.fmt.Score otherwise panic("out of range")
 	return ((score as legacy.Score) + b) as ExitCode
 end 'main'
 ```
@@ -164,18 +155,16 @@ end 'main'
 
 
 <!-- test: a-directorys-own-export-outranks-its-nested-directorys -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 A file in `Compiler/` exports `Tally` over `int(0 to 200)`, and a file in the nested `Compiler/Coverage/`
-subdirectory exports another over `int(0 to 100)`. Both are visible to the reader, a third file in `Compiler/`,
-and the reader's own directory decides: its bare `Tally` is `Compiler.Tally`. `150` fits only that one, so a
-bare `Tally` read as the nested declaration would be E3005. The nested declaration is named through its
-directory.
+subdirectory, a module of its own, declares another over `int(0 to 100)`. A third file in `Compiler/` means its own
+directory's by the bare `Tally`: `150` fits only that one. The nested declaration is named through its directory,
+`Compiler.Coverage.Tally`, and is `public` to be reached from `app/`.
 ```maxon
 // --- file: Compiler/types.maxon
 export typealias Tally = int(0 to 200)
 
 // --- file: Compiler/Coverage/types.maxon
-export typealias Tally = int(0 to 100)
+public typealias Tally = int(0 to 100)
 
 // --- file: Compiler/main.maxon
 export function readerOwn() returns ExitCode
@@ -193,7 +182,7 @@ function seedOuter() returns Compiler.Tally
 end 'seedOuter'
 
 function main() returns ExitCode
-	return readerOwn() + (seedNested() as ExitCode) - (seedOuter() as ExitCode) - 100
+	return try Compiler.readerOwn() + (seedNested() as ExitCode) - (seedOuter() as ExitCode) - 100 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -201,19 +190,17 @@ end 'main'
 ```
 
 <!-- test: a-nested-directorys-own-export-outranks-its-enclosing-directorys -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-The same pair read from the nested directory: a file in `Compiler/Coverage/` means its own directory's `Tally`,
-over `int(0 to 100)`, and not the enclosing directory's that is visible to it too. `main` hands `nestedKeep` a
-value of `Compiler.Coverage.Tally`, which only a parameter declared with that alias accepts: two declarations of
-one name are two types.
+The same pair read from the nested directory: a file in `Compiler/Coverage/` means its own directory's `Tally`, over
+`int(0 to 100)`, by the bare name. `main` hands `nestedKeep` a value of `Compiler.Coverage.Tally`, which only a
+parameter declared with that alias accepts: two declarations of one name are two types.
 ```maxon
 // --- file: Compiler/types.maxon
 export typealias Tally = int(0 to 200)
 
 // --- file: Compiler/Coverage/types.maxon
-export typealias Tally = int(0 to 100)
+public typealias Tally = int(0 to 100)
 
-export function nestedKeep(n Tally) returns Tally
+public function nestedKeep(n Tally) returns Tally
 	return n
 end 'nestedKeep'
 
@@ -227,7 +214,7 @@ function seedWide() returns Compiler.Tally
 end 'seedWide'
 
 function main() returns ExitCode
-	return (nestedKeep(seedNested()) as ExitCode) + (seedWide() as ExitCode) - 198
+	return try (Compiler.Coverage.nestedKeep(seedNested()) as ExitCode) + (seedWide() as ExitCode) - 198 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -260,10 +247,9 @@ end 'main'
 ```
 
 
-<!-- test: error.three-way-ambiguous-typealias -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-E3063's candidate list with THREE competitors, declared `zulu`, `alpha`, `mid` and rendered
-lexicographically — `insertCandidateName`'s sort, shared with E3095 for the reason given there.
+<!-- test: error.a-bare-name-three-modules-export-is-refused-naming-all-three -->
+Three modules, `zulu`, `alpha` and `mid`, each export `Score`. The refusal of the bare name lists the three modules
+in lexicographic order.
 ```maxon
 // --- file: zulu/t.maxon
 export typealias Score = int(0 to 100)
@@ -281,13 +267,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3063: app/specs/typealias-collision/error.three-way-ambiguous-typealias.maxon:13:16: Ambiguous type name 'Score': more than one visible declaration matches it. Qualify it as one of: alpha.Score, mid.Score, zulu.Score
+error E3011: app/<fragment>:13:13: Unknown type 'Score': a declaration of another module is named with its module, as 'alpha.Score' or 'mid.Score' or 'zulu.Score'
 ```
 
 
-<!-- test: error.exported-function-alias-collision-is-ambiguous-at-the-reference -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-A FUNCTION typealias collides on the same terms as a ranged one. Two directories export `Step` over the identical shape; the shapes agreeing does not make the bare reference unambiguous, because either declaration is one the reader may legally name.
+<!-- test: error.a-bare-function-alias-two-modules-export-is-refused-at-the-reference -->
+A function typealias is refused on the same terms as a ranged one. Two directories export `Step` over the identical
+shape; the shapes agreeing does not make the bare reference reach either, so it is refused at the reference.
 ```maxon
 // --- file: api/t.maxon
 export typealias Step = function(int) returns int
@@ -307,40 +293,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3063: app/specs/typealias-collision/error.exported-function-alias-collision-is-ambiguous-at-the-reference.maxon:11:16: Ambiguous type name 'Step': more than one visible declaration matches it. Qualify it as one of: api.Step, legacy.Step
+error E3011: app/<fragment>:11:16: Unknown type 'Step': a declaration of another module is named with its module, as 'api.Step' or 'legacy.Step'
 ```
 
-<!-- test: error.exported-function-alias-collision-over-two-shapes-is-still-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-The twin of the case above with the two exported `Step`s declared over DIFFERENT shapes. The answer is the same E3063: disagreeing shapes are a reason the reader cannot be assumed to mean either one, not a way to pick between them.
-```maxon
-// --- file: api/t.maxon
-export typealias Step = function(int) returns int
-
-// --- file: legacy/t.maxon
-export typealias Step = function(String) returns String
-
-// --- file: app/main.maxon
-typealias Integer = int(i64.min to i64.max)
-
-function run(f Step) returns Integer
-	return f(1)
-end 'run'
-
-function main() returns ExitCode
-	return run(function(n Integer) gives n + 1) as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3063: app/specs/typealias-collision/error.exported-function-alias-collision-over-two-shapes-is-still-ambiguous.maxon:11:16: Ambiguous type name 'Step': more than one visible declaration matches it. Qualify it as one of: api.Step, legacy.Step
-```
-
-<!-- test: error.ambiguous-typealias-is-anchored-on-the-name-token -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-**WHERE E3063 POINTS**, pinned on its own because an anchor deserves a case that can only be
-satisfied one way. The binding name is 21 characters, so the NAME token's column
-(36) cannot be confused with the cast operand's (30) or with the statement's. The type token is the one
-the user has to rewrite, so it is the one the diagnostic anchors on.
+<!-- test: error.a-bare-name-two-modules-export-is-refused-at-the-as-of-a-cast -->
+The refusal of a cast target points at the `as` of the cast. The binding name is 21 characters, so the `as` column
+(33) cannot be confused with the binding's (6), the operand's (30), the type token's (36) or the statement's.
 ```maxon
 // --- file: api/types.maxon
 export typealias Score = int(0 to 100)
@@ -355,32 +313,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3063: app/specs/typealias-collision/error.ambiguous-typealias-is-anchored-on-the-name-token.maxon:10:36: Ambiguous type name 'Score': more than one visible declaration matches it. Qualify it as one of: api.Score, legacy.Score
-```
-
-
-<!-- test: error.exported-cross-form-typealias-collision -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-Two exported aliases of one name in different directories, in DIFFERENT FORMS — one ranged, one
-function. They get the same rule the same-form pair gets four cases above, not an `E3061` at
-DECLARATION time: two exported declarations are accepted and the ambiguity is a property of the USE. The form they are written in is not what decides
-whether a reader can tell them apart. Both are accepted; a bare reference from a third file is E3063,
-naming both candidates exactly as the same-form case does.
-```maxon
-// --- file: api/types.maxon
-export typealias Score = int(0 to 100)
-
-// --- file: legacy/types.maxon
-export typealias Score = function() returns ExitCode
-
-// --- file: app/main.maxon
-function main() returns ExitCode
-	let x = 50 as Score
-	return x
-end 'main'
-```
-```maxoncstderr
-error E3063: app/specs/typealias-collision/error.exported-cross-form-typealias-collision.maxon:10:16: Ambiguous type name 'Score': more than one visible declaration matches it. Qualify it as one of: api.Score, legacy.Score
+error E3011: app/<fragment>:10:33: Unknown type 'Score': a declaration of another module is named with its module, as 'api.Score' or 'legacy.Score'
 ```
 
 
@@ -499,9 +432,9 @@ end 'main'
 12
 ```
 
-<!-- test: error.a-generic-alias-exported-by-two-directories-is-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-A generic alias collides on the same terms as a ranged one.
+<!-- test: error.a-bare-generic-alias-two-modules-export-is-refused -->
+A generic alias is refused on the same terms as a ranged one: two directories export `Bag`, and a bare `Bag` in a
+parameter type of a third module is refused naming both.
 ```maxon
 // --- file: lib/t.maxon
 export typealias Bag = Array with ExitCode
@@ -521,7 +454,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3063: app/<fragment>:9:18: Ambiguous type name 'Bag': more than one visible declaration matches it. Qualify it as one of: alt.Bag, lib.Bag
+error E3011: app/<fragment>:9:18: Unknown type 'Bag': a declaration of another module is named with its module, as 'alt.Bag' or 'lib.Bag'
 ```
 
 <!-- test: generic-tuple-and-nominal-names-are-named-by-their-directory -->
@@ -649,9 +582,9 @@ end 'main'
 ```
 
 <!-- test: a-user-type-and-the-librarys-type-are-each-named-by-their-directory -->
-<!-- skip: language difference: ParseError has the case outOfRange, for a number past the range of the type a fromString reads, which a match on its cases names, where maxon's has invalidFormat alone (docs/DIFFERENCES.md: ParseError has the case outOfRange) -->
-`stdlib.X` reaches the library's type and `lib.X` the user's — in a struct FIELD (recorded by the declaration
-sweep), a throws clause, a static call and an enum case (7 + 10 + 2 + 20).
+`stdlib.X` reaches the library's type and `lib.X` the user's, in a struct FIELD (recorded by the declaration
+sweep), a throws clause, a static call and an enum case (7 + 10 + 2 + 20). The match on the library's `ParseError`
+names all its cases, `outOfRange` too.
 ```maxon
 // --- file: lib/clock.maxon
 export type Clock
@@ -680,7 +613,8 @@ type Holder
 end 'Holder'
 
 function parsed(text String) returns ExitCode throws stdlib.ParseError
-	return (try int.fromString(text)) as ExitCode
+	let value = try int.fromString(text)
+	return try value as ExitCode otherwise panic("out of range")
 end 'parsed'
 
 function main() returns ExitCode
@@ -688,23 +622,23 @@ function main() returns ExitCode
 	let started = stdlib.Clock.nowMs()
 	let theirs = match h.theirs 'which'
 		invalidFormat gives 10
+		outOfRange gives 11
 	end 'which'
 	let ours = match h.ours 'which'
 		mine gives 1
 		yours gives 2
 	end 'which'
 	let n = try parsed("x") otherwise 20
-	return h.mine.ticks + theirs + ours + n + (0 if started >= 0 else 1)
+	return try h.mine.ticks + theirs + ours + n + (0 if started >= 0 else 1) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 39
 ```
 
-<!-- test: error.an-ambiguous-array-from-head-is-refused -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-Two directories export an `Array` instance alias of one name, so a bare `from` head in a third file could build
-either and must be qualified.
+<!-- test: error.a-bare-array-from-head-two-modules-export-is-refused -->
+Two directories export an `Array` instance alias of one name, so a bare `from` head in a third module reaches
+neither and is refused as an undefined name, with the qualified spellings.
 ```maxon
 // --- file: api/types.maxon
 export typealias Small = int(0 to 255)
@@ -722,7 +656,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3063: app/<fragment>:11:11: Ambiguous type name 'Smalls': more than one visible declaration matches it. Qualify it as one of: api.Smalls, legacy.Smalls
+error E2004: app/<fragment>:12:11: Undefined variable 'Smalls': a declaration of another module is named with its module, as 'api.Smalls' or 'legacy.Smalls'
 ```
 
 <!-- test: a-bare-literal-init-head-beside-the-librarys-builds-the-users-type -->
@@ -852,9 +786,9 @@ end 'main'
 23
 ```
 
-<!-- test: error.an-ambiguous-top-level-cast-target-is-refused -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-A top-level constant's cast target is a type position like any other, so an ambiguous one is refused there too.
+<!-- test: error.a-bare-name-two-modules-export-is-refused-in-a-top-level-cast-target -->
+A top-level constant's cast target is a type position like any other, so a bare name that two other modules export
+is refused there too.
 ```maxon
 // --- file: api/types.maxon
 export typealias Score = int(0 to 100)
@@ -870,7 +804,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3063: app/<fragment>:9:15: Ambiguous type name 'Score': more than one visible declaration matches it. Qualify it as one of: api.Score, legacy.Score
+error E3011: app/<fragment>:9:12: Unknown type 'Score': a declaration of another module is named with its module, as 'api.Score' or 'legacy.Score'
 ```
 
 <!-- test: two-unmarked-library-aliases-no-reader-can-both-name-coexist -->

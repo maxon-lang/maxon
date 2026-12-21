@@ -14,7 +14,7 @@ let MissingTierDirective = "tier: stdlib/helpers/nowhere"
 
 let MissingTierDirectory = "stdlib/helpers/nowhere"
 
-let UnexportedProbePin = "error E3008: <fragment>:8:9: 'tierProbe' is not exported from module stdlib.collections.array: mark it 'export' to use it from the project root"
+let UnexportedProbePin = "error E3008: <fragment>:8:9: 'tierProbe' is not exported from module stdlib.collections.array: mark it 'export' to use it from the program staged at the library's root"
 
 let RawIntrinsicRefusal = "error E3185: <fragment>:10:16: call to '__Builtins.currentProcessId' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'Process.id()'"
 
@@ -60,6 +60,18 @@ test 'a library-tier case staged in a module of the library sees that module, an
 	let control = tierCase("tier.control", directive: TierRootDirective, source: tierProbeSource(ArrayModuleOverlay), blocks: [harness.compileErrorBlock(UnexportedProbePin)])
 	homedSpecRunEnds(TierCaseDirName, files: oneFile([sees, control]), exitCode: 0, stdout: harness.passedSummary(2))
 end 'a library-tier case staged in a module of the library sees that module, and the same case at the library root is refused'
+
+// genericProbeSource overlays a generic of the module whose body calls an unexported function that the case never names: the
+// case reads that function only through the body it copies.
+function genericProbeSource(overlayPath String) returns String
+	let overlay = ["// --- stdlib-overlay: {overlayPath}", "function tierProbeOf(value T) uses T returns ExitCode", "\treturn tierProbeCode()", "end 'tierProbeOf'", "", "function tierProbeCode() returns ExitCode", "\treturn 7", "end 'tierProbeCode'", "// --- file: main.maxon"]
+	return harness.sourceText([harness.sourceText(overlay), harness.functionSource("main", statements: ["return tierProbeOf(true)"])])
+end 'genericProbeSource'
+
+test 'a library-tier case staged in a module of the library calls a generic of it whose body calls a function the case does not name'
+	let calls = tierCase("tier.copies-a-generic", directive: ArrayTierDirective, source: genericProbeSource(ArrayModuleOverlay), blocks: [harness.exitCodeBlock(7)])
+	homedSpecRunEnds(TierCaseDirName, files: oneFile([calls]), exitCode: 0, stdout: harness.passedSummary(1))
+end 'a library-tier case staged in a module of the library calls a generic of it whose body calls a function the case does not name'
 
 test 'a library-tier case that names a directory that is no module of the library is refused, naming the file, its line and the directory'
 	let missing = tierCase("tier.missing-directory", directive: MissingTierDirective, source: harness.functionSource("main", statements: ["return 0"]), blocks: [harness.exitCodeBlock(0)])

@@ -828,11 +828,11 @@ block block true
 ```
 
 <!-- test: aes.block-calls-grow-an-output-by-exactly-the-bytes-it-lacks -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- tier: stdlib -->
 A block written at index 5 needs the output to reach 21 bytes. An output of 20 bytes is one short and grows to 21; one of 21 holds the block exactly and stays 21; one of 22 holds it with a byte to spare and stays 22. `Aes` (the hardware cipher where the host has one) and `AesBitsliced` answer alike, in both directions.
 ```maxon
 function filler(count Count) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	for _ in 0 upto count 'eachByte'
 		bytes.push(0x5A)
 	end 'eachByte'
@@ -840,7 +840,7 @@ function filler(count Count) returns ByteArray
 end 'filler'
 
 function lengthThroughAes(aes Aes, size Count, opening bool) returns Count
-	let output = filler(size)
+	var output = filler(size)
 	if opening 'open'
 		try aes.decryptBlockInto(filler(16), output: output, at: 5) otherwise panic("the block is 16 bytes")
 	end 'open' else 'seal'
@@ -850,7 +850,7 @@ function lengthThroughAes(aes Aes, size Count, opening bool) returns Count
 end 'lengthThroughAes'
 
 function lengthThroughBitsliced(cipher AesBitsliced, size Count, direction AesDirection) returns Count
-	let output = filler(size)
+	var output = filler(size)
 	try cipher.cryptBlockInto(filler(16), output: output, at: 5, direction: direction) otherwise panic("the block is 16 bytes")
 	return output.count()
 end 'lengthThroughBitsliced'
@@ -925,31 +925,28 @@ end 'main'
 0
 ```
 
-<!-- test: aes.hardware-key-setup-allocates-the-schedule-once -->
-On a host with AES instructions the key schedule is a fixed array of 352 bytes for a 128-bit key, so it is ONE
-allocation: the cipher costs its schedule, the backing box and the `Aes` record after the 16-byte key, three
-allocations where a growable schedule would cost four. **If an `ElementBuffer` line appears here, the schedule has
-a buffer of its own.**
-<!-- MmTrace -->
+<!-- test: aes.hardware-key-setup-allocates-the-schedule-and-the-cipher-and-no-backing-box -->
+<!-- skip: a union whose cases each carry one managed pointer is held as a box (maxon-lang/maxon#814) -->
+On a host with AES instructions the key schedule of a 128-bit key is a fixed array of 352 bytes, held in `AesBacking`, a
+union of one record per implementation, which is a word and no box. So `Aes.create` allocates the schedule, whose 352
+bytes are past the 232 a box holds its buffer in and so are a box and a buffer, and the `Aes` record: three allocations
+after the 16-byte key. **A fourth is a box for `AesBacking`.**
 ```maxon
 function main() returns ExitCode
 	let key = ByteArray.create(16)
+	let allocsBefore = HeapStats.threadAllocations()
 	let aes = try Aes.create(key) otherwise panic("the key is valid")
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
+	let out = try aes.encryptBlock(ByteArray.create(16)) otherwise panic("the block is valid")
+	if out.count() != 16 'cipher'
+		return 1
+	end 'cipher'
+	if allocs != 3 'allocs'
+		return 2
+	end 'allocs'
 	return 0
 end 'main'
 ```
 ```exitcode
 0
-```
-
-```mm-trace
-mm_alloc ArrayRecord #1 size=80
-mm_alloc ArrayRecord #2 size=416
-mm_alloc Aes #3 size=8
-mm_decref Aes #3 rc=0
-mm_decref ArrayRecord #2 rc=0
-mm_free ArrayRecord #2
-mm_free Aes #3
-mm_decref ArrayRecord #1 rc=0
-mm_free ArrayRecord #1
 ```

@@ -156,7 +156,7 @@ git worktree add --detach .claude/worktrees/<task> HEAD
 - An agent's PowerShell and Bash tools start in the main checkout every call, so `.\tools\gate.ps1 check` or `.\tools\gate.ps1 specs --record`
   written relative runs the main tree's script on the main tree. The brief
   gives each script by its absolute path in the worktree (`pwsh -NoProfile -File <worktree>\tools\gate.ps1 check`).
-- A feature task edits the spec tests its feature changes or unskips in their files and runs those files; the main
+- A feature task edits the spec tests its feature changes in their files and runs those files; the main
   session runs `gate specs --record` after merging, which adds the new passes to `specs/passed.txt`.
 - `git stash` is one stack shared by every worktree: an agent that stashes to build a "before" compiler can pop
   another agent's work. The brief says never to use it; a "before" measurement is taken first, on the unchanged

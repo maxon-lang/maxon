@@ -513,15 +513,12 @@ end 'main'
 error E2015: specs/enum-struct-backing/error.struct-backing-field-type.maxon:7:2: Unsupported: the constant written for field 'label' of the `Meta` backing, which is declared `String` — a backing field takes an INT literal for an integer field, a `true`/`false` for a `bool` field, an int or float literal for a float field, `<ThatEnum>.<case>` of THAT enum for a field of a declared enum, and a nested constant of THAT type (a literal or a factory call) for a field of a declared `type`
 ```
 
-### Error: a payload-bearing union as a backing field
+### A payload-bearing union as a backing field
 
-A PAYLOAD-FREE enum is a legal backing field — its value is its i64 tag. A payload-bearing union is not: it
-is heap-boxed, and every case takes the boxed form, so its value is a box POINTER. Both live in one registry,
-which is exactly how this was admitted: the program below compiled and exited with an access violation,
-`match`ing a box pointer whose address was the tag 1.
+A payload-free enum and a payload-bearing union are both legal backing fields; the union is read as a copy of the constant.
 
-<!-- test: error.struct-backing-boxed-union-field -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
+<!-- test: struct-backing.a-payload-bearing-union-field-is-held -->
+A payload-bearing union is a legal backing field: the constant `Shape.blank` is stored in the backing and the read hands back a copy of the union (`.clone()` of the temporary), which the `match` takes by its own case, so the program returns 3.
 ```maxon
 typealias Num = int(0 to 99)
 
@@ -539,11 +536,17 @@ enum Kind
 end 'Kind'
 
 function main() returns ExitCode
-	return 0
+	let k = Kind.only
+	let shape = k.rawValue.s.clone()
+
+	match shape 'which'
+		circle(r) then return r as ExitCode
+		blank then return 3
+	end 'which'
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/enum-struct-backing/error.struct-backing-boxed-union-field.maxon:14:2: Unsupported: field 's' of the `Meta` backing is declared `Shape`, which has no constant a struct backing can hold — a backing field is an integer, a `bool`, a float, a PAYLOAD-FREE enum, or a declared `type` whose own fields are again those, because the select that reads one field produces a single i64 per case and a nested record is DESCENDED INTO rather than selected. A `String`, a `Character`, an array, an interface, a function, or a payload-bearing union is a heap value that i64 would only be an address of
+```exitcode
+3
 ```
 
 ### Error: a case that omits a field
@@ -626,16 +629,19 @@ A factory call in a raw-value position is read as the struct LITERAL its argumen
 the last field names nothing.
 
 <!-- test: error.struct-backing-arity -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 ```maxon
 typealias Wide = int(0 to 100)
 
 type Meta
 	export let value as Wide
+
+	static function create(value Wide) returns Self
+		return Self{value: value}
+	end 'create'
 end 'Meta'
 
 enum Task
-	quick = Meta.create(1, 2)
+	quick = Meta.create(1, extra: 2)
 end 'Task'
 
 function main() returns ExitCode
@@ -643,17 +649,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/enum-struct-backing/error.struct-backing-arity.maxon:9:2: Unsupported: 2 argument(s) to the `Meta` constant, which declares 1 field(s) — a factory call in this position is read as the struct LITERAL its arguments fill, so an argument past the last field names nothing
+error E3036: <fragment>:13:15: 'Meta.create' expects 1 argument(s) but 2 were provided
 ```
 
-### Error: bare `.rawValue` on a struct-backed enum
+### Bare `.rawValue` on a struct-backed enum
 
-the compiler selects one FIELD of the backing at a time and does not materialize the record, so `.rawValue` with no
-field after it names a value this compiler does not build. The refusal says that, rather than implying
-the value cannot exist.
+`.rawValue` with no field after it is the whole record: a copy the program owns.
 
-<!-- test: error.struct-backing-bare-rawvalue -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
+<!-- test: struct-backing.a-bare-rawvalue-is-the-whole-record -->
+The backing record is a value like any other: a bare `.rawValue` hands back a copy of the `Meta` the case was written with, and the copy's field is the constant, so the program returns 1.
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -667,10 +671,10 @@ end 'Task'
 
 function main() returns ExitCode
 	let t = Task.quick
-	let r = t.rawValue
-	return 0
+	let r = t.rawValue.clone()
+	return r.value as ExitCode
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/enum-struct-backing/error.struct-backing-bare-rawvalue.maxon:14:12: Unsupported: `rawValue` on `enum Task` read as a whole value — its raw value is a `Meta` record, which the compiler selects one FIELD of at a time (`.rawValue.<field>`) rather than materializing. Materializing it here would mint an owned heap record inside an expression, and no case in `/specs/enum-struct-backing.md` asks for one
+```exitcode
+1
 ```

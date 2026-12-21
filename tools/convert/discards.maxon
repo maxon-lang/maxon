@@ -2,10 +2,9 @@
 // value something made). maxon writes `_ = name` to name a binding that its unused-name rule (E3012) would refuse otherwise,
 // which does nothing else, and `let _ = value` as a statement that reads a value: a use that a test of a moved value refuses,
 // or the statement of a block that has nothing else to do (`let _ = 0 as Num`). Such a line goes, and the statement of a match
-// arm becomes the `break` that leaves the match. Where the reading is the point, at a line that a test's expected error names,
-// the discard binds the value to a name of its own, which reads it as maxon does. The one statement of its block stays, with
-// this warning, which skips its test: Maxon has no statement that does nothing, as a binding nothing reads is E3219 and the
-// block left empty is E3082, so the test's author gives the block work of its own.
+// arm becomes the `break` that leaves the match. The one statement of its block stays, with this warning: Maxon has no
+// statement that does nothing, as a binding nothing reads is E3219 and the block left empty is E3082, so the author gives the
+// block work of its own.
 let discardWarning = "language difference: a discard of a value that already exists is E3067, a binding that nothing reads is E3219 and the block whose one statement it is may not be empty (E3082): Maxon has no statement that does nothing (docs/DIFFERENCES.md: A discard takes a value something made)"
 
 // isDiscardEffectWord is whether a word of an operand does something, or ends the value of a match arm's statement.
@@ -13,48 +12,15 @@ function isDiscardEffectWord(word String) returns bool
 	return word == "await" or word == "async" or word == "spawn" or word == "panic" or word == "try" or word == "function" or word == "match" or word == "if" or word == "else" or word == "and" or word == "or" or word == "fallthrough" or word == "gives" or word == "destruct" or word == "modify" or word == "acquire" or word == "with"
 end 'isDiscardEffectWord'
 
-// ignoredName is the start of the name that a read which a discard wrote is bound to.
-let ignoredName = "ignored"
-
-// IgnoredNames gives the names that discards are bound to, `ignored1` on, each one that the program names nowhere.
-type IgnoredNames
-	export var taken as Names
-	export var n as Count
-
-	static function of(lines SourceLines) returns IgnoredNames
-		var taken = Names.create()
-		for l in lines 'lines'
-			for t in l.code 'tokens'
-				if t.kind == TokKind.ident and t.text.startsWith(ignoredName) then taken.insert(t.text.clone())
-			end 'tokens'
-		end 'lines'
-		return IgnoredNames{taken: taken, n: 0}
-	end 'of'
-
-	function next(mutates self) returns String
-		while true 'names'
-			n = try n + 1 otherwise panic("out of range")
-			let name = "{ignoredName}{n}"
-			if not taken.contains(name) then return name
-		end 'names'
-		panic("unreachable")
-	end 'next'
-end 'IgnoredNames'
-
 // dropDiscardsOfExistingValues removes or rewrites each discard of a value that already exists, in maxon's spelling (before
 // the `let` of `let _ =` goes).
-function dropDiscardsOfExistingValues(mutates lines SourceLines, names ProgramNames, mutates w Warner)
-	var fresh = IgnoredNames.of(lines)
+function dropDiscardsOfExistingValues(mutates lines SourceLines, mutates w Warner)
 	for i in 0 upto lines.count() 'lines'
 		if (try lines.get(i) otherwise panic("out of range")).removed then continue 'lines'
 		let code = (try lines.get(i) otherwise panic("out of range")).code.clone()
 		let discard = existingDiscardAt(code)
 		if not discard.found then continue 'lines'
-		// maxon numbers the lines of a fragment from the line of its opening fence.
-		let named = names.expectsError and names.errorLines.contains(try names.lineOffset + (try lines.get(i).origLine otherwise panic("out of range")) + 1 otherwise panic("out of range"))
-		if named 'named'
-			setCode(lines, at: i, code: bindDiscard(code, at: discard.at, bound: discard.bound, name: fresh.next()))
-		end 'named' else if discard.at > 0 'arm'
+		if discard.at > 0 'arm'
 			var out = sliceBetween(code, start: 0, stop: discard.at)
 			var brk = ident("break")
 			brk.line = (try code.get(discard.at) otherwise panic("out of range")).line
@@ -68,25 +34,13 @@ function dropDiscardsOfExistingValues(mutates lines SourceLines, names ProgramNa
 	end 'lines'
 end 'dropDiscardsOfExistingValues'
 
-// bindDiscard writes the discard at at, `let _ = value` or `_ = value`, as `let name = value`.
-function bindDiscard(toks Tokens, at Count, bound bool, name String) returns Tokens
-	let value = tokensFrom(toks, start: try at + (3 if bound else 2) otherwise panic("out of range"))
-	var out = sliceBetween(toks, start: 0, stop: at)
-	out.push(ident("let"))
-	out.push(ident(name))
-	out.push(punct("="))
-	out.append(value)
-	return out
-end 'bindDiscard'
-
 // DiscardAt is where a line's discard of a value that already exists starts, at its `let` if it has one.
 type DiscardAt
 	export var found as bool
 	export var at as Count
-	export var bound as bool
 
-	static function make(found bool, at Count, bound bool) returns DiscardAt
-		return DiscardAt{found: found, at: at, bound: bound}
+	static function make(found bool, at Count) returns DiscardAt
+		return DiscardAt{found: found, at: at}
 	end 'make'
 end 'DiscardAt'
 
@@ -102,10 +56,10 @@ function existingDiscardAt(toks Tokens) returns DiscardAt
 		let bound = textAt(toks, at: start) == "let"
 		let at = (start + 1) if bound else start
 		if (at + 2) >= toks.count() or textAt(toks, at: at) != "_" or textAt(toks, at: at + 1) != "=" then continue 'starts'
-		if isExistingValue(tokensFrom(toks, start: at + 2)) then return DiscardAt.make(true, at: start, bound: bound)
-		return DiscardAt.make(false, at: 0, bound: false)
+		if isExistingValue(tokensFrom(toks, start: at + 2)) then return DiscardAt.make(true, at: start)
+		return DiscardAt.make(false, at: 0)
 	end 'starts'
-	return DiscardAt.make(false, at: 0, bound: false)
+	return DiscardAt.make(false, at: 0)
 end 'existingDiscardAt'
 
 // isExistingValue is whether an operand's tokens are names joined by dots, literals and casts alone.

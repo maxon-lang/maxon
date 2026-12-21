@@ -35,12 +35,12 @@ the graduated group's modules use graduates with it (`_helpers/slotScan.maxon`, 
 of a graduated group (`crypto/curves/CombTables.maxon`) stays generated and
 compared. Never convert a graduated file again: to bring in what maxon changed, read maxon's file and edit the graduated
 one. To find the rules that a graduation leaves without a user, turn a candidate rule off in `tools/convert/`, build it again and
-convert the files that stay converted and the specs: a rule whose removal changes neither is dead once the files have
+convert the files that stay converted: a rule whose removal changes none is dead once the files have
 graduated. Search for the names, not only the rules: the entries of a table (a name in
-`extendedBuiltinRecords`, `extendedBuiltinEnums`, `builtinParamTypes`, `localsHidingModules`, `fileEndings`, which went with `File.maxon`, `FilePath.maxon` and `HeapStats.maxon`, as did `dropUnprovidedMembers` and the tables of the built-in's methods and of the library's raw members that only it read (`builtinMethods`, `libraryRawMembers`, which builtingen wrote); the rule that exported a helper's `public` and kept the codec's names `public` went with `httpHelpers.maxon`, and `Process` of `extendedBuiltinRecords` and the rule that left out a conditional region of built-in names (maxon's `ExitCode`) with `Process.maxon`; `renameBesideBuiltins` (the file's side of the `Mx` prefix), `namesHidingModules` (a field named `stream` is `which`) and the `toString().cstr()` of a path went with `Subprocess.maxon`, while the program's side of the prefix, `typeNamesHere`, `rewriteWithIterator` and `spawnedTypeAfter` stay for the spec conversion): search `tools/convert/` for each name the graduating files
+`extendedBuiltinRecords`, `extendedBuiltinEnums`, `builtinParamTypes`, `localsHidingModules`, `fileEndings`, which went with `File.maxon`, `FilePath.maxon` and `HeapStats.maxon`, as did `dropUnprovidedMembers` and the tables of the built-in's methods and of the library's raw members that only it read (`builtinMethods`, `libraryRawMembers`, which builtingen wrote); the rule that exported a helper's `public` and kept the codec's names `public` went with `httpHelpers.maxon`, and `Process` of `extendedBuiltinRecords` and the rule that left out a conditional region of built-in names (maxon's `ExitCode`) with `Process.maxon`; `renameBesideBuiltins` (the file's side of the `Mx` prefix), `namesHidingModules` (a field named `stream` is `which`) and the `toString().cstr()` of a path went with `Subprocess.maxon`, while the program's side of the prefix, `typeNamesHere`, `rewriteWithIterator` and `spawnedTypeAfter` stay for a program embedded in a converted file): search `tools/convert/` for each name the graduating files
 declare, delete the entries, and prove that converting what stays (each file of `files.txt` that has not graduated, with
-`--listing`) and the spec conversion (`--specs`) write the same bytes before and after, (an entry the spec conversion needs stays:
-`CivilDate` of `unsupportedExtensionTargets`, `typeNamesHere`, and, found by turning each off and comparing the spec conversion,
+`--listing`) writes the same bytes before and after, (an entry that a program embedded in a converted file needs stays:
+`CivilDate` of `unsupportedExtensionTargets`, `typeNamesHere`, and
 `rewriteFileBuffers` with `fileCallLabels` and `dropRawBufferCasts`). A rule that has no user left but that is not keyed to a name
 (`dropBuiltinDeclarations`, `dropLiteralMarkers`, the cases of `library.maxon`) is a general rule of the tool and stays. The groups `crypto/`, `text/` and
 `collections/` have graduated, and so have the files at the library's root (the `core`'s `Interfaces.maxon`, `Hash.maxon`,
@@ -51,10 +51,7 @@ the complete files of `system/` (`Clock.maxon`, `Sleep.maxon`, `Directory.maxon`
 the core's half) and `HeapStats.maxon` of `system/`, and maxon's `helpers/string/unicodeCategory.maxon` and `helpers/string/grapheme.maxon` (in
 `text/characterset` and `text/unicode`): `HttpClient.maxon` of `net/http/` and the TLS helpers of `net/tls` (maxon's `helpers/tls`) have graduated too: what is still
 converted is `Testing.maxon`, of which only `TestFailure` is kept (`providedDeclarations`). `split.txt`'s routes of the graduated
-files (`String.maxon`, `Array.maxon`, `FilePath.maxon` and `Pid` out of `Subprocess.maxon`) stay as the record, and nothing reads them. A rule can have a user that only shows when
-the spec conversion is run too (`dropBufferCStrings`, which `Process.maxon` needed and a spec test still does, and
-`rewriteWithIterator`, which `Subprocess.maxon` needed and `FilePath.maxon` and many spec tests still do): run both.
-
+files (`String.maxon`, `Array.maxon`, `FilePath.maxon` and `Pid` out of `Subprocess.maxon`) stay as the record, and nothing reads them. 
 ## Running the tool
 
 The tool lays out what it converts with the compiler's `fmt`, so build `maxon-bin\.maxon\maxon.exe` first (`.\tools\gate.ps1 build`), or name a
@@ -95,13 +92,13 @@ directory included: `crypto/chacha`), finished by hand and committed as hand-edi
   conversion (one the case means to be a syntax error, or a piece the program joins to another), one built by
   interpolation, one with an escape the tool does not read and one that holds a carriage return (which the current
   language refuses in source) are left as written, with a warning that says which.
-- Without `--specs` the tool handles `.maxon` and `.maxtest`; `--specs` converted maxon's spec files, and is no longer run (see "Spec tests").
+- The tool handles `.maxon` and `.maxtest` files; it converts no spec file (see "Spec tests").
 
 ## Where outputs go
 
 - A stdlib file or a self-contained `maxon-bin/` piece goes under `maxon-bin/<package>/` (for example the PE writer and x64
   tables to `maxon-bin/backend/`, the diagnostic messages to `maxon-bin/diag/`, `stdlib/collections/map/Map.maxon` in place of `maxon-bin/table/`).
-- Runtime pieces (the command-line splitter, UTF-16 conversion) go to `runtime/`. maxon's emitter form (`maxon-bin/Compiler/Runtime/*.maxon` of the old compiler, in the reference checkout `../maxon-old` that `maxon-bin/AGENTS.md` describes) must be
+- Runtime pieces (the command-line splitter, UTF-16 conversion) go to `runtime/`. maxon's emitter form (`maxon-bin/Compiler/Runtime/*.maxon`, read with `git show 3837104a4e:<path>`) must be
   rewritten into plain runtime source, so convert, then adapt in the tool or the compiler, not in the output.
 - Convert into a scratch directory with `--out`, read the warnings, and copy into `maxon-bin/` only a file that converts
   without a warning (or whose warnings are all for features the plan lands before that package is used).
@@ -119,8 +116,8 @@ Each warning is one of two kinds. Decide per message, not per file.
    handler (`otherwise (e) 'label'`) inside brackets, iterator `for` loops, byte strings, `CharacterSet` and a trim of one, format
    specifiers, array/map literals, capabilities, `extends`, and so on. docs/DIFFERENCES.md "Where it differs from Maxon" lists what
    minimaxon still lacks and what it spells differently on purpose; the converter rewrites the second and warns of the
-   first, and nothing else. Leave the file out, or skip
-   that test, until the feature lands in `maxon-bin/`'s plan. Do not hand-edit the TODO away.
+   first, and nothing else. Leave the file or the test out of
+   what is converted until the feature lands in `maxon-bin/`'s plan. Do not hand-edit the TODO away.
 2. **A rewrite the tool should do.** The construct exists in minimaxon in another form, or the tool misses it: a
    reserved word used as a name ("rename it"), a layout the formatter rejects, a shape `tools/convert/convert.maxtest` does not
    cover. Fix `tools/convert/`, run `maxon-bin\.maxon\maxon.exe test tools/convert`, then regenerate. Add a `convert.maxtest` case only when the
@@ -152,14 +149,15 @@ files when it holds `// --- file:` markers) and its expected result in ```` ```e
 ```` ```stderr ```` or ```` ```maxoncstderr ```` (a compile error, with `<fragment>:L:C` positions) blocks. The format is
 maxon's `docs/SPECS.md`.
 
-`specs/` holds them as they were converted up to the cutover, and from then on they are **edited directly**, as any test is:
-no step of the gate converts or rewrites a spec file, and the converter's `--specs` mode is no longer run. A language change
-that makes a listed test wrong edits that test in its file (or skips it there, `<!-- skip: reason -->` after its marker), never
+`specs/` holds them, and they are **edited directly**, as any test is:
+no step of the gate converts or rewrites a spec file. A language change
+that makes a listed test wrong edits that test in its file, never a skip line (the runner reads none but
+one that names the filed issue a case waits on) and never
 `specs/passed.txt`, which `.\tools\gate.ps1 specs --record` writes again. `maxon.exe spec-test specs` runs them
-(docs/COMPILER.md "Tests"). The runner holds a `maxoncstderr` block to the compiler's diagnostics exactly, so a converted
-block is maxon's text until it is minted: `maxon fix` writes the compiler's text into the block of a test whose fixed program reports its
+(docs/COMPILER.md "Tests"). The runner holds a `maxoncstderr` block to the compiler's diagnostics exactly, so a block
+of maxon's text stays until it is minted: `maxon fix` writes the compiler's text into the block of a test whose fixed program reports its
 codes in order, and `maxon spec-test <file.md> --update-errors` does the same for any test that fails only for the text; a block
-that lists other codes is fixed in the program or skipped, and no line marks its positions as moved.
+that lists other codes is fixed in the program, and no line marks its positions as moved.
 
 
 ## Finish

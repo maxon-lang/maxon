@@ -352,6 +352,15 @@ function reachesAny(links LinkUnitList, symbols SymbolIds, defined LinkTargetLis
 	return false
 end 'reachesAny'
 
+// hostStartSymbols are the symbols of the entries whose call starts a process of the host (ir.rtHostStarts).
+function hostStartSymbols() returns ast.StringList
+	var symbols = ast.StringList.create(0)
+	for entry in ir.rtHostStarts() 'entries'
+		symbols.push(ir.rtSymbol(entry))
+	end 'entries'
+	return symbols
+end 'hostStartSymbols'
+
 // forgetLive makes every section and piece dead again, for another mark from the entry.
 function forgetLive(mutates links LinkUnitList)
 	for i in 0 upto links.count() 'units'
@@ -462,6 +471,7 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	end 'choose'
 	if platform.isWasm() and scheduled then refusals.note("the program reaches the scheduler, whose green threads switch stacks by rt.stackSwitch, which the runtime of {platform.name()} has no implementation of")
 	if refusals.any() then return Linked.refusing(refusals.texts.clone(), copies: copies, format: ast.imageFormatOf(platform.system))
+	let startsHostProcess = reachesAny(links, symbols: symbols, defined: defined, witnesses: hostStartSymbols())
 	if platform.isWasm() 'wasm'
 		var substituted = SavedTargetList.create(0)
 		for saving in [settled, saved] as Array with SavedTargetList 'lists'
@@ -471,7 +481,7 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 			substituted.append(option.saved.clone())
 		end 'options'
 		let component = linkWasm(links, units: units, symbols: symbols, defined: defined, substituted: substituted)
-		return Linked.make(component, symbolMap: "", lines: CodeLines.none(), scheduled: false, copies: copies, parts: LinkedParts.none())
+		return Linked.make(component, symbolMap: "", lines: CodeLines.none(), scheduled: false, startsHostProcess: startsHostProcess, copies: copies, parts: LinkedParts.none())
 	end 'wasm'
 	let sizes = layOut(links, arch: platform.arch)
 	let preemptible = PreemptibleTable.of(links, wanted: namedByLiveCode(links, id: preemptibleCode))
@@ -513,7 +523,7 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 		end 'options'
 		symbolMap = symbolMapText(links, units: units, symbols: symbols, defined: defined, textRva: image.textRva, codeSize: sizes.code)
 	end 'map'
-	return Linked.make(image, symbolMap: symbolMap, lines: lines, scheduled: scheduled, copies: copies, parts: described)
+	return Linked.make(image, symbolMap: symbolMap, lines: lines, scheduled: scheduled, startsHostProcess: startsHostProcess, copies: copies, parts: described)
 end 'link'
 
 // livePointers are the words of the live data that hold the address of other data, with both where they end up in the data

@@ -17,8 +17,8 @@ category: codegen
 the OF/SF pair it leaves behind. `ucomisd a, b` leaves OF=SF=AF=0 always, and answers in
 **ZF/PF/CF** — the same three flags an UNSIGNED compare writes. So a float compare's branch
 is the `jb`/`jae`/`jbe`/`ja` family, and lowering one to `jl` would read flags `ucomisd`
-never wrote. `condCodeForPred` therefore takes the compare's OPERAND TYPE: the predicate
-alone (`StdCmpPred.less`) does not determine the condition code.
+never wrote. So the condition code is chosen by the compare's OPERAND TYPE: the predicate
+alone (less, say) does not determine it.
 
 ### There is a FOURTH answer, and CF/ZF/PF encode it
 
@@ -47,9 +47,10 @@ extra instruction. Four of the six predicates therefore need exactly one jump, a
 indistinguishable in shape from an integer compare-branch.
 
 `==` and `!=` cannot be fixed by swapping — they are symmetric. They need the parity bit,
-which is a SECOND condition, which is a second conditional jump.
+which is a SECOND condition, so each makes its value from both flags (`sete` and `setnp` joined by an `and`; `setne` and `setp`
+joined by an `or`) and one conditional branch tests that value.
 
-### ⚠ The second jump is a second BLOCK, not a second jump in one block
+### ⚠ A second jump would be a second EDGE the IR does not show
 
 This is the hazard the whole file exists for, and it is a **silent wrong answer**
 (`specs/float-type.md`'s `float-print-negative-and-repeat` makes it visible in formatted output):
@@ -63,26 +64,16 @@ lowering `a == b` into ONE block ending in TWO conditional jumps:
 ```
 
 The IR would say that block has one conditional branch and therefore ONE else edge. The machine
-code has **two**. SSA destruction places a phi's copies on an edge by rewriting the jump
-that takes it — so it would rewire one of those jumps, and the other would keep its original
+code would have **two**. A phi's copies are placed on an edge by rewriting the jump
+that takes it — so one of those jumps would be rewired, and the other would keep its original
 target and **bypass the copies entirely**. A phi whose value arrives on the `jp` path would
 simply never be written.
 
-The compiler does not emit that shape. `lowerFloatEqualityBranch` **splits the compare into two
-blocks**, each ending in exactly one conditional branch:
+The compiler does not emit that shape. The branch on `==` or `!=` tests the one value made from both flags, so the block
+ends in exactly one conditional branch and has one else edge, which is the edge the machine code takes: the IR **says what the
+machine code does**, and the hazard is made **unrepresentable**.
 
-```
-	cmp:    ucomisd a, b ; jp -> else          ; unordered: decided
-	ordered:               je -> then          ; fallthrough -> else
-```
-
-The machine code is the same three jumps. The difference is that the IR **says what the
-machine code does**: two edges reach `else`, from two different blocks, and they are two
-edges in the CFG. SSA destruction needs no float-specific case — it places copies on both,
-because both are edges, and `IrBlock.CondBranch`'s one-conditional-branch-per-block
-invariant is never bent. The hazard is made **unrepresentable**.
-
-The tests below put a phi on the edge each of those jumps takes, and check the value that
+The tests below put a phi on the edge each of the float branches takes, and check the value that
 arrives.
 
 ## Tests
@@ -181,12 +172,11 @@ end 'main'
 ```
 
 <!-- test: eq-nan-else-edge-phi -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 ⭐ **THE HAZARD ITSELF.** `nan == nan` is FALSE, and it is decided by the `jp` in the FIRST
 block — the edge a one-block lowering leaves unrewired. `r`'s incoming `7` must arrive on it;
 when it does not, the value that arrives is whatever the register happens to hold.
 
-The NaN is computed at RUNTIME from a shared cell, not written as a literal: a folded NaN would
+The NaN is computed at RUNTIME from an element of an array, not written as a literal: a folded NaN would
 reach the backend as a constant, a folded compare emits no `ucomisd` and no `jp` at all, and
 the test would pass while testing nothing.
 
@@ -197,21 +187,13 @@ saying why. Division by zero is a language-level error (a constant zero divisor 
 a possibly-zero one throws), so there is no route from a divide to a NaN at all. Overflow to
 `inf` and `inf - inf` are silent, which is exactly what this case needs.
 ```maxon
-type Magnitude
-	export let big as FullRangeFloat
-
-	static function create(big FullRangeFloat) returns Self
-		return Self{big: big}
-	end 'create'
-end 'Magnitude'
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias MagnitudeCell = SharedValue with Magnitude
+typealias Floats = Array with FullRangeFloat
 
 function main() returns ExitCode
-	let source = MagnitudeCell.create(Magnitude.create(1.0e308))
+	var source = Floats.create(0)
+	source.push(1.0e308)
 	var r = 7 as ExitCode
-	let inf = source.current().big * 10.0
+	let inf = source.get(0) * 10.0
 	let nan = inf - inf
 	if nan == nan 'check'
 		r = 1
@@ -224,27 +206,18 @@ end 'main'
 ```
 
 <!-- test: ne-nan-then-edge-phi -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 The mirror: `nan != nan` is TRUE, IEEE's one predicate that is true on unordered, and here
 the `jp` takes the THEN edge. So this is the same first-block jump as `eq-nan-else-edge-phi`
 carrying a phi to the OTHER successor — a lowering that routed only the second block's jump
 through the trampoline fails here with `7` instead of `1`.
 ```maxon
-type Magnitude
-	export let big as FullRangeFloat
-
-	static function create(big FullRangeFloat) returns Self
-		return Self{big: big}
-	end 'create'
-end 'Magnitude'
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias MagnitudeCell = SharedValue with Magnitude
+typealias Floats = Array with FullRangeFloat
 
 function main() returns ExitCode
-	let source = MagnitudeCell.create(Magnitude.create(1.0e308))
+	var source = Floats.create(0)
+	source.push(1.0e308)
 	var r = 7 as ExitCode
-	let inf = source.current().big * 10.0
+	let inf = source.get(0) * 10.0
 	let nan = inf - inf
 	if nan != nan 'check'
 		r = 1
@@ -257,26 +230,17 @@ end 'main'
 ```
 
 <!-- test: lt-nan-is-false -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 `nan < x` must be FALSE. This is the case the operand swap buys: a `jb` lowering reads CF,
 which `ucomisd` SETS on unordered, so it would take the then-branch and return 1. Only an
 `above`-family jump on swapped operands returns 7.
 ```maxon
-type Magnitude
-	export let big as FullRangeFloat
-
-	static function create(big FullRangeFloat) returns Self
-		return Self{big: big}
-	end 'create'
-end 'Magnitude'
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias MagnitudeCell = SharedValue with Magnitude
+typealias Floats = Array with FullRangeFloat
 
 function main() returns ExitCode
-	let source = MagnitudeCell.create(Magnitude.create(1.0e308))
+	var source = Floats.create(0)
+	source.push(1.0e308)
 	var r = 7 as ExitCode
-	let inf = source.current().big * 10.0
+	let inf = source.get(0) * 10.0
 	let nan = inf - inf
 	let x = 5.0
 	if nan < x 'check'
@@ -290,24 +254,15 @@ end 'main'
 ```
 
 <!-- test: le-nan-is-false -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 `nan <= x` must be FALSE, for the same reason with ZF also set.
 ```maxon
-type Magnitude
-	export let big as FullRangeFloat
-
-	static function create(big FullRangeFloat) returns Self
-		return Self{big: big}
-	end 'create'
-end 'Magnitude'
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias MagnitudeCell = SharedValue with Magnitude
+typealias Floats = Array with FullRangeFloat
 
 function main() returns ExitCode
-	let source = MagnitudeCell.create(Magnitude.create(1.0e308))
+	var source = Floats.create(0)
+	source.push(1.0e308)
 	var r = 7 as ExitCode
-	let inf = source.current().big * 10.0
+	let inf = source.get(0) * 10.0
 	let nan = inf - inf
 	let x = 5.0
 	if nan <= x 'check'
@@ -321,27 +276,18 @@ end 'main'
 ```
 
 <!-- test: gt-nan-is-false -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 `nan > x` must be FALSE — the case that needs NO parity test, because `ja` requires CF=0 and
 unordered sets CF. It is here to pin that the lowering does NOT grow a `jp` it does not
 need: if this ever starts emitting one, the `above` family's whole reason for existing has
 been forgotten.
 ```maxon
-type Magnitude
-	export let big as FullRangeFloat
-
-	static function create(big FullRangeFloat) returns Self
-		return Self{big: big}
-	end 'create'
-end 'Magnitude'
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias MagnitudeCell = SharedValue with Magnitude
+typealias Floats = Array with FullRangeFloat
 
 function main() returns ExitCode
-	let source = MagnitudeCell.create(Magnitude.create(1.0e308))
+	var source = Floats.create(0)
+	source.push(1.0e308)
 	var r = 7 as ExitCode
-	let inf = source.current().big * 10.0
+	let inf = source.get(0) * 10.0
 	let nan = inf - inf
 	let x = 5.0
 	if nan > x 'check'
@@ -355,27 +301,18 @@ end 'main'
 ```
 
 <!-- test: float-cmp-materialized -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 A float compare whose result is a VALUE rather than a branch condition — it is stored into a
 `var` the merge reads, so it cannot be fused into a `jcc` and must materialize through
 `setcc`. The unordered case has to survive that path too: `nan == nan` materializes FALSE
 and `nan != nan` materializes TRUE, which for `==` means the parity bit has to be folded
 into the byte `sete` produced rather than into a jump.
 ```maxon
-type Magnitude
-	export let big as FullRangeFloat
-
-	static function create(big FullRangeFloat) returns Self
-		return Self{big: big}
-	end 'create'
-end 'Magnitude'
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias MagnitudeCell = SharedValue with Magnitude
+typealias Floats = Array with FullRangeFloat
 
 function main() returns ExitCode
-	let source = MagnitudeCell.create(Magnitude.create(1.0e308))
-	let inf = source.current().big * 10.0
+	var source = Floats.create(0)
+	source.push(1.0e308)
+	let inf = source.get(0) * 10.0
 	let nan = inf - inf
 	let a = nan == nan
 	let b = nan != nan

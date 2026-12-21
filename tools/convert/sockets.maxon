@@ -18,9 +18,6 @@ let discardedSocket = "discardedSocket"
 // socketResult is the name a return's value is given where it reads a socket that is closed before the return.
 let socketResult = "socketResult"
 
-// closedExit starts the label of the block that endAtExits makes of an `otherwise return`.
-let closedExit = "closedExit"
-
 // failedExit starts the label of the block that closeBeforeFailures makes of a try that passes its failure on, and
 // passedFailure is the name it gives the failure it passes on.
 let failedExit = "failedExit"
@@ -201,10 +198,8 @@ function socketParameters(l SourceLine) returns StringArray
 end 'socketParameters'
 
 // rewriteSocketEndings writes a spec program's socket closes (see above), in a program that names a socket type or makes a
-// socket (TlsClient.connect makes a TlsStream). expectsError is whether the test expects a compile error: the compiler's
-// fixes stop once the expected error is the first, so the sockets' other endings are this conversion's to write, and a socket
-// is ended at each exit (endAtExits).
-function rewriteSocketEndings(consumes lines SourceLines, expectsError bool) returns SourceLines
+// socket (TlsClient.connect makes a TlsStream).
+function rewriteSocketEndings(consumes lines SourceLines) returns SourceLines
 	var any = false
 	for l in lines 'find'
 		if not l.isCode() then continue 'find'
@@ -230,101 +225,8 @@ function rewriteSocketEndings(consumes lines SourceLines, expectsError bool) ret
 	out = mutateSocketParameters(out)
 	out = cancelBeforeLentExits(out, names: names)
 	out = closeBeforeFailures(out)
-	if expectsError then out = endAtExits(out)
 	return closeAtScopeEnds(out)
 end 'rewriteSocketEndings'
-
-// SocketParameter is a parameter of a function of the program, and whether it is passed consumes or mutates.
-type SocketParameter
-	export var name as String
-	export var consumed as bool
-	export var mutated as bool
-
-	static function make(consumes name String, consumed bool, mutated bool) returns SocketParameter
-		return SocketParameter{name: name, consumed: consumed, mutated: mutated}
-	end 'make'
-end 'SocketParameter'
-
-typealias SocketParameters = Array with SocketParameter
-
-typealias ParametersByFunction = Map with String, SocketParameters
-
-// programParameters are the parameters of each function the program declares, by the function's name, in order.
-function programParameters(lines SourceLines) returns ParametersByFunction
-	var params = ParametersByFunction.create()
-	for l in lines 'lines'
-		let fn = funcKeywordIndex(l.code)
-		if not l.isCode() or not fn.found or (try fn.at + 2 otherwise panic("out of range")) >= l.code.count() or textAt(l.code, at: try fn.at + 2 otherwise panic("out of range")) != "(" then continue 'lines'
-		let closeAt = findMatchingParen(l.code, openIdx: try fn.at + 2 otherwise panic("out of range"))
-		if not closeAt.found then continue 'lines'
-		var list = SocketParameters.create(0)
-		for part in splitTopLevel(sliceBetween(l.code, start: try fn.at + 3 otherwise panic("out of range"), stop: closeAt.at)) 'parts'
-			flushParameter(codeTexts(part), list: list)
-		end 'parts'
-		params.upsert(textAt(l.code, at: try fn.at + 1 otherwise panic("out of range")), value: list)
-	end 'lines'
-	return params
-end 'programParameters'
-
-// flushParameter adds the parameter whose words are part to list.
-function flushParameter(part StringArray, mutates list SocketParameters)
-	if part.count() < 2 then return
-	let mode = part.get(0)
-	let at = 1 as Count if mode == "consumes" or mode == "mutates" else 0
-	list.push(SocketParameter.make(part.get(at).clone(), consumed: mode == "consumes", mutated: mode == "mutates"))
-end 'flushParameter'
-
-// PassedAt is how a token passes its name to a call: the called function's parameter, if it is a whole argument of a call
-// of the program's.
-type PassedAt
-	export var found as bool
-	export var parameter as SocketParameter
-
-	static function none() returns PassedAt
-		return PassedAt{found: false, parameter: SocketParameter.make("", consumed: false, mutated: false)}
-	end 'none'
-
-	static function of(parameter SocketParameter) returns PassedAt
-		return PassedAt{found: true, parameter: parameter.clone()}
-	end 'of'
-end 'PassedAt'
-
-// passedAt is how the token at k of a line passes its name to a call.
-function passedAt(texts StringArray, k Count, params ParametersByFunction) returns PassedAt
-	let after = stringAt(texts, at: try k + 1 otherwise panic("out of range"))
-	if (try k + 1 otherwise panic("out of range")) >= texts.count() or (after != ")" and after != ",") then return PassedAt.none()
-	var label = ""
-	if k >= 2 and (try texts.get(k - 1) otherwise panic("out of range")) == ":" 'labelled'
-		label = (try texts.get(k - 2) otherwise panic("out of range")).clone()
-	end 'labelled' else if k < 1 or ((try texts.get(k - 1) otherwise panic("out of range")) != "(" and (try texts.get(k - 1) otherwise panic("out of range")) != ",") 'other'
-		return PassedAt.none()
-	end 'other'
-	var position = 0 as Count
-	var depth = 0 as Count
-	var j = k
-	while j > 1 'back'
-		j = j - 1
-		let text = try texts.get(j) otherwise panic("out of range")
-		if text == ")" 'close'
-			depth = try depth + 1 otherwise panic("out of range")
-		end 'close' else if text == "," 'comma'
-			if depth == 0 then position = try position + 1 otherwise panic("out of range")
-		end 'comma' else if text == "(" 'open'
-			if depth > 0 'nested'
-				depth = depth - 1
-				continue 'back'
-			end 'nested'
-			let callee = try texts.get(j - 1) otherwise panic("out of range")
-			if not params.contains(callee) then return PassedAt.none()
-			let list = try params.get(callee) otherwise panic("convert: a function's parameters went missing")
-			for (n, p) in list.enumerated() 'parameters'
-				if (label == "" and n == position) or (label != "" and p.name == label) then return PassedAt.of(p)
-			end 'parameters'
-			return PassedAt.none()
-		end 'open'
-	end 'back'
-	return PassedAt.none()
-end 'passedAt'
 
 // SocketScope is the non-if-let binding of a socket and the half-open range of lines in its scope after its own handler block.
 type SocketScope
@@ -360,71 +262,6 @@ type SocketScope
 end 'SocketScope'
 
 typealias SocketScopes = Array with SocketScope
-
-// endAtExits ends each socket that a `let` or a `var` binds at each exit of its scope that leaves it open, as the compiler's
-// ending fix would: a close before a return (whose value, where it reads the socket, is taken into socketResult first), and a
-// try's `otherwise return v` made a block that closes it and returns. A socket passed to a consumes parameter of a function of
-// the program is moved on there, and one passed to a mutates parameter is bound by a var. The block of the binding's own try
-// is not in its scope, as the socket is not bound there.
-function endAtExits(consumes source SourceLines) returns SourceLines
-	var lines = source
-	let params = programParameters(lines)
-	var before = nameLists(lines.count())
-	var blocks = nameLists(lines.count())
-	var results = nameLists(lines.count())
-	for scope in SocketScope.collect(lines) 'scopes'
-		for at in scope.from upto scope.stop 'scope'
-			let r = (try lines.get(at) otherwise panic("out of range")).clone()
-			if not r.isCode() then continue 'scope'
-			let texts = codeTexts(r.code)
-			var moved = closes(r, name: scope.name) or movesOn(r, name: scope.name)
-			for (j, t) in texts.enumerated() 'uses'
-				if t != scope.name then continue 'uses'
-				let passed = passedAt(texts, k: j as Count, params: params)
-				if passed.found 'passed'
-					if passed.parameter.consumed 'consumes'
-						moved = true
-					end 'consumes' else if passed.parameter.mutated and textAt((try lines.get(scope.declLine) otherwise panic("out of range")).code, at: 0) == "let" 'mutates'
-						setLineText(lines, line: scope.declLine, at: 0, text: "var")
-					end 'mutates'
-				end 'passed'
-			end 'uses'
-			if moved then break 'scope'
-			if (try texts.get(0) otherwise panic("out of range")) == "return" 'return'
-				if mentions(tokensFrom(r.code, start: 1), name: scope.name) 'result'
-					addName(results, at: at, name: scope.name)
-				end 'result' else 'before'
-					addName(before, at: at, name: scope.name)
-				end 'before'
-				continue 'scope'
-			end 'return'
-			let other = textIndex(texts, text: "otherwise")
-			if other.found and stringAt(texts, at: try other.at + 1 otherwise panic("out of range")) == "return" then addName(blocks, at: at, name: scope.name)
-		end 'scope'
-	end 'scopes'
-	var out = SourceLines.create(0)
-	var serial = 0 as Count
-	for (k, l) in lines.enumerated() 'write'
-		out.append(closesWritten(try before.get(k) otherwise panic("out of range"), indent: l.indent, origLine: l.origLine))
-		let resultNames = try results.get(k) otherwise panic("out of range")
-		if resultNames.count() > 0 'result'
-			out.append(written("{l.indent}let {socketResult} = {renderCodeTokens(tokensFrom(l.code, start: 1))}", origLine: l.origLine))
-			out.append(closedReturn(l, names: resultNames, result: socketResult))
-			continue 'write'
-		end 'result'
-		let blockNames = try blocks.get(k) otherwise panic("out of range")
-		if blockNames.count() == 0 'plain'
-			out.push(l.clone())
-			continue 'write'
-		end 'plain'
-		let other = textIndex(codeTexts(l.code), text: "otherwise").at
-		serial = try serial + 1 otherwise panic("out of range")
-		let head = "{renderCodeTokens(sliceBetween(l.code, start: 0, stop: other))} otherwise"
-		let last = renderCodeTokens(tokensFrom(l.code, start: try other + 1 otherwise panic("out of range")))
-		out.append(closingHandler(l, head: head, label: "'{closedExit}{serial}'", names: blockNames, last: last))
-	end 'write'
-	return out
-end 'endAtExits'
 
 // closesWritten is a close of each of the names, at the indent.
 function closesWritten(names StringArray, indent String, origLine Count) returns SourceLines

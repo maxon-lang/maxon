@@ -923,6 +923,8 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if refuseUnclaimed(c, p: p, ms: ms, s: s, t: cursor, call: current, name: currentMethod, errs: errs) or refuseUnclaimed(c, p: p, ms: ms, s: s, t: cursor, call: advance, name: advanceMethod, errs: errs) 'unclaimed'
 		return ast.noType
 	end 'unclaimed'
+	refuseTakenCursor(c, p: p, ms: ms, s: s, call: current, name: currentMethod, fix: "declare '{currentMethod}()' with no receiver convention, so that it reads the cursor", errs: errs)
+	refuseTakenCursor(c, p: p, ms: ms, s: s, call: advance, name: advanceMethod, fix: "declare '{advanceMethod}(mutates self)', so that it moves the cursor on in place", errs: errs)
 	var info = ast.IterationInfo.make(cursor, current: current.info.clone(), advance: advance.info.clone())
 	var generic = current.generic or advance.generic
 	if factory.found 'withFactory'
@@ -956,6 +958,13 @@ function refusesSuppliedCursor(mutates c Checker, p ast.Project, ms ast.ModuleSt
 	failAt(c, p: p, ms: ms, node: s, code: diag.errRequiresUse, msg: "the call of '{name}' this for makes at every pass states 'requires {term.unwrap().lineText}' of the cursor that '{createIteratorMethod}' makes, which no code names, so no guard can prove it: walk with a while that calls '{createIteratorMethod}', '{currentMethod}' and '{advanceMethod}' by name, so that the line can be proved, or drop the line and test the condition in '{advanceMethod}', which throws 'IterationError.exhausted' where it fails", errs: errs)
 	return true
 end 'refusesSuppliedCursor'
+
+// refuseTakenCursor refuses the for s whose call of the cursor's method name, at every pass, takes the cursor as its
+// receiver, which leaves the next call of the protocol on that one cursor nothing to call it on.
+function refuseTakenCursor(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, call ProtocolCall, name String, fix String, mutates errs diag.ErrorList)
+	if not call.found or not ast.ownsValue(call.info.selfConv) then return
+	failAt(c, p: p, ms: ms, node: s, code: diag.errCursorTaken, msg: "this for calls '{name}()' on its one cursor at every pass, and '{name}' takes the cursor ('consumes self' or 'destructs self'), which leaves the protocol's next call no cursor; {fix}", errs: errs)
+end 'refuseTakenCursor'
 
 // iterationOf is how the for s walks the iteration protocol, which checkIteration recorded.
 function iterationOf(c Checker, s ast.NodeID) returns ast.IterationInfo
@@ -1499,7 +1508,7 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'try' else if deferredField 'deferredField'
 		let fieldName = ast.nameExprName(ms.tree(), id: targetNode).clone()
 		target = ast.nodeType(c.typing, node: targetNode)
-		wrong = Mismatch.assignment("field '{fieldName}' of '{declaredNameOfType(p, ms: ms, t: c.owner)}'", bare: "field '{fieldName}'")
+		wrong = storedMember(p, ms: ms, holder: c.owner, name: fieldName)
 	end 'deferredField' else if k == ast.NodeKind.nameExpr 'name'
 		target = checkNameExpr(c, p: p, ms: ms, e: targetNode, errs: errs)
 		if target != ast.noType and nameInfoOf(c.typing, node: targetNode).kind == ast.NameKind.nameConst 'constant'
@@ -1535,7 +1544,7 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			return
 		end 'notField'
 		let holder = ast.contentType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: ast.memberExprObj(ms.tree(), id: targetNode)))
-		wrong = Mismatch.assignment("field '{memberName}' of '{declaredNameOfType(p, ms: ms, t: holder)}'", bare: "field '{memberName}'")
+		wrong = storedMember(p, ms: ms, holder: holder, name: memberName)
 	end 'member' else 'other'
 		failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "only a variable or a field can be assigned; set an element with set", errs: errs)
 		return
@@ -1635,6 +1644,7 @@ function namesAssignable(c Checker, node ast.NodeID) returns bool
 	return match info.kind 'k'
 		nameLocal gives isMutableLocal(c.typing.localAt(info.local as Count))
 		nameSelfField gives true
+		namePromiseHandle gives false
 		nameConst gives false
 		nameFunc gives false
 		nameUnresolved gives false
@@ -1704,7 +1714,7 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) and typeHasKind(p, ms: ms, t: ret, kind: ast.TypeKind.funcTy) 'function'
 		// A return re-brands a function value of the right shape, as in maxon.
 		if not shapeFits(p, ms: ms, src: t, dst: ret, targetReads: c.reads) 'shape'
-			let names = clashNames(p, ms: ms, a: ret, b: t, targetReads: c.reads)
+			let names = clashNames(c, p: p, ms: ms, a: ret, b: t)
 			failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: diag.functionShapeReturned(names.first, got: names.second), errs: errs)
 		end 'shape'
 		return
@@ -1798,8 +1808,10 @@ end 'beginCatching'
 // it does not prove whose error is another (rangeFallible).
 function endCatching(mutates c Checker) returns Caught
 	let frame = try c.tries.pop() otherwise panic("a try ended that was never begun")
-	if frame.errors.errors.count() > 1 and frame.certain.errors.count() == 1 then return frame.certain.clone()
-	return frame.errors.clone()
+	var caught = frame.errors.clone()
+	if frame.errors.errors.count() > 1 and frame.certain.errors.count() == 1 then caught = frame.certain.clone()
+	caught.unknown = frame.errors.unknown
+	return caught
 end 'endCatching'
 
 // recordFailure notes that the node source can fail with the error e, for the try that catches it.
@@ -1837,11 +1849,15 @@ function checkTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		checkBlock(c, p: p, ms: ms, body: body, errs: errs)
 		return
 	end 'plain'
+	let mark = errs.count()
 	beginCatching(c)
 	checkBlock(c, p: p, ms: ms, body: body, errs: errs)
 	let caught = endCatching(c)
 	let handler = ast.tryStmtHandlerRef(ms.tree(), id: s)
 	let binding = ast.tryStmtBinding(ms.tree(), id: s).clone()
+	// A body that failed or reached what an error refused before it said what it throws leaves the error the handler names unknown, so the
+	// handler's uses of it are consequences of that.
+	if binding != "" and caught.errors.count() == 0 and (caught.unknown or diag.shownSince(errs, mark: mark)) then return
 	pushScope(c)
 	if binding == "" 'anonymous'
 		requireErrorsEnded(c, p: p, ms: ms, node: s, errors: caught.errors, errs: errs)

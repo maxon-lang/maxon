@@ -1,7 +1,7 @@
 ---
 feature: runtime-park-waits
 status: experimental
-keywords: [Scheduler.quiesce, CownTorture, wait, yield, message, spawn factory, modify, acquire, E3221, E3205, message signature]
+keywords: [Scheduler.quiesce, wait, yield, message, spawn factory, E3221, message signature]
 category: concurrency
 ---
 
@@ -9,7 +9,7 @@ category: concurrency
 
 ## Documentation
 
-`Scheduler.quiesce()` parks the caller until every other green thread is idle, and `CownTorture.violations` spawns green threads that acquire cowns and joins them. Both wait on other parties, so a function that calls either waits, and a message or spawn factory that reaches one is refused (E3221): while it parks, the behaviours queued on its own service, and every thread awaiting a reply from it, cannot run, so the quiet it is answered with is one its own hold creates, and the count it returns counts them as live. Inside a `modify` block, a one-call open or an `acquire` block they are refused (E3205), directly or through a callee. `main` and a plain coroutine hold nothing and may call them.
+`Scheduler.quiesce()` parks the caller until every other green thread is idle, so it waits on other parties, and a function that calls it waits: a message or spawn factory that reaches it is refused (E3221). While it parks, the behaviours queued on its own service, and every thread awaiting a reply from it, cannot run, so the quiet it is answered with is one its own hold creates, and the count it returns counts them as live. `main` and a plain coroutine hold nothing and may call it.
 
 ## Tests
 
@@ -38,34 +38,6 @@ end 'main'
 ```
 ```maxoncstderr
 error E3221: specs/runtime-park-waits/runtime-park-waits.error.a-message-that-quiesces-is-refused.maxon:11:2: the message 'settle' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-```
-
-<!-- test: runtime-park-waits.error.a-message-that-runs-the-cown-torture-is-refused -->
-<!-- skip: language difference: minimaxon has no cown or when: a service is the unit of shared state, one message holds one service, and nothing acquires several services at once (docs/DIFFERENCES.md: There is no `acquire`, and no cown: a service is the unit of shared state) -->
-`stress` joins the green threads the torture spawns while holding `Stresser`'s own service.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-service Stresser
-	var seen as Tally
-
-	static function create() returns Self
-		return Self{seen: 0}
-	end 'create'
-
-	export function stress() returns Tally
-		return CownTorture.violations(4, workers: 2, rounds: 2) as Tally
-	end 'stress'
-end 'Stresser'
-
-function main() returns ExitCode
-	let stresser = spawn Stresser.create()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3221: <fragment>:11:18: the message 'stress' may wait (it calls 'violations', which joins the acquirers it spawns, at line 87) while holding its own service; call it from `main`, which holds no service
 ```
 
 <!-- test: runtime-park-waits.error.a-spawn-factory-that-quiesces-is-refused -->
@@ -125,82 +97,47 @@ end 'main'
 error E3221: specs/runtime-park-waits/runtime-park-waits.error.a-message-reaches-the-park-through-a-callee.maxon:15:2: the message 'relay' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
-<!-- test: runtime-park-waits.error.a-quiesce-inside-a-modify-block-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-<!-- tier: stdlib -->
-Another coroutine could run while the park waits, so `batch` may not stay open across it.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Batch
-	export var done as Tally
-
-	static function create() returns Batch
-		return Self{done: 0}
-	end 'create'
-end 'Batch'
-
-function main() returns ExitCode
-	let batch = Batch.create() as Batch
-	// TODO: modify blocks are not supported in minimaxon
-	modify batch 'edit'
-		batch.done = __Builtins.gtQuiesce() as Tally
-	end 'edit'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3205: <fragment>:16:27: cannot wait inside 'edit'; another coroutine could run while 'batch' is open. Await before or after the block
-```
-
-<!-- test: runtime-park-waits.a-main-may-quiesce-and-run-the-cown-torture -->
-<!-- skip: language difference: minimaxon has no cown or when: a service is the unit of shared state, one message holds one service, and nothing acquires several services at once (docs/DIFFERENCES.md: There is no `acquire`, and no cown: a service is the unit of shared state) -->
-`main` holds no service, so it may park on the scheduler and join the torture's green threads. The torture answers 0 when mutual exclusion held, and the quiesce answers how many other green threads are still owned.
-
+<!-- test: runtime-park-waits.a-main-may-quiesce -->
+`main` holds no service, so it may park on the scheduler. The quiesce answers how many other green threads are still owned.
 ```maxon
 function main() returns ExitCode
-	let violations = CownTorture.violations(4, workers: 2, rounds: 2)
 	let outstanding = Scheduler.quiesce()
-	print("violations={violations} outstanding={outstanding}\n")
+	print("outstanding={outstanding}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-violations=0 outstanding=0
+outstanding=0
 ```
 ```exitcode
 0
 ```
 
-<!-- test: runtime-park-waits.a-a-coroutine-of-main-may-run-the-cown-torture -->
-<!-- skip: language difference: minimaxon has no cown or when: a service is the unit of shared state, one message holds one service, and nothing acquires several services at once (docs/DIFFERENCES.md: There is no `acquire`, and no cown: a service is the unit of shared state) -->
-A coroutine of `main` holds no service either, so it may run the torture.
-
+<!-- test: runtime-park-waits.a-coroutine-of-main-may-quiesce -->
+A coroutine of `main` holds no service either, so it may park on the scheduler. The quiesce answers how many other green threads are still owned, and `main`, parked in its `await` of the coroutine, is the one.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function stress() returns Tally
-	return CownTorture.violations(4, workers: 2, rounds: 2) as Tally
+	return Scheduler.quiesce() as Tally
 end 'stress'
 
 function main() returns ExitCode
 	let job = async stress()
-	let violations = await job
-	print("violations={violations}\n")
+	let outstanding = await job
+	print("outstanding={outstanding}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-violations=0
+outstanding=1
 ```
 ```exitcode
 0
 ```
 
 <!-- test: runtime-park-waits.error.a-message-returning-an-inline-ranged-int-is-refused-at-its-return-type -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-An `int(…)` spelled inline in a message's return type is the same E3005 a plain function gets, not a compiler fault: the message is refused where it is declared, so no request union is built for it.
+An `int(…)` spelled inline in a message's return type is not what the grammar takes in a return type, so the declaration is refused as any stray word there would be, and the compiler goes no further: a range is written as a `typealias` and the message returns that.
 
 ```maxon
 typealias Money = int(i64.min to i64.max)
@@ -223,11 +160,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:40: Cannot use bare 'int' as a type. Define a typealias with range constraints, e.g., typealias MyInt = int(0 to 100)
+error E2010: <fragment>:11:43: Expected the end of the line but got '('
 ```
 
 <!-- test: runtime-park-waits.error.a-message-taking-an-inline-ranged-int-is-refused-at-its-parameter -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
@@ -249,11 +185,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:29: Cannot use bare 'int' as a type. Define a typealias with range constraints, e.g., typealias MyInt = int(0 to 100)
+error E2010: <fragment>:11:32: Expected ')' but got '('
 ```
 
 <!-- test: runtime-park-waits.error.a-message-returning-a-tuple-with-an-inline-ranged-element-is-refused -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Money = int(i64.min to i64.max)
 
@@ -275,7 +210,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:43: Cannot use bare 'int' as a type. Define a typealias with range constraints, e.g., typealias MyInt = int(0 to 100)
+error E2010: <fragment>:11:46: Expected ')' but got '('
 ```
 
 <!-- test: runtime-park-waits.error.a-message-returning-an-inline-function-type-is-refused -->

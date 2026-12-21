@@ -15,11 +15,14 @@ A `map` is a collection that stores key-value pairs. It provides fast lookup, in
 Use map literal syntax with key-value pairs:
 
 ```text
-let scores = [1: 100, 2: 85, 3: 92]                 // map<int,int>
-let lookup = [10: 1000, 20: 2000, 30: 3000]         // map<int,int>
+let scores = [1: 100, 2: 85, 3: 92]
+let lookup = [10: 1000, 20: 2000, 30: 3000]
 ```
 
-The key and value types are automatically inferred from the literal values.
+The key and value types are inferred from the literal. The bare numbers of one column keep their range as the
+type of that column, so `lookup` holds the keys `10 to 30`, and a key outside that range (`lookup.contains(40)`)
+is refused at compile time. Where later keys or values may lie outside the literal's range, type the elements
+(`[1 as Count: 10 as Count]`) or build the map from an alias.
 
 You can also create an empty map with a type alias:
 
@@ -29,16 +32,19 @@ typealias IntIntMap = Map with (Integer, Integer)
 var m = IntIntMap.create()
 ```
 
+A `let` map is read-only: a method that writes its receiver, such as `upsert`, needs a `var`.
+
 ## Methods
+
+The examples below use `m` of `IntIntMap`.
 
 ### insert(key, value) throws MapError
 
 Add a key-value pair to the map. Throws `MapError.keyAlreadyExists` if the key is already present.
 
 ```text
-var m = [1: 100, 2: 200]
-try m.insert(3, value: 300) otherwise ignore    // Map now has {1: 100, 2: 200, 3: 300}
-try m.insert(1, value: 150) otherwise ignore    // Throws MapError.keyAlreadyExists
+try m.insert(3, value: 300) otherwise ignore    // adds 3: 300
+try m.insert(3, value: 150) otherwise ignore    // throws MapError.keyAlreadyExists
 ```
 
 ### upsert(key, value)
@@ -46,9 +52,8 @@ try m.insert(1, value: 150) otherwise ignore    // Throws MapError.keyAlreadyExi
 Insert or update a key-value pair. If the key already exists, updates the value.
 
 ```text
-var m = [1: 100, 2: 200]
-m.upsert(3, value: 300)    // Map now has {1: 100, 2: 200, 3: 300}
-m.upsert(1, value: 150)    // Updates key 1 to 150
+m.upsert(3, value: 300)    // adds 3: 300
+m.upsert(3, value: 150)    // updates key 3 to 150
 ```
 
 ### get(key) returns Value throws MapError
@@ -56,9 +61,8 @@ m.upsert(1, value: 150)    // Updates key 1 to 150
 Get the value for a key. Throws `MapError.keyNotFound` if the key is not in the map.
 
 ```text
-let m = [10: 5, 20: 3]
-let v = try m.get(10) otherwise 0    // 5
-let w = try m.get(30) otherwise 0    // 0 (key not found, fallback used)
+let v = try m.get(10) otherwise 0    // the value of 10
+let w = try m.get(30) otherwise 0    // 0 if 30 is not a key: the fallback is used
 ```
 
 ### contains(key) returns bool
@@ -66,9 +70,8 @@ let w = try m.get(30) otherwise 0    // 0 (key not found, fallback used)
 Check if a key exists in the map. Returns `true` if found, `false` otherwise.
 
 ```text
-let m = [1: 10, 2: 20]
-m.contains(1)      // true
-m.contains(3)      // false
+m.contains(1)      // true if 1 is a key
+m.contains(3)      // false if it is not
 ```
 
 ### remove(key) returns bool
@@ -76,9 +79,8 @@ m.contains(3)      // false
 Remove a key-value pair from the map. Returns `true` if the key was present and removed, `false` if it wasn't in the map.
 
 ```text
-var m = [1: 10, 2: 20, 3: 30]
-m.remove(2)        // Returns true, map is now {1: 10, 3: 30}
-m.remove(9)        // Returns false, key wasn't present
+m.remove(2)        // true if 2 was a key; the map no longer has it
+m.remove(9)        // false if 9 was not a key
 ```
 
 ### count() returns int
@@ -86,22 +88,23 @@ m.remove(9)        // Returns false, key wasn't present
 Get the number of key-value pairs in the map.
 
 ```text
-let m = [1: 10, 2: 20, 3: 30]
-m.count()          // 3
+m.count()
 ```
 
-### capacity() returns int
+### getCapacity() returns int
 
-Get the current capacity (number of slots) of the internal hash table.
+Get the current capacity (number of slots) of the map's tables. An empty map has none, and the first entry
+allocates a table of eight.
 
 ```text
-let m = [1: 100]
-m.capacity()       // 16 (initial capacity)
+m.upsert(1, value: 100)
+m.getCapacity()    // 8
 ```
 
 ## Automatic Growth
 
-The map automatically grows when the load factor (count/capacity) exceeds 75%. When this happens, the capacity doubles and all entries are rehashed.
+A table doubles when its entries pass its load limit, seven slots in eight, and its entries move to the larger
+table. A table at its largest size splits in two.
 
 ## Tests
 
@@ -143,10 +146,9 @@ end 'main'
 ```
 
 <!-- test: contains.false -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
-	let m = [10: 100, 20: 200, 30: 300]
+	let m = [10 as Count: 100 as Count, 20 as Count: 200 as Count, 30 as Count: 300 as Count]
 	if m.contains(40) 'check'
 		return 1
 	end 'check'
@@ -170,12 +172,11 @@ end 'main'
 ```
 
 <!-- test: get.missing -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
-	let m = [1: 10, 2: 20]
+	let m = [1 as Count: 10 as Count, 2 as Count: 20 as Count]
 	let result = try m.get(0) otherwise 0
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -617,7 +618,7 @@ end 'main'
 ```
 
 <!-- test: a-user-type-can-be-a-map-key -->
-⭐⭐ **ANY TYPE THAT DECLARES THE CONFORMANCES IS A MAP KEY.** `Map` is `stdlib/Map.maxon`, declared
+⭐⭐ **ANY TYPE THAT DECLARES THE CONFORMANCES IS A MAP KEY.** `Map` is the library's own, declared
 `where Key is Hashable and Equatable`, so **the set of key types is not a roster: it is the constraint**,
 and a user type that declares both conformances is a key like any other.
 
@@ -892,11 +893,11 @@ total 21190
 
 ## The `[k: v]` LITERAL is the same map
 
-⭐⭐ **A LITERAL IS HELD TO THE SAME `Map` EVERY OTHER DOOR IS.** `Map` is `stdlib/Map.maxon`, and a
+⭐⭐ **A LITERAL IS HELD TO THE SAME `Map` EVERY OTHER DOOR IS.** `Map` is the library's own, and a
 `[k: v]` literal takes both its COLUMN RULES and its OWNERSHIP PROTOCOL from that declaration: its keys
 are judged by `Map`'s own `where` clause, and its values reach the table through ordinary `Map.upsert`
 calls. So a `[k: v]` literal and the `create()` + `upsert` spelling of the identical map are one
-container, which is what `Parser.parseMapLiteralBody`'s own header promises.
+container.
 
 The four cases below are the two halves of that, each with its control.
 
@@ -1110,22 +1111,19 @@ error E3017: specs/map/error.literal-key-conforming-to-neither.maxon:13:11: 'Opa
 error E3017: specs/map/error.literal-key-conforming-to-neither.maxon:13:11: 'Opaque' must be Hashable for 'Key': declare 'type Opaque implements stdlib.core.Hashable' and add the method(s) hash
 ```
 
-### The corpus declaration is what serves a `Map` — pinned by members outside a builtin roster
+### `getCapacity` and `createIterator`
 
-⭐⭐ **THESE ARE THE CASES THAT CAN ONLY PASS IF THE DECLARATION SERVES `Map`.** Every case above this
-section uses only `count`, `contains`, `get`, `upsert`, `insert`, `remove` and `map`, so a green suite over
-them says nothing about which members `Map` has beyond those. `stdlib/Map.maxon` declares
-`getCapacity()` and `createIterator()` as well, and the three cases in this section call them.
+Every case above this section uses only `count`, `contains`, `get`, `upsert`, `insert`, `remove` and `map`.
+`Map` has `getCapacity()` and `createIterator()` as well, and the three cases in this section call them.
 
-<!-- test: corpus.get-capacity -->
-<!-- skip: language difference: Map is minimaxon's own, on Go's design with maxon's API, so its capacities and its unmarked fields are not maxon's (docs/DIFFERENCES.md: `Map` is the library's own) -->
+<!-- test: capacity.grows-with-the-entries -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
 typealias ValMap = Map with (Val, Val)
 
 function main() returns ExitCode
-	let m = ValMap.create()
+	var m = ValMap.create()
 	let empty = m.getCapacity()
 	m.upsert(1, value: 1)
 	let one = m.getCapacity()
@@ -1133,20 +1131,19 @@ function main() returns ExitCode
 		m.upsert(i, value: i * 10)
 	end 'fill'
 	print("capacity {empty} {one} {m.getCapacity()} count {m.count()}")
-	return m.count() as ExitCode
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```stdout
-capacity 0 16 64 count 40
+capacity 0 8 64 count 40
 ```
 ```exitcode
 40
 ```
 
-The three capacities are the corpus's own schedule and not a shape any other reader could supply: a
-map created empty holds no buffers at all (`capacity = 0`), the first `upsert` allocates sixteen
-slots, and `ensureCapacity` doubles at a load factor of 75% — 16 ⇒ 32 at the twelfth entry, 32 ⇒ 64
-at the twenty-fourth, and forty entries therefore rest at 64 rather than growing again.
+The three capacities are the library's own schedule: a map created empty holds no table at all
+(`capacity = 0`), the first `upsert` allocates one group of eight slots, and a table doubles when its
+entries pass its load limit, so forty entries rest at 64 slots.
 
 <!-- test: corpus.create-iterator -->
 ```maxon
@@ -1419,19 +1416,15 @@ copy 2: apples 30, plums 7, pears false
 ```
 
 <!-- test: table-aliases-admit-two-to-the-63 -->
-<!-- skip: language difference: what maxon's stdlib/helpers declares public is export here, which reaches the library and no program, so the table's TableCapacity and TableSlotIndex are unknown to a program (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-The hashtable's capacity, slot-index and entry-count aliases are unsigned and reach 2^63, the largest power of two a u64 holds.
+The hashtable's entry-count aliases, `EntryCount` for a map and `MemberCount` for a set, are unsigned and reach 2^63, the largest power of two a u64 holds.
 ```maxon
 function main() returns ExitCode
-	let capacity = 9223372036854775808 as TableCapacity
-	let slot = 9223372036854775808 as TableSlotIndex
 	let entries = 9223372036854775808 as EntryCount
 	let members = 9223372036854775808 as MemberCount
-	let reached = capacity == 9223372036854775808 as TableCapacity and slot == 9223372036854775808 as TableSlotIndex
 	let counted = entries == 9223372036854775808 as EntryCount and members == 9223372036854775808 as MemberCount
-	if reached and counted 'reached'
+	if counted 'counted'
 		return 7
-	end 'reached'
+	end 'counted'
 	return 3
 end 'main'
 ```
@@ -1554,20 +1547,6 @@ end 'main'
 error E3005: <fragment>:11:11: Value 700 is outside the range of 'Small' (int(0 to 100)) — 'Small' does not hold every value of 'int(700 to 700)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
-<!-- test: error.a-let-map-mutation-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `let` map literal is constant data, so a write through it is refused.
-```maxon
-function main() returns ExitCode
-	let m = [1: 10]
-	m.upsert(2, value: 20)
-	return m.count() as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:4:2: 'upsert' writes its receiver (line 170: `try values.set(slotIndex as ElementIndex, value: value)`); 'm' is immutable
-```
-
 <!-- test: a-top-level-let-map-read-is-range-known -->
 A top-level `let` map literal is a constant too, so a value read from it carries the range of the values written.
 ```maxon
@@ -1614,38 +1593,17 @@ error E3005: <fragment>:12:10: Value 400 is outside the range of 'Small' (int(0 
 ```
 
 <!-- test: error.a-top-level-let-map-mutation-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A top-level `let` map literal is immutable, so a write through its name is refused.
+A top-level `let` map is a constant, so a write through its name is refused.
 ```maxon
-let TABLE = [1: 10]
+let TABLE = [1 as Count: 10 as Count]
 
 function main() returns ExitCode
 	TABLE.upsert(2, value: 20)
-	return TABLE.count() as ExitCode
+	return try TABLE.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:5:2: 'upsert' writes its receiver (line 170: `try values.set(slotIndex as ElementIndex, value: value)`); 'TABLE' is immutable
-```
-
-<!-- test: error.a-let-map-passed-to-a-mutating-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `let` map literal handed to a parameter its callee writes is refused at the call, so no callee can change what the literal's range was read from.
-```maxon
-typealias CountMap = Map with (Count, Count)
-
-function pokeIn(m CountMap)
-	m.upsert(2, value: 20)
-end 'pokeIn'
-
-function main() returns ExitCode
-	let m = [1 as Count: 10 as Count]
-	pokeIn(m)
-	return m.count() as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:10:9: 'pokeIn' writes 'm' (it calls 'upsert', which writes its receiver); 'm' is immutable
+error E2013: specs/map/error.a-top-level-let-map-mutation-is-refused.maxon:5:2: 'TABLE' is a module-level let, so the 'mutates' parameter 'self' cannot change it; bind a copy to a `var` and change that
 ```
 
 <!-- test: a-let-map-read-after-a-reading-call-keeps-its-range -->
@@ -1693,57 +1651,28 @@ end 'main'
 error E3005: <fragment>:12:18: Value 400 is outside the range of 'Small' (int(0 to 100)) — 'Small' does not hold every value of 'int(0 to 400)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
 
-<!-- test: error.an-unnamed-argument-aliasing-a-let-map-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `let` map literal is an immutable ROOT: an argument that names no binding but returns the very same record
-(`pass(m)`) reaches the same refusal `grow(m)` does, so no spelling of the argument can write what the range
-column was read from.
+<!-- test: error.a-call-result-is-no-receiver-for-a-mutating-method -->
+A call's result is a temporary, so a method that writes its receiver cannot be called on it. The `let` map
+the argument was copied from is left as it was.
 ```maxon
 typealias CountMap = Map with (Count, Count)
 
-function pass(m CountMap) returns CountMap
-	return m
-end 'pass'
-
-function grow(m CountMap)
-	m.upsert(2, value: 20)
-end 'grow'
-
-function main() returns ExitCode
-	let m = [1 as Count: 10 as Count]
-	grow(pass(m))
-	return m.count() as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:14:7: 'grow' writes 'm' (it calls 'upsert', which writes its receiver); 'pass(m)' is immutable
-```
-
-<!-- test: error.an-unnamed-receiver-aliasing-a-let-map-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The receiver spelling of the same route: a call whose receiver is an expression that returns the `let` map's own
-record is a write through the `let`.
-```maxon
-typealias CountMap = Map with (Count, Count)
-
-function pass(m CountMap) returns CountMap
+function pass(consumes m CountMap) returns CountMap
 	return m
 end 'pass'
 
 function main() returns ExitCode
 	let m = [1 as Count: 10 as Count]
-	pass(m).upsert(2, value: 20)
-	return m.count() as ExitCode
+	pass(m.clone()).upsert(2, value: 20)
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:10:9: 'upsert' writes its receiver (line 170: `try values.set(slotIndex as ElementIndex, value: value)`); the receiver is immutable
+error E2013: <fragment>:10:2: the 'mutates' parameter 'self' changes its argument, so pass a variable, or a field or an element of one
 ```
 
 <!-- test: error.a-closure-capturing-a-let-map-cannot-write-it -->
-<!-- skip: language difference: a let is a read-only place, so a closure that writes a captured let is refused as a function value that writes what it captured (E3210), where maxon refuses the write through the let's immutable data (E3197) (docs/DIFFERENCES.md: Function values) -->
-A closure that captures a `let` map and writes it through its receiver is refused at the write, so the captured
-record keeps the values its range column was read from.
+A closure of a plain function type that captures a `let` map and writes it through its receiver is refused at the closure: a closure writes what it captured only where its function type declares `mutates captures`.
 ```maxon
 function main() returns ExitCode
 	let m = [1 as Count: 10 as Count]
@@ -1755,20 +1684,18 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:4:27: cannot write 'm' through the closure that captures it: 'm' is immutable
+error E3210: <fragment>:4:27: function value for 'fn() returns bool' writes data it captured, but 'fn() returns bool' does not declare `mutates captures`
 ```
 
-<!-- test: error.a-let-map-stored-in-a-var-struct-field-cannot-be-written-through-it -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `let` map literal stored into a field of a `var` record stays constant, so a write through that field is refused
-and the range column read from the `let` stays true.
+<!-- test: error.a-let-map-moved-into-a-record-field-is-not-read-again -->
+A `let` map handed to a record's constructor moves into the record's field. The record's `var` owns it, so a write through `h.m` is no write to the `let`, which is gone: reading it again is refused.
 ```maxon
 typealias CountMap = Map with (Count, Count)
 
 type Holder
 	export var m as CountMap
 
-	static function create(m CountMap) returns Self
+	static function create(consumes m CountMap) returns Self
 		return Self{m: m}
 	end 'create'
 end 'Holder'
@@ -1777,20 +1704,19 @@ function main() returns ExitCode
 	let m = [1 as Count: 10 as Count]
 	var h = Holder.create(m)
 	h.m.upsert(2, value: 20)
-	return m.count() as ExitCode
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:15:5: 'upsert' writes its receiver (line 170: `try values.set(slotIndex as ElementIndex, value: value)`); the receiver is read-only
+error E3102: <fragment>:16:13: use of moved value 'm': its ownership moved to parameter 'm'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.a-let-map-handed-to-a-function-value-that-writes-it-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A function value has no callee to summarise, but a `let` map literal is a constant its range columns were read from: handing it to an indirect call is refused, because nothing may write it.
+A `let` map handed through a function value to a parameter that `mutates` is refused at the call: nothing may write a `let`.
 ```maxon
 typealias CountMap = Map with (Count, Count)
 
-function grow(m CountMap)
+function grow(mutates m CountMap)
 	m.upsert(2, value: 20)
 end 'grow'
 
@@ -1798,48 +1724,19 @@ function main() returns ExitCode
 	let m = [1 as Count: 10 as Count]
 	let f = grow
 	f(m)
-	return m.count() as ExitCode
+	return try m.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:11:3: 'grow' writes 'm' (it calls 'upsert', which writes its receiver); 'm' is immutable
-```
-
-<!-- test: error.a-let-map-of-bare-numbers-handed-to-a-function-value-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same for a map of bare numbers, whose columns are what let a read skip the guard.
-```maxon
-typealias Small = int(0 to 100)
-
-typealias SmallMap = Map with (Small, Small)
-
-function grow(m SmallMap)
-	m.upsert(2, value: 20)
-end 'grow'
-
-function take(v Small) returns Small
-	return v
-end 'take'
-
-function main() returns ExitCode
-	let m = [1: 10]
-	let f = grow
-	f(m)
-	return take(try m.get(1) otherwise 0) as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3005: <fragment>:16:3: argument type mismatch for 1: expected 'SmallMap', got 'Map with (int, int)'
-error E3207: <fragment>:16:3: 'grow' writes 'm' (it calls 'upsert', which writes its receiver); 'm' is immutable
+error E2013: <fragment>:11:4: 'm' cannot be changed because 'm' is a let; declare it with 'var'
 ```
 
 <!-- test: error.a-closure-handing-a-captured-let-map-to-a-function-value-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-A `let` map literal captured by a closure is still the constant its range columns were read from: the closure may not hand it to a function value, which may write it.
+A `let` map captured by a closure of a plain function type may not be handed to a function value whose parameter `mutates`: the closure writes what it captured, and only a `mutates captures` closure may.
 ```maxon
 typealias CountMap = Map with (Count, Count)
 
-function grow(m CountMap) returns Count
+function grow(mutates m CountMap) returns Count
 	m.upsert(2, value: 20)
 	return m.count()
 end 'grow'
@@ -1848,29 +1745,33 @@ function main() returns ExitCode
 	let m = [1 as Count: 10 as Count]
 	let f = grow
 	let g = function() gives f(m)
-	return g() as ExitCode
+	return try g() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:12:29: cannot write 'm' through the closure that captures it: 'm' is immutable
+error E3210: <fragment>:12:29: function value for 'fn() returns Count' writes data it captured, but 'fn() returns Count' does not declare `mutates captures`
 ```
 
-<!-- test: a-closure-capturing-a-var-map-may-hand-it-to-a-function-value -->
-<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures (docs/DIFFERENCES.md: Function values) -->
-A `var` map is writable, so the same closure is accepted.
+<!-- test: a-closure-of-a-mutates-captures-type-may-hand-its-captured-map-to-a-function-value -->
+A closure of a `mutates captures` type owns the map it captures, so it may hand it to a function value that writes it. The map has the entry the call added.
 ```maxon
 typealias CountMap = Map with (Count, Count)
 
-function grow(m CountMap) returns Count
+typealias Handing = function() returns Count mutates captures
+
+function grow(mutates m CountMap) returns Count
 	m.upsert(2, value: 20)
 	return m.count()
 end 'grow'
 
+function run(mutates action Handing) returns Count
+	return action()
+end 'run'
+
 function main() returns ExitCode
-	let m = [1 as Count: 10 as Count].clone()
+	var m = [1 as Count: 10 as Count].clone()
 	let f = grow
-	let g = function() gives f(m)
-	return g() as ExitCode
+	return try run(function() gives f(m)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

@@ -8,76 +8,20 @@ category: type-system
 
 ## Documentation
 
-A self-field alias has **no SSA value**. `VarInfo.createSelfField` leaves `boundValue` at 0 because a
-read of the alias is a `loadIndirect` through the receiver, not a reference to some value that
-already exists — **and ValueId 0 IS the receiver** (parameter 0 is `__self`, and parameter `i` is
-bound to id `i`).
+A struct-typed field of a type is read, called through and written through by its bare name inside the
+type's own methods: `inner.value`, `inner.get()` and `inner.value = 7` do what `self.inner.value`,
+`self.inner.get()` and `self.inner.value = 7` do. The write is allowed where `inner` is a `let` field as well: a
+`let` field forbids reassigning `inner`, not writing the record it names.
 
-`Parser.parseVariableReference` knows this and guards it, and its comment states the hazard exactly:
-*"`lookupValue` would hand that 0 back as if it were the answer, and ValueId 0 is the RECEIVER:
-`return count` inside a method would silently compile to `return self`."* **The fact is needed in four
-places.** The other three — `parseFieldAccess`, `parseMethodCall` and `parseFieldAssignment` — each fetch
-the binding and prove its layout before they address its box.
+A field whose type holds the enclosing type again, `var next as Node` inside `type Node`, makes the type a
+reference cycle (`E4014`), and no program could build a `Node` to put there. Its use as a base, `next.a`,
+`next.readA()` and `next.a = 99`, is also `E2015`, reported at the base, the name that cannot be addressed.
 
-A scalar field's alias never reaches those three: `requireStructBase`'s `structRef` gate rejects it
-first (last case below). But a **self-referential** field does, because `Parser.parseTypeReference`
-mints a `structRef` *directly* for the enclosing type's own name — so `var next as Node` inside
-`type Node` is a `structRef`, the gate admits it, and `binding.boundValue` is 0.
+A scalar field is not a base: `count.x` is `E2015` ("not a struct type"), and it is not told that it is a
+struct-typed field.
 
-**What reading `binding.boundValue` directly emits, at all three:**
-
-| written | emitted | meaning |
-|---|---|---|
-| `return next.a` | `loadRegBaseDisp.word64 r8, [rcx + 0]` | `return self.a` — **exit 0, no diagnostic** |
-| `return next.readA()` | `callDirect Node.readA`, no argument setup | `self.readA()` — **exit 0, no diagnostic** |
-| `next.a = 99` | — | E2013 *"cannot assign to immutable variable: 'next'"*, which is false of an `export var` |
-
-No door carries a guard of its own. `requireStructBase` returns the **box together with the layout**
-(`StructBase`), so it is the one reader of a base binding's box and a caller cannot hold a layout it
-proved beside a box it assumed.
-
-⭐⭐ **THE BOX IS LOADED, AND THE REFUSAL IS ONLY ABOUT WHETHER A VALUE OF THE FIELD'S TYPE COULD
-EXIST.** Materializing the field — `loadIndirect` the box out of the receiver, then address
-that — is what `Parser.baseBoxOf` does for every door that can hold such an alias. What survives as
-a refusal is the `mintPhi` trap and nothing else: for `type Node`, `Self{next: …}` needs a `Node` to
-put there, and there is no `null` and no base case, so **no program could observe the load being
-right**. That argument holds for a type on a cycle in the struct-field graph and for nothing else,
-and `ProgramSignatures.structTypeIsConstructible` is its one home — a real walk over that graph, not
-a comparison against the enclosing type's name.
-
-⛔ **THE FOUR REFUSAL CASES BELOW ARE ALL `type Node`, WHICH IS WHY THAT NARROWING DOES NOT REACH
-THEM.** Every one of them declares `var next as Node` inside `type Node`, so
-`structTypeIsConstructible` answers false and the message is the refusal. A change to any of their
-`maxoncstderr` blocks means the narrowing has gone too wide, not that they need updating.
-
-⚠ **BOTH DOORS ASK ONE FUNCTION, `Parser.requireConstructibleSelfFieldBase`, SO A NARROWING ARRIVES AT
-BOTH OR AT NEITHER.** The METHOD door (`Parser.structBaseOfReceiver`) and the READ/WRITE door
-(`Parser.requireStructBase`) answering differently would make, in a perfectly ordinary
-`type Outer { export var inner as Inner }`, the bare `inner.get()` compile and run one function away from
-an `inner.x` that is E2015, while the `self.inner.x = 7` spelling of the refused write compiles and
-answers **7** — three spellings of one access, two served and one refused.
-
-⚠ **THE WRITE'S PERMISSION COMES OFF THE FIELD, NEVER OFF THE ALIAS BINDING.** `createSelfField`
-binds every alias `mutable: false` (a *rebind* of the alias is never legal) and the receiver it
-hangs off is a parameter, so `requireWritableInstance` asked of the alias reports E2013 against an
-`export var` field — the third row of the table above, arriving by a different route. The
-materialized binding carries `selfFieldIsWritable` in that column, which is the same
-`layout.fieldIsMutable` the bare `n = 1` spelling asks. `constructible-field-write` is the pin for a
-`var` field and `error.let-field-base-is-immutable` for a `let` one; the two must not come to
-disagree.
-
-⛔ **A SELF-REFERENTIAL FIELD STORE HAS NO OWNERSHIP HOLE.** `function link(other Node) → next = other`
-does not compile at all — `type Node` itself is refused, **E4014 *"type 'Node' contains a reference cycle
-(via Node → next: Node)"*** — so `next = other` is unreachable, and the cases
-below reach their E2015 only because a parser diagnostic outranks a later-stage one. And the self-field
-store refcounts: `emitCheckedSelfFieldStore` routes through the same `emitFieldWrite`
-`p.right = …` uses, whose emitted code for the constructible twin (`heap-field-assignment.md`'s
-`basic-self-field-assign`) carries `__mm_incref` on the incoming value and `__mm_decref` on the one
-it displaces, in that order.
-
-⚠ **A WRITE *THROUGH* A STRUCT-TYPED BASE TAKES THE SAME DOOR.** `inner.value = 7` and
-`mid.leaf = fresh` land on `parseFieldAssignment`'s `emitFieldWrite`, and a three-deep replace
-(`Top → Mid → Leaf`) is leak-free, exit 0.
+A `for` over a container reached through such a base holds that container while the body runs, so a body that
+rebinds it through the same base is `E3186`.
 
 ## Tests
 
@@ -395,15 +339,11 @@ end 'main'
 112
 ```
 
-<!-- test: an-iterated-container-rebound-through-the-base-walks-the-old-record -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-**A `for` over a container reached through a materialized base holds its own reference to the
-record it started on**, so rebinding that container through the same base in the body leaves the
-loop walking the old record to its end. Every case in `for-iterated-self-field` uses a BARE self
-field; this is the one whose source and write both cross a materialized base. Both elements of
-the old record are printed after the rebind, and the exit code is their byte total, `22 + 23`.
+<!-- test: error.an-iterated-container-rebound-through-the-base-is-refused -->
+**A `for` over a container reached through a materialized base holds that container while the body runs**, so a
+body that rebinds it through the same base is refused. Every case in `for-iterated-self-field` uses a BARE self
+field; this is the one whose source and write both cross a materialized base.
 ```maxon
-
 typealias Small = int(0 to 1000)
 
 typealias StringArray = Array with String
@@ -412,9 +352,9 @@ type Inner
 	export var items as StringArray
 
 	static function create() returns Self
-		let a = StringArray.create(0)
-		a.push("first iterated text {40 + 2}")
-		a.push("second iterated text {40 + 5}")
+		var a = StringArray.create(0)
+		a.push("first iterated text")
+		a.push("second iterated text")
 		return Self{items: a}
 	end 'create'
 end 'Inner'
@@ -422,30 +362,25 @@ end 'Inner'
 type Outer
 	export var inner as Inner
 
-	function probe() returns Small
+	function probe(mutates self) returns Small
 		var n = 0 as Small
 		for it in inner.items 'loop'
 			inner.items = StringArray.create(0)
 			print("{it}\n")
-			n = n + (it.byteLength() as Small)
 		end 'loop'
-		return n + (inner.items.count() as Small)
+		return n
 	end 'probe'
 
-	static function create(i Inner) returns Self
+	static function create(consumes i Inner) returns Self
 		return Self{inner: i}
 	end 'create'
 end 'Outer'
 
 function main() returns ExitCode
-	let o = Outer.create(Inner.create())
-	return o.probe()
+	var o = Outer.create(Inner.create())
+	return try o.probe() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-45
-```
-```stdout
-first iterated text 42
-second iterated text 45
+```maxoncstderr
+error E3186: <fragment>:23:4: 'self.inner.items' is borrowed by the enclosing loop over 'self.inner.items', which lends its elements while the body runs; loop over a copy: 'for x in self.inner.items.clone()', or change it after the loop
 ```

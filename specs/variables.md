@@ -308,42 +308,15 @@ end 'main'
 9
 ```
 
-<!-- test: a-var-born-from-an-unproven-sum-is-a-runtime-door -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-A `var` is born a value of its alias, so the birth is a range door: a sum of two `Small`s wears the name without proving the range, and the `var` made from it checks the value at the birth.
+<!-- test: a-let-bound-to-a-number-whose-range-only-the-analysis-gives-has-that-range -->
+A `let` of a number whose range only the analysis gives is accepted: `m` has the range that `try 1 shl k` computes, and `args()` holds the program's own name when it is given no arguments, so `k` is 1 and `m` is 2.
 ```maxon
-typealias Small = int(0 to 100)
-
 function main() returns ExitCode
-	let n = CommandLine.args().count()
-	let a = (n + 59) as Small
-	var s = a + a
-	if n > 5 'never'
-		s = a
-	end 'never'
-	return s as ExitCode
+	let k = CommandLine.args().count()
+	let m = try 1 shl k otherwise panic("out of range")
+	return try m as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 2
-```
-```stderr
-panic at a-var-born-from-an-unproven-sum-is-a-runtime-door.test:7: Range check failed: value outside typealias 'Small'
-Stack trace:
-  in main
-  in mrt_start
-```
-
-<!-- test: error.a-let-bound-to-a-number-of-unknown-range -->
-<!-- skip: language difference: a range that names no alias is a type, so a let of a number whose range only the analysis gives has that range, where maxon refuses it (E2004) and asks for a cast (docs/DIFFERENCES.md: a range that names no alias is a type) -->
-A `let` of a number whose range the compiler cannot know is refused, because nothing could check its uses: the cast names the type and checks the value once.
-```maxon
-function main() returns ExitCode
-	let k = CommandLine.args().count()
-	let m = 1 shl k
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E2004: <fragment>:4:10: A let cannot start from a number whose range is unknown: write 'let name = expr as Type'.
 ```

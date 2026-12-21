@@ -1,7 +1,7 @@
 ---
 feature: fixed-array
 status: experimental
-keywords: [fixed array, fixed size, stack, collection, generic]
+keywords: [fixed array, fixed size, collection, generic]
 category: stdlib
 ---
 
@@ -11,10 +11,9 @@ category: stdlib
 
 ### Overview
 
-`FixedArray` is a generic fixed-size collection. A `FixedArray with N bool` is bit-packed
-(8 elements per byte, `element_size = -1`) exactly like `Array with bool` — a
-`FixedArray with 16 bool` allocates a 2-byte buffer, not 16 — and the packing is
-transparent to the `get`/`set`/iterate API. See [bool-bit-packing](bool-bit-packing.md).
+`FixedArray` is a generic fixed-size collection. An integer element type that fits a byte, and an enum of at
+most 256 cases, takes one byte per element; every other element, a `bool` among them, takes a word. The width is
+transparent to the `get`/`set`/iterate API.
 
 ### Creating Fixed Arrays
 
@@ -23,20 +22,15 @@ Create a concrete fixed array type using `typealias` with element type and size:
 ```text
 typealias Int = int(i64.min to i64.max)
 typealias Vec3 = FixedArray with 3 Int
-let v = Vec3.create()  // zero-initialized, 3 elements on the stack
+let v = Vec3.create()  // zero-initialized, 3 elements
 ```
 
 The size is part of the type. A `FixedArray with 3 Int` is a different type from `FixedArray with 4 Int`.
 
 ### Creating from Array Literals
 
-Fixed arrays implement `BuiltinArrayLiteral`, so you can initialize them from an array literal using `from`. The element type and size are inferred from the literal:
-
-```text
-let v = FixedArray from [10, 20, 30]  // inferred as FixedArray with 3 Int
-```
-
-The inferred type is compatible with a typealias of the same element type and size, so a `FixedArray from [...]` can be passed to a function expecting the typealias:
+Fixed arrays implement `BuiltinArrayLiteral`, so you can initialize them from an array literal using `from`. `from` on a
+typealias gives the array that alias's element type and size:
 
 ```text
 typealias Int = int(i64.min to i64.max)
@@ -46,15 +40,19 @@ function process(v Vec3) returns Int
   return v.get(0)
 end 'process'
 
-let v = FixedArray from [10, 20, 30]
-process(v)  // works — inferred type matches Vec3
+let v = Vec3 from [10, 20, 30]
+process(v)
 ```
+
+On the bare `FixedArray`, the element type and size are inferred from the literal, and the bare numbers keep their range as
+the element type of that one literal: `FixedArray from [10, 20, 30]` is a `FixedArray with 3 int(10 to 30)`, which is not
+a `Vec3` and refuses a write outside that range.
 
 ### Element Access
 
 Access elements with `.get()` and modify them with `.set()`. An index the compiler can prove inside
 the fixed array makes the access total: it cannot fail, so it is written bare, and a `try` on it is
-refused (E3055).
+refused (E3944).
 
 ```text
 let value = v.get(0)
@@ -96,7 +94,9 @@ let n = v.count()  // always 4
 
 ### Storage
 
-A fixed array's elements live in a heap record, whatever the count; `FixedArray with 100 Int` is not stack-placed. The record is freed with its owner.
+A fixed array of a constant size that a function only reads and writes lives in the function's frame and allocates
+nothing. Any other fixed array is a three-word record whose elements share its allocation up to 232 bytes of elements and
+sit in an allocation of their own past that; the record is freed with its owner.
 
 ### Use Cases
 
@@ -681,7 +681,6 @@ A `FixedArray with 3 Int` and a `FixedArray with 4 Int` are two types, wherever 
 declared alias, a field of a generic type, or a synthesized instance nothing has named.
 
 <!-- test: capacity-is-part-of-instance-identity -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 The size is part of the type, so a generic type's capacity-4 field must keep that capacity
 rather than adopting a declared `FixedArray with 3` alias that happens to share its element type.
 ```maxon
@@ -689,12 +688,12 @@ typealias Int = int(i64.min to i64.max)
 
 typealias Vec3 = FixedArray with 3 Int
 
-type Holder uses Element
+type Holder uses Element where Element implements Copyable
 	typealias Slot = FixedArray with 4 Element
 	var slot as Slot
 
-	static function create() returns Self
-		return Self{slot: Slot.create()}
+	static function create(consumes value Element) returns Self
+		return Self{slot: Slot.create(value: value)}
 	end 'create'
 
 	function size() returns Int
@@ -706,8 +705,8 @@ typealias IntHolder = Holder with Int
 
 function main() returns ExitCode
 	let v = Vec3.create()
-	let h = IntHolder.create()
-	return ((v.count() as Int) + h.size()) as ExitCode
+	let h = IntHolder.create(0)
+	return try ((v.count() as Int) + h.size()) as ExitCode otherwise panic("a small value")
 end 'main'
 ```
 ```exitcode
@@ -715,18 +714,17 @@ end 'main'
 ```
 
 <!-- test: distinct-capacities-are-distinct-instances -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 Two generic types whose fields differ only in capacity must not collapse onto one instance,
 even when nothing in the project declares a name for either.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
-type Holder4 uses Element
+type Holder4 uses Element where Element implements Copyable
 	typealias Slot4 = FixedArray with 4 Element
 	var quad as Slot4
 
-	static function create() returns Self
-		return Self{quad: Slot4.create()}
+	static function create(consumes value Element) returns Self
+		return Self{quad: Slot4.create(value: value)}
 	end 'create'
 
 	function size() returns Int
@@ -734,12 +732,12 @@ type Holder4 uses Element
 	end 'size'
 end 'Holder4'
 
-type Holder7 uses Element
+type Holder7 uses Element where Element implements Copyable
 	typealias Slot7 = FixedArray with 7 Element
 	var septet as Slot7
 
-	static function create() returns Self
-		return Self{septet: Slot7.create()}
+	static function create(consumes value Element) returns Self
+		return Self{septet: Slot7.create(value: value)}
 	end 'create'
 
 	function size() returns Int
@@ -752,9 +750,9 @@ typealias IntHolder4 = Holder4 with Int
 typealias IntHolder7 = Holder7 with Int
 
 function main() returns ExitCode
-	let a = IntHolder4.create()
-	let b = IntHolder7.create()
-	return a.size() * 10 + b.size()
+	let a = IntHolder4.create(0)
+	let b = IntHolder7.create(0)
+	return try (try a.size() * 10 + b.size() otherwise panic("a small size")) as ExitCode otherwise panic("a small value")
 end 'main'
 ```
 ```exitcode
@@ -962,13 +960,9 @@ end 'main'
 error E3004: specs/fixed-array/error.a-bare-growth-call-inside-an-extension-body-is-refused.maxon:8:3: call to undefined function 'push'
 ```
 
-<!-- test: error.the-buffer-under-a-fixed-array-is-still-the-buffer -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: error.an-extension-of-a-fixed-array-has-no-buffer-to-push-onto -->
 <!-- tier: stdlib -->
-⛔ **THE THIRD ENTRANCE.** `bufferSurfaceOfDeclaredRecord` deliberately RETYPES a sized container's
-`managed` read to `Array with Element`, so that `stdlib/FixedArray.maxon`'s own `FixedArrayIter.create(managed)`
-type-checks — one record, two ids. The retype is a TYPE and not a surface: the value is still marked the
-BUFFER's, so what it serves is `bufferSurfaceMemberNames` and the growable array's members are not on it.
+An `extension FixedArray` reaches no buffer: the bare `managed` is an unknown name, so nothing lengthens the fixed array from there.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -983,11 +977,11 @@ end 'FixedArray'
 
 function main() returns ExitCode
 	var v = Vec3.create()
-	return v.grow()
+	return try v.grow() as ExitCode otherwise panic("a small value")
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:7:11: Unsupported: `__ManagedMemory` member 'push' — the compiler provides length/capacity/get/set/setLength/setByte/byteAt/elementSize/grow/fill/toCString/makeCharFromBytes/append/slice/clear/remove/swap/shiftRight/shiftLeft/createCursor; that list IS the surface, so nothing else is served here
+error E2004: <fragment>:8:3: Undefined variable 'managed'
 ```
 
 ## The Members Are Declared FUNCTIONS, Which Is A Thing A Dispatch Arm Cannot Be
@@ -1064,12 +1058,10 @@ end 'main'
 5
 ```
 
-## A `let` Fixed Array Is Written Through Unless A Literal Built It
+## A `let` Fixed Array Is Not Written Through
 
-⚖ **A `let` NAMES A FIXED ARRAY IT NEVER REASSIGNS, AND THE RECORD BEHIND THE NAME IS WRITABLE.**
-`stdlib/FixedArray.maxon`'s `set` writes through its receiver (`managed.set`), and a `let` built by `create()` holds
-mutable data, so the write reaches the record. A `let` built by a literal is constant image data instead, and the
-same `set` is refused at the write.
+`set` takes `mutates self`, so a write through a `let` is refused at the write, whether `create()` or a literal built it.
+A `var` is written, and the write reaches the array.
 
 <!-- test: a-write-through-a-let-fixed-array-reaches-the-record -->
 ```maxon
@@ -1087,8 +1079,7 @@ end 'main'
 7
 ```
 
-<!-- test: error.a-write-through-a-let-fixed-array-literal-is-refused-off-the-declaration -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- test: error.a-write-through-a-let-fixed-array-literal-is-refused-at-the-write -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -1097,11 +1088,11 @@ typealias Vec3 = FixedArray with 3 Int
 function main() returns ExitCode
 	let v = Vec3 from [1, 2, 3]
 	v.set(0, value: 7)
-	return v.get(0)
+	return try v.get(0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:7:2: 'set' writes its receiver (line 137: `try managed.set(index, value)`); 'v' is immutable
+error E2013: <fragment>:8:2: 'v' cannot be changed because 'v' is a let; declare it with 'var'
 ```
 
 ## A Fixed Array Global Takes The Declared Generic's Road
@@ -1115,26 +1106,12 @@ record). Its three premises are the ones
 must EXIST, be NAMEABLE from its declaring file, and return `Self`. `__module_init` then emits a bare
 `call FixedArray.create` with no stamps at all, and the record it hands back is already published.
 
-## The Fixed Size Is The Bound, And The Buffer Under It Is Not
+## The Fixed Size Is The Bound
 
-⛔⛔ **IT PINS A WRONG ANSWER A FORWARDING `set` WOULD GIVE.** `stdlib/FixedArray.maxon`'s `set` forwards to `managed.set`, and the BUFFER surface's setter is
-bounded by CAPACITY where the array surface's is bounded by LENGTH (recorded at
-`ManagedMemoryRuntime.ManagedMemSetName`: the wider bound is what makes the stage-then-`setLength` idiom
-spellable). A fixed array's capacity is NOT its count — `Vec3.create()` grows through
-`stdlib/Array.maxon`'s policy, whose `MinimumCapacity` is **4**, so a three-element fixed array's record has a
-fourth slot the type does not have.
-
-**With `set` forwarding straight to the buffer**, `made.set(3, value: 99)` on a `Vec3.create()`
-SUCCEEDS — a write to the fourth slot of a three-slot type, no diagnostic, `count()` unmoved at 3. So the
-guard here is not belt-and-braces, it is THE WHOLE OF THE FIXED ARRAY'S BOUND — `stdlib/Array.maxon`'s `set`
-carries the identical guard for the identical reason, and its header says so.
-
-⚠ The two spellings below are the two ways a fixed array comes into being, and they have DIFFERENT capacities
-(a literal's is the array literal's, a `create()`'s is the growth policy's) — so a case over only one of
-them would pass on the other's arithmetic.
+A fixed array of three elements refuses index 3 whichever way it was built: `create()` and a literal each state the size
+in the type, so a write or a read at the size is refused at run time and `count()` stays 3.
 
 <!-- test: a-write-past-the-fixed-size-is-refused-however-the-fixed-array-was-built -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 Both fixed arrays hold three elements and both refuse index 3. The index is laundered through a call so no
 constant is in the compiler's hands at the write — what is under test is the RUNTIME bound, and a folded
 index would be answering a different question.
@@ -1148,16 +1125,17 @@ function runtimeIndex(n Int) returns Int
 end 'runtimeIndex'
 
 function main() returns ExitCode
-	let made = Vec3.create()
-	let lit = (FixedArray from [1, 2, 3]).clone()
+	let at = try runtimeIndex(3) as ElementIndex otherwise panic("three is an index")
+	var made = Vec3.create()
+	var lit = (Vec3 from [1, 2, 3]).clone()
 	var refused = 0 as Int
-	try made.set(runtimeIndex(3) as ElementIndex, value: 99) otherwise 'madePastEnd'
+	try made.set(at, value: 99) otherwise 'madePastEnd'
 		refused = refused + 1
 	end 'madePastEnd'
-	try lit.set(runtimeIndex(3) as ElementIndex, value: 99) otherwise 'litPastEnd'
+	try lit.set(at, value: 99) otherwise 'litPastEnd'
 		refused = refused + 1
 	end 'litPastEnd'
-	let madeRead = try made.get(runtimeIndex(3) as ElementIndex) otherwise -1
+	let madeRead = try made.get(at) otherwise -1
 	print("refused={refused} madeRead={madeRead} madeCount={made.count()} litCount={lit.count()}\n")
 	return refused as ExitCode
 end 'main'
@@ -1171,40 +1149,34 @@ refused=2 madeRead=-1 madeCount=3 litCount=3
 
 ## A Published Slot Must Be A Value At Every Instantiation
 
-⚠ This is the other half of the shared-body mechanism. A
-`FixedArray with <N> <type parameter>` is created ONCE, in a body every instantiation shares, and `create()`
-publishes all N slots by zeroing them. A zeroed slot is an element for a trivial instantiation and a NULL
-for a managed one, and the shared body cannot branch on which, so `create()` is refused (E3106) when any
-instantiation has no zero value. It is the concrete element's refusal
-(`error.a-concrete-managed-element-is-refused`, just below) asked of the thing that is knowable inside a
-shared body — the instantiation set — rather than of an element type there is none of. A shared body that
-starts its fixed array with `create(value: v)` writes every slot, so it is admitted for a managed
-instantiation (`a-generic-body-fills-a-fixed-array-with-a-managed-instantiation`).
+A `FixedArray with <N> <type parameter>` in a generic body is created once for every instantiation, and `create()` fills
+every slot with zero. A generic body is checked once, so `create()` of such an array is refused (E3106) whatever the
+instances are. A body that starts its fixed array with `create(value: v)` writes every slot, so it is admitted; the value comes
+in as a `consumes` parameter, and the type parameter is bound by `Copyable` so that reads can `clone()` it. A concrete
+managed or zero-excluding element is refused at its own `create()` (`error.a-concrete-managed-element-is-refused`).
 
 <!-- test: a-fixed-array-field-in-a-generic-body-round-trips-its-elements -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
-The CAPABILITY itself, which the two cases above do not reach. Both of them only call `count()`, and a fixed array's count folds to a literal off the instance's
-own size, so **they would both still pass if every slot read and wrote the wrong address.** This one
-drives `set` and `get` through the shared generic body: a written slot reads back, an UNWRITTEN slot
-reads back the published zero (which is the whole reason a plain `create()` is refused for a managed instantiation), and the
-count is unchanged by the writes: `a=10 b=7 zero=0 count=4`, exit 17.
+A generic body drives `set` and `get`: a written slot reads back, an unwritten slot reads back the value the holder was
+created with, and the count is unchanged by the writes: `a=10 b=7 zero=0 count=4`, exit 17.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
-type Holder uses Element
+type Holder uses Element where Element implements Copyable
 	typealias Slot = FixedArray with 4 Element
 	var slot as Slot
 
-	static function create() returns Self
-		return Self{slot: Slot.create()}
+	static function create(consumes value Element) returns Self
+		return Self{slot: Slot.create(value: value)}
 	end 'create'
 
-	function put(index Int, value Element)
-		try slot.set(index as ElementIndex, value: value) otherwise panic("put")
+	function put(mutates self, index Int, consumes value Element)
+		let at = try index as ElementIndex otherwise panic("put")
+		try slot.set(at, value: value) otherwise panic("put")
 	end 'put'
 
 	function at(index Int) returns Element
-		return try slot.get(index as ElementIndex) otherwise panic("at")
+		let at = try index as ElementIndex otherwise panic("at")
+		return (try slot.get(at) otherwise panic("at")).clone()
 	end 'at'
 
 	function size() returns Int
@@ -1215,11 +1187,11 @@ end 'Holder'
 typealias IntHolder = Holder with Int
 
 function main() returns ExitCode
-	let h = IntHolder.create()
+	var h = IntHolder.create(0)
 	h.put(0, value: 10)
 	h.put(3, value: 7)
 	print("a={h.at(0)} b={h.at(3)} zero={h.at(1)} count={h.size()}\n")
-	return h.at(0) + h.at(3)
+	return try (try h.at(0) + h.at(3) otherwise panic("a small sum")) as ExitCode otherwise panic("a small value")
 end 'main'
 ```
 ```exitcode
@@ -1325,7 +1297,6 @@ error E3106: specs/fixed-array/error.a-zero-excluding-alias-instantiation-refuse
 ```
 
 <!-- test: an-enum-instantiation-with-a-zero-case-keeps-a-fixed-array-field -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -1334,12 +1305,12 @@ enum Gauge
 	busy = 5
 end 'Gauge'
 
-type Holder uses Element
+type Holder uses Element where Element implements Copyable
 	typealias Slot = FixedArray with 4 Element
 	var slot as Slot
 
-	static function create() returns Self
-		return Self{slot: Slot.create()}
+	static function create(consumes value Element) returns Self
+		return Self{slot: Slot.create(value: value)}
 	end 'create'
 
 	function size() returns Int
@@ -1350,8 +1321,8 @@ end 'Holder'
 typealias GaugeHolder = Holder with Gauge
 
 function main() returns ExitCode
-	let h = GaugeHolder.create()
-	return h.size()
+	let h = GaugeHolder.create(Gauge.idle)
+	return try h.size() as ExitCode otherwise panic("a small value")
 end 'main'
 ```
 ```exitcode
@@ -1652,7 +1623,7 @@ error E3106: specs/fixed-array/error.a-managed-instantiation-another-file-reache
 ```
 
 <!-- test: a-fixed-array-in-an-extension-body-over-an-associated-type -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
+<!-- skip: language difference: no program can make a fixed array of an interface's type parameter in an extension body: create() of it is refused and the Copyable bound that create(value:) asks for is refused too, until maxon-lang/maxon#796 settles which interface parameters may hold a borrow (docs/DIFFERENCES.md: `FixedArray`) -->
 The construct reached from its third position, which sources its layout
 descriptor differently from the other two: an `extension` body has no `uses` clause of its own and is
 scanned in its target's scope, so the descriptor a `Slot.create()` reads there is reserved through the
@@ -1741,7 +1712,6 @@ error E3106: <fragment>:18:14: 'FixedArray.create' cannot publish slots of 'Work
 ```
 
 <!-- test: a-service-handle-fixed-array-starts-from-a-value -->
-<!-- skip: language difference: a service has one owner, which the scope that holds it ends, and the conversion writes the end only where a local holds the owner: here a holder keeps it, a field of an owned value, an element or a service's state, or what its handle was handed on to (docs/DIFFERENCES.md: Services) -->
 Every slot starts as the one handle, so a send through any slot reaches the service.
 ```maxon
 typealias Digit = int(0 to 9)
@@ -1763,6 +1733,8 @@ function main() returns ExitCode
 	let slots = Slots.create(value: worker)
 	let picked = slots.get(1)
 	let reply = try await picked.ping() otherwise 9
+	worker.handle.shutdown()
+	worker.wait()
 	return 0 if reply == 3 else 1
 end 'main'
 ```
@@ -1796,9 +1768,8 @@ end 'main'
 error E3011: specs/fixed-array/error.a-handle-of-a-type-nothing-spawns-is-an-unknown-fixed-array-element.maxon:14:37: Unknown type 'Worker.handle': 'Worker' is no service, so nothing spawns it
 ```
 
-<!-- test: error.an-element-that-is-neither-scalar-nor-managed-is-refused -->
-<!-- skip: language difference: a fixed array holds an element of any type that has a zero value, and its create() refuses one that has none (E3106), where maxon refuses at the alias an element that is neither scalar nor managed (E2015) (docs/DIFFERENCES.md: FixedArray) -->
-An element must be an integer, a bool, a float or a managed value. A `Promise` is none of them, so the alias over it is E2015, before any slot is published.
+<!-- test: error.a-fixed-array-of-an-element-with-no-zero-value-is-refused-at-create -->
+Every slot of a fixed array starts as zero. A `Promise` has no zero value, so the alias over it is accepted and its `create()` is E3106.
 ```maxon
 typealias Count = int(0 to 100)
 
@@ -1810,7 +1781,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:6:14: Unsupported: `FixedArray` cannot hold a 'Promise with Count' element — a fixed array's element is an integer, a bool, a float, or a managed value (a String, a record, an array or a union)
+error E3106: <fragment>:7:14: 'FixedArray.create' cannot publish slots of 'Promise with Count': every slot is zero and zero is not a value of 'Promise with Count'
 ```
 
 ## A Fixed Array Can Start From A Value, And Be Overwritten In Place
@@ -1927,7 +1898,7 @@ end 'main'
 ```
 
 <!-- test: create-with-a-value-packs-bools -->
-Eleven bools cross a byte boundary and all start `true`: `11 11`.
+Eleven bools, which cross a byte boundary, all start `true`: `11 11`.
 ```maxon
 typealias Flags = FixedArray with bool
 
@@ -2126,7 +2097,7 @@ end 'main'
 ```
 
 <!-- test: refill-packs-bools -->
-Overwriting a bit-packed fixed array writes every bit, including the partial last byte: `10 0`.
+Overwriting a fixed array of ten bools writes every one: `10 0`.
 ```maxon
 typealias Flags = FixedArray with bool
 
@@ -2942,35 +2913,16 @@ end 'main'
 error E3194: specs/fixed-array/error.a-value-form-needs-a-length-on-a-runtime-sized-alias.maxon:7:16: 'Buf' states no length in its type, so 'create' needs one: write 'Buf.create(n)'
 ```
 
-## A Sized Container's Buffer May Not Change Its Own Length
+## A Fixed Array Has No Buffer To Reach
 
-⛔⛔ **`count()` ANSWERS FROM THE TYPE WHILE `get` AND THE WALK ANSWER FROM THE RECORD, AND THIS REFUSAL
-DEFENDS THE INVARIANT BETWEEN THEM.** `stdlib/FixedArray.maxon`'s `count()` is `countof(Self)` —
-folded to a literal, no load — while `get` forwards to `managed.get` (LENGTH-bounded) and
-`createIterator` hands the raw buffer to a cursor that walks the same length. All three agree only
-while `managed.length() == countof(Self)`, which every route into the record establishes at
-construction. What needs defending is the record being reached PAST the surface: `managed` is visible
-to an `extension FixedArray`, and a buffer surface serving the length-changing members would let it drift
-(`before=3 w0=3 after=3 walked=0 g0=-1`).
+`FixedArray` is a built-in array's box, not a library record over a raw buffer, so an `extension FixedArray` has no
+`managed` to read: the bare name is unknown (E2004), `self.managed` is no field (E3018), and `ElementMemory` is no type
+(E3011). Nothing in an extension can change the length a fixed array's type states, and the growable array's buffer still
+changes its own.
 
-⭐ **THE REFUSED SET IS THE MEMBERS THAT WRITE THE RECORD'S LENGTH WORD, AND NO OTHERS.** On a
-`FixedArray with 3 Int`'s buffer, printing `managed.length()` after each call:
-`setLength` 3 to 5, `remove` 5 to 4, `clear` 4 to 0 all move it; `grow(64)` moves CAPACITY 4 to 64 and
-leaves the length at 3; `swap`, `shiftRight` and `shiftLeft` move elements the buffer already owns and
-leave it alone. **`grow` is deliberately SERVED**: a fixed array whose buffer has room to spare still has
-the size its type states, and refusing it would be over-refusal — which is a wrong answer too.
-
-⚠ **NOT A MEMORY-SAFETY HOLE, WHICH IS WHY THE CURE IS HERE AND NOT ON `get`.** `setLength` is
-capacity-refused, so every slot the walk reaches is a slot the buffer really owns. A guard on `get`
-would cost a compare on every fixed array read in every program to defend a state the type's own surface
-cannot produce; this refusal costs nothing at runtime and closes the seam one level up, the way
-`push` is already refused on this surface.
-
-<!-- test: error.a-sized-containers-buffer-may-not-be-cleared -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: error.an-extension-of-a-fixed-array-has-no-buffer-to-clear -->
 <!-- tier: stdlib -->
-**ENTRANCE A — the bare `managed` read inside an `extension FixedArray`**, the primary shape. `managed` is
-not exported, so this is the shortest spelling that reaches the record.
+An `extension FixedArray` reaches no buffer to clear: the bare `managed` is an unknown name, so the fixed array's count stays its type's.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -2985,18 +2937,16 @@ end 'FixedArray'
 function main() returns ExitCode
 	var v = Vec3.create()
 	v.bust()
-	return v.count() as ExitCode
+	return try v.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:7:11: Unsupported: `__ManagedMemory` member 'clear' — this buffer is a `FixedArray`'s own record, and a fixed array's size is a coordinate of its TYPE, so `count()` answers `countof(Self)` and never reads the record. 'clear' WRITES the record's length, which would leave the type saying one number while `get` and the walk answer another. A sized container's buffer refuses setLength/append/clear/remove and serves every other member of the surface; the growable `Array`'s buffer serves all of them, because an `Array`'s count IS its record's length
+error E2004: <fragment>:8:3: Undefined variable 'managed'
 ```
 
-<!-- test: error.a-sized-containers-buffer-may-not-be-relengthened -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: error.an-extension-of-a-fixed-array-has-no-buffer-to-relength -->
 <!-- tier: stdlib -->
-`setLength` is the member the measurement caught moving the length furthest — `grow(64)` then
-`setLength(64)` read `count=3 walked=64 g40=0`.
+An `extension FixedArray` reaches no buffer to give another length: the bare `managed` is an unknown name.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -3011,17 +2961,16 @@ end 'FixedArray'
 function main() returns ExitCode
 	var v = Vec3.create()
 	v.stretch()
-	return v.count() as ExitCode
+	return try v.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:7:15: Unsupported: `__ManagedMemory` member 'setLength' — this buffer is a `FixedArray`'s own record, and a fixed array's size is a coordinate of its TYPE, so `count()` answers `countof(Self)` and never reads the record. 'setLength' WRITES the record's length, which would leave the type saying one number while `get` and the walk answer another. A sized container's buffer refuses setLength/append/clear/remove and serves every other member of the surface; the growable `Array`'s buffer serves all of them, because an `Array`'s count IS its record's length
+error E2004: <fragment>:8:7: Undefined variable 'managed'
 ```
 
-<!-- test: error.a-sized-containers-buffer-may-not-lose-an-element -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: error.an-extension-of-a-fixed-array-has-no-buffer-to-remove-from -->
 <!-- tier: stdlib -->
-`remove` shrinks by one and slides the tail — 5 to 4.
+An `extension FixedArray` reaches no buffer to remove an element from: the bare `managed` is an unknown name.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -3036,33 +2985,16 @@ end 'FixedArray'
 function main() returns ExitCode
 	var v = Vec3.create()
 	v.drop()
-	return v.count() as ExitCode
+	return try v.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:7:15: Unsupported: `__ManagedMemory` member 'remove' — this buffer is a `FixedArray`'s own record, and a fixed array's size is a coordinate of its TYPE, so `count()` answers `countof(Self)` and never reads the record. 'remove' WRITES the record's length, which would leave the type saying one number while `get` and the walk answer another. A sized container's buffer refuses setLength/append/clear/remove and serves every other member of the surface; the growable `Array`'s buffer serves all of them, because an `Array`'s count IS its record's length
+error E2004: <fragment>:8:7: Undefined variable 'managed'
 ```
 
-<!-- test: error.a-sized-containers-buffer-may-not-be-appended-to -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: error.an-extension-of-a-fixed-array-has-no-buffer-to-append-to -->
 <!-- tier: stdlib -->
-⭐ **THIS CASE ALSO PRE-EMPTS A COMPILER PANIC, AND THAT IS A CONSEQUENCE OF THE REFUSAL RATHER THAN ITS
-POINT.** The refusal here runs AHEAD of `parseArrayAppend`, so the path
-`parseArrayAppend -> requireAppendArg -> arrayAppendArgAdmits` — which would size a `typeParameter` element
-as a compile-time constant and panic in `primitiveTypeByteSize` — is never reached for a sized container.
-
-⭐ **THE GROWABLE HALF COMPILES AND RUNS.** `extension Array`'s `managed.append(managed)`
-(`managed-memory-methods/the-bare-fused-append-answers-the-same`, exit 4) works because the fused record
-door hands the receiver its OWN buffer instance rather than a synthesized BYTE one — so
-`containerElementIsOpaque` answers about the element the receiver actually has.
-⚠ **THE BARE SPELLING HERE REACHES THE FUSED DOOR, MINTS NO VALUE, AND IS REFUSED THERE OFF THE ENCLOSING
-DECLARATION** — `declarationIsASizedContainerRecordNamed(enclosingType)`, the by-name form that exists for
-exactly a caller with no value to mark. It could not be otherwise: the instance the door hands over is
-spelled `Array with Element` for a fixed array too (a load-bearing retype), so a `giid` test cannot tell a
-fixed array's record from a growable array's. Four reachable `FixedArray` spellings — `try managed.append(…)`, the
-bare statement form, `self.managed.append(…)`, and the buffer bound to a local first — each answer the
-same `E2015` at their own line:column. (A fifth, `v.managed.append(…)` from outside the declaration, is
-`E3014`: `managed` is not exported.)
+An `extension FixedArray` reaches no buffer to append to: each bare `managed`, the receiver and the argument, is an unknown name, at its own line and column.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -3077,19 +3009,17 @@ end 'FixedArray'
 function main() returns ExitCode
 	var v = Vec3.create()
 	v.double()
-	return v.count() as ExitCode
+	return try v.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:7:15: Unsupported: `__ManagedMemory` member 'append' — this buffer is a `FixedArray`'s own record, and a fixed array's size is a coordinate of its TYPE, so `count()` answers `countof(Self)` and never reads the record. 'append' WRITES the record's length, which would leave the type saying one number while `get` and the walk answer another. A sized container's buffer refuses setLength/append/clear/remove and serves every other member of the surface; the growable `Array`'s buffer serves all of them, because an `Array`'s count IS its record's length
+error E2004: <fragment>:8:7: Undefined variable 'managed'
+error E2004: <fragment>:8:22: Undefined variable 'managed'
 ```
 
-<!-- test: error.the-chained-self-managed-reaches-the-same-refusal -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: error.a-fixed-array-has-no-managed-field-to-reach-through-self -->
 <!-- tier: stdlib -->
-**ENTRANCE B — `self.managed`, which mints NO value to mark** and passes the surface along the dispatch
-instead (`viaManagedField`). It is a different carrier from entrance A and is closed separately; open,
-it drifts to `count=3 len=0`, identically to A.
+`self.managed` in an `extension FixedArray` is refused as a field a fixed array does not have.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -3104,20 +3034,16 @@ end 'FixedArray'
 function main() returns ExitCode
 	var v = Vec3.create()
 	v.bust()
-	return v.count() as ExitCode
+	return try v.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:7:16: Unsupported: `__ManagedMemory` member 'clear' — this buffer is a `FixedArray`'s own record, and a fixed array's size is a coordinate of its TYPE, so `count()` answers `countof(Self)` and never reads the record. 'clear' WRITES the record's length, which would leave the type saying one number while `get` and the walk answer another. A sized container's buffer refuses setLength/append/clear/remove and serves every other member of the surface; the growable `Array`'s buffer serves all of them, because an `Array`'s count IS its record's length
+error E3018: <fragment>:8:8: type 'FixedArray with Element' has no field named 'managed'
 ```
 
-<!-- test: error.a-local-bound-to-the-buffer-reaches-the-same-refusal -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: error.an-extension-of-a-fixed-array-has-no-buffer-to-bind-to-a-local -->
 <!-- tier: stdlib -->
-**ENTRANCE C — the buffer bound to a local first.** The compiler has no stack slots, so `m` binds to the
-surface's own `ValueId` and the value mark answers for it; the case exists because that is a PROPERTY
-of the binding rule rather than a thing this refusal arranges, and a change to it would silently
-reopen the seam here.
+Binding the buffer to a local first changes nothing: the bare `managed` it would bind is an unknown name.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -3133,19 +3059,15 @@ end 'FixedArray'
 function main() returns ExitCode
 	var v = Vec3.create()
 	v.bust()
-	return v.count() as ExitCode
+	return try v.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:8:5: Unsupported: `__ManagedMemory` member 'clear' — this buffer is a `FixedArray`'s own record, and a fixed array's size is a coordinate of its TYPE, so `count()` answers `countof(Self)` and never reads the record. 'clear' WRITES the record's length, which would leave the type saying one number while `get` and the walk answer another. A sized container's buffer refuses setLength/append/clear/remove and serves every other member of the surface; the growable `Array`'s buffer serves all of them, because an `Array`'s count IS its record's length
+error E2004: <fragment>:8:11: Undefined variable 'managed'
 ```
 
-<!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-return-it -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-⛔⛔ **ENTRANCE D — THE RECORD LEAVING BY `return`, FROM A USER FILE.** A user extension cannot reach a
-fixed array's record at all, so it cannot hand it out either. The first raw door in this program is the
-signature: `returns ElementMemory` names the raw buffer type (`ElementMemory` is `__ManagedMemory with
-Element`), and it is refused there, ahead of the `return managed` and the caller's `got.clear()`.
+<!-- test: error.an-extension-of-a-fixed-array-names-no-buffer-type-to-return -->
+An `extension FixedArray` has no buffer to hand out: `ElementMemory` is no type, so a function that declares it as its result is refused at the signature.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -3159,45 +3081,11 @@ end 'FixedArray'
 
 function main() returns ExitCode
 	var v = Vec3.create()
-	return v.count() as ExitCode
+	return try v.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:6:25: 'ElementMemory' named outside the library tiers: the raw buffer type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'Array'
-```
-
-<!-- test: the-length-preserving-buffer-members-are-still-served -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-⭐⭐ **THE OVER-REFUSAL CONTROL, AND IT IS THE HALF A REFUSAL USUALLY FORGETS.** Everything on the
-buffer surface that does NOT write the length word is still served on a sized container's buffer. Each
-call here leaves `length()` at its start value: `grow` moves capacity 4 to 64, `swap` and
-the two shifts move elements the buffer already owns. Delete the length-writer list's gate and make the
-refusal blanket, and THIS case is what goes red.
-```maxon
-typealias Int = int(i64.min to i64.max)
-
-typealias Vec3 = FixedArray with 3 Int
-
-extension FixedArray
-	function survey() returns Int
-		try managed.grow(64) otherwise ignore
-		try managed.swap(0, 1) otherwise ignore
-		try managed.shiftRight(0, 1) otherwise ignore
-		try managed.shiftLeft(0, 1) otherwise ignore
-		let e = try managed.get(0) otherwise panic("get")
-		try managed.set(1, e) otherwise ignore
-		return (managed.length() as Int) + (managed.capacity() as Int)
-	end 'survey'
-end 'FixedArray'
-
-function main() returns ExitCode
-	let v = Vec3.create()
-	return v.survey() as ExitCode
-end 'main'
-```
-```exitcode
-67
+error E3011: <fragment>:7:25: Unknown type 'ElementMemory'
 ```
 
 <!-- test: the-growable-arrays-buffer-still-changes-its-length -->
@@ -3228,12 +3116,8 @@ end 'main'
 10
 ```
 
-<!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-pass-it-to-a-helper -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-⛔⛔ **ENTRANCE E — THE ARGUMENT DIRECTION OF D.** An `extension FixedArray` whose `bust()` is `wipe(managed)`
-and whose `wipe(m ElementMemory)` is `m.clear()` would leave the type saying 3 while the walk finds nothing
-(`count=3 walked=0`). From a user file it never gets that far: the bare `managed` in `bust()` is the first
-raw door, and it is refused at the read, before the helper's `ElementMemory` parameter is reached.
+<!-- test: error.an-extension-of-a-fixed-array-has-no-buffer-to-pass-to-a-helper -->
+`wipe(managed)` passes a buffer the fixed array does not have: the bare `managed` is an unknown name, and the helper's `ElementMemory` parameter names no type.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -3252,90 +3136,22 @@ end 'FixedArray'
 function main() returns ExitCode
 	var v = Vec3.create()
 	v.bust()
-	return v.count() as ExitCode
+	return try v.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:7:8: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use the 'Array' methods
-error E3185: <fragment>:10:18: 'ElementMemory' named outside the library tiers: the raw buffer type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'Array'
+error E2004: <fragment>:8:8: Undefined variable 'managed'
+error E3011: <fragment>:11:18: Unknown type 'ElementMemory'
 ```
 
-<!-- test: the-slice-a-member-hands-to-a-helper-is-served -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-⭐ **A SLICE IS A VIEW WITH A LENGTH OF ITS OWN.** `managed.slice(0, 2)` is not the fixed array's record —
-`__managed_slice` mints a fresh view whose `length@8` is its own — so a helper that takes it as an
-`ElementMemory` and clears it cannot move the fixed array's length, and no answer can disagree with the type.
-The exit code proves both halves: the slice really was cleared (0) and the fixed array's own record was
-untouched (3).
-```maxon
-typealias Int = int(i64.min to i64.max)
+## No Buffer Leaves An Extension Of A Fixed Array By Any Door
 
-typealias Vec3 = FixedArray with 3 Int
+Each route a buffer could take out of an `extension FixedArray`, as a returned value, a helper's argument, a container's
+element, a tuple slot, a field or a generic's argument, is refused where it first names the buffer: the bare `managed` is
+unknown (E2004) and `ElementMemory` is no type (E3011).
 
-extension FixedArray
-	function sliceThenClear() returns Int
-		let s = try managed.slice(0, 2) otherwise panic("slice")
-		return wipe(s) + (10 * (managed.length() as Int))
-	end 'sliceThenClear'
-
-	function wipe(m ElementMemory) returns Int
-		m.clear()
-		return m.length() as Int
-	end 'wipe'
-end 'FixedArray'
-
-function main() returns ExitCode
-	let v = Vec3.create()
-	return v.sliceThenClear() as ExitCode
-end 'main'
-```
-```exitcode
-30
-```
-
-<!-- test: the-slice-a-member-returns-is-served -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-⭐ **… AND A MEMBER MAY RETURN A SLICE, WHICH ITS CALLER MAY CHANGE FREELY.** The caller clears the view
-it was handed (0); the fixed array's own record keeps its three elements (3).
-```maxon
-typealias Int = int(i64.min to i64.max)
-
-typealias Vec3 = FixedArray with 3 Int
-
-extension FixedArray
-	function part() returns ElementMemory
-		return try managed.slice(0, 2) otherwise panic("slice")
-	end 'part'
-end 'FixedArray'
-
-function main() returns ExitCode
-	let v = Vec3.create()
-	let got = v.part()
-	got.clear()
-	return ((got.length() as Int) + (10 * (v.count() as Int))) as ExitCode
-end 'main'
-```
-```exitcode
-30
-```
-
-## And The Record May Not LEAVE By Any Of The Other Three Doors Either
-
-⛔⛔ **EACH OF THESE ROUTES WOULD PRINT `len=0 count=3` ON A `FixedArray with 3 Int`.** They share one cause:
-`bufferSurfaceOfDeclaredRecord` RETYPES the record to `Array with Element` so `FixedArrayIter.create(managed)`
-type-checks, and that retype makes the value indistinguishable from a growable array to everything except
-the per-value MARK — so any route that carries the record somewhere a `ValueId` mark cannot follow hands
-back a fully working `Array` over the fixed array's storage. ⇒ The record is reachable only from the library
-tiers. A user extension cannot read `managed` or name the raw buffer type, so each route below is refused
-at its first raw door by **E3185**, before any value of the record exists to carry.
-
-<!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-push-it-into-a-container -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-**ROUTE F — THE RECORD AS A CONTAINER'S ELEMENT.** `Array with ElementMemory` would hold the record, and
-`get` would hand it back with no mark. The first raw door is the element type in the extension's
-`typealias`.
+<!-- test: error.an-extension-of-a-fixed-array-has-no-buffer-type-for-a-containers-element -->
+An array of buffers cannot be spelled in an `extension FixedArray`: `ElementMemory` is no type, so the element type of the alias is refused.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -3355,18 +3171,15 @@ end 'FixedArray'
 
 function main() returns ExitCode
 	var v = Vec3.create()
-	return v.bust() as ExitCode
+	return try v.bust() as ExitCode otherwise panic("a small value")
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:6:30: 'ElementMemory' named outside the library tiers: the raw buffer type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'Array'
+error E3011: <fragment>:7:30: Unknown type 'ElementMemory'
 ```
 
-<!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-put-it-in-a-tuple -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-**ROUTE G — THE RECORD AS A TUPLE SLOT**, which needs no container type spelled anywhere: two tokens of
-punctuation would launder the mark. The only raw door is the bare `managed` inside the tuple, and it is
-refused there.
+<!-- test: error.an-extension-of-a-fixed-array-has-no-buffer-to-put-in-a-tuple -->
+A tuple slot cannot hold the fixed array's buffer: the bare `managed` inside the tuple is an unknown name.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -3382,11 +3195,11 @@ end 'FixedArray'
 
 function main() returns ExitCode
 	var v = Vec3.create()
-	return v.bust() as ExitCode
+	return try v.bust() as ExitCode otherwise panic("a small value")
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:7:12: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use the 'Array' methods
+error E2004: <fragment>:8:12: Undefined variable 'managed'
 ```
 
 <!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-store-it-in-a-field -->
@@ -3418,25 +3231,22 @@ end 'main'
 error E3185: specs/fixed-array/error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-store-it-in-a-field.maxon:11:5: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use the 'Array' methods
 ```
 
-<!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-hand-it-to-a-generic -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-⛔⛔ **ROUTE I — THE RECORD THROUGH A USER'S OWN GENERIC.** A nine-line `Box uses T` would take the record
-in and hand it straight back out with no mark on it. From a user file the extension cannot spell the
-instantiation: `Box with ElementMemory` names the raw buffer type, and that is the first raw door.
+<!-- test: error.an-extension-of-a-fixed-array-has-no-buffer-to-hand-to-a-generic -->
+A user's own generic cannot take the fixed array's buffer: `Box with ElementMemory` names no type, and the bare `managed` handed to its `create` is an unknown name.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
 typealias Vec3 = FixedArray with 3 Int
 
-type Box uses T
+type Box uses T where T implements Copyable
 	var held as T
 
-	static function create(held T) returns Self
+	static function create(consumes held T) returns Self
 		return Self{held: held}
 	end 'create'
 
 	function get() returns T
-		return held
+		return held.clone()
 	end 'get'
 end 'Box'
 
@@ -3453,84 +3263,22 @@ end 'FixedArray'
 
 function main() returns ExitCode
 	var v = Vec3.create()
-	return v.bust() as ExitCode
+	return try v.bust() as ExitCode otherwise panic("a small value")
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:18:30: 'ElementMemory' named outside the library tiers: the raw buffer type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'Array'
+error E3011: <fragment>:19:30: Unknown type 'ElementMemory'
+error E2004: <fragment>:22:25: Undefined variable 'managed'
 ```
 
-<!-- test: a-slice-may-be-stored-passed-and-returned-freely -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+## A Conditional And A `try` Fallback Reach No Buffer Either
+
+A conditional or the fallback of a `try` reads the buffer through the same bare `managed`, which is unknown (E2004) in an
+`extension FixedArray`.
+
+<!-- test: error.an-extension-of-a-fixed-array-has-no-buffer-to-choose-by-a-conditional -->
 <!-- tier: stdlib -->
-⭐ **EVERY ROUTE ABOVE IS LEGAL ON A `slice`, IN THE LIBRARY TIER.** A view's `length@8` is its own, so no
-answer about it can contradict the fixed array's type. The slice here is stored into a container, put in a
-tuple, passed to a foreign generic and cleared through each — and the fixed array's own record is untouched at
-the end.
-```maxon
-typealias Int = int(i64.min to i64.max)
-
-typealias Vec3 = FixedArray with 3 Int
-
-type Box uses T
-	var held as T
-
-	static function create(held T) returns Self
-		return Self{held: held}
-	end 'create'
-
-	function get() returns T
-		return held
-	end 'get'
-end 'Box'
-
-extension FixedArray
-	typealias Bufs = Array with ElementMemory
-	typealias BufBox = Box with ElementMemory
-
-	function survey() returns Int
-		let b = Bufs.create(0)
-		b.push(try managed.slice(0, 2) otherwise panic("slice"))
-		let fromContainer = try b.get(0) otherwise panic("no element")
-		fromContainer.clear()
-		let t = (try managed.slice(0, 2) otherwise panic("slice"), 1 as Int)
-		t.0.clear()
-		let boxed = BufBox.create(try managed.slice(0, 2) otherwise panic("slice"))
-		let fromBox = boxed.get()
-		fromBox.clear()
-		return (fromContainer.length() as Int) + (fromBox.length() as Int) + (10 * (managed.length() as Int))
-	end 'survey'
-end 'FixedArray'
-
-function main() returns ExitCode
-	let v = Vec3.create()
-	return v.survey() as ExitCode
-end 'main'
-```
-```exitcode
-30
-```
-
-## And A MERGE Is A Door Too — The Ternary And The `try` Fallback
-
-⛔⛔ **A PHI IS A NEW `ValueId`, SO EVERY PER-VALUE FACT STOPS AT A MERGE UNLESS SOMETHING CARRIES IT
-ACROSS — AND THE BUFFER-SURFACE FAMILY IS CARRIED.** The parser has three value merges
-(`finalizeMatchMerge`, which serves the ternary AND `match … gives`; `finishValueTry`; and a
-short-circuit's, whose phi is a bool and cannot be a buffer). Uncarried, the first two would launder two
-facts:
-
-* the SIZED mark — so an `extension FixedArray` could clear the fixed array's own record by routing the value
-  through a join, with every other door shut (`len=0 count=3`);
-* the BUFFER mark itself — a **roster inversion**: on a plain growable array,
-  `var m = a.managed if flag else a.managed` then `m.length()` would be refused as an unknown `Array`
-  member while `m.count()` compiles. Nothing to do with `FixedArray`; the same carry covers it, and the
-  third case here pins it.
-
-<!-- test: error.a-buffer-through-a-ternary-reaches-the-same-refusal -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-**ROUTE J — THE TERNARY MERGE.** The degenerate `x if c else x` is deliberate: both edges are the same
-expression, so nothing about the program needs two answers — only the phi's fresh `ValueId` could give one.
+Choosing the buffer through a conditional changes nothing: the bare `managed` in it is an unknown name.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -3546,19 +3294,16 @@ end 'FixedArray'
 
 function main() returns ExitCode
 	var v = Vec3.create()
-	return v.bust(true) as ExitCode
+	return try v.bust(true) as ExitCode otherwise panic("a small value")
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:8:5: Unsupported: `__ManagedMemory` member 'clear' — this buffer is a `FixedArray`'s own record, and a fixed array's size is a coordinate of its TYPE, so `count()` answers `countof(Self)` and never reads the record. 'clear' WRITES the record's length, which would leave the type saying one number while `get` and the walk answer another. A sized container's buffer refuses setLength/append/clear/remove and serves every other member of the surface; the growable `Array`'s buffer serves all of them, because an `Array`'s count IS its record's length
+error E2004: <fragment>:8:11: Undefined variable 'managed'
 ```
 
-<!-- test: error.a-buffer-through-a-try-fallback-reaches-the-same-refusal -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: error.an-extension-of-a-fixed-array-has-no-buffer-to-reach-through-a-try-fallback -->
 <!-- tier: stdlib -->
-**ROUTE K — THE `try … otherwise` MERGE**, which needs no second spelling of the record at all: the ok
-edge is a legal `slice` and only the FALLBACK is the record, so a rule that looked at either edge alone
-would have to be right about both.
+Reaching the buffer through the fallback of a `try` changes nothing: the bare `managed` in it is an unknown name.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -3574,46 +3319,63 @@ end 'FixedArray'
 
 function main() returns ExitCode
 	var v = Vec3.create()
-	return v.bust() as ExitCode
+	return try v.bust() as ExitCode otherwise panic("a small value")
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:8:5: Unsupported: `__ManagedMemory` member 'clear' — this buffer is a `FixedArray`'s own record, and a fixed array's size is a coordinate of its TYPE, so `count()` answers `countof(Self)` and never reads the record. 'clear' WRITES the record's length, which would leave the type saying one number while `get` and the walk answer another. A sized container's buffer refuses setLength/append/clear/remove and serves every other member of the surface; the growable `Array`'s buffer serves all of them, because an `Array`'s count IS its record's length
+error E2004: <fragment>:8:15: Undefined variable 'managed'
 ```
 
-<!-- test: a-growable-buffer-keeps-its-own-roster-through-a-merge -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: error.an-array-is-moved-by-binding-its-managed-buffer -->
 <!-- tier: stdlib -->
-⭐⭐ **THE OTHER HALF OF THE CARRY, AND IT IS A REPAIR RATHER THAN A REFUSAL.** The merged value here is
-an ordinary growable buffer: it must come out on the BUFFER roster, which is the roster a value
-spelled `__ManagedMemory` is on — not the `Array` roster, where `setLength` and `length` would both be
-refused as unknown `Array` members. The exit code proves both halves: the
-length really moved to 1 through the phi, and the array's own `count()` followed it.
+An array's `.managed` is the array itself seen as a buffer, owned as the array is, so binding it moves the array: the array's
+own count read afterward is a use of a moved value.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
 typealias Ints = Array with Int
 
 function main() returns ExitCode
-	let a = Ints.create(0)
+	var a = Ints.create(0)
 	a.push(1)
 	a.push(2)
 	let flag = a.count() > 0
-	let m = a.managed if flag else a.managed
-	try m.setLength(1) otherwise ignore
-	return ((m.length() as Int) * 10 + (a.count() as Int)) as ExitCode
+	var m = a.managed if flag else a.managed
+	m.setLength(1)
+	return try a.count() as ExitCode otherwise panic("a small count")
+end 'main'
+```
+```maxoncstderr
+error E3102: <fragment>:13:13: use of moved value 'a': its ownership moved to the result of a conditional or match
+```
+
+<!-- test: a-merged-buffer-takes-the-buffer-roster -->
+<!-- tier: stdlib -->
+The merged value here is an ordinary growable buffer: it comes out on the BUFFER roster, which is the roster a value
+spelled `__ManagedMemory` is on, not the `Array` roster, where `setLength` and `length` would both be refused as unknown
+`Array` members. The exit code proves it: the length really moved to 1 through the merge.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+function main() returns ExitCode
+	var a = Ints.create(0)
+	a.push(1)
+	a.push(2)
+	let flag = a.count() > 0
+	var m = a.managed if flag else a.managed
+	m.setLength(1)
+	return try m.length() as ExitCode otherwise panic("a small length")
 end 'main'
 ```
 ```exitcode
-11
+1
 ```
 
-<!-- test: an-extension-still-walks-its-own-fixed-array -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
+<!-- test: an-extension-walks-its-own-fixed-array -->
 <!-- tier: stdlib -->
-⭐ **AN EXTENSION WALKS ITS OWN FIXED ARRAY BOTH WAYS:** `for e in self`, which goes through the declaration's
-own `createIterator`, and a `for` over a `slice` of its record. The exit code is the two walks side by
-side.
+An extension walks its own fixed array with `for _ in self`. The exit code is the count of the walk.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -3622,24 +3384,20 @@ typealias Vec3 = FixedArray with 3 Int
 extension FixedArray
 	function walkedTwoWays() returns Int
 		var viaSelf = 0 as Int
-		for e in self 'eachOwn'
-			viaSelf = viaSelf + (e - e) + 1
+		for _ in self 'eachOwn'
+			viaSelf = try viaSelf + 1 otherwise panic("a small count")
 		end 'eachOwn'
-		var viaSlice = 0 as Int
-		for e in try managed.slice(0, countof(Self)) otherwise panic("slice") 'eachSliced'
-			viaSlice = viaSlice + (e - e) + 1
-		end 'eachSliced'
-		return (viaSelf * 10) + viaSlice
+		return viaSelf
 	end 'walkedTwoWays'
 end 'FixedArray'
 
 function main() returns ExitCode
 	let v = Vec3.create()
-	return v.walkedTwoWays() as ExitCode
+	return try v.walkedTwoWays() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```exitcode
-33
+3
 ```
 
 <!-- test: fixed-array.an-array-element-may-hold-a-union-carrying-a-fixed-array -->
@@ -3889,17 +3647,20 @@ error E3005: <fragment>:11:10: Value 2000 is outside the range of 'Small' (int(0
 ```
 
 <!-- test: error.a-let-fixed-array-mutation-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 A `let` fixed array literal is immutable, so a write through it is refused as a `let` array's is.
 ```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias Vec3 = FixedArray with 3 Int
+
 function main() returns ExitCode
-	let v = FixedArray from [10, 20, 30]
+	let v = Vec3 from [10, 20, 30]
 	v.set(0, value: 99)
-	return v.count() as ExitCode
+	return try v.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:4:2: 'set' writes its receiver (line 137: `try managed.set(index, value)`); 'v' is immutable
+error E2013: <fragment>:8:2: 'v' cannot be changed because 'v' is a let; declare it with 'var'
 ```
 
 <!-- test: error.the-name-vector-is-not-a-builtin -->
@@ -4004,21 +3765,20 @@ end 'main'
 ```
 
 <!-- test: a-generic-fixed-array-slot-write-keeps-the-element-it-replaced -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 A fixed array over a type parameter has elements the generic body cannot name, so the body is compiled for any element: the slot's old value is read, the slot is overwritten with the replacement, and the old value is returned. At `Int` the swaps answer `0 5`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
-type Ring uses Element
+type Ring uses Element where Element implements Copyable
 	typealias Slots = FixedArray with 4 Element
 	var slots as Slots
 
-	static function create() returns Self
-		return Self{slots: Slots.create()}
+	static function create(consumes value Element) returns Self
+		return Self{slots: Slots.create(value: value)}
 	end 'create'
 
-	function swapFirst(replacement Element) returns Element
-		let old = slots.get(0)
+	function swapFirst(mutates self, consumes replacement Element) returns Element
+		let old = slots.get(0).clone()
 		slots.set(0, value: replacement)
 		return old
 	end 'swapFirst'
@@ -4027,7 +3787,7 @@ end 'Ring'
 typealias IntRing = Ring with Int
 
 function main() returns ExitCode
-	let ring = IntRing.create()
+	var ring = IntRing.create(0)
 	let before = ring.swapFirst(5)
 	let after = ring.swapFirst(8)
 	print("{before} {after}\n")
@@ -4205,7 +3965,7 @@ end 'main'
 ```
 
 <!-- test: runtime-sized-bool-packs-across-a-byte -->
-A `bool` element is one bit, so seventeen of them straddle a third byte. Slots 0 and 16 are set, and the walk finds exactly those two: `17 2 true false`.
+Slots 0 and 16 of seventeen `bool` elements are set, and the walk finds exactly those two: `17 2 true false`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -4314,25 +4074,24 @@ end 'main'
 ```
 
 <!-- test: runtime-sized-in-a-generic-body -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 The generic body is compiled once for every element. It builds the array over its own type parameter at a length the caller chose, and the length comes back through `count()`: `4 7`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
-type Ring uses Element
+type Ring uses Element where Element implements Copyable
 	typealias Slots = FixedArray with Element
 	var slots as Slots
 
-	static function create(size ElementIndex) returns Self
-		return Self{slots: Slots.create(size)}
+	static function create(size ElementIndex, consumes value Element) returns Self
+		return Self{slots: Slots.create(size, value: value)}
 	end 'create'
 
-	function put(at ElementIndex, value Element) throws ArrayError
+	function put(mutates self, at ElementIndex, consumes value Element) throws ArrayError
 		try slots.set(at, value: value)
 	end 'put'
 
 	function take(at ElementIndex) returns Element throws ArrayError
-		return try slots.get(at)
+		return (try slots.get(at)).clone()
 	end 'take'
 
 	function size() returns Count
@@ -4347,7 +4106,7 @@ function launder(n ElementIndex) returns ElementIndex
 end 'launder'
 
 function main() returns ExitCode
-	let ring = IntRing.create(launder(4))
+	var ring = IntRing.create(launder(4), value: 0)
 	try ring.put(3, value: 7) otherwise panic("put")
 	let got = try ring.take(3) otherwise panic("take")
 	print("{ring.size()} {got}\n")
@@ -4494,7 +4253,6 @@ error E3106: <fragment>:10:12: 'FixedArray.create' cannot publish slots of 'Leve
 ```
 
 <!-- test: an-enum-element-with-a-zero-case-under-create-n -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 ```maxon
 enum Gauge
 	idle = 0
@@ -4504,10 +4262,10 @@ end 'Gauge'
 typealias Buf = FixedArray with Gauge
 
 function main() returns ExitCode
-	let buf = Buf.create(4)
+	let buf = Buf.create(4, value: Gauge.idle)
 	let gauge = buf.get(3)
 	print("{gauge.name}\n")
-	return buf.count() as ExitCode
+	return try buf.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```exitcode
@@ -4651,8 +4409,7 @@ end 'main'
 ```
 
 <!-- test: error.try-on-a-proven-index-of-a-constant-length-create -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-The array is a `FixedArray with 4 Int`, so slot 0 is proven and the `try` is E3055, exactly as on a `Vec4`.
+The array is a `FixedArray with 4 Int`, so slot 0 is proven and the `try` is E3944, exactly as on a `Vec4`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -4661,11 +4418,11 @@ typealias Buf = FixedArray with Int
 function main() returns ExitCode
 	let buf = Buf.create(4)
 	let first = try buf.get(0) otherwise -1
-	return first as ExitCode
+	return try first as ExitCode otherwise panic("a small value")
 end 'main'
 ```
 ```maxoncstderr
-error E3055: <fragment>:7:14: try requires a throwing function: this `get` cannot fail — its index is already proven inside the fixed array's 4 elements, so there is no out-of-bounds error to catch
+error E3944: <fragment>:8:14: 'buf.get(0)' cannot fail here: its index is proven inside the collection, so this 'try' handles a failure that never happens; remove the 'try' and its handler
 ```
 
 <!-- test: error.a-constant-index-past-a-constant-length -->
@@ -4795,8 +4552,7 @@ error E3005: specs/fixed-array/error.a-runtime-sized-value-where-a-sized-one-is-
 ```
 
 <!-- test: error.fixed-array-with-a-constant-name-as-count -->
-<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2069 for an element count of a FixedArray that is not an integer literal is the parser's E2010 here (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-The count of a `FixedArray with` spelling is an integer literal. A name before the element type is refused for that, and the element type after it is read as written.
+The count of a `FixedArray with` spelling is an integer literal. A name before the element type is not part of the spelling, so the parser stops at the element type that follows it.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -4809,7 +4565,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2069: <fragment>:6:33: A `FixedArray` element count runs from 1 to 4294967295, and the element count of a `FixedArray` type is an integer literal, not `K`
+error E2010: <fragment>:6:35: Expected the end of the line but got 'Int'
 ```
 
 <!-- test: error.fixed-array-with-a-negative-count -->
@@ -4827,7 +4583,6 @@ error E2069: <fragment>:4:33: A `FixedArray` element count runs from 1 to 429496
 ```
 
 <!-- test: error.fixed-array-with-a-float-count -->
-<!-- skip: language difference: a syntax error is the parser's generic error, not a dedicated diagnostic, so maxon's E2069 for an element count of a FixedArray that is not an integer literal is the parser's E2010 here (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -4838,7 +4593,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2069: <fragment>:4:33: A `FixedArray` element count runs from 1 to 4294967295, and the element count of a `FixedArray` type is an integer literal, not `3.5`
+error E2010: <fragment>:4:33: Expected 'Self', 'export', 'int', '(' or a name but got '3.5'
 ```
 
 <!-- test: runtime-sized-as-an-array-element -->
@@ -5175,9 +4930,8 @@ end 'main'
 error E2069: specs/fixed-array/error.a-constant-length-above-the-largest-count.maxon:7:23: A `FixedArray` element count runs from 1 to 4294967295, and create's length is the constant 4294967296
 ```
 
-<!-- test: a-negative-runtime-length-panics-at-the-range-check -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-A length that is negative at run time is not an `ElementIndex`: the cast that proves it panics where it is written.
+<!-- test: a-negative-runtime-length-panics-at-its-cast -->
+A length that is negative at run time is not an `ElementIndex`: the cast that proves it is a `try` whose `otherwise` panics.
 ```maxon
 typealias Signed = int(i64.min to i64.max)
 
@@ -5188,15 +4942,16 @@ function launder(n Signed) returns Signed
 end 'launder'
 
 function main() returns ExitCode
-	let buf = Buf.create(launder(-1) as ElementIndex)
-	return buf.count() as ExitCode
+	let length = try launder(-1) as ElementIndex otherwise panic("a negative length")
+	let buf = Buf.create(length)
+	return try buf.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```exitcode
 2
 ```
 ```stderr
-panic at a-negative-runtime-length-panics-at-the-range-check.test:10: Range check failed: value outside typealias 'ElementIndex'
+panic at a-negative-runtime-length-panics-at-its-cast.test:11: a negative length
 Stack trace:
   in main
   in mrt_start
@@ -5215,6 +4970,34 @@ end 'main'
 ```
 ```maxoncstderr
 error E3005: specs/fixed-array/error.a-negative-constant-length-is-one-diagnostic.maxon:7:16: Value -1 is outside the range of 'ElementIndex' (int(0 to 18446744073709551615))
+```
+
+<!-- test: error.an-interface-parameter-its-where-bounds-is-refused-by-a-borrow-free-generic-for-the-reason -->
+A parameter that an interface's `where` bounds may be bound to a type that holds a borrow, so a `FixedArray` of it, which stands only
+for types that hold none, is refused, and the refusal says why: it is not the parameter that holds a borrow.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+interface Sized uses Element where Element implements Copyable
+	typealias Slot = FixedArray with 4 Element
+	function tally() returns Int
+end 'Sized'
+
+type Bag uses Element implements Sized with Element where Element implements Copyable
+	typealias Slot = FixedArray with 4 Element
+	var n as Int
+
+	function tally() returns Int
+		return n
+	end 'tally'
+end 'Bag'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3927: <fragment>:5:19: 'Element' may stand for a type that holds a borrow, because the interface 'Sized' bounds it in its 'where', and 'FixedArray' stands only for types that hold none, so it cannot stand for the type parameter 'Element', whose code may store, return or box its values; keep the value in a local and pass it to the functions that use it, or walk the collection with 'for'
 ```
 
 <!-- test: runtime-sized-reached-through-a-witness-table-that-also-holds-a-static-requirement -->
@@ -5359,12 +5142,13 @@ end 'main'
 5 5 3 3 0 0
 ```
 
-## A Sized Fixed Array Strides By Its Element, Not By The Machine Word
+## A Sized Fixed Array Reads Back Every Element At Every Width
 
-<!-- test: a-sized-fixed-array-strides-by-its-element-and-reads-back-every-element -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+Every element a fixed array is given reads back through `get`, `for` and `clone`, at every element width and through a generic body.
+
+<!-- test: a-sized-fixed-array-reads-back-every-element-at-every-width -->
 <!-- tier: stdlib -->
-A fixed array whose type states its length lays its elements out at the element's own width, exactly as the runtime-sized form does: one byte for a `Byte` or a `bits(8)`, two for a 16-bit element, four for a 32-bit one, and a packed 1, 2 or 4 bits for a `bool`, an `int(0 to 3)` and an `int(0 to 15)`. Every element written through `set` reads back through `get`, through `for` and through a `clone`.
+A fixed array whose type states its length keeps every element it is given at each element width: a `Byte` or a `bits(8)`, a 16-bit element, a 32-bit one, a `bool`, an `int(0 to 3)` and an `int(0 to 15)`. Every element written through `set` reads back through `get`, through `for` and through a `clone`.
 ```maxon
 typealias Half = int(0 to 65535)
 
@@ -5394,184 +5178,178 @@ typealias Crumbs = FixedArray with 301 Crumb
 
 typealias Nibbles = FixedArray with 301 Nibble
 
-extension FixedArray
-	function strideText() returns String
-		return "{managed.elementSize()}"
-	end 'strideText'
-end 'FixedArray'
-
 function bytes() returns String
-	let cells = Bytes.create()
+	var cells = Bytes.create()
 	for at in 0 upto 300 'write'
 		cells.set(at, value: (at mod 251) as Byte)
 	end 'write'
 	var viaGet = 0 as Count
 	for at in 0 upto 300 'readEach'
-		viaGet = viaGet + (cells.get(at) as Count)
+		viaGet = try viaGet + (cells.get(at) as Count) otherwise panic("a small sum")
 	end 'readEach'
 	var viaFor = 0 as Count
 	for cell in cells 'walk'
-		viaFor = viaFor + (cell as Count)
+		viaFor = try viaFor + (cell as Count) otherwise panic("a small sum")
 	end 'walk'
 	var viaClone = 0 as Count
 	let copy = cells.clone()
 	for cell in copy 'walkCopy'
-		viaClone = viaClone + (cell as Count)
+		viaClone = try viaClone + (cell as Count) otherwise panic("a small sum")
 	end 'walkCopy'
-	return "byte {cells.strideText()} {copy.strideText()} {viaGet} {viaFor} {viaClone}"
+	return "byte {viaGet} {viaFor} {viaClone}"
 end 'bytes'
 
 function halves() returns String
-	let cells = Halves.create()
+	var cells = Halves.create()
 	for at in 0 upto 300 'write'
 		cells.set(at, value: ((at * 217) mod 65536) as Half)
 	end 'write'
 	var viaGet = 0 as Count
 	for at in 0 upto 300 'readEach'
-		viaGet = viaGet + (cells.get(at) as Count)
+		viaGet = try viaGet + (cells.get(at) as Count) otherwise panic("a small sum")
 	end 'readEach'
 	var viaFor = 0 as Count
 	for cell in cells 'walk'
-		viaFor = viaFor + (cell as Count)
+		viaFor = try viaFor + (cell as Count) otherwise panic("a small sum")
 	end 'walk'
 	var viaClone = 0 as Count
 	let copy = cells.clone()
 	for cell in copy 'walkCopy'
-		viaClone = viaClone + (cell as Count)
+		viaClone = try viaClone + (cell as Count) otherwise panic("a small sum")
 	end 'walkCopy'
-	return "half {cells.strideText()} {copy.strideText()} {viaGet} {viaFor} {viaClone}"
+	return "half {viaGet} {viaFor} {viaClone}"
 end 'halves'
 
 function wides() returns String
-	let cells = Wides.create()
+	var cells = Wides.create()
 	for at in 0 upto 300 'write'
 		cells.set(at, value: ((at * 16777259) mod 4294967296) as Wide)
 	end 'write'
 	var viaGet = 0 as Count
 	for at in 0 upto 300 'readEach'
-		viaGet = viaGet + (cells.get(at) as Count)
+		viaGet = try viaGet + (cells.get(at) as Count) otherwise panic("a small sum")
 	end 'readEach'
 	var viaFor = 0 as Count
 	for cell in cells 'walk'
-		viaFor = viaFor + (cell as Count)
+		viaFor = try viaFor + (cell as Count) otherwise panic("a small sum")
 	end 'walk'
 	var viaClone = 0 as Count
 	let copy = cells.clone()
 	for cell in copy 'walkCopy'
-		viaClone = viaClone + (cell as Count)
+		viaClone = try viaClone + (cell as Count) otherwise panic("a small sum")
 	end 'walkCopy'
-	return "wide {cells.strideText()} {copy.strideText()} {viaGet} {viaFor} {viaClone}"
+	return "wide {viaGet} {viaFor} {viaClone}"
 end 'wides'
 
 function octets() returns String
-	let cells = Octets.create()
+	var cells = Octets.create()
 	for at in 0 upto 300 'write'
 		cells.set(at, value: (at mod 251) as Octet)
 	end 'write'
 	var viaGet = 0 as Count
 	for at in 0 upto 300 'readEach'
-		viaGet = viaGet + (cells.get(at) as Count)
+		viaGet = try viaGet + (cells.get(at) as Count) otherwise panic("a small sum")
 	end 'readEach'
 	var viaFor = 0 as Count
 	for cell in cells 'walk'
-		viaFor = viaFor + (cell as Count)
+		viaFor = try viaFor + (cell as Count) otherwise panic("a small sum")
 	end 'walk'
 	var viaClone = 0 as Count
 	let copy = cells.clone()
 	for cell in copy 'walkCopy'
-		viaClone = viaClone + (cell as Count)
+		viaClone = try viaClone + (cell as Count) otherwise panic("a small sum")
 	end 'walkCopy'
-	return "octet {cells.strideText()} {copy.strideText()} {viaGet} {viaFor} {viaClone}"
+	return "octet {viaGet} {viaFor} {viaClone}"
 end 'octets'
 
 function lanes() returns String
-	let cells = Lanes.create()
+	var cells = Lanes.create()
 	for at in 0 upto 300 'write'
 		cells.set(at, value: ((at * 217) mod 65536) as Lane)
 	end 'write'
 	var viaGet = 0 as Count
 	for at in 0 upto 300 'readEach'
-		viaGet = viaGet + (cells.get(at) as Count)
+		viaGet = try viaGet + (cells.get(at) as Count) otherwise panic("a small sum")
 	end 'readEach'
 	var viaFor = 0 as Count
 	for cell in cells 'walk'
-		viaFor = viaFor + (cell as Count)
+		viaFor = try viaFor + (cell as Count) otherwise panic("a small sum")
 	end 'walk'
 	var viaClone = 0 as Count
 	let copy = cells.clone()
 	for cell in copy 'walkCopy'
-		viaClone = viaClone + (cell as Count)
+		viaClone = try viaClone + (cell as Count) otherwise panic("a small sum")
 	end 'walkCopy'
-	return "lane {cells.strideText()} {copy.strideText()} {viaGet} {viaFor} {viaClone}"
+	return "lane {viaGet} {viaFor} {viaClone}"
 end 'lanes'
 
 function flags() returns String
-	let cells = Flags.create()
+	var cells = Flags.create()
 	for at in 0 upto 301 'write'
 		cells.set(at, value: at mod 3 == 0)
 	end 'write'
 	var viaGet = 0 as Count
 	for at in 0 upto 301 'readEach'
 		if cells.get(at) 'set'
-			viaGet = viaGet + 1
+			viaGet = try viaGet + 1 otherwise panic("a small sum")
 		end 'set'
 	end 'readEach'
 	var viaFor = 0 as Count
 	for cell in cells 'walk'
 		if cell 'set'
-			viaFor = viaFor + 1
+			viaFor = try viaFor + 1 otherwise panic("a small sum")
 		end 'set'
 	end 'walk'
 	var viaClone = 0 as Count
 	let copy = cells.clone()
 	for cell in copy 'walkCopy'
 		if cell 'set'
-			viaClone = viaClone + 1
+			viaClone = try viaClone + 1 otherwise panic("a small sum")
 		end 'set'
 	end 'walkCopy'
-	return "flag {cells.strideText()} {copy.strideText()} {viaGet} {viaFor} {viaClone}"
+	return "flag {viaGet} {viaFor} {viaClone}"
 end 'flags'
 
 function crumbs() returns String
-	let cells = Crumbs.create()
+	var cells = Crumbs.create()
 	for at in 0 upto 301 'write'
 		cells.set(at, value: (at mod 4) as Crumb)
 	end 'write'
 	var viaGet = 0 as Count
 	for at in 0 upto 301 'readEach'
-		viaGet = viaGet + (cells.get(at) as Count)
+		viaGet = try viaGet + (cells.get(at) as Count) otherwise panic("a small sum")
 	end 'readEach'
 	var viaFor = 0 as Count
 	for cell in cells 'walk'
-		viaFor = viaFor + (cell as Count)
+		viaFor = try viaFor + (cell as Count) otherwise panic("a small sum")
 	end 'walk'
 	var viaClone = 0 as Count
 	let copy = cells.clone()
 	for cell in copy 'walkCopy'
-		viaClone = viaClone + (cell as Count)
+		viaClone = try viaClone + (cell as Count) otherwise panic("a small sum")
 	end 'walkCopy'
-	return "crumb {cells.strideText()} {copy.strideText()} {viaGet} {viaFor} {viaClone}"
+	return "crumb {viaGet} {viaFor} {viaClone}"
 end 'crumbs'
 
 function nibbles() returns String
-	let cells = Nibbles.create()
+	var cells = Nibbles.create()
 	for at in 0 upto 301 'write'
 		cells.set(at, value: (at mod 16) as Nibble)
 	end 'write'
 	var viaGet = 0 as Count
 	for at in 0 upto 301 'readEach'
-		viaGet = viaGet + (cells.get(at) as Count)
+		viaGet = try viaGet + (cells.get(at) as Count) otherwise panic("a small sum")
 	end 'readEach'
 	var viaFor = 0 as Count
 	for cell in cells 'walk'
-		viaFor = viaFor + (cell as Count)
+		viaFor = try viaFor + (cell as Count) otherwise panic("a small sum")
 	end 'walk'
 	var viaClone = 0 as Count
 	let copy = cells.clone()
 	for cell in copy 'walkCopy'
-		viaClone = viaClone + (cell as Count)
+		viaClone = try viaClone + (cell as Count) otherwise panic("a small sum")
 	end 'walkCopy'
-	return "nibble {cells.strideText()} {copy.strideText()} {viaGet} {viaFor} {viaClone}"
+	return "nibble {viaGet} {viaFor} {viaClone}"
 end 'nibbles'
 
 function main() returns ExitCode
@@ -5590,57 +5368,47 @@ end 'main'
 0
 ```
 ```stdout
-byte 1 1 32551 32551 32551
-half 2 2 9732450 9732450 9732450
-wide 4 4 563481505126 563481505126 563481505126
-octet 1 1 32551 32551 32551
-lane 2 2 9732450 9732450 9732450
-flag -1 -1 101 101 101
-crumb -2 -2 450 450 450
-nibble -4 -4 2238 2238 2238
+byte 32551 32551 32551
+half 9732450 9732450 9732450
+wide 563481505126 563481505126 563481505126
+octet 32551 32551 32551
+lane 9732450 9732450 9732450
+flag 101 101 101
+crumb 450 450 450
+nibble 2238 2238 2238
 ```
 
-<!-- test: a-second-type-parameter-strides-by-its-own-instantiation -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: a-second-type-parameter-holds-and-reads-back-its-own-instantiation -->
 <!-- tier: stdlib -->
-A generic type holding a fixed array over its SECOND parameter lays the elements out at that parameter's instantiation, whatever the first parameter is: one byte for `Byte` beside an `Integer`, a packed bit for `bool` beside a `String`. Every element reads back through `get` and through `for`.
+A generic type holding a fixed array over its SECOND parameter keeps the elements of that parameter's instantiation, whatever the first parameter is: a `Byte` beside an `Integer`, a `bool` beside a `String`. Every element reads back through `get` and through `for`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-extension FixedArray
-	function strideText() returns String
-		return "{managed.elementSize()}"
-	end 'strideText'
-end 'FixedArray'
-
-type Two uses A, B
+type Two uses A, B where B implements Copyable
 	typealias Cells = FixedArray with 8 B
 	var tag as A
 	var cells as Cells
 
-	static function create(tag A) returns Self
-		return Self{tag: tag, cells: Cells.create()}
+	static function create(consumes tag A, consumes fill B) returns Self
+		return Self{tag: tag, cells: Cells.create(value: fill)}
 	end 'create'
 
-	function put(at ElementIndex, value B)
+	function put(mutates self, at ElementIndex, consumes value B)
 		try cells.set(at, value: value) otherwise panic("put")
 	end 'put'
 
 	function take(at ElementIndex) returns B
-		return try cells.get(at) otherwise panic("take")
+		return (try cells.get(at) otherwise panic("take")).clone()
 	end 'take'
 
 	function walked() returns Count
 		var walked = 0 as Count
 		for _ in cells 'walk'
-			walked = walked + 1
+			walked = try walked + 1 otherwise panic("a small count")
 		end 'walk'
 		return walked
 	end 'walked'
 
-	function strideText() returns String
-		return cells.strideText()
-	end 'strideText'
 end 'Two'
 
 typealias ByteTwo = Two with (Integer, Byte)
@@ -5648,8 +5416,8 @@ typealias ByteTwo = Two with (Integer, Byte)
 typealias FlagTwo = Two with (String, bool)
 
 function main() returns ExitCode
-	let bytes = ByteTwo.create(7)
-	let flags = FlagTwo.create("flags")
+	var bytes = ByteTwo.create(7, fill: 0)
+	var flags = FlagTwo.create("flags", fill: false)
 	for at in 0 upto 8 'write'
 		bytes.put(at, value: (at * 31) as Byte)
 		flags.put(at, value: at mod 3 == 0)
@@ -5662,8 +5430,8 @@ function main() returns ExitCode
 			flagCount = flagCount + 1
 		end 'set'
 	end 'read'
-	print("byte {bytes.strideText()} {byteSum} {bytes.walked()}\n")
-	print("flag {flags.strideText()} {flagCount} {flags.walked()}\n")
+	print("byte {byteSum} {bytes.walked()}\n")
+	print("flag {flagCount} {flags.walked()}\n")
 	return 0
 end 'main'
 ```
@@ -5671,51 +5439,41 @@ end 'main'
 0
 ```
 ```stdout
-byte 1 868 8
-flag -1 3 8
+byte 868 8
+flag 3 8
 ```
 
-<!-- test: a-nested-generic-passes-its-instantiation-to-the-fixed-array-it-holds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: a-nested-generic-passes-its-instantiation-to-the-fixed-array-it-holds-and-reads-back -->
 <!-- tier: stdlib -->
-A generic `Outer uses T` holding an `Inner with T`, whose `create` builds a `FixedArray with 6 T`, reaches that array through the descriptor table: the elements still stride at `T`'s own width, one byte for `Byte` and a packed bit for `bool`.
+A generic `Outer uses T` holding an `Inner with T`, whose `create` builds a `FixedArray with 6 T`, reaches that array through its instantiation: the elements read back at `T`'s own type, a `Byte` and a `bool`.
 ```maxon
-extension FixedArray
-	function strideText() returns String
-		return "{managed.elementSize()}"
-	end 'strideText'
-end 'FixedArray'
-
-type Inner uses T
+type Inner uses T where T implements Copyable
 	typealias Slots = FixedArray with 6 T
 	var slots as Slots
 
-	static function create() returns Self
-		return Self{slots: Slots.create()}
+	static function create(consumes fill T) returns Self
+		return Self{slots: Slots.create(value: fill)}
 	end 'create'
 
-	function put(at ElementIndex, value T)
+	function put(mutates self, at ElementIndex, consumes value T)
 		try slots.set(at, value: value) otherwise panic("put")
 	end 'put'
 
 	function take(at ElementIndex) returns T
-		return try slots.get(at) otherwise panic("take")
+		return (try slots.get(at) otherwise panic("take")).clone()
 	end 'take'
 
-	function strideText() returns String
-		return slots.strideText()
-	end 'strideText'
 end 'Inner'
 
-type Outer uses T
+type Outer uses T where T implements Copyable
 	typealias Held = Inner with T
 	var inner as Held
 
-	static function create() returns Self
-		return Self{inner: Held.create()}
+	static function create(consumes fill T) returns Self
+		return Self{inner: Held.create(fill)}
 	end 'create'
 
-	function put(at ElementIndex, value T)
+	function put(mutates self, at ElementIndex, consumes value T)
 		inner.put(at, value: value)
 	end 'put'
 
@@ -5723,9 +5481,6 @@ type Outer uses T
 		return inner.take(at)
 	end 'take'
 
-	function strideText() returns String
-		return inner.strideText()
-	end 'strideText'
 end 'Outer'
 
 typealias ByteOuter = Outer with Byte
@@ -5733,8 +5488,8 @@ typealias ByteOuter = Outer with Byte
 typealias FlagOuter = Outer with bool
 
 function main() returns ExitCode
-	let bytes = ByteOuter.create()
-	let flags = FlagOuter.create()
+	var bytes = ByteOuter.create(0)
+	var flags = FlagOuter.create(false)
 	for at in 0 upto 6 'write'
 		bytes.put(at, value: (at * 41) as Byte)
 		flags.put(at, value: at mod 2 == 1)
@@ -5747,8 +5502,8 @@ function main() returns ExitCode
 			flagCount = flagCount + 1
 		end 'set'
 	end 'read'
-	print("byte {bytes.strideText()} {byteSum}\n")
-	print("flag {flags.strideText()} {flagCount}\n")
+	print("byte {byteSum}\n")
+	print("flag {flagCount}\n")
 	return 0
 end 'main'
 ```
@@ -5756,42 +5511,32 @@ end 'main'
 0
 ```
 ```stdout
-byte 1 615
-flag -1 3
+byte 615
+flag 3
 ```
 
-<!-- test: a-user-generic-over-a-packed-element-strides-by-its-bits -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: a-user-generic-over-a-bool-and-a-small-range-reads-back-every-element -->
 <!-- tier: stdlib -->
-A user generic over a packed element passes a negative stride through its own body: forty `bool` elements pack into five bytes, and 40 `int(0 to 3)` elements into ten, and every element written through the body reads back.
+A user generic over a `bool` and over an `int(0 to 3)` writes forty elements through its own body, and every element reads back through it.
 ```maxon
 typealias Crumb = int(0 to 3)
 
-extension FixedArray
-	function strideText() returns String
-		return "{managed.elementSize()}"
-	end 'strideText'
-end 'FixedArray'
-
-type Bits uses T
+type Bits uses T where T implements Copyable
 	typealias Cells = FixedArray with 40 T
 	var cells as Cells
 
-	static function create() returns Self
-		return Self{cells: Cells.create()}
+	static function create(consumes fill T) returns Self
+		return Self{cells: Cells.create(value: fill)}
 	end 'create'
 
-	function put(at ElementIndex, value T)
+	function put(mutates self, at ElementIndex, consumes value T)
 		try cells.set(at, value: value) otherwise panic("put")
 	end 'put'
 
 	function take(at ElementIndex) returns T
-		return try cells.get(at) otherwise panic("take")
+		return (try cells.get(at) otherwise panic("take")).clone()
 	end 'take'
 
-	function strideText() returns String
-		return cells.strideText()
-	end 'strideText'
 end 'Bits'
 
 typealias FlagBits = Bits with bool
@@ -5799,8 +5544,8 @@ typealias FlagBits = Bits with bool
 typealias CrumbBits = Bits with Crumb
 
 function main() returns ExitCode
-	let flags = FlagBits.create()
-	let crumbs = CrumbBits.create()
+	var flags = FlagBits.create(false)
+	var crumbs = CrumbBits.create(0)
 	for at in 0 upto 40 'write'
 		flags.put(at, value: at mod 5 == 0)
 		crumbs.put(at, value: (at mod 4) as Crumb)
@@ -5813,8 +5558,8 @@ function main() returns ExitCode
 		end 'set'
 		crumbSum = crumbSum + (crumbs.take(at) as Count)
 	end 'read'
-	print("flag {flags.strideText()} {flagCount}\n")
-	print("crumb {crumbs.strideText()} {crumbSum}\n")
+	print("flag {flagCount}\n")
+	print("crumb {crumbSum}\n")
 	return 0
 end 'main'
 ```
@@ -5822,6 +5567,6 @@ end 'main'
 0
 ```
 ```stdout
-flag -1 8
-crumb -2 60
+flag 8
+crumb 60
 ```

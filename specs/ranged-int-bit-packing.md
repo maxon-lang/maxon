@@ -1,70 +1,47 @@
 ---
 feature: ranged-int-bit-packing
 status: selfhosted
-keywords: [array, bit-packing, ranged-int, sub-byte, element-size, packed, bool]
+keywords: [array, ranged-int, element-size, stride, bool]
 category: memory
 ---
-# Ranged-Int Sub-Byte Bit-Packing
+# Ranged-Int Element Width
 
 ## Documentation
 
-`Array with bool` bit-packs 8 elements per byte. The same machinery extends to any
-non-negative ranged-integer typealias `int(0 to N)`: the element is stored in the
-fewest bits that hold `0..N`, rounded up to a width that divides a byte so a field
-never straddles a byte boundary:
+An `Array with bool` and an `Array with` a ranged-integer typealias whose range lies within `0 to 255` store each
+element in one byte: no element is narrower than a byte. A range that reaches past 255 takes a word. The record's
+`elementSize` is that stride, a positive number, and `int(0 to 3)`, `int(0 to 15)`, `int(0 to 16)`, `int(0 to 255)`
+and a range that starts above 0 are all one byte per element.
 
-| element type      | bits/element | per byte |
-|-------------------|--------------|----------|
-| `int(0 to 1)`     | 1            | 8        |
-| `int(0 to 2)`     | 2            | 4        |
-| `int(0 to 3)`     | 2            | 4        |
-| `int(0 to 4)`     | 4            | 2        |
-| `int(0 to 15)`    | 4            | 2        |
-| `int(0 to 16)`    | 8 (byte)     | 1        |
-
-The record's `element_size@24` carries the packed stride as a **negative bit width**
-(`-1` for 1-bit, `-2` for 2-bit, `-4` for a nibble); a positive value is a byte
-stride and `int(0 to 16)`+ / `int(0 to 255)` therefore stay one byte per element.
-Only **lower-bound-0** ranges pack: the value maps directly to its bits (no offset)
-and resolves to an unsigned store type, so the masked packed read is zero-extended —
-exactly the value. A signed (`lo < 0`) range stays byte-strided. Enums are *not*
-packed even though they carry an ordinal range (see `enum-narrow-storage`).
-
-Packing is transparent to the `get`/`set`/iterate API and identical whether the array
-is built dynamically (`Array with int(0 to 3)` + `push`) or from a constant literal
-whose elements are pinned to the alias (`[0 as Q, 1 as Q, …]`). The tests below prove
-the representation two ways: reading the record's raw `element_size` via
-`arr.managed.elementSize()` (the packed negative width, cross-target) and round-tripping
-values across byte boundaries. `.managed` is reachable only from a source file under `stdlib/` or
-`runtime/` (E3185), so these cases compile in the library tier (`<!-- tier: stdlib -->`). The **static** tests additionally pin the exact packed
-`.rdata` bytes with a `RequiredRdata` block — e.g. `[0 as Q, 1 as Q, 2 as Q, 3 as Q]`
-packs to the single byte `0b11_10_01_00 = 228` — which byte-for-byte proves both the
-LSB-first bit layout and the `ceil(count*bits/8)` sizing.
+The stride is transparent to the `get`/`set`/iterate API: the cases below read it through `arr.managed.elementSize()`
+and round-trip values across the growth of the array. `.managed` is reachable only from a source file under `stdlib/`
+or `runtime/` (E3185), so these cases compile in the library tier (`<!-- tier: stdlib -->`).
 
 ## Tests
 
-<!-- test: dynamic-2bit-packed -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
+<!-- test: dynamic-2bit-elements-take-one-byte -->
 <!-- tier: stdlib -->
+A 2-bit range is stored one byte to an element, and its values read back across the pushes: `0 + 1 + 2 + 3 + 2`.
 ```maxon
 typealias Q = int(0 to 3)
 
 typealias QArray = Array with Q
 
 function main() returns ExitCode
-	let a = QArray.create(0)
+	var a = QArray.create(0)
 	a.push(0)
 	a.push(1)
 	a.push(2)
 	a.push(3)
 	a.push(2)
-	if a.managed.elementSize() != -2 'notPacked'
+	if a.managed.elementSize() != 1 'strideIsOneByte'
 		return 99
-	end 'notPacked'
+	end 'strideIsOneByte'
 	var sum = 0 as ExitCode
 	var i = 0 as ElementIndex
 	while i < 5 'read'
-		sum = sum + ((try a.get(i) otherwise 0) as ExitCode)
+		let item = a.get(i) as ExitCode
+		sum = try sum + item otherwise panic("out of range")
 		i = i + 1
 	end 'read'
 	return sum
@@ -74,129 +51,130 @@ end 'main'
 8
 ```
 
-<!-- test: dynamic-4bit-packed -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
+<!-- test: dynamic-4bit-elements-take-one-byte -->
 <!-- tier: stdlib -->
+A nibble range is stored one byte to an element, and the third element reads back whole.
 ```maxon
 typealias N = int(0 to 15)
 
 typealias NArray = Array with N
 
 function main() returns ExitCode
-	let a = NArray.create(0)
+	var a = NArray.create(0)
 	a.push(15)
 	a.push(1)
 	a.push(8)
-	if a.managed.elementSize() != -4 'notPacked'
+	if a.managed.elementSize() != 1 'strideIsOneByte'
 		return 99
-	end 'notPacked'
-	return try a.get(2) otherwise 0
+	end 'strideIsOneByte'
+	return a.get(2)
 end 'main'
 ```
 ```exitcode
 8
 ```
 
-<!-- test: dynamic-1bit-int-packed -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
+<!-- test: dynamic-1bit-int-elements-take-one-byte -->
 <!-- tier: stdlib -->
+A range of `0 to 1` is stored one byte to an element, as a `bool` is, and its values read back.
 ```maxon
 typealias U = int(0 to 1)
 
 typealias UArray = Array with U
 
 function main() returns ExitCode
-	let a = UArray.create(0)
+	var a = UArray.create(0)
 	a.push(1)
 	a.push(0)
 	a.push(1)
-	if a.managed.elementSize() != -1 'notPacked'
+	if a.managed.elementSize() != 1 'strideIsOneByte'
 		return 99
-	end 'notPacked'
-	return (try a.get(0) otherwise 0) + (try a.get(2) otherwise 0)
+	end 'strideIsOneByte'
+	return a.get(0) + a.get(2)
 end 'main'
 ```
 ```exitcode
 2
 ```
 
-<!-- test: boundary-16-is-byte -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
+<!-- test: boundary-16-takes-one-byte -->
 <!-- tier: stdlib -->
+`0 to 16` is the first range past a nibble, and it is stored as every range here is: one byte to an element.
 ```maxon
 typealias W = int(0 to 16)
 
 typealias WArray = Array with W
 
 function main() returns ExitCode
-	let a = WArray.create(0)
+	var a = WArray.create(0)
 	a.push(16)
-	if a.managed.elementSize() != 1 'shouldBeByte'
+	if a.managed.elementSize() != 1 'strideIsOneByte'
 		return 99
-	end 'shouldBeByte'
-	return try a.get(0) otherwise 0
+	end 'strideIsOneByte'
+	return a.get(0)
 end 'main'
 ```
 ```exitcode
 16
 ```
 
-<!-- test: boundary-255-is-byte -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
+<!-- test: boundary-255-takes-one-byte -->
 <!-- tier: stdlib -->
+A byte range is stored one byte to an element, and `200 - 100` reads back as 100.
 ```maxon
 typealias Octet = int(0 to 255)
 
 typealias OctetArray = Array with Octet
 
 function main() returns ExitCode
-	let a = OctetArray.create(0)
+	var a = OctetArray.create(0)
 	a.push(200)
-	if a.managed.elementSize() != 1 'shouldBeByte'
+	if a.managed.elementSize() != 1 'strideIsOneByte'
 		return 99
-	end 'shouldBeByte'
-	return (try a.get(0) otherwise 0) - 100
+	end 'strideIsOneByte'
+	let item = a.get(0) as ExitCode
+	return try item - 100 otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 100
 ```
 
-<!-- test: nonzero-lower-not-packed -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
+<!-- test: a-nonzero-lower-bound-takes-one-byte -->
 <!-- tier: stdlib -->
+A range that does not start at 0 is stored one byte to an element, as every range here is.
 ```maxon
 typealias Offset = int(1 to 3)
 
 typealias OffsetArray = Array with Offset
 
 function main() returns ExitCode
-	let a = OffsetArray.create(0)
+	var a = OffsetArray.create(0)
 	a.push(2)
-	if a.managed.elementSize() != 1 'shouldBeByte'
+	if a.managed.elementSize() != 1 'strideIsOneByte'
 		return 99
-	end 'shouldBeByte'
-	return try a.get(0) otherwise 1
+	end 'strideIsOneByte'
+	return a.get(0)
 end 'main'
 ```
 ```exitcode
 2
 ```
 
-<!-- test: dynamic-bool-packed -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
+<!-- test: dynamic-bool-takes-one-byte -->
 <!-- tier: stdlib -->
+A `bool` array is stored one byte to an element.
 ```maxon
 typealias BoolArray = Array with bool
 
 function main() returns ExitCode
-	let a = BoolArray.create(0)
+	var a = BoolArray.create(0)
 	a.push(true)
 	a.push(false)
 	a.push(true)
-	if a.managed.elementSize() != -1 'notPacked'
+	if a.managed.elementSize() != 1 'strideIsOneByte'
 		return 99
-	end 'notPacked'
+	end 'strideIsOneByte'
 	return 5
 end 'main'
 ```
@@ -204,24 +182,24 @@ end 'main'
 5
 ```
 
-<!-- test: grow-stays-packed -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
+<!-- test: grow-keeps-the-byte-stride -->
 <!-- tier: stdlib -->
+Growing past the first allocation keeps the one-byte stride, and the values written before and after the growth read back: `(39 mod 4) + (2 mod 4)`.
 ```maxon
 typealias Q = int(0 to 3)
 
 typealias QArray = Array with Q
 
 function main() returns ExitCode
-	let a = QArray.create(0)
+	var a = QArray.create(0)
 	var i = 0 as ElementIndex
 	while i < 40 'fill'
 		a.push((i mod 4) as Q)
 		i = i + 1
 	end 'fill'
-	if a.managed.elementSize() != -2 'notPacked'
+	if a.managed.elementSize() != 1 'strideIsOneByte'
 		return 99
-	end 'notPacked'
+	end 'strideIsOneByte'
 	return (try a.get(39) otherwise 0) + (try a.get(2) otherwise 0)
 end 'main'
 ```

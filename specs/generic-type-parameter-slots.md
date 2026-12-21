@@ -9,14 +9,11 @@ category: type-system
 
 ## Documentation
 
-A generic type's parameter is one machine word in the shared body, and the concrete type it binds to is
-decided by the INSTANTIATION. So the question "may this value stand here?" is answered against the
-SUBSTITUTED type argument, never against the opaque formal — the same rule a float actual at an opaque
-formal already obeys.
+The concrete type a generic type's parameter is instantiated with decides what may stand in its place, so the question
+"may this value stand here?" is answered against that argument, never against the parameter's name.
 
-A FUNCTION VALUE is one machine word, so it may bind a type parameter whose argument is a function
-`typealias`, and may not bind one whose argument is anything else. Both halves are the substituted check;
-neither is a property of the formal.
+A function value may stand where the argument is a function `typealias`, and may not where the argument is anything else,
+whatever the generic body does with it.
 
 ## Tests
 
@@ -64,16 +61,14 @@ end 'main'
 
 ### Error: and it does NOT bind one whose argument is an int
 
-The refusal comes from the substituted argument, so it names `'int'` — the type the instantiation really
-chose — and not `'type parameter'`, the shape of the formal.
+The refusal names the argument the instantiation chose, `Integer`, not the type parameter.
 
 <!-- test: generic-type-parameter-slots.error.function-value-into-an-int-argument -->
-<!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (docs/DIFFERENCES.md: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 type Holder uses Element
@@ -84,12 +79,12 @@ type Holder uses Element
 		return Self{}
 	end 'create'
 
-	function add(item Element)
-		items.push(item)
+	function add(mutates self, item Element) where Element implements Copyable
+		items.push(item.clone())
 	end 'add'
 
-	function first() returns Element throws ArrayError
-		return try items.get(0)
+	function first() returns Element throws ArrayError where Element implements Copyable
+		return try items.get(0).clone()
 	end 'first'
 end 'Holder'
 

@@ -505,3 +505,67 @@ end 'main'
 ```stdout
 24
 ```
+
+<!-- test: while-loops.a-match-expression-over-several-lines-in-the-condition -->
+A `match` expression written over several lines inside the brackets of a `while` condition keeps its arms and its `end` on lines of their own, and the condition goes on after the bracket that closes it: the loop runs while the counter is below five and the gate the counter selects is open, so it stops at three.
+```maxon
+enum Gate
+	open
+	shut
+end 'Gate'
+
+function gate(n FullRangeInt) returns Gate
+	if n < 3 then return Gate.open
+	return Gate.shut
+end 'gate'
+
+function main() returns ExitCode
+	var i = 0 as FullRangeInt
+	while i < 5 and (match gate(i) 'm'
+		open gives true
+		shut gives false
+	end 'm') 'trips'
+		i = i + 1
+	end 'trips'
+	print("{i}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+3
+```
+
+<!-- test: while-loops.a-condition-that-is-a-match-expression-over-several-lines -->
+A `while` condition that is a parenthesised `match` expression whose arms stand on lines of their own, as the whole of the condition.
+```maxon
+enum Gate
+	open
+	shut
+end 'Gate'
+
+function gate(n FullRangeInt) returns Gate
+	if n < 4 then return Gate.open
+	return Gate.shut
+end 'gate'
+
+function main() returns ExitCode
+	var i = 0 as FullRangeInt
+	while (match gate(i) 'm'
+		open gives true
+		shut gives false
+	end 'm') 'trips'
+		i = try i + 1 otherwise panic("out of range")
+	end 'trips'
+	print("{i}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+4
+```

@@ -18,8 +18,7 @@ connection, the echo, and how the connection ended.
   cipher suite and the certificate it received, and with `-msg` prints the close_notify alert it reads. The
   server is restricted to one suite per handshake (`-ciphersuites` in TLS 1.3, `-cipher` in TLS 1.2): the three
   TLS 1.3 suites, and the six TLS 1.2 suites with a P-256 (ECDSA) and an RSA certificate. Mutual TLS uses
-  `-Verify 1`. A client that drops its stream instead of closing it sends no close_notify, and the server's output
-  shows none, which is what makes the close_notify assertion mean something.
+  `-Verify 1`. The server's `-msg` output shows the close_notify it reads from a client's `shutdownWrite` and from its `close`.
 - `TlsListener` against `openssl s_client`, which verifies the chain and the name (`-verify_return_error`,
   `-verify_hostname`) and prints the line the listener sends first. The listener ends its stream with `shutdownWrite`
   and reads the client's close_notify as the end of the stream. Mutual TLS has `s_client` present the client leaf.
@@ -52,25 +51,24 @@ has no process spawning (E3074) and is excluded.
 ## Tests
 
 <!-- test: tls-interop.client-against-openssl-s_server-tls13 -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A `TlsClient` handshakes with a live `openssl s_server` over loopback in TLS 1.3 under each of the three suites, the server restricted to one with `-ciphersuites`. The client sends `ping`, the server (`-rev`) answers the line reversed, and the client ends the stream with `shutdownWrite`. A line prints the answer, what the client negotiated and what the server's own output reports: its protocol and cipher suite, the client's close_notify (`-msg` prints the alert it read) and its exit code. The server listens on a port the kernel chose and the client dials once the server has printed it on its `ACCEPT` line. `MAXON_OPENSSL` names the `openssl` binary when it is not the one on `PATH`; the case fails when OpenSSL cannot be started.
 ```maxon
 function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -80,7 +78,7 @@ end 'fromHex'
 function toHex(bytes ByteArray) returns String
 	var text = ""
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
 	return text
 end 'toHex'
@@ -213,12 +211,12 @@ function valueAfter(lines StringArray, prefix String) returns String
 	return "-"
 end 'valueAfter'
 
-function acceptedPort(reader ChildOutputReader) returns NetworkPort throws InteropError
+function acceptedPort(mutates reader ChildOutputReader) returns NetworkPort throws InteropError
 	while true 'reading'
 		let read = try reader.readLine() otherwise throw InteropError.noPort
 		var heard = ""
 		match read 'read'
-			line(text) then heard = text
+			line(text) then heard = text.clone()
 			ended then throw InteropError.noPort
 		end 'read'
 		if heard.startsWith("ACCEPT ") 'listening'
@@ -235,17 +233,15 @@ type OpensslServer
 	export var port as NetworkPort
 
 	static function start(options StringArray) returns OpensslServer throws InteropError
-		let arguments = ["s_server", "-accept", "127.0.0.1:0", "-naccept", "1", "-rev", "-msg"]
+		var arguments = ["s_server", "-accept", "127.0.0.1:0", "-naccept", "1", "-rev", "-msg"]
 		for option in options 'eachOption'
-			arguments.push(option)
+			arguments.push(option.clone())
 		end 'eachOption'
-		let child = try StreamingSubprocess.spawn(opensslExecutable(), arguments: arguments) otherwise throw InteropError.spawnFailed
-		let taken = try child.takeStdout() otherwise 'untaken'
+		var child = try StreamingSubprocess.spawn(opensslExecutable(), arguments: arguments) otherwise throw InteropError.spawnFailed
+		var output = try child.takeStdout() otherwise 'untaken'
 			child.release()
 			throw InteropError.spawnFailed
 		end 'untaken'
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let output = merge taken
 		let port = try acceptedPort(output) otherwise (error) 'unlistening'
 			child.release()
 			throw error
@@ -254,35 +250,33 @@ type OpensslServer
 	end 'start'
 end 'OpensslServer'
 
-function drainLines(lines StringArray, reader ChildOutputReader)
+function drainLines(mutates lines StringArray, mutates reader ChildOutputReader)
 	while true 'reading'
 		let read = try reader.readLine() otherwise return
 		match read 'read'
-			line(text) then lines.push(text)
+			line(text) then lines.push(text.clone())
 			ended then return
 		end 'read'
 	end 'reading'
 end 'drainLines'
 
-function finish(server OpensslServer) returns String
+function finish(mutates server OpensslServer) returns String
 	let code = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise (error) 'stuck'
 		return "wait: {error.displayReason()}"
 	end 'stuck'
-	let lines = StringArray.create(0)
+	var lines = StringArray.create(0)
 	drainLines(lines, reader: server.output)
-	let taken = try server.child.takeStderr() otherwise (error) 'untaken'
+	var errors = try server.child.takeStderr() otherwise (error) 'untaken'
 		server.child.release()
 		return "takeStderr: {error.displayReason()}"
 	end 'untaken'
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let errors = merge taken
 	drainLines(lines, reader: errors)
 	server.child.release()
 	var faults = 0 as Count
 	var closeNotify = false
 	for line in lines 'eachLine'
 		if line == "ERROR" 'fault'
-			faults = faults + 1
+			faults = try faults + 1 otherwise panic("out of range")
 		end 'fault'
 		if line.startsWith("<<<") and line.contains("close_notify") 'closed'
 			closeNotify = true
@@ -298,7 +292,7 @@ function readLine(mutates stream TlsStream) returns String throws StreamError
 		if chunk.isEmpty() 'ended'
 			return text
 		end 'ended'
-		text.append(String.from(chunk))
+		text = "{text}{String.from(chunk)}"
 	end 'reading'
 	return text
 end 'readLine'
@@ -316,10 +310,7 @@ function bound(mutates stream TlsStream) throws TlsError
 	try stream.setWriteDeadline(probeTimeoutMs)
 end 'bound'
 
-function talk(server OpensslServer, options TlsClientOptions, drops bool) returns String
-	let stream = try TlsClient.connect("127.0.0.1", port: server.port, options: options, dialDeadlineMs: probeTimeoutMs) otherwise (error) 'refused'
-		return "connect: {describe(error)}"
-	end 'refused'
+function converse(mutates stream TlsStream, closesAtOnce bool) returns String
 	try bound(stream) otherwise (error) 'unbounded'
 		return "deadline: {describe(error)}"
 	end 'unbounded'
@@ -336,9 +327,9 @@ function talk(server OpensslServer, options TlsClientOptions, drops bool) return
 		return "suite: {describe(error)}"
 	end 'unnegotiated'
 	let summary = "reply={reply.trim()} protocol={protocol.name} suite={suiteName(suite)}"
-	if drops 'dropped'
-		return "{summary} dropped"
-	end 'dropped'
+	if closesAtOnce 'closed'
+		return "{summary} closed"
+	end 'closed'
 	try stream.shutdownWrite() otherwise (error) 'unshut'
 		return "{summary} shutdownWrite: {describe(error)}"
 	end 'unshut'
@@ -349,22 +340,31 @@ function talk(server OpensslServer, options TlsClientOptions, drops bool) return
 		return "{summary} then peer ended"
 	end 'ended'
 	return "{summary} then data [{String.from(after)}]"
+end 'converse'
+
+function talk(server OpensslServer, options TlsClientOptions, closesAtOnce bool) returns String
+	var stream = try TlsClient.connect("127.0.0.1", port: server.port, options: options, dialDeadlineMs: probeTimeoutMs) otherwise (error) 'refused'
+		return "connect: {describe(error)}"
+	end 'refused'
+	let conversation = converse(stream, closesAtOnce: closesAtOnce)
+	stream.close()
+	return conversation
 end 'talk'
 
-function run(label String, serverOptions StringArray, clientOptions TlsClientOptions, drops bool) returns String
-	let server = try OpensslServer.start(serverOptions) otherwise (error) 'unstarted'
+function run(label String, serverOptions StringArray, clientOptions TlsClientOptions, closesAtOnce bool) returns String
+	var server = try OpensslServer.start(serverOptions) otherwise (error) 'unstarted'
 		return "{label}: openssl s_server did not start: {error.name}"
 	end 'unstarted'
-	let conversation = talk(server, options: clientOptions, drops: drops)
+	let conversation = talk(server, options: clientOptions, closesAtOnce: closesAtOnce)
 	return "{label}: {conversation} | {finish(server)}"
 end 'run'
 
 function main() returns ExitCode
 	let directory = workspace()
 	for suite in ["TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256"] 'eachSuite'
-		let client = trustedClient(rootHex)
+		var client = trustedClient(rootHex)
 		try client.setProtocols(TlsProtocolArray from [TlsProtocol.tls13]) otherwise return 1
-		print("{run(suite, serverOptions: ["-cert", "{directory}/server.pem", "-key", "{directory}/server.key", "-tls1_3", "-ciphersuites", suite], clientOptions: client, drops: false)}\n")
+		print("{run(suite, serverOptions: ["-cert", "{directory}/server.pem", "-key", "{directory}/server.key", "-tls1_3", "-ciphersuites", suite.clone()], clientOptions: client, closesAtOnce: false)}\n")
 	end 'eachSuite'
 	unstage(directory)
 	return 0
@@ -380,25 +380,24 @@ TLS_CHACHA20_POLY1305_SHA256: reply=gnip protocol=tls13 suite=tls13/chaCha20Poly
 ```
 
 <!-- test: tls-interop.client-against-openssl-s_server-tls12 -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 The same against `openssl s_server` in TLS 1.2 under each of the six suites the client offers: ECDHE with an ECDSA certificate (P-256) for AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305, and with an RSA certificate for the same three.
 ```maxon
 function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -408,7 +407,7 @@ end 'fromHex'
 function toHex(bytes ByteArray) returns String
 	var text = ""
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
 	return text
 end 'toHex'
@@ -541,12 +540,12 @@ function valueAfter(lines StringArray, prefix String) returns String
 	return "-"
 end 'valueAfter'
 
-function acceptedPort(reader ChildOutputReader) returns NetworkPort throws InteropError
+function acceptedPort(mutates reader ChildOutputReader) returns NetworkPort throws InteropError
 	while true 'reading'
 		let read = try reader.readLine() otherwise throw InteropError.noPort
 		var heard = ""
 		match read 'read'
-			line(text) then heard = text
+			line(text) then heard = text.clone()
 			ended then throw InteropError.noPort
 		end 'read'
 		if heard.startsWith("ACCEPT ") 'listening'
@@ -563,17 +562,15 @@ type OpensslServer
 	export var port as NetworkPort
 
 	static function start(options StringArray) returns OpensslServer throws InteropError
-		let arguments = ["s_server", "-accept", "127.0.0.1:0", "-naccept", "1", "-rev", "-msg"]
+		var arguments = ["s_server", "-accept", "127.0.0.1:0", "-naccept", "1", "-rev", "-msg"]
 		for option in options 'eachOption'
-			arguments.push(option)
+			arguments.push(option.clone())
 		end 'eachOption'
-		let child = try StreamingSubprocess.spawn(opensslExecutable(), arguments: arguments) otherwise throw InteropError.spawnFailed
-		let taken = try child.takeStdout() otherwise 'untaken'
+		var child = try StreamingSubprocess.spawn(opensslExecutable(), arguments: arguments) otherwise throw InteropError.spawnFailed
+		var output = try child.takeStdout() otherwise 'untaken'
 			child.release()
 			throw InteropError.spawnFailed
 		end 'untaken'
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let output = merge taken
 		let port = try acceptedPort(output) otherwise (error) 'unlistening'
 			child.release()
 			throw error
@@ -582,35 +579,33 @@ type OpensslServer
 	end 'start'
 end 'OpensslServer'
 
-function drainLines(lines StringArray, reader ChildOutputReader)
+function drainLines(mutates lines StringArray, mutates reader ChildOutputReader)
 	while true 'reading'
 		let read = try reader.readLine() otherwise return
 		match read 'read'
-			line(text) then lines.push(text)
+			line(text) then lines.push(text.clone())
 			ended then return
 		end 'read'
 	end 'reading'
 end 'drainLines'
 
-function finish(server OpensslServer) returns String
+function finish(mutates server OpensslServer) returns String
 	let code = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise (error) 'stuck'
 		return "wait: {error.displayReason()}"
 	end 'stuck'
-	let lines = StringArray.create(0)
+	var lines = StringArray.create(0)
 	drainLines(lines, reader: server.output)
-	let taken = try server.child.takeStderr() otherwise (error) 'untaken'
+	var errors = try server.child.takeStderr() otherwise (error) 'untaken'
 		server.child.release()
 		return "takeStderr: {error.displayReason()}"
 	end 'untaken'
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let errors = merge taken
 	drainLines(lines, reader: errors)
 	server.child.release()
 	var faults = 0 as Count
 	var closeNotify = false
 	for line in lines 'eachLine'
 		if line == "ERROR" 'fault'
-			faults = faults + 1
+			faults = try faults + 1 otherwise panic("out of range")
 		end 'fault'
 		if line.startsWith("<<<") and line.contains("close_notify") 'closed'
 			closeNotify = true
@@ -626,7 +621,7 @@ function readLine(mutates stream TlsStream) returns String throws StreamError
 		if chunk.isEmpty() 'ended'
 			return text
 		end 'ended'
-		text.append(String.from(chunk))
+		text = "{text}{String.from(chunk)}"
 	end 'reading'
 	return text
 end 'readLine'
@@ -644,10 +639,7 @@ function bound(mutates stream TlsStream) throws TlsError
 	try stream.setWriteDeadline(probeTimeoutMs)
 end 'bound'
 
-function talk(server OpensslServer, options TlsClientOptions, drops bool) returns String
-	let stream = try TlsClient.connect("127.0.0.1", port: server.port, options: options, dialDeadlineMs: probeTimeoutMs) otherwise (error) 'refused'
-		return "connect: {describe(error)}"
-	end 'refused'
+function converse(mutates stream TlsStream, closesAtOnce bool) returns String
 	try bound(stream) otherwise (error) 'unbounded'
 		return "deadline: {describe(error)}"
 	end 'unbounded'
@@ -664,9 +656,9 @@ function talk(server OpensslServer, options TlsClientOptions, drops bool) return
 		return "suite: {describe(error)}"
 	end 'unnegotiated'
 	let summary = "reply={reply.trim()} protocol={protocol.name} suite={suiteName(suite)}"
-	if drops 'dropped'
-		return "{summary} dropped"
-	end 'dropped'
+	if closesAtOnce 'closed'
+		return "{summary} closed"
+	end 'closed'
 	try stream.shutdownWrite() otherwise (error) 'unshut'
 		return "{summary} shutdownWrite: {describe(error)}"
 	end 'unshut'
@@ -677,23 +669,32 @@ function talk(server OpensslServer, options TlsClientOptions, drops bool) return
 		return "{summary} then peer ended"
 	end 'ended'
 	return "{summary} then data [{String.from(after)}]"
+end 'converse'
+
+function talk(server OpensslServer, options TlsClientOptions, closesAtOnce bool) returns String
+	var stream = try TlsClient.connect("127.0.0.1", port: server.port, options: options, dialDeadlineMs: probeTimeoutMs) otherwise (error) 'refused'
+		return "connect: {describe(error)}"
+	end 'refused'
+	let conversation = converse(stream, closesAtOnce: closesAtOnce)
+	stream.close()
+	return conversation
 end 'talk'
 
-function run(label String, serverOptions StringArray, clientOptions TlsClientOptions, drops bool) returns String
-	let server = try OpensslServer.start(serverOptions) otherwise (error) 'unstarted'
+function run(label String, serverOptions StringArray, clientOptions TlsClientOptions, closesAtOnce bool) returns String
+	var server = try OpensslServer.start(serverOptions) otherwise (error) 'unstarted'
 		return "{label}: openssl s_server did not start: {error.name}"
 	end 'unstarted'
-	let conversation = talk(server, options: clientOptions, drops: drops)
+	let conversation = talk(server, options: clientOptions, closesAtOnce: closesAtOnce)
 	return "{label}: {conversation} | {finish(server)}"
 end 'run'
 
 function line(directory String, name String, rsa bool) returns String
-	let client = trustedClient(rootHex)
+	var client = trustedClient(rootHex)
 	try client.setProtocols(TlsProtocolArray from [TlsProtocol.tls12]) otherwise return "protocols refused"
 	if rsa 'rsaCertificate'
-		return run(name, serverOptions: ["-cert", "{directory}/server-rsa.pem", "-key", "{directory}/server-rsa.key", "-tls1_2", "-cipher", name], clientOptions: client, drops: false)
+		return run(name, serverOptions: ["-cert", "{directory}/server-rsa.pem", "-key", "{directory}/server-rsa.key", "-tls1_2", "-cipher", name.clone()], clientOptions: client, closesAtOnce: false)
 	end 'rsaCertificate'
-	return run(name, serverOptions: ["-cert", "{directory}/server.pem", "-key", "{directory}/server.key", "-tls1_2", "-cipher", name], clientOptions: client, drops: false)
+	return run(name, serverOptions: ["-cert", "{directory}/server.pem", "-key", "{directory}/server.key", "-tls1_2", "-cipher", name.clone()], clientOptions: client, closesAtOnce: false)
 end 'line'
 
 function main() returns ExitCode
@@ -721,25 +722,24 @@ ECDHE-RSA-CHACHA20-POLY1305: reply=gnip protocol=tls12 suite=tls12/ecdheRsaChaCh
 ```
 
 <!-- test: tls-interop.client-against-openssl-s_server-mutual-tls -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 Mutual TLS against `openssl s_server -Verify 1`: the server requires a client certificate under the client root, verified at the case's fixed time (`-attime`), and the client presents its P-256 leaf in TLS 1.3 and in TLS 1.2. The server reports the certificate it received.
 ```maxon
 function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -749,7 +749,7 @@ end 'fromHex'
 function toHex(bytes ByteArray) returns String
 	var text = ""
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
 	return text
 end 'toHex'
@@ -888,12 +888,12 @@ function valueAfter(lines StringArray, prefix String) returns String
 	return "-"
 end 'valueAfter'
 
-function acceptedPort(reader ChildOutputReader) returns NetworkPort throws InteropError
+function acceptedPort(mutates reader ChildOutputReader) returns NetworkPort throws InteropError
 	while true 'reading'
 		let read = try reader.readLine() otherwise throw InteropError.noPort
 		var heard = ""
 		match read 'read'
-			line(text) then heard = text
+			line(text) then heard = text.clone()
 			ended then throw InteropError.noPort
 		end 'read'
 		if heard.startsWith("ACCEPT ") 'listening'
@@ -910,17 +910,15 @@ type OpensslServer
 	export var port as NetworkPort
 
 	static function start(options StringArray) returns OpensslServer throws InteropError
-		let arguments = ["s_server", "-accept", "127.0.0.1:0", "-naccept", "1", "-rev", "-msg"]
+		var arguments = ["s_server", "-accept", "127.0.0.1:0", "-naccept", "1", "-rev", "-msg"]
 		for option in options 'eachOption'
-			arguments.push(option)
+			arguments.push(option.clone())
 		end 'eachOption'
-		let child = try StreamingSubprocess.spawn(opensslExecutable(), arguments: arguments) otherwise throw InteropError.spawnFailed
-		let taken = try child.takeStdout() otherwise 'untaken'
+		var child = try StreamingSubprocess.spawn(opensslExecutable(), arguments: arguments) otherwise throw InteropError.spawnFailed
+		var output = try child.takeStdout() otherwise 'untaken'
 			child.release()
 			throw InteropError.spawnFailed
 		end 'untaken'
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let output = merge taken
 		let port = try acceptedPort(output) otherwise (error) 'unlistening'
 			child.release()
 			throw error
@@ -929,35 +927,33 @@ type OpensslServer
 	end 'start'
 end 'OpensslServer'
 
-function drainLines(lines StringArray, reader ChildOutputReader)
+function drainLines(mutates lines StringArray, mutates reader ChildOutputReader)
 	while true 'reading'
 		let read = try reader.readLine() otherwise return
 		match read 'read'
-			line(text) then lines.push(text)
+			line(text) then lines.push(text.clone())
 			ended then return
 		end 'read'
 	end 'reading'
 end 'drainLines'
 
-function finish(server OpensslServer) returns String
+function finish(mutates server OpensslServer) returns String
 	let code = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise (error) 'stuck'
 		return "wait: {error.displayReason()}"
 	end 'stuck'
-	let lines = StringArray.create(0)
+	var lines = StringArray.create(0)
 	drainLines(lines, reader: server.output)
-	let taken = try server.child.takeStderr() otherwise (error) 'untaken'
+	var errors = try server.child.takeStderr() otherwise (error) 'untaken'
 		server.child.release()
 		return "takeStderr: {error.displayReason()}"
 	end 'untaken'
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let errors = merge taken
 	drainLines(lines, reader: errors)
 	server.child.release()
 	var faults = 0 as Count
 	var closeNotify = false
 	for line in lines 'eachLine'
 		if line == "ERROR" 'fault'
-			faults = faults + 1
+			faults = try faults + 1 otherwise panic("out of range")
 		end 'fault'
 		if line.startsWith("<<<") and line.contains("close_notify") 'closed'
 			closeNotify = true
@@ -973,7 +969,7 @@ function readLine(mutates stream TlsStream) returns String throws StreamError
 		if chunk.isEmpty() 'ended'
 			return text
 		end 'ended'
-		text.append(String.from(chunk))
+		text = "{text}{String.from(chunk)}"
 	end 'reading'
 	return text
 end 'readLine'
@@ -991,10 +987,7 @@ function bound(mutates stream TlsStream) throws TlsError
 	try stream.setWriteDeadline(probeTimeoutMs)
 end 'bound'
 
-function talk(server OpensslServer, options TlsClientOptions, drops bool) returns String
-	let stream = try TlsClient.connect("127.0.0.1", port: server.port, options: options, dialDeadlineMs: probeTimeoutMs) otherwise (error) 'refused'
-		return "connect: {describe(error)}"
-	end 'refused'
+function converse(mutates stream TlsStream, closesAtOnce bool) returns String
 	try bound(stream) otherwise (error) 'unbounded'
 		return "deadline: {describe(error)}"
 	end 'unbounded'
@@ -1011,9 +1004,9 @@ function talk(server OpensslServer, options TlsClientOptions, drops bool) return
 		return "suite: {describe(error)}"
 	end 'unnegotiated'
 	let summary = "reply={reply.trim()} protocol={protocol.name} suite={suiteName(suite)}"
-	if drops 'dropped'
-		return "{summary} dropped"
-	end 'dropped'
+	if closesAtOnce 'closed'
+		return "{summary} closed"
+	end 'closed'
 	try stream.shutdownWrite() otherwise (error) 'unshut'
 		return "{summary} shutdownWrite: {describe(error)}"
 	end 'unshut'
@@ -1024,23 +1017,32 @@ function talk(server OpensslServer, options TlsClientOptions, drops bool) return
 		return "{summary} then peer ended"
 	end 'ended'
 	return "{summary} then data [{String.from(after)}]"
+end 'converse'
+
+function talk(server OpensslServer, options TlsClientOptions, closesAtOnce bool) returns String
+	var stream = try TlsClient.connect("127.0.0.1", port: server.port, options: options, dialDeadlineMs: probeTimeoutMs) otherwise (error) 'refused'
+		return "connect: {describe(error)}"
+	end 'refused'
+	let conversation = converse(stream, closesAtOnce: closesAtOnce)
+	stream.close()
+	return conversation
 end 'talk'
 
-function run(label String, serverOptions StringArray, clientOptions TlsClientOptions, drops bool) returns String
-	let server = try OpensslServer.start(serverOptions) otherwise (error) 'unstarted'
+function run(label String, serverOptions StringArray, clientOptions TlsClientOptions, closesAtOnce bool) returns String
+	var server = try OpensslServer.start(serverOptions) otherwise (error) 'unstarted'
 		return "{label}: openssl s_server did not start: {error.name}"
 	end 'unstarted'
-	let conversation = talk(server, options: clientOptions, drops: drops)
+	let conversation = talk(server, options: clientOptions, closesAtOnce: closesAtOnce)
 	return "{label}: {conversation} | {finish(server)}"
 end 'run'
 
 function main() returns ExitCode
 	let directory = workspace()
 	for protocol in TlsProtocol.allCases 'eachProtocol'
-		let client = trustedClient(rootHex)
+		var client = trustedClient(rootHex)
 		try client.setProtocols(TlsProtocolArray from [protocol]) otherwise return 1
 		client.setIdentity(identityOf(clientLeafHex, keyHex: clientKeyHex))
-		print("{run(protocol.name, serverOptions: ["-cert", "{directory}/server.pem", "-key", "{directory}/server.key", "-Verify", "1", "-CAfile", "{directory}/client-root.pem", "-verify_return_error", "-attime", "{verificationTime}"], clientOptions: client, drops: false)}\n")
+		print("{run(protocol.name, serverOptions: ["-cert", "{directory}/server.pem", "-key", "{directory}/server.key", "-Verify", "1", "-CAfile", "{directory}/client-root.pem", "-verify_return_error", "-attime", "{verificationTime}"], clientOptions: client, closesAtOnce: false)}\n")
 	end 'eachProtocol'
 	unstage(directory)
 	return 0
@@ -1054,26 +1056,25 @@ tls12: reply=gnip protocol=tls12 suite=tls12/ecdheEcdsaChaCha20Poly1305Sha256 th
 0
 ```
 
-<!-- test: tls-interop.openssl-s_server-sees-close-notify-only-from-close -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-`shutdownWrite` sends close_notify, which `openssl s_server -msg` reports as the alert it read; a client that drops its stream without closing sends none and the server reports none. The assertion that the first reaches the server is meaningful because the second does not.
+<!-- test: tls-interop.openssl-s_server-sees-close-notify-from-shutdown-write-and-from-close -->
+`shutdownWrite` sends close_notify, which `openssl s_server -msg` reports as the alert it read, and so does a `close` that follows no `shutdownWrite`.
 ```maxon
 function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -1083,7 +1084,7 @@ end 'fromHex'
 function toHex(bytes ByteArray) returns String
 	var text = ""
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
 	return text
 end 'toHex'
@@ -1216,12 +1217,12 @@ function valueAfter(lines StringArray, prefix String) returns String
 	return "-"
 end 'valueAfter'
 
-function acceptedPort(reader ChildOutputReader) returns NetworkPort throws InteropError
+function acceptedPort(mutates reader ChildOutputReader) returns NetworkPort throws InteropError
 	while true 'reading'
 		let read = try reader.readLine() otherwise throw InteropError.noPort
 		var heard = ""
 		match read 'read'
-			line(text) then heard = text
+			line(text) then heard = text.clone()
 			ended then throw InteropError.noPort
 		end 'read'
 		if heard.startsWith("ACCEPT ") 'listening'
@@ -1238,17 +1239,15 @@ type OpensslServer
 	export var port as NetworkPort
 
 	static function start(options StringArray) returns OpensslServer throws InteropError
-		let arguments = ["s_server", "-accept", "127.0.0.1:0", "-naccept", "1", "-rev", "-msg"]
+		var arguments = ["s_server", "-accept", "127.0.0.1:0", "-naccept", "1", "-rev", "-msg"]
 		for option in options 'eachOption'
-			arguments.push(option)
+			arguments.push(option.clone())
 		end 'eachOption'
-		let child = try StreamingSubprocess.spawn(opensslExecutable(), arguments: arguments) otherwise throw InteropError.spawnFailed
-		let taken = try child.takeStdout() otherwise 'untaken'
+		var child = try StreamingSubprocess.spawn(opensslExecutable(), arguments: arguments) otherwise throw InteropError.spawnFailed
+		var output = try child.takeStdout() otherwise 'untaken'
 			child.release()
 			throw InteropError.spawnFailed
 		end 'untaken'
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let output = merge taken
 		let port = try acceptedPort(output) otherwise (error) 'unlistening'
 			child.release()
 			throw error
@@ -1257,35 +1256,33 @@ type OpensslServer
 	end 'start'
 end 'OpensslServer'
 
-function drainLines(lines StringArray, reader ChildOutputReader)
+function drainLines(mutates lines StringArray, mutates reader ChildOutputReader)
 	while true 'reading'
 		let read = try reader.readLine() otherwise return
 		match read 'read'
-			line(text) then lines.push(text)
+			line(text) then lines.push(text.clone())
 			ended then return
 		end 'read'
 	end 'reading'
 end 'drainLines'
 
-function finish(server OpensslServer) returns String
+function finish(mutates server OpensslServer) returns String
 	let code = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise (error) 'stuck'
 		return "wait: {error.displayReason()}"
 	end 'stuck'
-	let lines = StringArray.create(0)
+	var lines = StringArray.create(0)
 	drainLines(lines, reader: server.output)
-	let taken = try server.child.takeStderr() otherwise (error) 'untaken'
+	var errors = try server.child.takeStderr() otherwise (error) 'untaken'
 		server.child.release()
 		return "takeStderr: {error.displayReason()}"
 	end 'untaken'
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let errors = merge taken
 	drainLines(lines, reader: errors)
 	server.child.release()
 	var faults = 0 as Count
 	var closeNotify = false
 	for line in lines 'eachLine'
 		if line == "ERROR" 'fault'
-			faults = faults + 1
+			faults = try faults + 1 otherwise panic("out of range")
 		end 'fault'
 		if line.startsWith("<<<") and line.contains("close_notify") 'closed'
 			closeNotify = true
@@ -1301,7 +1298,7 @@ function readLine(mutates stream TlsStream) returns String throws StreamError
 		if chunk.isEmpty() 'ended'
 			return text
 		end 'ended'
-		text.append(String.from(chunk))
+		text = "{text}{String.from(chunk)}"
 	end 'reading'
 	return text
 end 'readLine'
@@ -1319,10 +1316,7 @@ function bound(mutates stream TlsStream) throws TlsError
 	try stream.setWriteDeadline(probeTimeoutMs)
 end 'bound'
 
-function talk(server OpensslServer, options TlsClientOptions, drops bool) returns String
-	let stream = try TlsClient.connect("127.0.0.1", port: server.port, options: options, dialDeadlineMs: probeTimeoutMs) otherwise (error) 'refused'
-		return "connect: {describe(error)}"
-	end 'refused'
+function converse(mutates stream TlsStream, closesAtOnce bool) returns String
 	try bound(stream) otherwise (error) 'unbounded'
 		return "deadline: {describe(error)}"
 	end 'unbounded'
@@ -1339,9 +1333,9 @@ function talk(server OpensslServer, options TlsClientOptions, drops bool) return
 		return "suite: {describe(error)}"
 	end 'unnegotiated'
 	let summary = "reply={reply.trim()} protocol={protocol.name} suite={suiteName(suite)}"
-	if drops 'dropped'
-		return "{summary} dropped"
-	end 'dropped'
+	if closesAtOnce 'closed'
+		return "{summary} closed"
+	end 'closed'
 	try stream.shutdownWrite() otherwise (error) 'unshut'
 		return "{summary} shutdownWrite: {describe(error)}"
 	end 'unshut'
@@ -1352,27 +1346,36 @@ function talk(server OpensslServer, options TlsClientOptions, drops bool) return
 		return "{summary} then peer ended"
 	end 'ended'
 	return "{summary} then data [{String.from(after)}]"
+end 'converse'
+
+function talk(server OpensslServer, options TlsClientOptions, closesAtOnce bool) returns String
+	var stream = try TlsClient.connect("127.0.0.1", port: server.port, options: options, dialDeadlineMs: probeTimeoutMs) otherwise (error) 'refused'
+		return "connect: {describe(error)}"
+	end 'refused'
+	let conversation = converse(stream, closesAtOnce: closesAtOnce)
+	stream.close()
+	return conversation
 end 'talk'
 
-function run(label String, serverOptions StringArray, clientOptions TlsClientOptions, drops bool) returns String
-	let server = try OpensslServer.start(serverOptions) otherwise (error) 'unstarted'
+function run(label String, serverOptions StringArray, clientOptions TlsClientOptions, closesAtOnce bool) returns String
+	var server = try OpensslServer.start(serverOptions) otherwise (error) 'unstarted'
 		return "{label}: openssl s_server did not start: {error.name}"
 	end 'unstarted'
-	let conversation = talk(server, options: clientOptions, drops: drops)
+	let conversation = talk(server, options: clientOptions, closesAtOnce: closesAtOnce)
 	return "{label}: {conversation} | {finish(server)}"
 end 'run'
 
 function main() returns ExitCode
 	let directory = workspace()
 	for protocol in TlsProtocol.allCases 'eachProtocol'
-		let closing = trustedClient(rootHex)
+		var closing = trustedClient(rootHex)
 		try closing.setProtocols(TlsProtocolArray from [protocol]) otherwise return 1
 		let closingLabel = "{protocol.name} shutdownWrite"
-		print("{run(closingLabel, serverOptions: ["-cert", "{directory}/server.pem", "-key", "{directory}/server.key"], clientOptions: closing, drops: false)}\n")
-		let dropping = trustedClient(rootHex)
-		try dropping.setProtocols(TlsProtocolArray from [protocol]) otherwise return 2
-		let droppingLabel = "{protocol.name} dropped"
-		print("{run(droppingLabel, serverOptions: ["-cert", "{directory}/server.pem", "-key", "{directory}/server.key"], clientOptions: dropping, drops: true)}\n")
+		print("{run(closingLabel, serverOptions: ["-cert", "{directory}/server.pem", "-key", "{directory}/server.key"], clientOptions: closing, closesAtOnce: false)}\n")
+		var closingAtOnce = trustedClient(rootHex)
+		try closingAtOnce.setProtocols(TlsProtocolArray from [protocol]) otherwise return 2
+		let closingAtOnceLabel = "{protocol.name} close"
+		print("{run(closingAtOnceLabel, serverOptions: ["-cert", "{directory}/server.pem", "-key", "{directory}/server.key"], clientOptions: closingAtOnce, closesAtOnce: true)}\n")
 	end 'eachProtocol'
 	unstage(directory)
 	return 0
@@ -1380,16 +1383,15 @@ end 'main'
 ```
 ```stdout
 tls13 shutdownWrite: reply=gnip protocol=tls13 suite=tls13/chaCha20Poly1305Sha256 then peer ended | exit=0 protocol=TLSv1.3 suite=TLS_CHACHA20_POLY1305_SHA256 peer=- closeNotify=true errors=0
-tls13 dropped: reply=gnip protocol=tls13 suite=tls13/chaCha20Poly1305Sha256 dropped | exit=0 protocol=TLSv1.3 suite=TLS_CHACHA20_POLY1305_SHA256 peer=- closeNotify=false errors=0
+tls13 close: reply=gnip protocol=tls13 suite=tls13/chaCha20Poly1305Sha256 closed | exit=0 protocol=TLSv1.3 suite=TLS_CHACHA20_POLY1305_SHA256 peer=- closeNotify=true errors=0
 tls12 shutdownWrite: reply=gnip protocol=tls12 suite=tls12/ecdheEcdsaChaCha20Poly1305Sha256 then peer ended | exit=0 protocol=TLSv1.2 suite=ECDHE-ECDSA-CHACHA20-POLY1305 peer=- closeNotify=true errors=0
-tls12 dropped: reply=gnip protocol=tls12 suite=tls12/ecdheEcdsaChaCha20Poly1305Sha256 dropped | exit=0 protocol=TLSv1.2 suite=ECDHE-ECDSA-CHACHA20-POLY1305 peer=- closeNotify=false errors=0
+tls12 close: reply=gnip protocol=tls12 suite=tls12/ecdheEcdsaChaCha20Poly1305Sha256 closed | exit=0 protocol=TLSv1.2 suite=ECDHE-ECDSA-CHACHA20-POLY1305 peer=- closeNotify=true errors=0
 ```
 ```exitcode
 0
 ```
 
 <!-- test: tls-interop.listener-against-openssl-s_client-tls13 -->
-<!-- deadline: starts openssl, whose first start on a machine pages it in from disk: about a second on a runner under the spec step, and ten times that on one whose every tool start is slow -->
 A `TlsListener` accepts a live `openssl s_client` over loopback in TLS 1.3 under each of the three suites, the client restricted to one with `-ciphersuites`. `s_client` verifies the server's chain and name (`-verify_return_error`, `-verify_hostname`, at the case's fixed time) and prints the line the listener sends first; the listener ends its stream with `shutdownWrite` and reads the client's close_notify as the end of the stream. `s_client` is given no input, and `-ign_eof` keeps the end of that empty input from ending the connection before the listener's line arrives. A line prints what the listener negotiated and sent, how its stream ended, and the client's exit code, verification, negotiated suite and whether it printed the line.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -1706,7 +1708,6 @@ TLS_CHACHA20_POLY1305_SHA256: server[sent=hello protocol=tls13 suite=tls13/chaCh
 ```
 
 <!-- test: tls-interop.listener-against-openssl-s_client-tls12 -->
-<!-- deadline: starts openssl, whose first start on a machine pages it in from disk: about a second on a runner under the spec step, and ten times that on one whose every tool start is slow -->
 The same in TLS 1.2 under each of the six suites: the listener holds the P-256 identity for the ECDSA suites and the RSA identity for the RSA ones.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -2036,7 +2037,6 @@ ECDHE-RSA-CHACHA20-POLY1305: server[sent=hello protocol=tls12 suite=tls12/ecdheR
 ```
 
 <!-- test: tls-interop.listener-against-openssl-s_client-mutual-tls -->
-<!-- deadline: starts openssl, whose first start on a machine pages it in from disk: about a second on a runner under the spec step, and ten times that on one whose every tool start is slow -->
 Mutual TLS with the listener requiring a client certificate under the client root and `openssl s_client` presenting its P-256 leaf (`-cert`, `-key`), in TLS 1.3 and in TLS 1.2: the listener sees one peer certificate.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -2359,7 +2359,6 @@ tls12: server[sent=hello protocol=tls12 suite=tls12/ecdheEcdsaChaCha20Poly1305Sh
 ```
 
 <!-- test: tls-interop.http-client-against-openssl-s_server -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- procs: 1 -->
 `HttpClient` fetches `https://localhost:<port>/` from a live `openssl s_server`, verifying its chain (the case's root, the name `localhost` taken from the URL) in TLS 1.3 and in TLS 1.2. `-www` answers with its status page, which has no `Content-Length` and ends with the connection, so the body is read to the server's close_notify; `-WWW` serves a staged file the same way and the body must arrive byte for byte. A client that trusts another root refuses the chain with the typed `HttpError.tlsFailed`.
 ```maxon
@@ -2367,18 +2366,18 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -2388,7 +2387,7 @@ end 'fromHex'
 function toHex(bytes ByteArray) returns String
 	var text = ""
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
 	return text
 end 'toHex'
@@ -2436,7 +2435,7 @@ function describeHttp(error HttpError) returns String
 end 'describeHttp'
 
 function clientOptions() returns TlsClientOptions
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
 	return options
@@ -2528,12 +2527,12 @@ function valueAfter(lines StringArray, prefix String) returns String
 	return "-"
 end 'valueAfter'
 
-function acceptedPort(reader ChildOutputReader) returns NetworkPort throws InteropError
+function acceptedPort(mutates reader ChildOutputReader) returns NetworkPort throws InteropError
 	while true 'reading'
 		let read = try reader.readLine() otherwise throw InteropError.noPort
 		var heard = ""
 		match read 'read'
-			line(text) then heard = text
+			line(text) then heard = text.clone()
 			ended then throw InteropError.noPort
 		end 'read'
 		if heard.startsWith("ACCEPT ") 'listening'
@@ -2550,17 +2549,15 @@ type OpensslServer
 	export var port as NetworkPort
 
 	static function start(directory String, options StringArray) returns OpensslServer throws InteropError
-		let arguments = ["s_server", "-accept", "127.0.0.1:0", "-naccept", "1", "-msg", "-cert", "{directory}/server.pem", "-key", "{directory}/server.key"]
+		var arguments = ["s_server", "-accept", "127.0.0.1:0", "-naccept", "1", "-msg", "-cert", "{directory}/server.pem", "-key", "{directory}/server.key"]
 		for option in options 'eachOption'
-			arguments.push(option)
+			arguments.push(option.clone())
 		end 'eachOption'
-		let child = try StreamingSubprocess.spawn(opensslExecutable(), arguments: arguments) otherwise throw InteropError.spawnFailed
-		let taken = try child.takeStdout() otherwise 'untaken'
+		var child = try StreamingSubprocess.spawn(opensslExecutable(), arguments: arguments) otherwise throw InteropError.spawnFailed
+		var output = try child.takeStdout() otherwise 'untaken'
 			child.release()
 			throw InteropError.spawnFailed
 		end 'untaken'
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let output = merge taken
 		let port = try acceptedPort(output) otherwise (error) 'unlistening'
 			child.release()
 			throw error
@@ -2569,19 +2566,19 @@ type OpensslServer
 	end 'start'
 end 'OpensslServer'
 
-function drainLines(lines StringArray, reader ChildOutputReader)
+function drainLines(mutates lines StringArray, mutates reader ChildOutputReader)
 	while true 'reading'
 		let read = try reader.readLine() otherwise return
 		match read 'read'
-			line(text) then lines.push(text)
+			line(text) then lines.push(text.clone())
 			ended then return
 		end 'read'
 	end 'reading'
 end 'drainLines'
 
-function sentCloseNotify(server OpensslServer) returns bool throws InteropError
+function sentCloseNotify(mutates server OpensslServer) returns bool throws InteropError
 	_ = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise throw InteropError.timedOut
-	let lines = StringArray.create(0)
+	var lines = StringArray.create(0)
 	drainLines(lines, reader: server.output)
 	server.child.release()
 	for line in lines 'eachLine'
@@ -2593,12 +2590,12 @@ function sentCloseNotify(server OpensslServer) returns bool throws InteropError
 end 'sentCloseNotify'
 
 function negotiatedProtocol(body String) returns String
-	let lines = StringArray.create(0)
+	var lines = StringArray.create(0)
 	for line in body.split("\n") 'eachLine'
-		lines.push(line.trim())
+		lines.push(line.trim().clone())
 	end 'eachLine'
 	let parts = valueAfter(lines, prefix: "New, ").split(",")
-	return try parts.get(0) otherwise "-"
+	return (try parts.get(0) otherwise "-").clone()
 end 'negotiatedProtocol'
 
 function pageFetched(server OpensslServer) returns String
@@ -2620,7 +2617,7 @@ function fileFetched(server OpensslServer, directory String) returns String
 end 'fileFetched'
 
 function untrustedFetched(server OpensslServer) returns String
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(otherRootHex)]) otherwise return "the root was refused"
 	options.setVerificationTime(verificationTime)
 	let request = try HttpRequest.create(HttpMethod.get, url: "https://localhost:{server.port}/") otherwise return "bad url"
@@ -2630,28 +2627,28 @@ function untrustedFetched(server OpensslServer) returns String
 	return "answered {response.statusCode().number()}"
 end 'untrustedFetched'
 
-function verdict(label String, fetched String, success String, server OpensslServer) returns String
+function verdict(label String, fetched String, success String, mutates server OpensslServer) returns String
 	let announced = try sentCloseNotify(server) otherwise return "{label}: the server did not finish"
-	let expected = success if announced else "error tlsFailed(truncated)"
+	let expected = success.clone() if announced else "error tlsFailed(truncated)"
 	return "{label}: matches={fetched == expected}"
 end 'verdict'
 
 function statusPage(label String, directory String, flags StringArray, success String) returns String
-	let server = try OpensslServer.start(directory, options: flags) otherwise (error) 'unstarted'
+	var server = try OpensslServer.start(directory, options: flags) otherwise (error) 'unstarted'
 		return "{label}: openssl s_server did not start: {error.name}"
 	end 'unstarted'
 	return verdict(label, fetched: pageFetched(server), success: success, server: server)
 end 'statusPage'
 
 function stagedFile(label String, directory String, flags StringArray) returns String
-	let server = try OpensslServer.start(directory, options: flags) otherwise (error) 'unstarted'
+	var server = try OpensslServer.start(directory, options: flags) otherwise (error) 'unstarted'
 		return "{label}: openssl s_server did not start: {error.name}"
 	end 'unstarted'
 	return verdict(label, fetched: fileFetched(server, directory: directory), success: "200 content-type=text/plain identical=true", server: server)
 end 'stagedFile'
 
 function untrustedChain(directory String) returns String
-	let server = try OpensslServer.start(directory, options: ["-www"]) otherwise (error) 'unstarted'
+	var server = try OpensslServer.start(directory, options: ["-www"]) otherwise (error) 'unstarted'
 		return "openssl s_server did not start: {error.name}"
 	end 'unstarted'
 	let fetched = untrustedFetched(server)

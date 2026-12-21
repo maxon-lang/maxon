@@ -239,18 +239,17 @@ commands of the previous compiler are not in this release and return in a later 
   'function' but got 'module'`). An unmarked declaration has the visibility `module` gave.
   Fix: delete the word `module` before each declaration.
 
-- An unmarked declaration is visible to every file in its declaring directory and that directory's
-  subdirectories: a top-level `function`, `let`, `type`, `enum`, `union`, `interface` or `typealias`, a
-  method, a static member, a nested typealias and a field alike. A file outside the subtree that names one is
+- An unmarked declaration is visible to every file in its declaring directory alone: a top-level `function`, `let`, `type`, `enum`, `union`, `interface` or `typealias`, a
+  method, a static member, a nested typealias and a field alike. A file of another directory that names one is
   E3008 (`function 'helper' is not exported`), and E3014 (`field 'Box.v' is not exported`) for a field;
   another type, a free function or an `extension` in the type's directory reads and writes its unmarked
-  fields. E3062 counts a use anywhere in the subtree. E3167 calls the unmarked tier `unexported`.
+  fields. E3062 counts a use anywhere in its directory. E3167 calls the unmarked tier `unexported`.
   Fix: nothing for most code. Delete a typealias E3062 reports.
 
 - `maxon build` does not report an unused `export`: E3092 (`exported function 'lib.helper' is never
   referenced outside its declaring directory`) is reported by `maxon lint`, `spec-test` and the MCP `check`
-  tool, where `build` reported it for an `export` nothing outside its file named. It counts the declaring
-  directory's subtree, the root directory included, so an `export` in a program whose files all sit in one
+  tool, where `build` reported it for an `export` nothing outside its file named. It counts a use
+  outside the declaring directory, so an `export` in a program whose files all sit in one
   directory is reported; `public` stays exempt. E3088 (a `module` declaration used outside its subtree), E3093
   (an `export` that could be `module`) and E3094 (a `module` declaration nothing outside its file uses) are
   retired.

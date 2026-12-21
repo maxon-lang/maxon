@@ -6,13 +6,9 @@ let specExtension = ".md"
 
 let skipKey = "skip"
 
-// A test that the conversion's rows name as run by hand has a `<!-- manual: reason -->` line (skips.tsv, the manual rows), which a
-// run leaves it out for unless it is given --manual, and names in its summary.
+// A test that is run by hand has a `<!-- manual: reason -->` line, which a run leaves it out for unless it is given --manual, and
+// names in its summary.
 let manualKey = "manual"
-
-// A test that the conversion's rows name as starting a slow tool has a `<!-- deadline: reason -->` line (skips.tsv, the deadline rows),
-// which gives its executable slowToolDeadlineMs on every host: the row describes the test, whatever tool its reason names.
-let deadlineKey = "deadline"
 
 // frontMatterFence opens a spec file's front matter on its first line and closes it, and featureKey names the feature the file
 // specifies there.
@@ -74,10 +70,6 @@ let directiveSeparator = ":"
 
 let targetsDirective = "unsupported-targets"
 
-// skipOnDirective is the line of a `target` row of maxon-bin/driver/skips.tsv, `<!-- skip-on: arm64-macos: why -->`: the test is
-// skipped on the targets before the reason, as one their unsupported-targets names is, and runs on the others.
-let skipOnDirective = "skip-on"
-
 // The list of the tests that pass, in the specs directory: one row, `file.md: test name` with an optional scope (passedlist.maxon),
 // per line, written only by the run that records it.
 let passedListName = "passed.txt"
@@ -93,8 +85,8 @@ let newPrefix = "NEW"
 // lostPrefix starts the line of a listed test that a run requiring the list found failing or skipped.
 let lostPrefix = "LOST"
 
-// droppedPrefix starts the line of a listed test that a recording run leaves out of the list, because the conversion now
-// skips it.
+// droppedPrefix starts the line of a listed test that a recording run leaves out of the list, because a skip line now leaves it
+// out.
 let droppedPrefix = "DROPPED"
 
 let passPrefix = "PASS"
@@ -310,15 +302,13 @@ type SpecTest
 	var line as Count
 	// markerEnd is where the line after the test's marker starts.
 	var markerEnd as Count
-	// skips are the kinds of skip line that the conversion wrote, and directives the other comment lines.
+	// skips are the reasons of the case's skip lines (specread.maxon, addSkip), and directives its other comment lines.
 	var skips as ast.StringList
 	var directives as ast.StringList
 	// grantsStaging is whether the test's file may stage it in the library or runtime (parseSpec).
 	var grantsStaging as bool
 	// manual is whether the test is run by hand (manualKey).
 	var manual as bool
-	// longDeadline is whether the test starts a tool that takes most of ten seconds to start (deadlineKey).
-	var longDeadline as bool
 	var hasSource as bool
 	var sourceStart as Count
 	var sourceFinish as Count
@@ -327,7 +317,7 @@ type SpecTest
 	var facilities as ast.StringList
 
 	static function make(consumes name String) returns SpecTest
-		return SpecTest{name: name, grantsStaging: false, line: 0, markerEnd: 0, skips: ast.StringList.create(0), directives: ast.StringList.create(0), manual: false, longDeadline: false, hasSource: false, sourceStart: 0, sourceFinish: 0, fences: SpecFenceList.create(0), facilities: ast.StringList.create(0)}
+		return SpecTest{name: name, grantsStaging: false, line: 0, markerEnd: 0, skips: ast.StringList.create(0), directives: ast.StringList.create(0), manual: false, hasSource: false, sourceStart: 0, sourceFinish: 0, fences: SpecFenceList.create(0), facilities: ast.StringList.create(0)}
 	end 'make'
 
 	function setSource(mutates self, text String, start Count, finish Count)
@@ -542,8 +532,7 @@ let networkDirective = "network"
 
 let networkLiveValue = "live"
 
-// stdinAfterPrefix starts the one form of stdinDirective that a test can assert on, `after "<line>"`: maxon's `hold`, a pipe
-// that is never written, ends only at the deadline.
+// stdinAfterPrefix starts the one form of stdinDirective, `after "<line>"`.
 let stdinAfterPrefix = "after \""
 
 let stdinAfterSuffix = "\""
@@ -553,13 +542,11 @@ let stdinFedLine = "hello"
 
 // directiveSkip is why a directive keeps this runner from running the test, or nothing when the run can honour it (honours): a
 // directive that reaches a real external host only in a run that includes those, and one that names a capability of the host
-// only where the host has it. Each other reason names a feature of maxon's runtime or of its runner that this compiler does not
-// have.
+// only where the host has it.
 function directiveSkip(directive String, honours RunHonours) returns Option with String
 	return match directiveOf(directive) 'directive'
 		args or
 		unsupportedTargets or
-		skipOn or
 		logTrace or
 		asyncTrace or
 		debugInfo or
@@ -567,24 +554,14 @@ function directiveSkip(directive String, honours RunHonours) returns Option with
 		procs or
 		preempt or
 		env or
+		stdin or
 		runs or
 		tier or
 		process gives Option.none
-		mmTrace gives Option.some(perAllocationTraceReason(Markdown.commentKey(directive)))
-		poisonFreed gives Option.some(emittedCodeReason(poisonFreedDirective))
-		stdin gives Option.some("a stdin line that feeds the program nothing, which ends only at the deadline: {valueOf(directive)}") if valueOf(directive) == stdinHoldValue else Option.none
 		network gives Option.none if honours.includesNetwork else Option.some("reaches a real external host (network: live), which a run includes only with {commandline.networkFlag}")
-		host gives hostSkip(valueOf(directive), honours: honours)
+		host gives honours.hostSkip(hostCapabilityOf(valueOf(directive)))
 	end 'directive'
 end 'directiveSkip'
-
-// hostSkip is why a case that names a capability of the host with value is not run, or nothing where the run holds it present.
-function hostSkip(value String, honours RunHonours) returns Option with String
-	return match hostCapabilityNamed(value) 'capability'
-		some(capability) gives honours.hostSkip(capability)
-		none gives Option.some("unknown value of host: {value}")
-	end 'capability'
-end 'hostSkip'
 
 // setsOwnVariable is whether an env line (NAME=VALUE) names a variable that the runner sets itself, which maxon's runner
 // refuses: one of the two would overrule the other without a word.
@@ -676,16 +653,11 @@ function runsAloneSpec(test SpecTest) returns bool
 	return false
 end 'runsAloneSpec'
 
-// hostNeeds are the capabilities of the host that the test's host directives name; a value that names none is no need but a
-// skip of its own (directiveSkip).
+// hostNeeds are the capabilities of the host that the test's host directives name.
 function hostNeeds(test SpecTest) returns HostCapabilities
 	var needs = HostCapabilities.create(0)
 	for directive in test.directives 'directives'
-		if Markdown.commentKey(directive) != hostDirective then continue 'directives'
-		match hostCapabilityNamed(valueOf(directive)) 'capability'
-			some(capability) then needs.push(capability)
-			none then continue 'directives'
-		end 'capability'
+		if Markdown.commentKey(directive) == hostDirective then needs.push(hostCapabilityOf(valueOf(directive)))
 	end 'directives'
 	return needs
 end 'hostNeeds'
@@ -703,20 +675,6 @@ function fenceTarget(name String) returns borrowed String
 	return name.sliceBytes(offsetBy(split.unwrap(), by: 1), endPos: name.byteLength())
 end 'fenceTarget'
 
-// perAllocationTraceReason is why a test that pins a trace of maxon's memory manager is skipped: the debug stream writes the
-// log family and, in an --async-trace build, the scheduler's, and no build writes the memory manager's.
-function perAllocationTraceReason(what String) returns String
-	return "language difference: maxon's debug stream traces each allocation, free and count step, which minimaxon's does not; --count-allocations and its leak check, and the allocation totals, are what show a box's life (docs/DIFFERENCES.md: There is no per-allocation trace) ({what})"
-end 'perAllocationTraceReason'
-
-// fenceSkip is why a block of the test keeps this runner from running it, or nothing.
-function fenceSkip(fence SpecFence) returns Option with String
-	return match fenceKindOf(fenceBase(fence.name)) 'kind'
-		some(kind) gives kind.unreadReason(fence.name)
-		none gives panic("spec: the block {fence.name}, which the strict read refuses, reached a run")
-	end 'kind'
-end 'fenceSkip'
-
 // targetSkip is why the test does not run for a target: its directive excludes the target, or its source names a type of the
 // library that the target's system does not have yet (ast.missingFacility). A result block for another target is no reason:
 // the test runs there against its unqualified block (resultFence).
@@ -730,10 +688,6 @@ function targetSkip(test SpecTest, target ast.Target) returns Option with String
 		if Markdown.commentKey(test.directives.get(i)) == targetsDirective and listsTarget(valueOf(test.directives.get(i)), target: name) 'excluded'
 			return Option.some("unsupported on {name}")
 		end 'excluded'
-		if Markdown.commentKey(test.directives.get(i)) == skipOnDirective 'skipOn'
-			let value = valueOf(test.directives.get(i))
-			if listsTarget(Markdown.commentKey(value), target: name) then return Option.some("skipped on {name}: {valueOf(value)}")
-		end 'skipOn'
 	end 'directives'
 	return Option.none
 end 'targetSkip'
@@ -750,8 +704,8 @@ function runTargets(test SpecTest) returns ast.TargetList
 	return runs
 end 'runTargets'
 
-// skipReasonFor is why the runner does not run a test's program for a target, or nothing when it runs it: the conversion's
-// skip, a directive or a block that needs more than this compiler has yet, or a directive that the run cannot honour (honours).
+// skipReasonFor is why the runner does not run a test's program for a target, or nothing when it runs it: its skip line, the
+// target, or a directive that the run cannot honour (honours).
 function skipReasonFor(test SpecTest, text String, target ast.Target, honours RunHonours) returns Option with String
 	if test.skips.count() > 0 then return Option.some(test.skips.get(0).clone())
 	let onTarget = targetSkip(test, target: target)
@@ -760,10 +714,6 @@ function skipReasonFor(test SpecTest, text String, target ast.Target, honours Ru
 		let reason = directiveSkip(test.directives.get(i), honours: honours)
 		if reason.isSome() then return reason
 	end 'directives'
-	for i in 0 upto test.fences.count() 'fences'
-		let reason = fenceSkip(test.fences.get(i))
-		if reason.isSome() then return reason
-	end 'fences'
 	return Option.none
 end 'skipReasonFor'
 
@@ -1089,7 +1039,7 @@ type SpecRun
 	// of this host adds it to, and those of the new passes that no scope of this host's alone could cover.
 	var scopes as ScopeIndex
 	// keptKeys are the tests of the run's part that the next list holds: those that passed, and those of the list that the run
-	// did not find passing for any reason but the conversion's skip. A row of the part whose test the run did not find is dropped.
+	// did not find passing for any reason but a skip line. A row of the part whose test the run did not find is dropped.
 	var keptKeys as ast.StringList
 	// lost counts the tests of the list that a run requiring it found failing or skipped.
 	var lost as Count
@@ -1106,8 +1056,8 @@ type SpecRun
 	var minted as SpecMints
 	// slowest keeps the time of each test that passed, for the report of the slowest (commandline.slowestFlag).
 	var slowest as Slowest
-	// toolRuns are the key and the time of the run of each test that has a deadline row (longDeadline) and passed, in the order of the
-	// tests: the first is the run that starts the tool cold, and finishSpecs prints them in one line.
+	// toolRuns are the key and the time of the run of each test whose executable starts a process of the host (runDeadlineMs) and
+	// passed, in the order of the tests: the first is the run that starts its process cold, and finishSpecs prints them in one line.
 	var toolRuns as ast.StringList
 	// honours is what the run can honour of the tests' directives, whose capabilities of the host runSpecs fills in once it has
 	// selected the tests.
@@ -1223,7 +1173,7 @@ type SpecRun
 	end 'settled'
 
 	// take counts the result of the test of job and prints what the run says of it. A test of the list stays in it unless
-	// the conversion now skips it, which is a change of the language or of the conversion, never a regression.
+	// a skip line now leaves it out, which is a change of the case, never a regression.
 	function take(mutates self, job SpecJob, result TestResult)
 		let counted = self.settled(job, result: result)
 		if options.saves() then saved.push(resultLine(job.key, result: counted))
@@ -1247,13 +1197,13 @@ type SpecRun
 		end 'failed' else if counted.outcome == TestOutcome.testUnsupported 'unsupported'
 			self.countSkip(counted.detail)
 			if options.verbose then print(recordLine(skipPrefix, key: job.key, detail: counted.detail))
-			if inList and job.test.skips.count() > 0 'converted'
+			if inList and job.test.skips.count() > 0 'skipLine'
 				if options.record 'dropped'
 					print(recordLine(droppedPrefix, key: job.key, detail: counted.detail))
 				end 'dropped' else if holds and options.requirePassed 'lost'
 					self.noteLost(job.key, what: "skipped: {counted.detail}")
 				end 'lost'
-			end 'converted' else if inList 'kept'
+			end 'skipLine' else if inList 'kept'
 				keptKeys.push(job.key.clone())
 				if holds and options.requirePassed and not self.skippedForHost(job.test) 'lost'
 					self.noteLost(job.key, what: "skipped: {counted.detail}")
@@ -1262,7 +1212,7 @@ type SpecRun
 		end 'unsupported' else 'passed'
 			self.notePass(job)
 			slowest.note(job.key, result: counted)
-			if job.test.longDeadline and counted.runs > 0 'tool'
+			if counted.startsHostProcess and counted.runs > 0 'tool'
 				toolRuns.push("{job.key} {millisText(counted.runNanos / counted.runs)} ms")
 			end 'tool'
 		end 'passed'
@@ -2110,10 +2060,11 @@ function stageSpecTest(runtimes RunRuntimes, job SpecJob, file SpecFile, index C
 	let source = file.text.sliceBytes(job.test.sourceStart, endPos: job.test.sourceFinish)
 	let sections = splitSections(source)
 	var errs = diag.ErrorList.create(0)
+	var startsHostProcess as bool
 	if carriesDirective(job.test, key: asyncTraceDirective) 'traced'
-		compileSpecSource(runtimes.traced, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, errs: errs)
+		startsHostProcess = compileSpecSource(runtimes.traced, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, errs: errs)
 	end 'traced' else 'untraced'
-		compileSpecSource(runtimes.shared, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, errs: errs)
+		startsHostProcess = compileSpecSource(runtimes.shared, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, errs: errs)
 	end 'untraced'
 	let checked = checkSpecTest(job.test, text: file.text, stem: file.stem, target: options.target, errs: errs, sections: sections)
 	if options.compilesOnly 'compiledOnly'
@@ -2132,7 +2083,7 @@ function stageSpecTest(runtimes RunRuntimes, job SpecJob, file SpecFile, index C
 		discardSidecar(exe)
 		if fault.isSome() then return doneBuilt(TestResult.failed(fault.unwrap()), exe: exe, built: true)
 	end 'sidecar'
-	return Staged.needsRun(PendingRun.spec(SpecPending.make(index, exe: exe.clone(), test: job.test.clone(), file: job.file)))
+	return Staged.needsRun(PendingRun.spec(SpecPending.make(index, exe: exe.clone(), test: job.test.clone(), file: job.file, startsHostProcess: startsHostProcess)))
 end 'stageSpecTest'
 
 // compiledOnlyFailure is what a spec test that a compile-only run compiled for another target than the host, and that did not
@@ -2147,7 +2098,7 @@ function compiledOnlyFailure(host SharedRuntime, test SpecTest, file SpecFile, e
 		return doneBuilt(skipped, exe: exe, built: built)
 	end 'host'
 	var errs = diag.ErrorList.create(0)
-	compileSpecSource(host, exe: exe, test: test, source: source, sections: sections, verifies: false, errs: errs)
+	_ = compileSpecSource(host, exe: exe, test: test, source: source, sections: sections, verifies: false, errs: errs)
 	let hostBuilt = errs.count() == 0
 	if carriesDirective(test, key: debugInfoDirective) and hostBuilt then discardSidecar(exe)
 	let checked = checkSpecTest(test, text: file.text, stem: file.stem, target: hostTarget(), errs: errs, sections: sections)
@@ -2166,21 +2117,20 @@ let hostFailsReason = "does not compile as its blocks say for the host either"
 // header line, or the files of a multi-file block. An executable is made at exe when there is no error; verifies checks
 // the IR and the allocation of every function (--verify-ir). A block with library or runtime sections is compiled against a
 // library or runtime of its own, staged beside exe for the length of the compile (StagedTiers).
-function compileSpecSource(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, mutates errs diag.ErrorList)
+function compileSpecSource(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, mutates errs diag.ErrorList) returns bool
 	let staged = stagedSections(source)
-	if staged.count() == 0 'unstaged'
-		compileOnRuntime(shared, exe: exe, test: test, source: source, sections: sections, verifies: verifies, errs: errs)
-		return
-	end 'unstaged'
+	if staged.count() == 0 then return compileOnRuntime(shared, exe: exe, test: test, source: source, sections: sections, verifies: verifies, errs: errs)
 	let tiers = StagedTiers.stage(shared.scratches, home: shared.p.home, sections: staged, root: tiersRootOf(exe))
 	let onTiers = tiers.runtimeFrom(shared, errs: errs)
-	if errs.count() == 0 then compileOnRuntime(onTiers, exe: exe, test: test, source: source, sections: sections, verifies: verifies, errs: errs)
+	var startsHostProcess = false
+	if errs.count() == 0 then startsHostProcess = compileOnRuntime(onTiers, exe: exe, test: test, source: source, sections: sections, verifies: verifies, errs: errs)
 	tiers.relocateErrors(errs)
 	tiers.remove()
+	return startsHostProcess
 end 'compileSpecSource'
 
 // compileOnRuntime is compileSpecSource's compile of the program on the runtime and library of shared.
-function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, mutates errs diag.ErrorList)
+function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, mutates errs diag.ErrorList) returns bool
 	var options = testOptions(shared.blankOptions())
 	options.checkedTier = diag.CodeTier.lint
 	options.verifyIr = verifies
@@ -2201,12 +2151,8 @@ function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, sourc
 	end 'shared' else 'cached'
 		takeCache(options, dir: shared.cacheDir, compiler: shared.compiler)
 	end 'cached'
-	if sections.count() == 0 'single'
-		let fragment = fragmentText(test, source: source)
-		_ = compileSourceWith(shared, path: fragmentToken, text: fragment, output: exe, options: options, errs: errs)
-	end 'single' else 'project'
-		_ = compileFilesWith(shared, path: projectRoot, files: project.SourceFiles.whole(sectionFiles(sections)), output: exe, options: options, errs: errs)
-	end 'project'
+	if sections.count() == 0 then return compileSourceWith(shared, path: fragmentToken, text: fragmentText(test, source: source), output: exe, options: options, errs: errs).generated.startsHostProcess
+	return compileFilesWith(shared, path: projectRoot, files: project.SourceFiles.whole(sectionFiles(sections)), output: exe, options: options, errs: errs).generated.startsHostProcess
 end 'compileOnRuntime'
 
 // expectsCompileError is whether the test lists the compile errors it expects (a maxoncstderr block).
@@ -2381,21 +2327,9 @@ function unqualifiedTarget(test SpecTest) returns ast.Target
 	panic("spec: {test.name} has a {compilerErrorFence} block for every target it runs for, so none is unqualified")
 end 'unqualifiedTarget'
 
-// How long the executable of a spec test that starts a slow tool may run, in milliseconds, where any other test's has
-// testRunDeadlineMs. A start of Windows PowerShell on a machine whose cores are shared takes most of ten seconds (the test of
-// listing an unreadable directory ran 6 s of its 10 in it with four processes to a core), and a case that starts a tool gives it
-// thirty of its own.
-let slowToolDeadlineMs = 30000 as Count
-
-// toolRunsPrefix begins the line that finishSpecs prints of the runs of the tests that have a deadline row, in the order of the tests,
-// the first of them the one that starts its tool cold: the gate repeats the line (tools/gate/specs), which the log of a run of CI reads it from.
-let toolRunsPrefix = "Slow tool starts: "
-
-// specRunDeadlineMs is how long the executable of the test may run.
-function specRunDeadlineMs(test SpecTest) returns Count
-	if test.longDeadline then return slowToolDeadlineMs
-	return testRunDeadlineMs
-end 'specRunDeadlineMs'
+// toolRunsPrefix begins the line that finishSpecs prints of the runs of the tests that start a process of the host, in the order of the tests,
+// the first of them the one that starts its process cold: the gate repeats the line (tools/gate/specs), which the log of a run of CI reads it from.
+let toolRunsPrefix = "Host process starts: "
 
 // caseReportSubject is what a spec test is called in the report of the processes its program left running.
 let caseReportSubject = "case"
@@ -2404,16 +2338,16 @@ let caseReportSubject = "case"
 // the arguments, the standard input and the environment its directives give it (environmentOf), as the program the run numbers
 // serial, and checks its exit code, when the test gives one, and its output, which must be what the blocks of the run's target say
 // or else nothing. A failure ends with the hash pins the program ran under.
-function checkSpecRun(test SpecTest, text String, exe String, serial Count, options CorpusOptions) returns TestResult
+function checkSpecRun(test SpecTest, text String, exe String, serial Count, deadlineMs Count, options CorpusOptions) returns TestResult
 	let environment = environmentOf(test)
-	var result = checkTracedRun(test, text: text, exe: exe, serial: serial, options: options, environment: environment) if tracesLog(test) else checkedSpecRun(test, text: text, run: runSpecProgram(test, exe: exe, serial: serial, options: options, environment: environment, directory: options.workingDirectory), options: options, traced: TestResult.of(TestOutcome.testPassed))
+	var result = checkTracedRun(test, text: text, exe: exe, serial: serial, deadlineMs: deadlineMs, options: options, environment: environment) if tracesLog(test) else checkedSpecRun(test, text: text, run: runSpecProgram(test, exe: exe, serial: serial, deadlineMs: deadlineMs, options: options, environment: environment, directory: options.workingDirectory), options: options, traced: TestResult.of(TestOutcome.testPassed))
 	if result.outcome == TestOutcome.testFailed then result.detail = "{result.detail}; {options.pins.under(environment).reportLine()}"
 	return result
 end 'checkSpecRun'
 
-// runSpecProgram runs the test's program with the assignments of environment, in directory.
-function runSpecProgram(test SpecTest, exe String, serial Count, options CorpusOptions, environment StringArray, directory String) returns ExecutableRun
-	return runExecutable(exe, runner: options.runner, directory: directory, environment: environment, arguments: programArgumentsOf(test), input: specInput(test), deadlineMs: specRunDeadlineMs(test), pins: options.pins, serial: serial, runEnd: Option.none)
+// runSpecProgram runs the test's program with the assignments of environment, in directory, for no longer than deadlineMs.
+function runSpecProgram(test SpecTest, exe String, serial Count, deadlineMs Count, options CorpusOptions, environment StringArray, directory String) returns ExecutableRun
+	return runExecutable(exe, runner: options.runner, directory: directory, environment: environment, arguments: programArgumentsOf(test), input: specInput(test), deadlineMs: deadlineMs, pins: options.pins, serial: serial, runEnd: Option.none)
 end 'runSpecProgram'
 
 // sanitizedSpecRun compiles the test's program again, as stageSpecTest compiled its plain build, on the twin of that build's
@@ -2422,13 +2356,13 @@ end 'runSpecProgram'
 function sanitizedSpecRun(runtimes RunRuntimes, test SpecTest, text String, exe String, serial Count, options CorpusOptions) returns TestResult
 	let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
 	var errs = diag.ErrorList.create(0)
-	compileSpecSource(runtimes.sanitizedOf(carriesDirective(test, key: asyncTraceDirective)), exe: exe, test: test, source: source, sections: splitSections(source), verifies: false, errs: errs)
+	let startsHostProcess = compileSpecSource(runtimes.sanitizedOf(carriesDirective(test, key: asyncTraceDirective)), exe: exe, test: test, source: source, sections: splitSections(source), verifies: false, errs: errs)
 	if carriesDirective(test, key: debugInfoDirective) and errs.count() == 0 then discardSidecar(exe)
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
 	let environment = environmentOf(test)
 	var hold = SanitizedHold.none()
 	hold.leaks = expectsLeakExit(test, text: text, target: options.target)
-	var result = sanitizedRun(runSpecProgram(test, exe: exe, serial: serial, options: options, environment: environment, directory: options.sanitizedDirectory), hold: hold)
+	var result = sanitizedRun(runSpecProgram(test, exe: exe, serial: serial, deadlineMs: runDeadlineMs(options.deadlineMs, startsHostProcess: startsHostProcess), options: options, environment: environment, directory: options.sanitizedDirectory), hold: hold)
 	_ = project.deleteFile(exe)
 	if result.outcome == TestOutcome.testFailed then result.detail = "{result.detail}; {options.pins.under(environment).reportLine()}"
 	return result
@@ -2458,7 +2392,7 @@ end 'tracesLog'
 // its own, named by serial (the test's place in the run), runs the program with MAXON_DEBUGSTREAM naming it, decodes the log
 // family's events the ring holds once the program has ended, and holds the log-trace block to them, both as maxon's runner
 // normalizes them (normalizedLogTrace); then the program's exit code and output as any run's.
-function checkTracedRun(test SpecTest, text String, exe String, serial Count, options CorpusOptions, environment StringArray) returns TestResult
+function checkTracedRun(test SpecTest, text String, exe String, serial Count, deadlineMs Count, options CorpusOptions, environment StringArray) returns TestResult
 	let name = segmentName(try serial as SegmentSerial otherwise panic("checkTracedRun: the serial {serial} of a traced test is past SegmentSerial, int(0 to 99999), the serials a segment's name can spell"))
 	var segment = try debugger.publishTraceSegment(name) otherwise (e) 'noRing'
 		return TestResult.failed("the debug stream's segment {name} could not be published ({e})")
@@ -2468,7 +2402,7 @@ function checkTracedRun(test SpecTest, text String, exe String, serial Count, op
 	let names = try traceNamesOrNone(exe) otherwise (e) 'noNames'
 		return TestResult.failed(e.text())
 	end 'noNames'
-	let run = runSpecProgram(test, exe: exe, serial: serial, options: options, environment: tracing, directory: options.workingDirectory)
+	let run = runSpecProgram(test, exe: exe, serial: serial, deadlineMs: deadlineMs, options: options, environment: tracing, directory: options.workingDirectory)
 	return checkedSpecRun(test, text: text, run: run, options: options, traced: tracedResult(test, text: text, segment: segment, names: names, options: options))
 end 'checkTracedRun'
 
@@ -2671,11 +2605,3 @@ function compareStream(base String, wanted String, actual String) returns TestRe
 	if got == wanted then return TestResult.of(TestOutcome.testPassed)
 	return TestResult.failed("wrong {base}: {firstDifference(wanted, actual: got)}")
 end 'compareStream'
-
-// skipsOnTargets is whether the test holds a skip-on line already.
-function skipsOnTargets(test SpecTest) returns bool
-	for directive in test.directives 'directives'
-		if Markdown.commentKey(directive) == skipOnDirective then return true
-	end 'directives'
-	return false
-end 'skipsOnTargets'

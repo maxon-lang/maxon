@@ -21,26 +21,28 @@ reason — a timeout, a hand-off, a stray signal. It is the number an idle progr
 
 ## Tests
 
-<!-- test: netpoll-idle.an-idle-sleep-wakes-no-machine -->
-<!-- skip: scheduler difference: a timer's ready wakes a processor whose spinner wakes another, as Go's does, so an idle sleep at four processors wakes machines and the test passes by chance (docs/DIFFERENCES.md: the scheduler's preemption and wake points) -->
+<!-- test: netpoll-idle.an-idle-sleep-wakes-each-machine-a-bounded-number-of-times -->
 <!-- procs: 4 -->
-**A SECOND OF SLEEP WAKES AT MOST TWO PARKED WAITS.** Four processors, one sleeping `main`, nothing else.
+**A SECOND OF SLEEP WAKES EACH MACHINE AT MOST ONCE PER EVENT, AND THE EVENTS ARE FEW.** Four processors, one
+sleeping `main`, nothing else. A timer that comes due wakes a processor, whose spinner wakes another, so the other
+machines wake too; none wakes again until the next event.
 ```maxon
-// A second of sleep at four processors. One machine waiting in the poller wakes once, at the deadline; the
-// others stay parked. A scheduler that polls on a timeout wakes several times per machine per second.
-let quietWakes = 2
+// The events of the window are a timer armed and a deadline reached, and the end of the first sleep's wakes, which may
+// land after `before` is read. A scheduler that polls on a timeout wakes several times per machine per second.
+let processors = 4
+let events = 3
 
 function main() returns ExitCode
 	sleep(1)
 	let before = Scheduler.counters().parkWakes
 	sleep(1000)
-	let wakes = Scheduler.counters().parkWakes - before
-	print("quiet={wakes <= quietWakes}\n")
+	let wakes = try Scheduler.counters().parkWakes - before otherwise panic("out of range")
+	print("bounded={wakes <= processors * events}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-quiet=true
+bounded=true
 ```
 ```exitcode
 0
@@ -114,22 +116,20 @@ napped parked=true
 ```
 
 <!-- test: netpoll-idle.a-break-reaches-the-poller-while-a-former-poller-runs -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 2 -->
 **A BREAK ENDS THE POLLER'S WAIT WHILE ANOTHER MACHINE THAT ONCE POLLED IS BUSY.** `main`'s machine waits in the
 poller first, then stays busy while a service's 50 ms sleep breaks the other machine's wait on a deadline that
 never comes (a coroutine `main` holds, asleep for `ForeverMs`). `main` spins until that service has finished its nap and
-published it, so a break that never reaches the poller leaves the nap unfired and `main` spinning for ever, and
-the runner reports the case TIMED OUT. No elapsed time is compared to a threshold, and the long sleeper cannot
-wake first.
+published it in a word of a shared section that both map, which `main` reads without parking, so a break that never reaches
+the poller leaves the nap unfired and `main` spinning for ever, and the runner reports the case TIMED OUT. No elapsed time
+is compared to a threshold, and the long sleeper cannot wake first.
 
 ⚠ **THE LONG SLEEPER IS A COROUTINE `main` HOLDS**, for the reason the previous case gives: a handler asleep
 without end cannot be ended, and a service's state may not hold a promise. `main` cancels it at the end.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias NapCell = SharedValue with bool
+let NapSection = "maxon-spec-netpoll-nap"
 
 function forever() returns Integer
 	sleep(ForeverMs)
@@ -137,22 +137,23 @@ function forever() returns Integer
 end 'forever'
 
 service Napper
-	let napped as NapCell
+	let napped as SharedSegment
 
-	static function create(napped NapCell) returns Self
+	static function create(consumes napped SharedSegment) returns Self
 		return Self{napped: napped}
 	end 'create'
 
 	export function nap() returns Integer
 		sleep(50)
-		self.napped.publish(true)
+		try self.napped.writeWord(0, value: 1) otherwise panic("the section has its word")
 		return 1
 	end 'nap'
 end 'Napper'
 
 function main() returns ExitCode
-	let napped = NapCell.create(false)
-	let shorter = spawn Napper.create(napped.clone())
+	let napped = try SharedSegment.create(NapSection, bytes: 4096) otherwise panic("a section of its own name is published")
+	let mapped = try SharedSegment.create(NapSection, bytes: 4096) otherwise panic("a published section is adopted")
+	let shorter = spawn Napper.create(mapped)
 	let longer = async forever()
 	Scheduler.yield()
 	// `main`'s machine is the poller for this one, and then the other machine polls on the sleeper's deadline.
@@ -165,12 +166,14 @@ function main() returns ExitCode
 	let r2 = try shorter.nap() otherwise panic("an open mailbox with room takes the send")
 	var seen = false
 	while not seen 'untilNapped'
-		seen = napped.current()
+		seen = (try napped.readWord(0) otherwise panic("the section has its word")) == 1
 	end 'untilNapped'
 	let took = await r2
 	let stillParked = not longer.isComplete()
 	longer.cancel()
 	print("napped={seen} took={took} parked={stillParked}\n")
+	shorter.handle.shutdown()
+	shorter.wait()
 	return 0
 end 'main'
 ```

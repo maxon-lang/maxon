@@ -22,17 +22,14 @@ callee is mangled FROM the receiver's own type, and not at a statically-named ca
 "receiver" is a value the author chose. Unchecked, all three cases below compile clean and fault with an
 access violation at run time.
 
-An ordinary method call is checked the same way, so at an ordinary method call the
-receiver's type and its `self` parameter's still have to be judged compatible, and for a call through a
-concrete generic instance they are spelled differently — the receiver is tagged with the instance while
-the shared body's `self` is the base. `paramTypeThroughCallInstance` already resolves exactly that
-difference for every OTHER parameter, and the receiver is simply one more parameter it resolves;
-the cases pinning an ordinary call are here so a check that red-flags one goes red.
+An ordinary method call is checked the same way: the receiver's type and its `self` parameter's are judged
+compatible, for a call through a concrete generic instance too, where the receiver is tagged with the instance
+and the shared body's `self` is the base. The cases pinning an ordinary call are here so a check that red-flags
+one goes red.
 
 ## Tests
 
 <!-- test: error.a-plain-user-types-receiver-is-checked -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ### A plain user type: an `int` where the receiver record is expected
 ```maxon
 typealias Num = int(0 to 1000)
@@ -45,7 +42,7 @@ type Adder
 	end 'create'
 
 	function bump() returns Num
-		return self.value + 1
+		return try self.value + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Adder'
 

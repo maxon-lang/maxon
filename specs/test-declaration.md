@@ -36,7 +36,7 @@ declaration position tells the two apart.
 
 ### Implied `throws TestFailure`
 
-Every `test` implicitly declares `throws TestFailure` (`stdlib/Testing.maxon`). Nobody writes the
+Every `test` implicitly declares `throws TestFailure` (`stdlib/testing/Testing.maxon`). Nobody writes the
 clause, and it cannot be written.
 
 This is what lets an assertion's failure leave the test: an assertion throws `TestFailure`, and a
@@ -167,7 +167,6 @@ end 'main'
 ```
 
 <!-- test: error.rejects-parameters -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 // --- file: example.maxtest
 test 'takes an argument' (value int)
@@ -180,11 +179,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/test-declaration/error.rejects-parameters.maxon:3:25: Expected newline after block label, got '('
+error E2010: <fragment>:3:26: Expected newline after block label, got '('
 ```
 
 <!-- test: error.rejects-returns -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 // --- file: example.maxtest
 test 'returns something' returns int
@@ -197,7 +195,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/test-declaration/error.rejects-returns.maxon:3:26: Expected newline after block label, got 'returns'
+error E2010: <fragment>:3:26: Expected newline after block label, got 'returns'
 ```
 
 <!-- test: error.outside-test-file -->

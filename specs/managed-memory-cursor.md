@@ -13,35 +13,22 @@ category: dev
 navigable position inside the buffer. Navigation never moves it to an invalid position: every
 navigation member (`advance`, `retreat`, `seek`, `peek`) is throwing and refuses rather than
 moving. `createCursor()` itself throws on an EMPTY buffer, because there is no valid position to
-start at. A write to the source can still shorten the buffer under the cursor, so `current()`
-checks its position against the live length and panics with an index out of range past the end.
+start at.
 
-`stdlib/Array.maxon:490-531`'s `ArrayIterator` is the only consumer and therefore the spec:
+`stdlib/Array.maxon`'s `ArrayIterator` is the only consumer and therefore the spec:
 it stores one in a field and forwards all six members, re-labelling the buffer's failures
 as `IterationError`. The type is library-tier surface, so every case here compiles as a
 library-tier source (`<!-- tier: stdlib -->`).
 
-### The cursor RETAINS its source
+### The cursor BORROWS its source
 
-⭐ A cursor is a second reader of a record it does not own. It therefore takes its own
-reference to the source record, and releases it when the cursor is dropped. Without that
-retain the source's textual last use is the `createCursor()` call itself, the record is
-freed there, and the cursor reads through a reclaimed allocation — a SIGSEGV
-(`maxon-bin/Compiler/Runtime/ManagedMemoryRuntime.maxon`, the `__ManagedMemoryCursor` section).
+A cursor is a second reader of a buffer it does not own. It holds a borrow of the source until its scope
+ends, so the source cannot be changed or moved while the cursor lives (E3186: a `push`, a `clear`), and a
+source that ends with the statement that creates the cursor is refused (E3927): bind it to a variable first.
+Because the source cannot change under a cursor, the cursor's position is always inside the live buffer.
 
-⚠ **IT HOLDS THE RECORD, NOT THE RECORD'S FIELDS.** `length` and `element_size` are read
-LIVE on every access rather than snapshotted at creation, so a cursor cannot come to
-disagree with the buffer it is pointed at. Both references snapshot `buffer`/`length`/
-`element_size` into the cursor and pay for it: a snapshot of `buffer@0` is precisely what
-dangles across a reallocation, and a snapshot of `length` reports positions the buffer no
-longer has.
-
-### …and every value read from it is counted
-
-`current()` and `peek` hand back their own reference to the element they read, so a value read
-from a cursor outlives any later write to the source. The source stays writable under a live
-cursor: a `push` is visible to the cursor, and a `clear` leaves it past the end, where
-`current()` panics.
+⚠ A grown slot holds no element, so `setLength` of a buffer of an element that has no zero value (a `String`)
+is refused (E3106) as `resize` is, and no cursor meets an empty slot.
 
 ## Tests
 
@@ -359,21 +346,18 @@ beta heap string long enough to require an allocation
 2
 ```
 
-<!-- test: the-cursor-keeps-its-source-alive -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: a-cursor-over-a-temporary-source-is-refused -->
 <!-- tier: stdlib -->
-⭐ The source's textual last use is the `createCursor()` call. Without the retain the
-record is released there and every read afterwards is through reclaimed memory — the
-SIGSEGV both references carry a retain to avoid. The intervening allocations make
-the reclaimed slot certain to be reused, so a missing retain is a WRONG ANSWER here rather
-than a silent pass.
+A cursor borrows its source and owns nothing, so a source that ends with the statement that creates the cursor
+would leave the cursor reading a released record; the cursor of `makeBuffer().managed.createCursor()` is refused
+(E3927), and the source is bound to a variable first.
 ```maxon
 typealias Byte = int(0 to u8.max)
 
 typealias ByteArray = Array with Byte
 
 function makeBuffer() returns ByteArray
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(4)
 	arr.push(9)
 	return arr
@@ -385,13 +369,13 @@ function main() returns ExitCode
 	for _ in 0 upto 500 'churn'
 		let scratch = ByteArray.create(0)
 		scratch.push(200)
-		churn = churn + scratch.count()
+		churn = try churn + scratch.count() otherwise panic("out of range")
 	end 'churn'
-	return cursor.current() + (try cursor.peek(1) otherwise 0)
+	return try cursor.current() + (try cursor.peek(1) otherwise 0) otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-13
+```maxoncstderr
+error E3927: <fragment>:14:15: 'cursor' holds a borrow of a value that ends with this statement, or of one the compiler cannot follow here; bind what it borrows to a variable first, and make the value from that variable
 ```
 
 <!-- test: error.the-cursor-roster-is-the-surface -->
@@ -414,21 +398,18 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/managed-memory-cursor/error.the-cursor-roster-is-the-surface.maxon:10:16: Unsupported: `__ManagedMemoryCursor` member 'frobnicate' — the compiler provides current/index/advance/retreat/seek/peek; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-cursor/error.the-cursor-roster-is-the-surface.maxon:10:16: Unsupported: `__ManagedMemoryCursor` member 'frobnicate' — the compiler provides advance/clone/current/index/peek/retreat/seek; that list IS the surface, so nothing else is served here
 ```
 
-<!-- test: current-after-the-source-is-cleared-panics -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
+<!-- test: clearing-the-source-under-a-live-cursor-is-refused -->
 <!-- tier: stdlib -->
-⭐⭐ **THE RETAIN KEEPS THE RECORD ALIVE, NOT UNCHANGED.** `clear()` releases every element and
-shortens the buffer to nothing while the cursor still names position 0. `current()` reads the
-live length, finds its position past the end, and panics with an index out of range — it never
-reads the released slot.
+A cursor holds a borrow of its source until its scope ends, so `clear()` of the source, which would release
+every element the cursor names, is refused (E3186).
 ```maxon
 typealias StrArray = Array with String
 
 function main() returns ExitCode
-	let xs = StrArray.create(0)
+	var xs = StrArray.create(0)
 	xs.push("alpha heap string long enough to require an allocation")
 	xs.push("beta heap string long enough to require an allocation")
 	let cursor = try xs.managed.createCursor() otherwise return 99
@@ -437,82 +418,40 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stdout
-```
-```stderr
-panic: index out of range: the cursor's position is past the end of its array
-Stack trace:
-  in __managed_cursor_current
-  in main
-  in mrt_start
+```maxoncstderr
+error E3186: <fragment>:9:2: 'xs' is borrowed by 'cursor', which holds a borrow of it until its scope ends, so 'xs' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own
 ```
 
-<!-- test: pushing-to-the-source-under-a-live-cursor-is-seen -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
+<!-- test: pushing-to-the-source-under-a-live-cursor-is-refused -->
 <!-- tier: stdlib -->
-Sixty-four pushes past a one-element buffer reallocate it more than once; the cursor reads `buffer@0` and
-`length` live rather than snapshotting them, so it reads the element it named before the pushes and can
-advance onto the first element they added.
+Pushes to a source reallocate its buffer, which a cursor still names, so a `push` while a cursor holds a borrow
+of the source is refused (E3186).
 ```maxon
 typealias Byte = int(0 to u8.max)
 
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
-	let cursor = try arr.managed.createCursor() otherwise return 99
+	var cursor = try arr.managed.createCursor() otherwise return 99
 	for _ in 0 upto 64 'grow'
 		arr.push(20)
 	end 'grow'
 	let first = cursor.current()
 	try cursor.advance() otherwise return 98
-	return first + cursor.current()
+	return try first + cursor.current() otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-30
+```maxoncstderr
+error E3186: <fragment>:11:3: 'arr' is borrowed by 'cursor', which holds a borrow of it until its scope ends, so 'arr' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own
 ```
 
-<!-- test: a-value-read-from-the-cursor-outlives-a-clear-of-its-source -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
+<!-- test: set-length-cannot-publish-slots-of-a-string-element -->
 <!-- tier: stdlib -->
-⭐ A value read from the cursor holds its own reference, so clearing the source afterwards releases only
-the array's references and leaves the value intact. The strings are built at run time, so each is a heap
-record whose last array reference the `clear` drops: without the cursor's own reference `first` would be
-read through a freed record.
-```maxon
-typealias StrArray = Array with String
-
-function main() returns ExitCode
-	let xs = StrArray.create(0)
-	for i in 0 upto 2 'fill'
-		xs.push("element {i} of the source, long enough to need a heap record")
-	end 'fill'
-	let cursor = try xs.managed.createCursor() otherwise return 99
-	let first = cursor.current()
-	xs.clear()
-	print("{first}\n")
-	return xs.count()
-end 'main'
-```
-```stdout
-element 0 of the source, long enough to need a heap record
-```
-```exitcode
-0
-```
-
-<!-- test: current-on-an-empty-slot-panics -->
-<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (docs/DIFFERENCES.md: `resize` of an array whose element may have no zero value) -->
-<!-- tier: stdlib -->
-⭐ **AN EMPTY SLOT OF A MANAGED ELEMENT IS AN ABSENCE, AND `current()` NEVER HANDS IT OUT.** `setLength`
-publishes two slots nothing filled. `current()` reads element 0, and after the advance meets slot 1, whose
-null it would otherwise hand back as a `String`; it panics with the empty-slot message instead, naming the
-position and the line of the `current()` call, exactly as a `for` element read of an empty slot does.
+`setLength` publishes the slots between the length and the capacity, which nothing filled, and a `String` slot
+holds no element until one is written, so growing a buffer of strings with `setLength` is refused (E3106) as
+`resize` is: no cursor can meet an empty slot.
 ```maxon
 typealias StrArray = Array with String
 
@@ -528,18 +467,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stdout
-alpha heap string long enough to require an allocation
-```
-```stderr
-panic at current-on-an-empty-slot-panics.test:12: empty slot: element 1 of the array was never filled
-Stack trace:
-  in __managed_cursor_current
-  in main
-  in mrt_start
+```maxoncstderr
+error E3106: specs/managed-memory-cursor/set-length-cannot-publish-slots-of-a-string-element.maxon:8:17: 'resize' is refused for an array of 'String': it may grow, and a grown slot holds NO element — Maxon has no default constructor — so 'count()' would not agree with 'get()'. Shrink with 'truncate(n)'; grow by appending with 'push(value)'
 ```
 
 <!-- test: a-cursor-stored-in-a-generic-struct-field -->

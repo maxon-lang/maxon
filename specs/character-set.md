@@ -10,40 +10,25 @@ category: types
 ## Documentation
 
 `specs/string-trim.md`, `specs/unicode-category.md` and `specs/unicode-escape.md` are the acceptance
-test for `CharacterSet`. This file is **not** a second copy of them: every case below exists because
-**breaking the guard it covers turns ZERO or ONE of those tests red**, which is a coverage hole rather than
-a passing grade.
+test for `CharacterSet`. This file is **not** a second copy of them: every case below is a shape those three
+specs do not reach.
 
-Each case names the sabotage it catches.
-
-⚠ **THE TWO UCD SABOTAGES ARE PERFORMED IN THE ONE IMPLEMENTATION OF THE LOOKUP,**
-`stdlib/helpers/string/unicodeCategory.maxon:53-75`, reached through the two raw table loads
-(`__ucd_bmp_at`/`__ucd_supp_at`). Their red counts below were not taken at that site.
-
-| Sabotage | Reds in those three specs alone | With this file | Covered by |
-|---|---|---|---|
-| `__str_trim`'s all-matched arm reopened to the byte length | 2 — both `trim()` | 4 | `trim-start-all-match`, `trim-end-all-match` |
-| a `Set` key argument NOT adopting the set's key type | **0** | 2 | `character-key-insert-contains`, `character-key-remove` |
-| `Character` withdrawn from the `Set` key-type gate | **0** | 3 | `character-set-create` (+ the two above) |
-| the supplementary-plane binary search removed | **0** | 2 | `supplementary-plane-category`, `supplementary-plane-trim` |
-| a bare-local member set not CO-OWNED when `from` consumes it | **0** | 2 | `member-set-co-owned-by-from`, `one-member-set-fills-two-character-sets` |
-| `availableUnicodeEscapeText`'s UNTRUNCATED window (`available = whole`) | **0** | 1 | `malformed-escape-full-window` |
-| the `Cn` fall-out for a codepoint in NO supplementary range reading any other category | **0** | 1 | `supplementary-plane-table-bounds` |
-| `CharSet`/`CharacterSet` withdrawn from `isCompilerOwnedTypeName` | **0** | 2 | `charset-alias-is-compiler-owned`, `characterset-name-is-compiler-owned` |
-
-Two sabotages those three specs already cover well, recorded so the next reader does not re-run them:
-a member set never enrolled as an owned temporary is **31** red, and explicit membership never winning
-over the category mask is **3** red (`trim-tabs-and-newlines`, `trim-mixed-whitespace`,
-`unicode-category/custom-set-unchanged` — exactly the seeds no category bit covers).
+| Behaviour | Covered by |
+|---|---|
+| `trimStart` and `trimEnd` on an entirely trimmable string | `trim-start-all-match`, `trim-end-all-match` |
+| a `Character` as the key of a `Set` | `character-key-insert-contains`, `character-key-remove`, `character-set-create` |
+| the category of a codepoint above the BMP | `supplementary-plane-category`, `supplementary-plane-trim` |
+| the top of the supplementary table and the `Cn` of a codepoint in no range | `supplementary-plane-table-bounds` |
+| a `CharacterSet` built `from` a member set | `member-set-co-owned-by-from`, `one-member-set-fills-two-character-sets` |
+| a malformed `\uNNNN` with all six bytes present | `malformed-escape-full-window` |
 
 ## Tests
 
 <!-- test: trim-start-all-match -->
 ### trimStart on a string that is entirely trimmable
 `string-trim/trim-all-whitespace` pins `trim()` on an all-whitespace string, and nothing pins the
-one-ended forms — but the all-matched path CANNOT consult the end flags (with
-`keptStart`/`keptEnd` collapsed to 0, an untrimmed END would reopen the range to the whole string), so
-that arm is exactly what these two pin.
+one-ended forms: an entirely trimmable string is trimmed to nothing by `trimStart` and by `trimEnd`
+alike, whichever end is asked. These two pin that.
 ```maxon
 function main() returns ExitCode
 	let s = "   "
@@ -172,8 +157,8 @@ true
 
 <!-- test: supplementary-plane-trim -->
 ### A trim driven by a supplementary-plane category
-The direct `contains` above and this reach the sorted table by different routes — one from the parser's
-own `__cs_contains` call, one from inside the trim's cluster walk — so a search broken in either
+The direct `contains` above and this reach the sorted table by different routes — one from a membership test,
+one from inside the trim's cluster walk — so a search broken in either
 direction is caught twice rather than once.
 ```maxon
 function main() returns ExitCode
@@ -194,11 +179,9 @@ end 'main'
 ### The sorted table's TOP, and the `Cn` a codepoint in no range falls out to
 `supplementary-plane-category` finds both its codepoints in the table's MIDDLE, so nothing above
 reaches the last entry and nothing at all reaches the fall-out — a lookup that answered any
-other category for an unmatched supplementary codepoint reddens no other case in the suite (the
-implementation is `stdlib/helpers/string/unicodeCategory.maxon:53-75`). The three here are, in order: inside the highest range
-any preset's mask covers (U+E0100, `Mn`, entry 803 of 806); one byte past that range's end, so the search
-falls out between two entries; and above EVERY range (U+10FFFF), which is the only input that drives `lo` to
-the table's last index and is therefore what an off-by-one in the search's initial high bound would read past.
+other category for an unmatched supplementary codepoint reddens no other case in the suite. The three here are, in order: inside
+the highest range any preset's mask covers (U+E0100, `Mn`); one codepoint past that range's end, so the search
+falls out between two entries; and above EVERY range (U+10FFFF), the input a search over the table reaches last.
 ```maxon
 function main() returns ExitCode
 	let letters = CharacterSet.letters
@@ -218,11 +201,9 @@ false
 ```
 
 <!-- test: member-set-co-owned-by-from -->
-### `CharacterSet.from` CO-OWNS its member set
-`from` consumes its argument, and a consuming position is a DURABLE SINK: the set takes its own reference
-to the member box rather than stealing the caller's. `members` therefore stays readable and
-releases its own reference at scope exit, so the box is freed once — exactly the two references, exactly
-two drops.
+### `CharacterSet.from` copies its member set
+`CharacterSet.from` takes a copy of its argument, so `members` stays readable after the call and is
+released once, at scope exit, while the new set holds members of its own.
 ```maxon
 function main() returns ExitCode
 	let members = CharSet from ['x']
@@ -241,10 +222,8 @@ end 'main'
 
 <!-- test: one-member-set-fills-two-character-sets -->
 ### One member set can fill two CharacterSets
-The refcount consequence of the case above, and the reason it is not merely a relaxation: EACH `from`
-takes its own reference, so the box ends at three (two sets plus `members`) and is released three times.
-A move rule — one transferred `+1` — would make the second `from` E3102, because a single reference cannot
-answer for two owners.
+EACH `from` takes its own copy, so one member set fills two sets that are independent of each other and
+of `members`; a move rule would make the second `from` E3102, because a moved value cannot be used again.
 ```maxon
 function main() returns ExitCode
 	let members = CharSet from ['x']
@@ -398,12 +377,10 @@ error E1004: <fragment>:3:12: Invalid unicode escape '\uZZ': expected 4 hex digi
 
 <!-- test: malformed-escape-full-window -->
 ### A malformed `\uNNNN` quotes SIX bytes when six are there
-`availableUnicodeEscapeText` has two arms — the escape runs off the end of the literal body, or it does
-not — and every other malformed-escape case in the corpus takes the TRUNCATED one (`'\u00'` and
-`"ab\uZZ"` each have fewer than six bytes left at the backslash), so the arm that quotes the full
-`\u` + four is unreached. Sabotaging it alone (`available = whole` ⇒ `available = 0`) left the whole
-suite at 2230/0. Here the escape has a byte after it, so the window is complete and the truncation
-never fires.
+A malformed `\uNNNN` is quoted as far as its text goes, and every other malformed-escape case in the corpus
+quotes a TRUNCATED escape (`'\u00'` and `"ab\uZZ"` each have fewer than six bytes left at the backslash), so the
+quote of the full `\u` + four is unpinned. Here the escape has a byte after it, so all six bytes
+are there and the message quotes them all.
 ```maxon
 function main() returns ExitCode
 	let x = "z\uZZZZ!"
@@ -414,50 +391,57 @@ end 'main'
 error E1004: <fragment>:3:11: Invalid unicode escape '\uZZZZ': expected 4 hex digits in string interpolation
 ```
 
-<!-- test: charset-alias-is-compiler-owned -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-### A user declaration of `CharSet` is refused AT THE DECLARATION
-`CharSet` and `CharacterSet` are user-visible compiler-owned type names. `stdlib/CharacterSet.maxon`'s
-`typealias CharSet = Set with Character` fills the `CharSet` entry of the SAME `genericAliases` map a user
-`typealias` folds into, and a map entry is OVERWRITTEN rather than contested — so without `CharSet` in
-`TypeResolution.isCompilerOwnedTypeName`, a user declaration of the name would not be refused, it would be
-silently taken, and the author blamed at the first USE of the name the compiler had taken:
-*"`Set with Character` requires a Character key — got a 'String' value"*, reported on line 5 for a
-declaration written on line 1. The rule the author broke is stated on line 1.
+<!-- test: a-programs-own-charset-leaves-the-librarys-untouched -->
+### A user declaration of `CharSet` is its own
+The library declares `typealias CharSet = Set with Character`. A program's module is its own
+namespace, so `typealias CharSet = Set with String` in a program is the program's, and the library's `CharSet` is
+what `trim` still takes: the `trim()` below walks the library's set of whitespace characters, and the program's
+`CharSet` holds Strings.
 ```maxon
 typealias CharSet = Set with String
 
 function main() returns ExitCode
+	let mine = CharSet from ["a", "b"]
+	let padded = "  ab  "
+	print("{mine.count()} {padded.trim()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:2:11: Unsupported: a declaration of the type name 'CharSet', which the compiler owns — its one meaning comes from the compiler itself or from the stdlib module that declares it, and the compiler has no namespace to tell a user declaration of the name apart from that one
+```exitcode
+0
+```
+```stdout
+2 ab
 ```
 
-<!-- test: characterset-name-is-compiler-owned -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-### And so is one of `CharacterSet`, through the SAME derivation
-The two names are not two checks: both are rows of `isCompilerOwnedTypeName`, which
-`requireTypeNameNotCompilerOwned` asks at the four declaration forms that mint a nominal identity
-(`type`, `enum`/`union`, a function typealias, a generic-instance typealias). Withdrawing the two rows
-turns exactly these two cases red, which is what says they share one derivation rather than agreeing by
-coincidence. A RANGED `typealias CharSet = int(0 to 5)` stays legal, as it does for `Ordering` and
-`ExitCode` — it mints no identity, and a ranged reference and a `CharSet from […]` read different
-registries.
+<!-- test: a-programs-own-characterset-leaves-the-librarys-untouched -->
+### And so is a `type` named `CharacterSet`
+A `type` named `CharacterSet` in a program is the program's own, and the
+`trim()` of the library still takes the library's `CharacterSet`. The program's `typealias Integer` is written after
+`main`, as any declaration may be.
 ```maxon
 type CharacterSet
 	export var x as Integer
+
+	static function create(x Integer) returns Self
+		return Self{x: x}
+	end 'create'
 end 'CharacterSet'
 
 function main() returns ExitCode
+	let mine = CharacterSet.create(5)
+	let padded = "  ab  "
+	print("{mine.x} {padded.trim()}\n")
 	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```maxoncstderr
-error E2015: <fragment>:2:6: Unsupported: a declaration of the type name 'CharacterSet', which the compiler owns — its one meaning comes from the compiler itself or from the stdlib module that declares it, and the compiler has no namespace to tell a user declaration of the name apart from that one
+```exitcode
+0
+```
+```stdout
+5 ab
 ```
 
 ### A `CharacterSet` an aggregate OWNS is dropped by that aggregate's cascade
@@ -465,18 +449,9 @@ error E2015: <fragment>:2:6: Unsupported: a declaration of the type name 'Charac
 <!-- test: characterset-at-a-struct-field -->
 ### A `CharacterSet` at a struct field
 
-⭐⭐ **WHAT A DESTRUCTOR CASCADE CALLS IS INVISIBLE TO THE MODULE SCAN.** `scanRuntimeUsage` walks the Maxon
-module and turns on a runtime bit per callee it SEES; a `__destruct_<T>` body is synthesized later, so every
-callee inside one has to be DECLARED instead (`MmRuntime.declareDestructorCascadeNeeds`).
-
-⚠ **THE CLASS THIS CASE WITNESSES IS A PER-TYPE INSTALL BIT FOR A DROP.** A managed type whose drop has
-its own install bit, rather than riding a family bit its own construction already turns on, links a value
-reached ONLY through a cascade against a decref nothing installed — a backend panic
-(`resolveCallFixups: call to unknown function`) on a program with no diagnostic to its name. `CharacterSet`
-is declared by `stdlib/CharacterSet.maxon` and its drop here is an ordinary synthesized cascade. **The case
-earns its place: it is the struct-field shape the class needs a witness at, and the next per-type install
-bit reopens it.**
-(The source-side statement of the same fact lives at `MmRuntime.noteDestructorUsage`'s header.)
+⭐⭐ **A `CharacterSet` held in a struct field is built, read and released with the struct.** A value reached only through its
+owner's drop must still be released there: the program below builds a `Trimmer`, reads its set and lets it go, and must compile,
+link and exit 0.
 ```maxon
 type Trimmer
 	var chars as frozen with CharacterSet
@@ -499,10 +474,8 @@ end 'main'
 <!-- test: characterset-at-a-union-payload -->
 ### A `CharacterSet` at a union payload
 
-The union arm of the same declaration. Both arms read the drop CALLEE the cascade will emit and route it
-through the one callee-to-bit map, so neither can answer for a type the other knows about. An arm asking a
-question about `String` and about nothing else would give a payload of any other managed type no bit at
-all.
+The union arm of the same declaration: a `CharacterSet` held as a union payload is read and released with the
+union, as a field is.
 ```maxon
 union Slot
 	empty
@@ -526,9 +499,8 @@ filled
 <!-- test: characterset-at-a-generic-instance-field -->
 ### A `CharacterSet` substituted into a generic instance's field
 
-The third arm, and the one that shows the three were one defect rather than three: an instance's cascade is
-synthesized by the same machinery and its needs were declared from `genericInstanceHasStringField`, the
-`String`-only question again.
+The third arm, which shows the three are one shape rather than three: a generic instance whose field type is substituted by a
+`CharacterSet` releases it with the instance, as the struct field and the union payload do.
 ```maxon
 typealias Tally = int(0 to 100)
 
@@ -597,10 +569,10 @@ end 'main'
 xyz
 ```
 
-<!-- test: error.characterset-from-at-a-top-level-initializer-is-refused -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
-### Error: `CharacterSet.from` at a TOP-LEVEL initializer
-A top-level initializer calls nothing, and `CharacterSet.from` is a call.
+<!-- test: characterset-from-at-a-top-level-initializer-is-accepted -->
+### `CharacterSet.from` at a TOP-LEVEL initializer
+A module-level `let` may be initialised by `CharacterSet.from` over a member set built in place, and each read of it
+trims with the set: `aaxyzee` loses its leading `a`s and trailing `e`s.
 ```maxon
 let custom = CharacterSet.from(CharSet from ['a', 'e'])
 
@@ -610,6 +582,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3220: <fragment>:2:14: the initializer of 'custom' calls 'CharacterSet.from': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+```exitcode
+0
+```
+```stdout
+xyz
 ```

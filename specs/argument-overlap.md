@@ -1,81 +1,33 @@
 ---
 feature: argument-overlap
 status: stable
-keywords: [argument, overlap, alias, exclusivity, parameter, mutable, by-reference, clone, E3186]
+keywords: [argument, overlap, alias, exclusivity, parameter, mutates, consumes, clone, E3186]
 category: memory
 ---
-# Argument overlap (E3186) — a `mutable` parameter may not overlap another argument
+# Argument overlap (E3186) — a place passed `mutates` or `consumes` overlaps no other argument
 
 ## Documentation
 
-A parameter declared `mutable` (`function bump(n mutable Coord, h Holder)`) is passed by reference: it
-names the caller's storage, not a value of its own. A local handed to a `mutable` parameter the callee
-writes is lent to the call as a by-reference cell, and the call overwrites it right after its own operands
-have run. E3186 refuses a statement in which another operand reads that local BEFORE the write: another
-argument of the call, an earlier operand, the receiver, a ternary condition that wraps the call, or a
-closure literal that captures it. A read that runs after the write sees the new value and is accepted.
-
-The refusal is judged per root binding. It counts reads of the local the cell is rooted in and of that
-local's field paths, so `bump(h.n, h: h)` and `bump(h, n: h.n)` are refused whichever order the two
-arguments are written in. The fields of `self` share one root, and a module `var` or a `static var` is one
-root. A receiver is never a `mutable` argument (a method cannot assign to `self`); it is still a read of
-its record, and a receiver beside an argument the method takes as `mutable` is refused like any other. A
-call result is a fresh counted value that reads nothing of the local, so `bump(h.n, h: Holder.create(7))`
-is accepted. Another name for the same record, such as a `view`, a `var` that took the record by move or a
-`let` alias of a parameter, is not that local, and the hold a read of it takes keeps the value alive across
-the write. A call is judged against the declaration of the function it names.
-
-The refusal is E3186, reported at the by-reference argument:
+A call may not reach one place through two names while it changes it. A local, a field of it, or the record that
+holds it, passed `mutates` or `consumes`, overlaps no other argument of the same call and no receiver: a local and
+its own field overlap, a record and one of its fields overlap, and a local handed to two parameters overlaps itself.
+E3186 refuses the call at the argument whose place overlaps another one, and names both places:
 
 ```text
-error E3186: argument 'h.n' is read by another operand of this statement and passed by reference to 'bump' (parameter 'n') — a hold cannot protect a value its by-reference cell overwrites. Copy 'h' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+error E3186: 'h.n' and 'h' overlap, and 'h.n' is passed mutates, so the callee would reach one place through two names; pass separate values, or pass a copy of the borrowed one: 'h.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-A hold cannot protect a value its own cell overwrites, so the other operand must not read the local. Copy
-it into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy; where the
-other operand is itself a by-reference cell, copy the local into a `var`, pass the copy for that operand
-and store it back after the call.
+The refusal depends on the declaration of the function that is called: only a parameter declared `mutates` or
+`consumes` is changed, so a callee that takes both parameters by value (the default) accepts the same local twice,
+and a record beside one of its fields. A call result is a fresh value that overlaps nothing, so
+`bump(h.n, h: Holder.create(7))` is accepted. A value that holds a view of an array is an argument that overlaps that
+array when the array is passed `mutates` or `consumes`, and a value whose view lies in a field of itself may not
+be passed `mutates`.
 
-Only a parameter the callee writes lends its cell. A callee writes a `mutable` parameter when its body
-does, or when it forwards the parameter to a `mutable` parameter that is written. A call through an
-interface requirement or a function value counts every `mutable` position as written. A `mutable`
-parameter the callee never writes reads like any other operand, and a parameter that is not `mutable` is a
-counted value taken before the call, so a write through one parameter releases only the storage's own
-reference and a value read out of the other still names what it read. Handing `x` twice to a `look` that
-clears its second parameter, `readThenClear(r, log: r.ids)`, `assign(a, src: a)`, `a.absorb(a)`,
-`s.append(s)` and `peek(h.n, h: h)` are legal, and a write is visible through both parameters because
-they name one record.
+The fix is the one the message names: pass a `.clone()` of the borrowed place, pass separate values, or pass the
+place `mutates` to what changes it and read the result afterwards.
 
 ## Tests
-
-<!-- test: an-array-handed-twice-to-a-callee-that-clears-one-parameter -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
-`look` reads an element out of `a` and clears `b`, and both are `x`. The element is counted, so it
-survives the clear, and both parameters and the caller see the one array emptied.
-```maxon
-typealias StringArray = Array with String
-
-function look(a StringArray, b StringArray)
-	let s = try a.get(0) otherwise ""
-	b.clear()
-	print("[{s}] {a.count()} {b.count()}\n")
-end 'look'
-
-function main() returns ExitCode
-	let x = StringArray.create(0)
-	x.push("hello {40 + 2} world, long enough for the heap")
-	look(x, b: x)
-	print("{x.count()}\n")
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-[hello 42 world, long enough for the heap] 0 0
-0
-```
 
 <!-- test: a-record-handed-beside-a-field-the-callee-clears -->
 `readThenClear` reads `r.ids` through `r` and clears `log`, which is `r.ids`. The element it read keeps
@@ -196,18 +148,16 @@ end 'main'
 ```
 
 <!-- test: one-array-handed-twice-to-a-callee-that-only-reads-both -->
-<!-- skip: minimaxon has no identity operator -->
 `areSame` writes neither parameter, so handing it `x` twice is legal.
 ```maxon
 typealias StringArray = Array with String
 
 function areSame(a StringArray, b StringArray) returns bool
-	// TODO: minimaxon has no identity operator
-	return a is b and a.count() == b.count()
+	return a.count() == b.count()
 end 'areSame'
 
 function main() returns ExitCode
-	let x = StringArray.create(0)
+	var x = StringArray.create(0)
 	x.push("hello {40 + 2} world, long enough for the heap")
 	print("{areSame(x, b: x)} {x.count()}\n")
 	return 0
@@ -221,8 +171,8 @@ true 1
 ```
 
 <!-- test: a-string-appended-to-itself -->
-`append` writes its receiver, which is also its argument, and a callee that only writes may overlap: the argument is
-a counted value taken before the call.
+A string rebuilt from itself, `s = "{s}{s}"`, reads `s` and then stores the result: the read finishes before the store,
+so the two uses of `s` overlap nothing.
 ```maxon
 function main() returns ExitCode
 	var s = "ab"
@@ -239,8 +189,8 @@ abab
 ```
 
 <!-- test: error.a-field-handed-beside-its-owner-to-a-callee-that-takes-the-field-mutable -->
-`bump` takes `n` as `mutable`, so `n` is the caller's `h.n`, and the record `h` handed beside it is a view of the
-storage `bump` reassigns.
+`bump` takes `n` as `mutates`, so `n` is the caller's `h.n`, and the record `h` handed beside it holds the
+place `bump` changes.
 ```maxon
 typealias Coord = int(i64.min to i64.max)
 
@@ -300,7 +250,7 @@ error E3186: specs/argument-overlap/error.a-record-handed-first-and-a-field-of-i
 ```
 
 <!-- test: error.only-the-function-that-takes-the-parameter-mutable-refuses-the-overlap -->
-`peek` takes `n` by value, so the call to it is legal; `settle` takes `n` as `mutable`, and only the call to
+`peek` takes `n` by value, so the call to it is legal; `settle` takes `n` as `mutates`, and only the call to
 `settle` is refused.
 ```maxon
 typealias Coord = int(i64.min to i64.max)
@@ -364,7 +314,7 @@ end 'main'
 ```
 
 <!-- test: error.a-receiver-handed-beside-a-field-the-method-takes-mutable -->
-A receiver is a view of its record, so a method that takes a field of the receiver as `mutable` is refused at the
+A receiver is borrowed from its record, so a method that takes a field of the receiver as `mutates` is refused at the
 receiver.
 ```maxon
 typealias Coord = int(i64.min to i64.max)
@@ -393,7 +343,7 @@ error E3186: specs/argument-overlap/error.a-receiver-handed-beside-a-field-the-m
 ```
 
 <!-- test: a-call-result-beside-a-mutable-parameter-is-a-fresh-counted-value -->
-`Holder.create(7)` is a fresh record, not a view of `h.n`'s storage, so it may travel beside the `mutable` field.
+`Holder.create(7)` is a fresh record, not `h`, so it may travel beside the `mutates` field.
 ```maxon
 typealias Coord = int(i64.min to i64.max)
 
@@ -427,7 +377,7 @@ end 'main'
 ### A value that holds a view, beside what it views
 
 <!-- test: a-value-holding-a-view-passed-consumes-beside-the-array-it-views-passed-let -->
-A value passed consumes that holds a view of `long`, beside a read of `long`: newly accepted, must run sound.
+A value passed consumes that holds a view of `long`, beside a read of `long`: accepted, and the value still reads `long` intact.
 ```maxon
 typealias Names = Array with String
 
@@ -734,7 +684,7 @@ error E3926: specs/argument-overlap/error.a-frozen-field-lends-no-place-to-chang
 ```
 
 <!-- test: a-nested-record-of-views-passed-consumes-beside-the-array-it-views-passed-let -->
-Values passed consumes that hold views of `long` (an array of views, a record nested in a record), beside `long` read: newly accepted, must run sound.
+Values passed consumes that hold views of `long` (an array of views, a record nested in a record), beside `long` read: accepted, and the values still read `long` intact.
 ```maxon
 typealias Names = Array with String
 

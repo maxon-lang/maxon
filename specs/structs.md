@@ -55,10 +55,11 @@ function main() returns ExitCode
 end 'main'
 ```
 
-**let type** - Cannot be reassigned, but its `var` fields can be written through it:
+**let type** - A `let` name is a read-only place: it cannot be reassigned, and a field cannot be written through it:
 ```maxon
 let p = Point.create(10, y: 20)
-p.x = 30       // OK: `let` forbids reassigning `p`, not writing the record it names
+
+// p.x = 30                    // ERROR: 'p' is a let; declare it with 'var'
 // p = Point.create(1, y: 2)   // ERROR: 'p' is a let and cannot be reassigned
 ```
 
@@ -354,11 +355,7 @@ typealias Seconds = float(f64.min to f64.max)
 ```
 
 <!-- test: error.return-wrong-struct -->
-Returning a DIFFERENT struct than declared is a memory-safety hole, not merely a wrong answer.
-The value passes the scalar tag check — two structs share the `structRef` tag — and would be
-handed back and dropped under the DECLARED return type's destructor: a wild free (exit 139).
-Struct identity is the interned name, and a struct
-is never a subtype of another, so the mismatch is rejected outright.
+Returning a different struct than the function declares is refused (E3005): a struct is never a subtype of another, so the mismatch is rejected outright.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -392,12 +389,7 @@ error E3005: specs/structs/error.return-wrong-struct.maxon:21:2: Cannot return '
 ```
 
 <!-- test: error.return-union-as-scalar -->
-Returning a boxed union where a scalar type is declared (returns Integer) is a memory-safety hole.
-The ValueTypeTag.named tag is overloaded: a boxed union value and a ranged-int alias share
-it, so the tag check alone would agree and the union box would be dropped under the scalar return's
-absent destructor, a leak. The aggregate-name check runs after the tag check and catches this case (a real
-aggregate meeting a scalar) via the shared namedAggregatesConflict, which fires when exactly
-one side is an aggregate.
+Returning a union where a scalar type is declared (`returns Integer`) is refused (E3005): a union and a ranged integer are different types.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -427,13 +419,7 @@ error E3005: specs/structs/error.return-union-as-scalar.maxon:17:2: Cannot retur
 ```
 
 <!-- test: error.callarg-wrong-struct-consumed -->
-Passing a DIFFERENT struct than the parameter declares is a memory-safety hole, not merely a wrong
-answer. At a CONSUMING call site — `WrapA.create` moves its `BoxA` argument into a
-managed field — the wrong struct passes the scalar tag check (two structs share the `structRef` tag)
-and is then dropped under the DECLARED parameter type's destructor, which reads `BoxB`'s scalar `n` as
-a `String` pointer and frees it: a wild free (without the check this program compiles clean and
-exits 139). Struct identity is the interned name, EXACT — a struct is never a subtype of another — and the
-check is at the call argument, which every call passes through, so it is caught regardless of ownership.
+Passing a different struct than the parameter declares is refused at the call (E3005), where `WrapA.create` takes its `BoxA` argument into a managed field: a struct is never a subtype of another, so the argument is rejected with the parameter's name.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -468,11 +454,7 @@ error E3005: specs/structs/error.callarg-wrong-struct-consumed.maxon:26:16: argu
 ```
 
 <!-- test: error.callarg-wrong-struct-borrowed -->
-The identity check is ownership-independent: a wrong struct handed to a plain BORROWING parameter is a
-type error too — the callee would read the wrong type's field layout — so it is rejected at the call
-argument exactly as the consuming case is, not only at a consuming move. Here both structs are
-scalar-only, so nothing crashes; the value read is simply wrong (this returned 5, `BoxB.b` read through
-`BoxA.a`, before the check).
+The refusal does not depend on ownership: a wrong struct handed to a plain borrowing parameter is a type error too, rejected at the call argument as in the case above.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -506,8 +488,7 @@ error E3005: specs/structs/error.callarg-wrong-struct-borrowed.maxon:26:9: argum
 ```
 
 <!-- test: self-returned-from-a-method -->
-The receiver itself is a value. `return self` hands the caller the box the method was called on, so a
-chainable method (`bump()` mutates and gives the instance back) reads through the returned handle.
+A chainable method gives the instance back as a copy: `bump(mutates self)` writes the receiver and returns `self.clone()`, and the caller reads the returned copy.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -535,13 +516,8 @@ end 'main'
 42
 ```
 
-<!-- test: self-returned-aliases-the-receiver -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-⭐ **THE OWNERSHIP RULING, PINNED AS A VALUE.** `return self` is REFERENCE semantics: the returned handle
-is the SAME box, co-owned through an `__mm_retain`, not a copy. A write through the returned handle is
-therefore visible through the receiver. A COPY answer returns 41 here and an alias answer returns 42, so
-the case cannot pass for the wrong reason. It is the same answer `var q = p` on a borrowed struct
-parameter already gives.
+<!-- test: error.a-method-that-mutates-self-does-not-return-it -->
+A method that takes `mutates self` borrows its receiver, so `return self` cannot hand the receiver on as a second owner of it: it is refused (E3900), whose message names the fixes, a copy with `self.clone()` or `consumes self`.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -553,28 +529,25 @@ type Counter
 		return Self{value: value}
 	end 'create'
 
-	function bump() returns Counter
-		self.value = self.value + 1
+	function bump(mutates self) returns Counter
+		self.value = try self.value + 1 otherwise panic("out of range")
 		return self
 	end 'bump'
 end 'Counter'
 
 function main() returns ExitCode
-	let c = Counter.create(40)
-	let d = c.bump()
-	d.value = d.value + 1
-	return c.value as ExitCode
+	var c = Counter.create(40)
+	var d = c.bump()
+	d.value = try d.value + 1 otherwise panic("out of range")
+	return try c.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-42
+```maxoncstderr
+error E3900: <fragment>:14:10: 'self' is borrowed, not owned, so it cannot be moved into the return value; use 'self.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: self-returned-with-a-managed-field -->
-A struct holding a MANAGED field is the case a bare pointer copy would get wrong twice over: the box's
-`String` is owned by the box, so a returned `self` must co-own the box rather than duplicate ownership of
-its field. Both handles read the one live String, and the box is freed exactly once at scope exit — a
-double free crashes here and a missed drop exits 101.
+A struct holding a managed field is copied whole by `self.clone()`: the copy has its own `String`, both handles read the same text, and each is freed once at scope exit, so the run ends with no leak.
 ```maxon
 
 type Tag
@@ -604,10 +577,7 @@ probe/probe
 ```
 
 <!-- test: self-passed-as-an-argument -->
-`self` is a value in every position a struct value may occupy, not only after `return`: it is passed as
-an ARGUMENT here, and the borrowed struct PARAMETERS it lands in are returned in their turn (`pick`
-gives back whichever of its two borrowed arguments is larger). One rule — a borrowed aggregate handed
-across a call boundary is co-owned — covers the receiver, a parameter and a merge of the two.
+`self` is a value in every position a struct value may occupy: it is passed as an argument here, and the borrowed struct parameters it lands in are returned as copies in their turn (`pick` gives back a copy of whichever of its two borrowed arguments is larger).
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -648,9 +618,7 @@ end 'main'
 ```
 
 <!-- test: borrowed-struct-field-returned -->
-A struct-typed FIELD read through the receiver is a borrowed aggregate exactly as `self` is, and it
-escapes through the same door: `return self.leaf` co-owns the inner box, so the chain `t.branch().tally`
-reads a live `Leaf` while the `Trunk` that owns it is still alive, and the inner box is freed once.
+A struct-typed field read through the receiver is returned as a copy with `self.leaf.clone()`, so the chain `t.branch().tally` reads a live `Leaf` while the `Trunk` that owns the original is still alive.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -685,9 +653,7 @@ end 'main'
 ```
 
 <!-- test: self-returned-in-a-loop -->
-The co-ownership is BALANCED per trip, not per program: a `return self` inside a loop retains once and
-the caller drops once on every iteration. An unbalanced retain leaks the box (exit 101) and an
-unbalanced drop frees it under the still-live receiver.
+A copy returned from a method inside a loop is its own value on every trip: each trip's copy is read and freed, so the run ends with no leak.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -719,31 +685,25 @@ end 'main'
 56
 ```
 
-<!-- test: error.return-a-let-declared-global -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The negative control, and the one thing the widened door must still refuse — **at the BINDING**.
-RETURNING a `let`-declared global's record is legal when the result is declared `returns immutable` (from an
-unmarked result it is E3209): `expose()` compiles, and a caller that only reads what it hands back is a working
-program (the next case). What is refused is `var b = expose()`, because the `var` would be a writable name for a
-global the program declared immutable. The caller can know this only because the return is summarised
-whole-program — `expose`'s body may be in another file.
+<!-- test: error.a-frozen-global-handed-back-is-not-written-through -->
+A `let`-declared global's record is handed back as a `frozen` value (`expose()` compiles, and a caller that only reads what it hands back is a working program, the next case). What is refused is `b.push("zz")` through `var b = expose()`: the contents of a frozen value are immutable and owned by it, so writing them is E3197, whose message names the fix, a copy with `thaw`.
 ```maxon
 typealias Names = Array with String
 
 let A = ["ab", "cde"]
 
 function expose() returns frozen with Names
-	return A
+	return freeze(A)
 end 'expose'
 
 function main() returns ExitCode
 	var b = expose()
 	b.push("zz")
-	return A.count()
+	return try A.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:12:4: 'push' needs a writable receiver; 'b' is immutable
+error E3197: <fragment>:12:4: 'push' takes its receiver as mutates, and the contents of a frozen value are immutable and owned by it; call it on a copy: 'thaw(x).push(...)' gives an owned value
 ```
 
 <!-- test: a-let-declared-global-returned-by-a-call-is-read -->

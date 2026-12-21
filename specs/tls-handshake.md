@@ -2051,24 +2051,6 @@ p384 key with rsa scheme internalError
 rsa key with a 2 byte salt internalError
 ```
 
-<!-- test: tls-handshake.the-default-peer-trusts-the-operating-system-roots -->
-<!-- skip: language difference: system trust is verified through the platform, as current Go does: there is no pool of system roots to read (maxon's TrustStore.systemRoots and SystemRoots are left out) (docs/DIFFERENCES.md: System trust is verified through the platform, as current Go does: there is no pool of system roots to read) -->
-<!-- tier: stdlib/net/tls -->
-`SystemRoots.authenticator` builds a peer that verifies a chain against the roots `TrustStore.systemRoots` returns, at the time and for the purpose it is given. The roots are the machine's own, so the case asserts that there are some.
-```maxon
-function main() returns ExitCode
-	let peer = try SystemRoots.authenticator(X509Purpose.serverAuth, now: WallClock.nowUnixSeconds()) otherwise return 1
-	print("roots={peer.anchors.der().count() > 0} now={peer.now > 0} purpose={peer.purpose.name} authenticates={peer.authenticates()}\n")
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-roots=true now=true purpose=serverAuth authenticates=true
-```
-
 <!-- test: tls-handshake.a-user-program-cannot-name-the-replay-seam -->
 A program outside `stdlib/` cannot name `TlsClientReplay`, the test seam's driver: it is test code of `stdlib/net/tls` (a `.maxtest` file), which only that module's tests and the programs staged in it compile with.
 ```maxon

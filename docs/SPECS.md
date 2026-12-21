@@ -8,9 +8,7 @@ Each language feature must have a spec file in the `specs/` directory that serve
 
 1. **YAML Frontmatter** - Metadata about the feature
 2. **Documentation** - User-facing prose and examples, read by people; nothing extracts it
-3. **Tests** - Test cases, each a program the harness compiles and checks. The cases whose subject is the
-   emitted code (`ir-specs/`, `TargetIr` pins) are not carried by this release; they return in a later release
-   (see [Pinning emitted code](#pinning-emitted-code)).
+3. **Tests** - Test cases, each a program the harness compiles and checks.
 
 ## Spec File Structure
 
@@ -117,106 +115,13 @@ panic at example.test:2: value 300 is out of range
 
 ### Pinning emitted code
 
-This compiler's runner reads no `TargetIr`, `RequiredFunctions`, `RequiredData` or `RequiredRdata` block, and `ir-specs/` is
-not carried. A case that holds one of those blocks, or carries `<!-- PoisonFreed -->`, is a counted skip whose reason names
-the kind (`pins the code the compiler emits, …: left for its feature (RequiredFunctions)`), and its spec file is read as any
-other: each is a known kind of block, so none is a parse failure. A claim about the optimized IR of a program is a
-`// expect-ir:` line of a program under `tests/ir/` here. The rest of this section describes the format the blocks have in
-maxon.
+A spec file pins no emitted code. The fences the harness reads are the table of kinds in `maxon-bin/driver/specread.maxon`
+(`FenceKind`): `exitcode`, `stdout`, `stderr`, `maxoncstderr` and `log-trace`. A case that opens any other tagged fence, such
+as ` ```RequiredIR `, is a parse failure naming the file and the line.
 
-The fences the harness knows are the table of kinds in `maxon-bin/driver/specread.maxon` (`FenceKind`): `exitcode`, `stdout`,
-`stderr`, `maxoncstderr` and `log-trace`, which it reads, `mm-trace`, which it skips, and the four above. A
-case that opens any other tagged fence, such as ` ```RequiredIR `, is a parse failure naming the file and the line.
-
-Three things pin what the compiler emits:
-
-- **A `TargetIr:<target>` block** holds the Target IR the compiler renders for the case on that lane: every
-  function of the case's own source that the build keeps out of line, plus the withheld bodies a
-  `RequiredFunctions` block names. It is a gate on
-  the lane it names. When the run's lane has a block, a compile that renders different text fails the case
-  and the failure shows the first differing line; only the block for the run's own lane is compared. The
-  fence is always qualified, and the target is one of `x64-windows`, `x64-linux`, `arm64-macos` or `arm64-linux`: an
-  unqualified fence, or one naming another target, is a parse failure. A pin is
-  compared against the COMPILE, so a lane this host cannot run (`--target=arm64-macos` on Windows) still
-  checks it, and its cases report NOTRUN. A case carrying any `TargetIr` block always compiles and runs on its own. The cases that pin
-  emitted code live in `ir-specs/`, and `specs/` pins none.
-
-  The blocks of an inline slab pop, where an asynchronous stop is declined, carry `[async-unsafe]` after their
-  labels. A function a stop can land in ends with one `async-unsafe [a, b)` line per code range those blocks
-  occupy, the bounds being hexadecimal offsets from the function's start.
-
-- **A `RequiredFunctions` block**, one name per line, which names every function the case's subject lives
-  in: a body the Target IR would otherwise withhold — an emitted runtime function, or a `stdlib/` body the
-  program reaches — or one of the program's own functions. The compiler keeps a named function out of
-  line and refuses a build that does not render every name, so the pin of a named program function shows
-  it as an out-of-line build emits it. The block is the one way a case keeps a function in view: its
-  program carries no scaffolding to defeat the inliner (a function value, a second call site, recursion,
-  `__Raw.ownFrame`). A case whose helper is meant to inline names nothing, and a case whose subject is
-  the inliner's own decision about a function leaves that function unnamed.
-  `ir-specs/emitted-runtime-body.md` is the subject and the canonical example. It says nothing about the
-  run, so it does not count as a block that pins a result: a case carrying it still owes an exit code, a stdout or a
-  stderr block.
-- **A case of `tests/servers/` over `--emit-ir` or `--emit-ir-function=<name>` output**, which starts the compiler at
-  a fixture and reads the printed IR itself. This is where an emitted-code property that must go RED
-  belongs.
-
-### Rdata Verification
-
-To verify the exact contents of the `.rdata` section in the compiled PE executable, include a `RequiredRdata` block. This performs an exact match — the concatenated bytes from the typed values must equal the full `.rdata` section contents (trailing zero-padding from PE alignment is trimmed before comparison).
-
-Each line is a typed value:
-
-- `f64 3.14` — 8 bytes, IEEE 754 little-endian double
-- `i64 42` — 8 bytes, little-endian int64
-- `i64[] 10, 20, 30` — N×8 bytes, consecutive little-endian int64s
-- `utf8 "hello world\0"` — variable length, UTF-8 encoded (supports `\0`, `\n`, `\t`, `\\`)
-
-Example:
-
-```maxon
-function main() returns ExitCode
-	let x = 3.14
-	if x == 3.14 'check'
-		return 1
-	end 'check' else 'other'
-		return 0
-	end 'other'
-end 'main'
-```
-```exitcode
-1
-```
-```RequiredRdata
-f64 3.14
-```
-
-The `RequiredRdata` block is optional. When present, the test compiles the source to an executable, reads the `.rdata` PE section, and compares it byte-for-byte against the expected values. This compiler's runner skips a case that carries one (see [Pinning emitted code](#pinning-emitted-code)).
-
-### Data Section Verification
-
-To verify the `.data` section (the image's writable bytes, which hold the runtime's own state), include a `RequiredData` block. Same format as `RequiredRdata`, with additional types:
-
-- `i8 1` — 1 byte, signed int8
-- `i16 256` — 2 bytes, little-endian int16
-- `i32 42` — 4 bytes, little-endian int32
-- `f32 1.5` — 4 bytes, IEEE 754 little-endian float
-- `pad 7` — N zero bytes (alignment padding)
-
-Example:
-
-```maxon
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```RequiredData
-i64 0
-```
-
-Note: Globals are sorted largest-first in the data section to minimize alignment padding. A block pins a prefix of the section, so it cannot be empty. This compiler's runner skips a case that carries a `RequiredData` block, as it skips `RequiredRdata`.
+A claim about the optimized IR of a program is a `// expect-ir:` line of a program under `tests/ir/`, and one about what
+`--emit-ir` or `--emit-ir-function=<name>` prints is a case of `tests/servers/`, which starts the compiler at a fixture and
+reads the printed IR itself. This is where an emitted-code property that must go RED belongs.
 
 ### Executable Examples (Compile Errors)
 
@@ -331,23 +236,21 @@ A directive that takes a value is written with its colon (`<!-- Args: -->` is an
 | `<!-- Args: ... -->` | The argv the compiled program is spawned with, space-separated; a double-quoted run is one argument and may be empty (`""`). Capital `A`, matched exactly |
 | `<!-- unsupported-targets: t1, t2 -->` | Exclude the case from the named targets (`x64-windows`, `arm64-macos`, …; comma-separated); it runs on every other target, and is a counted skip, `unsupported on <target>`, on a named one, where its row of `specs/passed.txt` is kept, never LOST. A missing or blank marker excludes nothing; a name that is no target of this compiler, a name listed twice, or a list naming every target is a parse failure |
 | `<!-- targets: ... -->` | Retired. The parser refuses it: nothing reads it, so a case carrying it would run everywhere. Spell the lanes that cannot serve the case with `unsupported-targets:` instead |
-| `<!-- MmTrace -->` | maxon's memory-manager trace capture (see [mm-trace blocks](#mm-trace-blocks)). Not provided: this compiler has no per-allocation trace, and a case carrying it is skipped with that reason |
 | `<!-- LogTrace -->` | The same capture mode for the other family of the debug stream — the events the program writes through `__DebugStream` — compared to a ` ```log-trace ` block. A case selects one family, never both |
 | `<!-- AsyncTrace -->` | maxon's `--async-trace` capture of the scheduler's events. The case is compiled on a runtime given `--async-trace`; its ` ```stderr ` block pins the trace's lines, in Go's runtime/trace names (DIFFERENCES.md) |
 | `<!-- DebugInfo -->` | Compile this case with debug info on, the way `maxon build` does; every other case compiles with it off |
 | `<!-- Bootstrap -->` | Compile this case as a build by a seed does, with `--bootstrap`: `bootstrap(true)` holds in its conditions and `bootstrap(false)` does not, where every other case has the reverse |
-| `<!-- PoisonFreed -->` | maxon's `--poison-freed` build of a case that pins Target IR. This runner builds every case with `--poison-freed`; a case carrying the marker pins the code of that build, and is skipped as the `TargetIr` pins are |
 | `<!-- network: live -->` | The case opens a socket to a real external host. It is left out of a default run and runs only under `--network`; `live` is the only value |
-| `<!-- host: ipv6 -->` | The case needs a capability of the machine it runs on, which no run chooses: `ipv6` is a kernel that binds the IPv6 loopback `::1`. The runner probes for it once, after it has selected the cases and only when one it runs names a capability, where the cases run: a probe program that binds `::1` on port 0 and closes it, started through the run's runner, exits 0 where the host has IPv6 and 1 where it lacks it, and any other end of it stops the run. On a host that lacks it the case is a counted SKIP, `needs a host with IPv6 (host: ipv6), which this host lacks`, and its row of `specs/passed.txt` is kept, never LOST, as a case its target leaves out is. `ipv6` is the only value; any other is a skip of its own, and a listed case that carries one is LOST |
+| `<!-- host: ipv6 -->` | The case needs a capability of the machine it runs on, which no run chooses: `ipv6` is a kernel that binds the IPv6 loopback `::1`. The runner probes for it once, after it has selected the cases and only when one it runs names a capability, where the cases run: a probe program that binds `::1` on port 0 and closes it, started through the run's runner, exits 0 where the host has IPv6 and 1 where it lacks it, and any other end of it stops the run. On a host that lacks it the case is a counted SKIP, `needs a host with IPv6 (host: ipv6), which this host lacks`, and its row of `specs/passed.txt` is kept, never LOST, as a case its target leaves out is. `ipv6` is the only value; any other is a parse failure |
 | `<!-- procs: N -->` | Run the program with `MAXON_MAX_PROCS=N` in its environment, pinning the scheduler's processor count; `N` is decimal digits with an optional leading `+`, from 1 to 2147483647, the same values the scheduler honours |
 | `<!-- preempt: off -->` | Run the program with `MAXON_PREEMPT=off` in its environment, so the monitor takes no processor from the thread holding it; `off` is the only value |
 | `<!-- env: NAME=VALUE -->` | Run the program with `NAME` set to `VALUE` in its environment, on every lane. Repeatable, one variable per line. `NAME` is letters, digits and `_`, not starting with a digit, and is none of the variables the harness sets itself (`MAXON_MAX_PROCS`, `MAXON_PREEMPT`, `MAXON_TRACK_DESCENDANTS`, which it sets on macOS; use `procs` and `preempt` for the first two); `VALUE` is printable text and may be empty. A line with no `=`, a name set twice, or a value holding a control character is a parse failure. `MAXON_HASH_SEED` or `MAXON_HASH_TIER` set here replaces the run's value for this case's program |
-| `<!-- stdin: hold -->` / `<!-- stdin: after "<line>" -->` | Give the program a stdin that blocks. `hold` is a pipe nobody ever writes to, so a read blocks for the program's whole life; `after "<line>"` writes one line (`hello`) and closes the pipe once the program's stdout shows `<line>`, so the read blocks and then completes. The line is one non-empty double-quoted run, matched against whole stdout lines exactly. The feed waits on the program's output alone, so the order "the program printed `<line>`, then the read returned" holds by construction; a program that never prints `<line>` keeps a stdin that blocks as `hold`'s does. This compiler's runner feeds `after "<line>"` and skips a case that says `hold`, which feeds nothing and ends only at the deadline. Without the marker stdin is the null device and every read answers at once with EOF, whatever the runner's own standard input is |
+| `<!-- stdin: after "<line>" -->` | Give the program a stdin that blocks: it writes one line (`hello`) and closes the pipe once the program's stdout shows `<line>`, so the read blocks and then completes. The line is one non-empty double-quoted run, matched against whole stdout lines exactly. The feed waits on the program's output alone, so the order "the program printed `<line>`, then the read returned" holds by construction; a program that never prints `<line>` keeps a stdin that blocks until its deadline. Without the marker stdin is the null device and every read answers at once with EOF, whatever the runner's own standard input is |
 | `<!-- runs: alone -->` | Run the case's program with no other case's program running beside it: the harness runs a spec's `alone` cases as a job of their own, after every other job has finished, and starts nothing else while it runs. It is for a program whose peak memory is set by a runtime limit, such as a green thread's stack grown to its 1 GiB maximum; `alone` is the only value |
-| `<!-- tier: stdlib -->`, `<!-- tier: stdlib/<module> -->` | Compile the case as library-tier source: its files are staged inside a private copy of `stdlib/`, so the case may name what only sources of the `stdlib/` and `runtime/` the running compiler compiles with and of the `maxon-bin/` of the checkout that built it or pins it as its seed may (`__Builtins`, `.managed`, `__ManagedMemory`, `cstring`; E3185 elsewhere) and sees the unmarked declarations of `stdlib/` that a program outside it cannot (E3008). An unmarked declaration is visible in its declaring directory's subtree, so `stdlib` stages the case at the `stdlib/` root, where it sees the root files' unmarked declarations, and `stdlib/<module>` (for example `stdlib/net/tls`) stages it in that module's directory, where it sees that module's as well as the root files', and compiles with the module's files of tests that are not run by hand, whose helpers it may call (the replay seams of `stdlib/net/tls`); a directory that is no module of the library is a parse failure naming it. `maxon lint` of the library reads such a case as module code, as it reads a file of tests: its uses count as uses of that module's declarations (a seam that only staged cases call is no `E3219`), and nothing of the case is judged. It is for a case whose subject is that surface; a case that only uses one reaches it through the safe standard-library API. The case runs in a program of its own. The directive stages a case only in a spec file below the `specs/` of the compiler's home, which only a checkout's compiler has; in any other `.md` file it is a fault of the file, refused at the directive's line, and no case of the file runs. |
+| `<!-- tier: stdlib -->`, `<!-- tier: stdlib/<module> -->` | Compile the case as library-tier source: its files are staged inside a private copy of `stdlib/`, so the case may name what only sources of the `stdlib/` and `runtime/` the running compiler compiles with and of the `maxon-bin/` of the checkout that built it or pins it as its seed may (`__Builtins`, `.managed`, `__ManagedMemory`, `cstring`; E3185 elsewhere) and sees the unmarked declarations of `stdlib/` that a program outside it cannot (E3008). An unmarked declaration is visible in its declaring directory alone, so `stdlib` stages the case at the `stdlib/` root, which holds no file of the library, and `stdlib/<module>` (for example `stdlib/net/tls`) stages it in that module's directory, where it sees that module's unmarked declarations and no other module's, and compiles with the module's files of tests that are not run by hand, whose helpers it may call (the replay seams of `stdlib/net/tls`); a directory that is no module of the library is a parse failure naming it. `maxon lint` of the library reads such a case as module code, as it reads a file of tests: its uses count as uses of that module's declarations (a seam that only staged cases call is no `E3219`), and nothing of the case is judged. It is for a case whose subject is that surface; a case that only uses one reaches it through the safe standard-library API. The case runs in a program of its own. The directive stages a case only in a spec file below the `specs/` of the compiler's home, which only a checkout's compiler has; in any other `.md` file it is a fault of the file, refused at the directive's line, and no case of the file runs. |
 | `<!-- process: own -->` | Accepted and needs nothing: every case compiles and runs in a program of its own. It marks a case that observes state the whole process shares |
 
-A spec file of this repository's `specs/` also carries the lines of the conversion from maxon's specs, which are claimed comment lines like the directives above and which "The spec tests" in [COMPILER.md](COMPILER.md#the-spec-tests) describes: `<!-- skip: reason -->`, `<!-- skip-on: targets: reason -->`, `<!-- manual: reason -->` and `<!-- deadline: reason -->`.
+A case may also carry the marks `<!-- manual: reason -->`, which a run leaves the case out for unless it is given `--manual`, and a `<!-- skip: ... -->` line whose reason names the filed issue the case waits on, `maxon-lang/maxon#N`. They are claimed comment lines like the directives above ("The spec tests" in [COMPILER.md](COMPILER.md#the-spec-tests)). A `skip` line with any other reason is a parse failure: a case is left out by its target, its host or its flags. No line gives a case a longer deadline: an executable whose link starts a process of the host has 30 seconds, and any other 10 ("The spec tests").
 
 #### Which lanes a case excludes
 
@@ -377,8 +280,7 @@ rows, and `specs/passed.txt` is the native targets'.
 
 A case holds one block of each kind: one ` ```maxon ` program, one ` ```exitcode `, one each of the portable
 ` ```stdout `, ` ```stderr ` and ` ```maxoncstderr `, one target-qualified block per target, and one
-` ```log-trace ` block (or maxon's ` ```mm-trace `, which a case skipped here carries). ` ```RequiredData `, ` ```RequiredRdata ` and
-` ```RequiredFunctions ` blocks accumulate. A fence is three or more backticks after the line's indent, then the
+` ```log-trace ` block. A fence is three or more backticks after the line's indent, then the
 block's tag, which holds no backtick (a line such as ` ```x ``` and more ` is prose with inline code); a block closes on a line holding only as many backticks or more.
 
 Prose blocks, a bare ` ``` ` fence or ` ```text `, are skipped whole wherever they sit in the region, so
@@ -391,40 +293,34 @@ child. No marker asks for it.
 The harness reads a spec strictly. A claim a spec file makes is honoured or refused, and each refusal is a
 parse failure naming the file and line, and the run exits 1. It refuses:
 
+- a carriage return anywhere in the file (a CR LF line ending), refused at the first one: the program's output is compared
+  with a block as written after the program's own carriage returns are dropped, so such a file fails every case; save it with LF line endings;
 - a test marker above `## Tests`, or one with no `-->` of its own;
 - a `<!-- … -->` comment line in the region that no directive claims, inside a case or outside any (a
   misspelling, or a marker newer than the parser); the failure lists the directives above;
 - two comments on one line, a directive repeated in one case (`env` repeats, once for each variable), a second
-  `manual`, `deadline` or `positions` line, or a comment line written after the case's first fence;
-- a flag written with a value: `MmTrace`, `LogTrace`, `AsyncTrace`, `DebugInfo`, `Bootstrap` and `PoisonFreed` match by their
+  `manual` or `skip` line, or a comment line written after the case's first fence;
+- a flag written with a value: `LogTrace`, `AsyncTrace`, `DebugInfo` and `Bootstrap` match by their
   whole body, so `<!-- DebugInfos -->` is a comment line that no directive claims;
 - a valued directive with an unrecognized value, an `env` line that sets a variable the harness sets itself, and
   a `tier` that names no directory of the library;
-- an `unsupported-targets` or `skip-on` list that names a target twice, names one this compiler does not have, or
+- an `unsupported-targets` list that names a target twice, names one this compiler does not have, or
   names every one;
 - a tagged fence outside any case other than ` ```text `, a case with no ` ```maxon ` block, a second ` ```maxon `
-  block, and a case with no block that pins a result (a `TargetIr`, `RequiredFunctions`, `RequiredData` or
-  `RequiredRdata` block pins none);
-- a result fence of no kind this document names, a second block of a kind the case holds one of, an unqualified
-  `TargetIr` fence, and a target-qualified fence naming no target of this compiler;
+  block, and a case with no block that pins a result;
+- a result fence of no kind this document names, a second block of a kind the case holds one of, and a target-qualified fence naming no target of this compiler;
 - a block the file ends inside, and a tagged fence opened inside a block;
-- a case whose trace markers and capture blocks name more than one family between them: `<!-- MmTrace -->` and
-  `<!-- LogTrace -->`, a marker and a block of another family, or an ` ```mm-trace ` and a ` ```log-trace ` block,
-  refused at the marker or block that brings in the second family.
+- a case whose trace markers and capture blocks name more than one family between them: `<!-- AsyncTrace -->` and
+  `<!-- LogTrace -->`, or `<!-- AsyncTrace -->` and a ` ```log-trace ` block, refused at the marker or block that
+  brings in the second family.
 
 A comment line is one comment, the case's marker as any other. Each refusal names the line of what it refuses, and a
 file with several is refused at the earliest of them.
 
-### mm-trace blocks
+### Trace blocks
 
-An ` ```mm-trace ` block, with the `<!-- MmTrace -->` directive that selects the same mode, is maxon's assertion of a
-program's memory-management events: heap allocations, reference-count transitions and frees, read from the
-`--debugstream` ring under `maxon monitor --filter=mm`. This compiler has no such events: a value has one owner and its
-drop is emitted where its scope ends, and the debug stream carries the log family alone (see
-[MEMORY_MANAGEMENT.md](MEMORY_MANAGEMENT.md#debugging-memory)). A case that carries the block or the directive is
-skipped. What a case about memory pins here is its ` ```exitcode `, since an
-executable built with `--count-allocations` (the spec tests are built with it) exits with 99 when a box is still
-live after `main`.
+A case about memory pins its ` ```exitcode `: an executable built with `--count-allocations` (the spec tests are built with
+it) exits with 99 when a box is still live after `main` (see [MEMORY_MANAGEMENT.md](MEMORY_MANAGEMENT.md#debugging-memory)).
 
 A ` ```log-trace ` block asserts the log family the same way: the case's program is built with `--debugstream`, run
 under the monitor, and the events it wrote through `__DebugStream` are compared to the block after their timestamps and
@@ -590,8 +486,7 @@ case runs in a process of its own.
 
 1. Create or edit `specs/<feature-name>.md`.
 2. Run `spec-test --filter=<feature-name>`.
-3. Implement until tests pass. A case that pins emitted code belongs in `ir-specs/<feature-name>.md` in maxon, which
-   this release does not carry (see [Pinning emitted code](#pinning-emitted-code)).
+3. Implement until tests pass. A claim about emitted code belongs in `tests/ir/` (see [Pinning emitted code](#pinning-emitted-code)).
 4. Check the case against the list below.
 
 What a case must pin:

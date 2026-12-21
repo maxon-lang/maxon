@@ -8,25 +8,24 @@ category: semantics
 
 ## Documentation
 
-A `let` forbids only reassigning its name; it may bind any value. A `let` binds the record a value names, so a write
-made through any other name of that record is seen through the `let`:
+A `let` forbids reassigning its name and writing the value it holds. It binds a value of its own, which is:
 
 - a fresh record no other name reaches (`let x = Box.create(1)`);
 - a read-only value, such as a module `let`'s record;
-- a part of a parameter (`let z = p.child`);
-- state something may still write, such as a field of a writable `self`, an element of a `var` container, a
-  getter's result on a `var` holder, or a `var` record a container also holds.
+- a part of a parameter, read (`let z = p.child`);
+- a copy of state something else owns (`let b = self.box.clone()`).
 
-A `let` of a record local moves the local (`let x = b`) in the cases the move rules cover, and reading `b` afterwards is then `E3102`.
+State that another name owns, such as a field of `self`, an element of a container or a field of a lent record, is
+not bound, stored or returned without the copy: moving it out of its place is `E3900`, and the fix is `.clone()`.
 
-A `let` record may be stored where something may write it, and read again afterwards: the holder and the `let`
-name one record, and a write through the holder is seen through the `let`.
+A `let` of a record local moves the local (`let x = b`), and reading `b` afterwards is `E3102`. A record stored where
+something may write it, in a holder, a container or a `let` field, is taken by `consumes`, so the name that held it is
+moved too and is not read again.
 
 ## Tests
 
-<!-- test: let-binding-capabilities.a-let-of-a-field-of-a-writable-receiver-sees-the-later-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`bump` writes `self`, so `self.box` is writable state, and the `let` sees the write made one line later.
+<!-- test: let-binding-capabilities.error.a-let-of-a-field-of-self-is-a-move-and-is-refused -->
+`bump` writes `self`, so `self.box` is state of the receiver, and a `let` of it would move it out of `self`: it is refused, E3900.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -46,29 +45,25 @@ type Holder
 		return Self{box: Box.create(1)}
 	end 'create'
 
-	function bump() returns Count
+	function bump(mutates self) returns Count
 		let b = self.box
-		self.box.n = self.box.n + 1
+		self.box.n = try self.box.n + 1 otherwise panic("out of range")
 		return b.n
 	end 'bump'
 end 'Holder'
 
 function main() returns ExitCode
-	let holder = Holder.create()
+	var holder = Holder.create()
 	print("{holder.bump()}\n")
 	return 0
 end 'main'
 ```
-```stdout
-2
-```
-```exitcode
-0
+```maxoncstderr
+error E3900: <fragment>:20:16: 'self.box' is borrowed, not owned, so it cannot be moved into variable 'b'; use 'self.box.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: let-binding-capabilities.a-let-of-an-element-of-a-var-array-sees-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-An element of a `var` array is writable state: `again` names the same record and writes it, and `w` sees the write.
+<!-- test: let-binding-capabilities.error.a-let-of-an-element-of-a-var-array-borrows-it-and-cannot-write-it -->
+`w` and `again` bind the element `boxes` holds, which each only borrows: a write through `again` is refused, E2013, and the fix is to change the array itself or copy the element into a var.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -84,7 +79,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let boxes = Boxes.create(0)
+	var boxes = Boxes.create(0)
 	boxes.push(Box.create(1))
 	let w = try boxes.get(0) otherwise return 1
 	let again = try boxes.get(0) otherwise return 2
@@ -93,16 +88,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-5
-```
-```exitcode
-0
+```maxoncstderr
+error E2013: <fragment>:19:2: 'again' borrows part of what the call it is bound to lends from and cannot be changed; change the subject itself instead of a binding of it, or copy it into a var first: 'var x = again.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: let-binding-capabilities.a-let-of-a-getter-result-on-a-var-sees-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`grab` hands back the record `holder` stores, and `grow` writes the record the `let` names.
+<!-- test: let-binding-capabilities.error.a-getter-cannot-return-the-record-a-var-holder-stores -->
+`grab` would hand back the record `holder` stores, which `self` only borrows: returning it is refused, E3900, and the fix is the copy, `self.box.clone()`.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -126,24 +117,21 @@ type Holder
 		return self.box
 	end 'grab'
 
-	function grow()
+	function grow(mutates self)
 		self.box.n = 5
 	end 'grow'
 end 'Holder'
 
 function main() returns ExitCode
-	let holder = Holder.create()
+	var holder = Holder.create()
 	let b = holder.grab()
 	holder.grow()
 	print("{b.n}\n")
 	return 0
 end 'main'
 ```
-```stdout
-5
-```
-```exitcode
-0
+```maxoncstderr
+error E3900: <fragment>:20:15: 'self.box' is borrowed, not owned, so it cannot be moved into the return value; use 'self.box.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: let-binding-capabilities.a-let-of-a-fresh-record-is-accepted -->
@@ -242,9 +230,8 @@ end 'main'
 0
 ```
 
-<!-- test: let-binding-capabilities.a-fresh-let-kept-by-a-callee-and-read-again-sees-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`register` keeps its parameter in a module holder and `clobber` writes it there, so `a` reads 99 after the call: both names are the one record.
+<!-- test: let-binding-capabilities.error.a-fresh-let-kept-by-a-callee-is-moved-and-cannot-be-read-again -->
+`register` takes `b` and keeps it in a holder, so the call moves `a`, and the later read of `a` is refused, E3102: the holder and the `let` do not name one record.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -260,12 +247,12 @@ end 'Box'
 type Holder
 	export var box as Box
 
-	static function create(box Box) returns Self
+	static function create(consumes box Box) returns Self
 		return Self{box: box}
 	end 'create'
 end 'Holder'
 
-function register(mutates holder Holder, b Box)
+function register(mutates holder Holder, consumes b Box)
 	holder.box = b
 end 'register'
 
@@ -274,7 +261,7 @@ function clobber(mutates holder Holder)
 end 'clobber'
 
 function main() returns ExitCode
-	let holder = Holder.create(Box.create(0))
+	var holder = Holder.create(Box.create(0))
 	let a = Box.create(1)
 	register(holder, b: a)
 	clobber(holder)
@@ -282,11 +269,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-99
-```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:33:10: use of moved value 'a': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: let-binding-capabilities.a-fresh-let-kept-by-a-callee-at-its-last-use-is-consumed -->
@@ -335,9 +319,8 @@ end 'main'
 0
 ```
 
-<!-- test: let-binding-capabilities.a-fresh-let-pushed-by-a-callee-and-read-again-sees-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`stash` pushes its parameter into a module array and `bump` writes the element, so `a`, read after the push, sees the write.
+<!-- test: let-binding-capabilities.error.a-fresh-let-pushed-by-a-callee-is-moved-and-its-element-is-not-writable -->
+`stash` takes `b` and pushes it into an array, so the call moves `a` and the later read of `a` is refused, E3102; `bump` binds the element the array holds, which it only borrows, so its write is refused too, E2013.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -352,7 +335,7 @@ type Box
 	end 'create'
 end 'Box'
 
-function stash(mutates kept Boxes, b Box)
+function stash(mutates kept Boxes, consumes b Box)
 	kept.push(b)
 end 'stash'
 
@@ -362,7 +345,7 @@ function bump(mutates kept Boxes)
 end 'bump'
 
 function main() returns ExitCode
-	let kept = Boxes.create(0)
+	var kept = Boxes.create(0)
 	let a = Box.create(1)
 	stash(kept, b: a)
 	bump(kept)
@@ -370,16 +353,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-99
-```
-```exitcode
-0
+```maxoncstderr
+error E2013: <fragment>:20:2: 'w' borrows part of what the call it is bound to lends from and cannot be changed; change the subject itself instead of a binding of it, or copy it into a var first: 'var x = w.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: <fragment>:28:10: use of moved value 'a': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: let-binding-capabilities.a-let-of-a-var-a-container-holds-sees-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`a` is a `var` the array also holds, and the write through the element reaches the record `b` names.
+<!-- test: let-binding-capabilities.error.a-var-pushed-into-a-container-is-moved-and-its-element-is-not-writable -->
+`boxes.push(a)` moves `a` into the array, so the later `let b = a` is refused, E3102, and the element `w` binds is borrowed, so the write through it is refused, E2013.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -395,8 +375,8 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let boxes = Boxes.create(0)
-	let a = Box.create(1)
+	var boxes = Boxes.create(0)
+	var a = Box.create(1)
 	a.n = 2
 	boxes.push(a)
 	let b = a
@@ -406,16 +386,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-9
-```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:19:10: use of moved value 'a': its ownership moved to parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: <fragment>:21:2: 'w' borrows part of what the call it is bound to lends from and cannot be changed; change the subject itself instead of a binding of it, or copy it into a var first: 'var x = w.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: let-binding-capabilities.a-let-of-a-callees-result-that-is-its-written-parameter-sees-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`touch` writes its parameter and returns it, so its result is `a`'s record and `x` names it.
+<!-- test: let-binding-capabilities.error.a-callee-that-writes-and-returns-its-parameter-moves-the-argument -->
+`touch` takes its parameter, writes it and returns it, so the call moves `a` into the result `x` names, and the later write to `a` is refused, E3102.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -428,29 +405,26 @@ type Box
 	end 'create'
 end 'Box'
 
-function touch(b Box) returns Box
-	b.n = 1
-	return b
+function touch(consumes b Box) returns Box
+	var c = b
+	c.n = 1
+	return c
 end 'touch'
 
 function main() returns ExitCode
-	let a = Box.create(3)
+	var a = Box.create(3)
 	let x = touch(a)
 	a.n = 5
 	print("{x.n}\n")
 	return 0
 end 'main'
 ```
-```stdout
-5
-```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:21:2: use of moved value 'a': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: let-binding-capabilities.a-let-of-a-parameter-a-later-call-writes-sees-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`id` hands back `p` itself and `bump` writes `p`, so `x` reads the write.
+<!-- test: let-binding-capabilities.error.a-parameter-handed-to-a-consuming-callee-is-refused -->
+`id` takes `p` and hands it back, but `p` is only lent to `f`, so passing it on to be taken is refused, E3900, and the fix is `p.clone()`.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -463,39 +437,37 @@ type Box
 	end 'create'
 end 'Box'
 
-function id(b Box) returns Box
+function id(consumes b Box) returns Box
 	return b
 end 'id'
 
-function bump(b Box)
+function bump(mutates b Box)
 	b.n = 9
 end 'bump'
 
-function f(p Box) returns Count
+function f(mutates p Box) returns Count
 	let x = id(p)
 	bump(p)
 	return x.n
 end 'f'
 
 function main() returns ExitCode
-	let a = Box.create(1)
+	var a = Box.create(1)
 	print("{f(a)}\n")
 	return 0
 end 'main'
 ```
-```stdout
-9
-```
-```exitcode
-0
+```maxoncstderr
+error E3900: <fragment>:21:13: 'p' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: let-binding-capabilities.error.a-let-of-a-var-a-later-closure-captures-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 `let x = b` moves `b`, so the closure that captures `b` afterwards uses a moved value.
 
 ```maxon
 typealias Count = int(0 to 1000)
+
+typealias Mutator = function() returns Count mutates captures
 
 type Box
 	export var n as Count
@@ -508,34 +480,36 @@ end 'Box'
 type Holder
 	export var box as Box
 
-	static function create(box Box) returns Self
+	static function create(consumes box Box) returns Self
 		return Self{box: box}
 	end 'create'
 end 'Holder'
 
-function register(mutates holder Holder, b Box) returns Count
+function register(mutates holder Holder, consumes b Box) returns Count
 	holder.box = b
 	return 0
 end 'register'
+
+function run(mutates action Mutator) returns Count
+	return action()
+end 'run'
 
 function main() returns ExitCode
 	var holder = Holder.create(Box.create(0))
 	var b = Box.create(1)
 	b.n = 2
 	let x = b
-	let f = function() gives register(holder, b: b)
-	_ = f()
+	_ = run(function() gives register(holder, b: b))
 	print("{x.n}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:30:47: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:36:47: use of moved value 'b': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: let-binding-capabilities.an-element-of-a-lent-parameter-kept-in-a-let-field-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`ms` is lent for the call, so its elements are the caller's records; a `let` field keeps one past the call, and `main`'s write through `w` is seen through it.
+<!-- test: let-binding-capabilities.error.an-element-of-a-lent-parameter-is-not-kept-in-a-let-field -->
+`ms` is lent for the call, so its elements are the caller's, and a loop element is borrowed: handing one to a `let` field that keeps it is refused, E3900, and so is the write through the element `w` binds, E2013.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -555,13 +529,13 @@ end 'Box'
 type H
 	export let m as Box
 
-	static function create(m Box) returns Self
+	static function create(consumes m Box) returns Self
 		return Self{m: m}
 	end 'create'
 end 'H'
 
 function wrap(ms Boxes) returns Hs
-	let hs = Hs.create(0)
+	var hs = Hs.create(0)
 	for m in ms 'each'
 		hs.push(H.create(m))
 	end 'each'
@@ -569,7 +543,7 @@ function wrap(ms Boxes) returns Hs
 end 'wrap'
 
 function main() returns ExitCode
-	let ms = Boxes.create(0)
+	var ms = Boxes.create(0)
 	ms.push(Box.create(1))
 	let hs = wrap(ms)
 	let w = try ms.get(0) otherwise return 1
@@ -579,11 +553,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-7
-```
-```exitcode
-0
+```maxoncstderr
+error E3900: <fragment>:27:20: 'm' is borrowed, not owned, so it cannot be moved into parameter 'm'; use 'm.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: <fragment>:37:2: 'w' borrows part of what the call it is bound to lends from and cannot be changed; change the subject itself instead of a binding of it, or copy it into a var first: 'var x = w.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: let-binding-capabilities.a-fresh-let-kept-on-one-arm-of-a-ternary-is-consumed-on-that-path -->
@@ -759,9 +731,8 @@ end 'main'
 0
 ```
 
-<!-- test: let-binding-capabilities.a-fresh-let-pushed-on-an-else-arm-that-falls-through-and-read-again-sees-the-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The `then` arm returns, but the `else` arm falls through to the read after the `if`, so `stash(a)` is not `a`'s last use on that path, and the read sees the write.
+<!-- test: let-binding-capabilities.error.a-fresh-let-pushed-on-an-else-arm-that-falls-through-is-moved-for-the-read-after-it -->
+The `then` arm returns, but the `else` arm falls through to the read after the `if`, so `stash(a)` moves `a` on that path, and the read is refused, E3102.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -776,7 +747,7 @@ type Box
 	end 'create'
 end 'Box'
 
-function stash(mutates kept Boxes, b Box)
+function stash(mutates kept Boxes, consumes b Box)
 	kept.push(b)
 end 'stash'
 
@@ -786,7 +757,7 @@ function bump(mutates kept Boxes)
 end 'bump'
 
 function main() returns ExitCode
-	let kept = Boxes.create(0)
+	var kept = Boxes.create(0)
 	let a = Box.create(1)
 	if kept.count() > 5 'never'
 		return 1
@@ -798,11 +769,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-99
-```
-```exitcode
-0
+```maxoncstderr
+error E2013: <fragment>:20:2: 'w' borrows part of what the call it is bound to lends from and cannot be changed; change the subject itself instead of a binding of it, or copy it into a var first: 'var x = w.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: <fragment>:32:10: use of moved value 'a': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: let-binding-capabilities.a-let-destructure-that-names-only-a-scalar-of-a-writable-result-is-accepted -->
@@ -839,9 +808,8 @@ end 'main'
 0
 ```
 
-<!-- test: let-binding-capabilities.a-let-destructure-that-names-a-writable-record-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The same call with the record element named `x`: `x` is bound to `a`'s record, which `a` goes on to write.
+<!-- test: let-binding-capabilities.error.a-callee-that-returns-its-parameter-in-a-tuple-moves-the-argument -->
+`touchPair` takes its parameter and returns it inside a tuple, so the call moves `a` into the record `x` names, and the later write to `a` is refused, E3102.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -854,29 +822,26 @@ type Box
 	end 'create'
 end 'Box'
 
-function touchPair(b Box) returns (Box, Count)
-	b.n = 1
-	return (b, 0)
+function touchPair(consumes b Box) returns (Box, Count)
+	var c = b
+	c.n = 1
+	return (c, 0)
 end 'touchPair'
 
 function main() returns ExitCode
-	let a = Box.create(3)
+	var a = Box.create(3)
 	let (x, k) = touchPair(a)
 	a.n = 5
 	print("{x.n} {k}\n")
 	return 0
 end 'main'
 ```
-```stdout
-5 0
-```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:21:2: use of moved value 'a': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: let-binding-capabilities.a-tuple-of-let-fields-is-read-after-it-is-bound-with-let-and-returned-on -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The tuple a call returns holds the records of the `let` fields: `let (a, b)` and a `let` tuple read it, and a function may hand it on.
+The tuple a call returns holds copies of the `let` fields: `let (a, b)` and a `let` tuple read it, and a function may hand it on.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -893,13 +858,13 @@ type Pair
 	export let left as Box
 	export let right as Box
 
-	static function create(left Box, right Box) returns Self
+	static function create(consumes left Box, consumes right Box) returns Self
 		return Self{left: left, right: right}
 	end 'create'
 end 'Pair'
 
 function ends(p Pair) returns (Box, Box)
-	return (p.left, p.right)
+	return (p.left.clone(), p.right.clone())
 end 'ends'
 
 function relay(p Pair) returns (Box, Box)
@@ -909,7 +874,7 @@ end 'relay'
 function main() returns ExitCode
 	let p = Pair.create(Box.create(1), right: Box.create(2))
 	let (a, b) = relay(p)
-	let t = (p.left, p.right)
+	let t = (p.left.clone(), p.right.clone())
 	let u = ends(p)
 	print("{a.n} {b.n} {t.0.n} {t.1.n} {u.0.n} {p.left.n}\n")
 	return 0
@@ -922,9 +887,8 @@ end 'main'
 0
 ```
 
-<!-- test: let-binding-capabilities.a-tuple-of-let-fields-destructured-into-a-var-is-accepted -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-`ends` returns a tuple holding two `let` fields. Destructuring it with `var` makes the first name another name for `p.left`.
+<!-- test: let-binding-capabilities.error.a-tuple-of-the-fields-of-a-lent-record-is-not-returned -->
+`ends` would return a tuple holding two fields of a record it only borrows, which a tuple literal would move out of it: each is refused, E3900, and the fix is the copy, `p.left.clone()`.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -941,7 +905,7 @@ type Pair
 	export let left as Box
 	export let right as Box
 
-	static function create(left Box, right Box) returns Self
+	static function create(consumes left Box, consumes right Box) returns Self
 		return Self{left: left, right: right}
 	end 'create'
 end 'Pair'
@@ -952,22 +916,19 @@ end 'ends'
 
 function main() returns ExitCode
 	let p = Pair.create(Box.create(1), right: Box.create(2))
-	let (a, _) = ends(p)
+	var (a, _) = ends(p)
 	a.n = 9
 	print("{a.n} {p.left.n}\n")
 	return 0
 end 'main'
 ```
-```stdout
-9 9
-```
-```exitcode
-0
+```maxoncstderr
+error E3900: <fragment>:22:12: 'p.left' is borrowed, not owned, so it cannot be moved into field '0'; use 'p.left.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:22:20: 'p.right' is borrowed, not owned, so it cannot be moved into field '1'; use 'p.right.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: let-binding-capabilities.a-tuple-of-let-fields-returned-by-a-call-and-bound-to-a-var-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The whole tuple a call returns is bound to a `var`.
+<!-- test: let-binding-capabilities.error.a-tuple-literal-of-fields-moves-them-out-of-the-record -->
+A tuple literal of two fields of `p` moves them out of `p`, so the later read of `p.left` is refused, E3102.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -984,111 +945,21 @@ type Pair
 	export let left as Box
 	export let right as Box
 
-	static function create(left Box, right Box) returns Self
+	static function create(consumes left Box, consumes right Box) returns Self
 		return Self{left: left, right: right}
 	end 'create'
 end 'Pair'
 
-function ends(p Pair) returns (Box, Box)
-	return (p.left, p.right)
-end 'ends'
-
 function main() returns ExitCode
 	let p = Pair.create(Box.create(1), right: Box.create(2))
-	let t = ends(p)
+	var t = (p.left, p.right)
 	t.0.n = 9
 	print("{t.0.n} {p.left.n}\n")
 	return 0
 end 'main'
 ```
-```stdout
-9 9
-```
-```exitcode
-0
-```
-
-<!-- test: let-binding-capabilities.a-tuple-literal-of-let-fields-bound-to-a-var-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A tuple literal of `let` fields bound to a `var`.
-
-```maxon
-typealias Count = int(0 to 1000)
-
-type Box
-	export var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Pair
-	export let left as Box
-	export let right as Box
-
-	static function create(left Box, right Box) returns Self
-		return Self{left: left, right: right}
-	end 'create'
-end 'Pair'
-
-function main() returns ExitCode
-	let p = Pair.create(Box.create(1), right: Box.create(2))
-	let t = (p.left, p.right)
-	t.0.n = 9
-	print("{t.0.n} {p.left.n}\n")
-	return 0
-end 'main'
-```
-```stdout
-9 9
-```
-```exitcode
-0
-```
-
-<!-- test: let-binding-capabilities.a-tuple-of-let-fields-assigned-to-existing-vars-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A tuple assignment to existing `var` names.
-
-```maxon
-typealias Count = int(0 to 1000)
-
-type Box
-	export var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Pair
-	export let left as Box
-	export let right as Box
-
-	static function create(left Box, right Box) returns Self
-		return Self{left: left, right: right}
-	end 'create'
-end 'Pair'
-
-function ends(p Pair) returns (Box, Box)
-	return (p.left, p.right)
-end 'ends'
-
-function main() returns ExitCode
-	let p = Pair.create(Box.create(1), right: Box.create(2))
-	var a = Box.create(5)
-	(a, _) = ends(p)
-	a.n = 9
-	print("{a.n} {p.left.n}\n")
-	return 0
-end 'main'
-```
-```stdout
-9 9
-```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:25:25: 'p.left.n' overlaps 'p.left', which was moved into field '0' at line 23; assign 'p.left' again before using it
 ```
 
 <!-- test: let-binding-capabilities.a-tuple-of-let-fields-stored-into-a-var-field-is-accepted -->
@@ -1141,9 +1012,8 @@ end 'main'
 0
 ```
 
-<!-- test: let-binding-capabilities.a-tuple-of-let-fields-passed-to-a-function-that-writes-it-is-accepted -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
-`bump` writes through its tuple parameter, and the tuple holding `p`'s `let` fields may be passed to it.
+<!-- test: let-binding-capabilities.error.a-tuple-of-fields-is-no-place-for-a-function-that-writes-it -->
+`bump` writes through its tuple parameter, which is no place a call result can fill: passing `ends(p)` is refused, E2013, and `ends` itself is refused for moving `p`'s fields into the tuple, E3900.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1160,7 +1030,7 @@ type Pair
 	export let left as Box
 	export let right as Box
 
-	static function create(left Box, right Box) returns Self
+	static function create(consumes left Box, consumes right Box) returns Self
 		return Self{left: left, right: right}
 	end 'create'
 end 'Pair'
@@ -1169,7 +1039,7 @@ function ends(p Pair) returns (Box, Box)
 	return (p.left, p.right)
 end 'ends'
 
-function bump(t (Box, Box))
+function bump(mutates t (Box, Box))
 	t.0.n = 9
 end 'bump'
 
@@ -1180,11 +1050,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-9
-```
-```exitcode
-0
+```maxoncstderr
+error E3900: <fragment>:22:12: 'p.left' is borrowed, not owned, so it cannot be moved into field '0'; use 'p.left.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:22:20: 'p.right' is borrowed, not owned, so it cannot be moved into field '1'; use 'p.right.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: <fragment>:31:7: the 'mutates' parameter 't' changes its argument, so pass a variable, or a field or an element of one
 ```
 
 <!-- test: let-binding-capabilities.a-tuple-of-let-fields-pushed-into-an-array-is-accepted -->
@@ -1233,9 +1102,8 @@ end 'main'
 0
 ```
 
-<!-- test: let-binding-capabilities.a-let-tuple-with-a-let-field-column-and-a-var-column-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The first column of the tuple is a `let` field's record. The second is the `var` `p`'s record, which `bump` writes, and the `let` that holds the tuple sees the write.
+<!-- test: let-binding-capabilities.error.a-tuple-column-that-moves-a-field-and-a-var-is-not-read-back -->
+The first column of the tuple moves a `let` field's record out of `q`, the second moves `p`, which `bump` goes on to write: the read of `p` after the move is refused, E3102, and so is the read of `q.left`.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1252,138 +1120,35 @@ type Pair
 	export let left as Box
 	export let right as Box
 
-	static function create(left Box, right Box) returns Self
+	static function create(consumes left Box, consumes right Box) returns Self
 		return Self{left: left, right: right}
 	end 'create'
 end 'Pair'
 
-function id(b Box) returns Box
+function id(consumes b Box) returns Box
 	return b
 end 'id'
 
-function bump(b Box)
-	b.n = b.n + 1
+function bump(mutates b Box)
+	b.n = try b.n + 1 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
 	let q = Pair.create(Box.create(1), right: Box.create(2))
-	let p = Box.create(5)
+	var p = Box.create(5)
 	let t = (q.left, id(p))
 	bump(p)
 	print("{t.1.n} {q.left.n}\n")
 	return 0
 end 'main'
 ```
-```stdout
-6 1
-```
-```exitcode
-0
-```
-
-<!-- test: let-binding-capabilities.a-let-destructure-of-a-tuple-with-a-var-column-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The same tuple destructured with `let`.
-
-```maxon
-typealias Count = int(0 to 1000)
-
-type Box
-	export var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Pair
-	export let left as Box
-	export let right as Box
-
-	static function create(left Box, right Box) returns Self
-		return Self{left: left, right: right}
-	end 'create'
-end 'Pair'
-
-function id(b Box) returns Box
-	return b
-end 'id'
-
-function bump(b Box)
-	b.n = b.n + 1
-end 'bump'
-
-function main() returns ExitCode
-	let q = Pair.create(Box.create(1), right: Box.create(2))
-	let p = Box.create(5)
-	let (_, y) = (q.left, id(p))
-	bump(p)
-	print("{y.n} {q.left.n}\n")
-	return 0
-end 'main'
-```
-```stdout
-6 1
-```
-```exitcode
-0
-```
-
-<!-- test: let-binding-capabilities.a-let-destructure-of-a-tuple-a-call-returns-with-a-var-column-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`ends2` returns a tuple of a `let` field and its second argument. The argument is the `var` `p`'s record, and the second column is bound with `let`.
-
-```maxon
-typealias Count = int(0 to 1000)
-
-type Box
-	export var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Pair
-	export let left as Box
-	export let right as Box
-
-	static function create(left Box, right Box) returns Self
-		return Self{left: left, right: right}
-	end 'create'
-end 'Pair'
-
-function id(b Box) returns Box
-	return b
-end 'id'
-
-function bump(b Box)
-	b.n = b.n + 1
-end 'bump'
-
-function ends2(a Pair, b Box) returns (Box, Box)
-	return (a.left, b)
-end 'ends2'
-
-function main() returns ExitCode
-	let q = Pair.create(Box.create(1), right: Box.create(2))
-	let p = Box.create(5)
-	let (_, y) = ends2(q, b: id(p))
-	bump(p)
-	print("{y.n} {q.left.n}\n")
-	return 0
-end 'main'
-```
-```stdout
-6 1
-```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:33:7: use of moved value 'p': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: <fragment>:34:25: 'q.left.n' overlaps 'q.left', which was moved into field '0' at line 32; assign 'q.left' again before using it
 ```
 
 <!-- test: let-binding-capabilities.a-tuple-of-let-fields-stored-into-a-let-field-is-accepted -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-Both columns of the tuple are `let` fields' records, and a `let` field holds the tuple.
+Both columns of the tuple are copies of `let` fields' records, and a `let` field holds the tuple.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1400,7 +1165,7 @@ type Pair
 	export let left as Box
 	export let right as Box
 
-	static function create(left Box, right Box) returns Self
+	static function create(consumes left Box, consumes right Box) returns Self
 		return Self{left: left, right: right}
 	end 'create'
 end 'Pair'
@@ -1408,14 +1173,14 @@ end 'Pair'
 type Frozen
 	export let held as (Box, Box)
 
-	static function create(h (Box, Box)) returns Self
+	static function create(consumes h (Box, Box)) returns Self
 		return Self{held: h}
 	end 'create'
 end 'Frozen'
 
 function main() returns ExitCode
 	let q = Pair.create(Box.create(1), right: Box.create(2))
-	let fr = Frozen.create((q.left, q.right))
+	let fr = Frozen.create((q.left.clone(), q.right.clone()))
 	print("{fr.held.0.n} {fr.held.1.n} {q.left.n}\n")
 	return 0
 end 'main'
@@ -1469,8 +1234,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-writable-column-of-a-local-tuple-with-a-read-only-column-is-destructured-into-a-var -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-Only the first column of the tuple literal is a `let` field's record. The second column is a fresh box, so `var (_, c)` takes a writable record.
+Only the first column of the tuple literal is a copy of a `let` field's record. The second column is a fresh box, so `var (_, c)` takes a writable record.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1487,13 +1251,13 @@ type Pair
 	export let left as Box
 	export let right as Box
 
-	static function create(left Box, right Box) returns Self
+	static function create(consumes left Box, consumes right Box) returns Self
 		return Self{left: left, right: right}
 	end 'create'
 end 'Pair'
 
 function fresh(p Pair) returns Count
-	let (_, c) = (p.left, Box.create(3))
+	var (_, c) = (p.left.clone(), Box.create(3))
 	c.n = 4
 	return c.n
 end 'fresh'
@@ -1512,8 +1276,7 @@ end 'main'
 ```
 
 <!-- test: let-binding-capabilities.a-writable-column-of-a-tuple-a-call-returns-is-destructured-into-a-var -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-`mixed` returns a `let` field in its first column and a fresh box in its second. Destructuring only the second column with `var` takes a writable record.
+`mixed` returns a copy of a `let` field in its first column and a fresh box in its second. Destructuring only the second column with `var` takes a writable record.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1530,18 +1293,18 @@ type Pair
 	export let left as Box
 	export let right as Box
 
-	static function create(left Box, right Box) returns Self
+	static function create(consumes left Box, consumes right Box) returns Self
 		return Self{left: left, right: right}
 	end 'create'
 end 'Pair'
 
 function mixed(p Pair) returns (Box, Box)
-	return (p.left, Box.create(3))
+	return (p.left.clone(), Box.create(3))
 end 'mixed'
 
 function main() returns ExitCode
 	let p = Pair.create(Box.create(1), right: Box.create(2))
-	let (_, b) = mixed(p)
+	var (_, b) = mixed(p)
 	b.n = 4
 	print("{b.n} {p.left.n}\n")
 	return 0
@@ -1597,52 +1360,8 @@ end 'main'
 0
 ```
 
-<!-- test: let-binding-capabilities.a-let-field-column-of-a-tuple-a-call-returns-is-destructured-into-a-var-beside-a-var-column -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The same `mixed` result destructured with `var` takes the first column, which is the `let` field's record, beside the second.
-
-```maxon
-typealias Count = int(0 to 1000)
-
-type Box
-	export var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Pair
-	export let left as Box
-	export let right as Box
-
-	static function create(left Box, right Box) returns Self
-		return Self{left: left, right: right}
-	end 'create'
-end 'Pair'
-
-function mixed(p Pair) returns (Box, Box)
-	return (p.left, Box.create(3))
-end 'mixed'
-
-function main() returns ExitCode
-	let p = Pair.create(Box.create(1), right: Box.create(2))
-	let (a, _) = mixed(p)
-	a.n = 4
-	print("{a.n} {p.left.n}\n")
-	return 0
-end 'main'
-```
-```stdout
-4 4
-```
-```exitcode
-0
-```
-
-<!-- test: let-binding-capabilities.a-record-below-a-let-field-stored-into-a-tuple-column-is-read-back-into-a-var -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-`m.x.y` lies within the `let` field `x`; the tuple column that holds it is destructured into a `var` and written, and the write reaches `m`.
+<!-- test: let-binding-capabilities.error.a-record-below-a-lent-field-is-not-moved-into-a-tuple-column -->
+`m.x.y` lies within the `let` field `x` of a record `run` only borrows, so a tuple literal that would move it out is refused, E3900.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1658,7 +1377,7 @@ end 'Leaf'
 type Inner
 	export var y as Leaf
 
-	static function create(y Leaf) returns Self
+	static function create(consumes y Leaf) returns Self
 		return Self{y: y}
 	end 'create'
 end 'Inner'
@@ -1666,13 +1385,13 @@ end 'Inner'
 type Outer
 	export let x as Inner
 
-	static function create(x Inner) returns Self
+	static function create(consumes x Inner) returns Self
 		return Self{x: x}
 	end 'create'
 end 'Outer'
 
 function run(m Outer) returns Count
-	let (r, _) = (m.x.y, 1)
+	var (r, _) = (m.x.y, 1)
 	r.z = 5
 	return r.z
 end 'run'
@@ -1683,16 +1402,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-5 5
-```
-```exitcode
-0
+```maxoncstderr
+error E3900: <fragment>:29:20: 'm.x.y' is borrowed, not owned, so it cannot be moved into field '0'; use 'm.x.y.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: let-binding-capabilities.a-result-within-a-tuple-argument-is-written -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`first` returns the first column of the tuple it is passed. The tuple holds a `let` field's record, so the result is that record and writing it writes the field's record.
+<!-- test: let-binding-capabilities.error.a-lent-field-is-not-moved-into-a-tuple-argument -->
+`first` takes a tuple and returns its first column, but the tuple built in the call would move the `let` field `h.r` out of a record `run` only borrows: it is refused, E3900.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1708,17 +1423,17 @@ end 'Rec'
 type Holder
 	export let r as Rec
 
-	static function create(r Rec) returns Self
+	static function create(consumes r Rec) returns Self
 		return Self{r: r}
 	end 'create'
 end 'Holder'
 
-function first(t (Rec, Count)) returns Rec
+function first(consumes t (Rec, Count)) returns Rec
 	return t.0
 end 'first'
 
 function run(h Holder) returns Count
-	let r = first((h.r, 1))
+	var r = first((h.r, 1))
 	r.v = 5
 	return r.v
 end 'run'
@@ -1729,62 +1444,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-5 5
-```
-```exitcode
-0
+```maxoncstderr
+error E3900: <fragment>:25:19: 'h.r' is borrowed, not owned, so it cannot be moved into field '0'; use 'h.r.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: let-binding-capabilities.a-fresh-tuple-holding-a-writable-record-is-accepted-by-a-let-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The tuple is fresh, and its second column is the record `id(p)` hands back, which is `p`'s; `bump` writes `p` after the `let` field has been given the tuple.
-
-```maxon
-typealias Count = int(0 to 1000)
-
-type Box
-	export var n as Count
-
-	static function create(n Count) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Frozen
-	export let held as (Box, Box)
-
-	static function create(h (Box, Box)) returns Self
-		return Self{held: h}
-	end 'create'
-end 'Frozen'
-
-function id(b Box) returns Box
-	return b
-end 'id'
-
-function bump(b Box)
-	b.n = b.n + 1
-end 'bump'
-
-function main() returns ExitCode
-	let p = Box.create(5)
-	let fr = Frozen.create((Box.create(1), id(p)))
-	bump(p)
-	print("{fr.held.1.n}\n")
-	return 0
-end 'main'
-```
-```stdout
-6
-```
-```exitcode
-0
-```
-
-<!-- test: let-binding-capabilities.a-fresh-record-holding-a-writable-record-is-accepted-by-a-let-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The `Wrap` is fresh, and its `b` field is the record `id(p)` hands back, which is `p`'s; `bump` writes `p` after the `let` field has been given the `Wrap`.
+<!-- test: let-binding-capabilities.error.a-var-moved-into-a-record-kept-by-a-let-field-is-not-written-after -->
+The record is fresh, and its second field is the record `id(p)` hands back, which is `p`'s: the call moves `p`, so the `bump(p)` after the `let` field has been given the record is refused, E3102.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1801,7 +1466,7 @@ type Wrap
 	export var a as Box
 	export var b as Box
 
-	static function create(a Box, b Box) returns Self
+	static function create(consumes a Box, consumes b Box) returns Self
 		return Self{a: a, b: b}
 	end 'create'
 end 'Wrap'
@@ -1809,32 +1474,29 @@ end 'Wrap'
 type Frozen
 	export let held as Wrap
 
-	static function create(h Wrap) returns Self
+	static function create(consumes h Wrap) returns Self
 		return Self{held: h}
 	end 'create'
 end 'Frozen'
 
-function id(b Box) returns Box
+function id(consumes b Box) returns Box
 	return b
 end 'id'
 
-function bump(b Box)
-	b.n = b.n + 1
+function bump(mutates b Box)
+	b.n = try b.n + 1 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
-	let p = Box.create(5)
+	var p = Box.create(5)
 	let fr = Frozen.create(Wrap.create(Box.create(1), b: id(p)))
 	bump(p)
 	print("{fr.held.b.n}\n")
 	return 0
 end 'main'
 ```
-```stdout
-6
-```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:40:7: use of moved value 'p': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: let-binding-capabilities.a-fresh-tuple-of-fresh-records-is-accepted-by-a-let-field -->
@@ -1872,9 +1534,8 @@ end 'main'
 0
 ```
 
-<!-- test: let-binding-capabilities.a-fresh-tuple-holding-a-writable-record-is-accepted-by-a-let-field-literal -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The factory stores the fresh tuple into its own `let` field directly, and `bump` writes `p` after the store.
+<!-- test: let-binding-capabilities.error.a-var-moved-into-a-let-field-literal-is-not-written-after -->
+The tuple is written in the literal of the `let` field, and its second column is the record `id(p)` hands back, which is `p`'s: the call moves `p`, so `bump(p)` is refused, E3102.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -1891,19 +1552,19 @@ type Frozen
 	export let held as (Box, Box)
 
 	static function build() returns Self
-		let p = Box.create(5)
+		var p = Box.create(5)
 		let f = Self{held: (Box.create(1), id(p))}
 		bump(p)
 		return f
 	end 'build'
 end 'Frozen'
 
-function id(b Box) returns Box
+function id(consumes b Box) returns Box
 	return b
 end 'id'
 
-function bump(b Box)
-	b.n = b.n + 1
+function bump(mutates b Box)
+	b.n = try b.n + 1 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
@@ -1912,11 +1573,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-6
-```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:18:8: use of moved value 'p': its ownership moved to parameter 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: let-binding-capabilities.a-fresh-generic-container-kept-by-a-let-field-is-accepted-for-a-writable-item -->
@@ -2186,24 +1844,23 @@ end 'main'
 7
 ```
 
-<!-- test: let-binding-capabilities.a-let-of-a-string-field-of-a-var-keeps-its-value-when-the-field-is-appended-to -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A `String` is a value: a `let` bound to a `String` field of a `var` holds that string as it was, so appending to the field afterwards changes the field and not the `let`.
+<!-- test: let-binding-capabilities.a-let-of-a-string-field-of-a-var-keeps-its-value-when-the-field-is-reassigned -->
+A `String` is a value: a `let` bound to a copy of a `String` field of a `var` holds that string as it was, so assigning the field afterwards changes the field and not the `let`.
 
 ```maxon
 type Holder
 	export var name as String
 
-	static function create(name String) returns Self
+	static function create(consumes name String) returns Self
 		return Self{name: name}
 	end 'create'
 end 'Holder'
 
 function main() returns ExitCode
 	let k = 3
-	let v = Holder.create("ab{k}")
-	let n = v.name
-	v.name.append("XY")
+	var v = Holder.create("ab{k}")
+	let n = v.name.clone()
+	v.name = "{v.name}XY"
 	print("{n} {v.name}\n")
 	return 0
 end 'main'
@@ -2327,9 +1984,8 @@ end 'main'
 1
 ```
 
-<!-- test: let-binding-capabilities.a-merged-isolated-parameter-kept-by-a-let-field-is-accepted -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-`merge attrs` turns the `isolated` parameter back into ordinary data the `let` field owns alone, so the store reads through `merge` to the parameter exactly as `parseMerge` does and takes it like a moved parameter.
+<!-- test: let-binding-capabilities.a-consumed-parameter-kept-by-a-let-field-is-accepted -->
+`attrs` is a consumed parameter, so the store takes it like a moved parameter and the `let` field owns it alone.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -2350,15 +2006,14 @@ type Holder
 	end 'read'
 
 	static function create(consumes attrs Attrs) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{attrs: merge attrs}
+		return Self{attrs: attrs}
 	end 'create'
 end 'Holder'
 
 function main() returns ExitCode
 	let fresh = Attrs.create(5) as Attrs
 	let holder = Holder.create(fresh)
-	return holder.read() as ExitCode
+	return try holder.read() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

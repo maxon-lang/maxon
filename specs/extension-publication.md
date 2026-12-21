@@ -5,24 +5,18 @@ keywords: [extension, method, sibling, implicit-self, corpus, conformer]
 category: type-system
 ---
 
-# What an `extension` PUBLISHES onto its conformer
+# What an `extension` publishes onto its conformer
 
 ## Documentation
 
-An `extension` publishes its methods onto a conformer, and from that moment they are **the conformer's
-methods** — indistinguishable, at every call site, from the ones the conformer's own body declares. Two
-readers have to honour that sentence, and each is described below.
+An `extension` publishes its methods onto a conformer, and from that moment they are the conformer's methods:
+indistinguishable, at every call site, from the ones the conformer's own body declares.
 
 ### A bare call inside an extension body
 
-Inside a method body, a bare `name(…)` resolves to a **sibling method of the enclosing type** before it
-resolves to a free function. Inside an `extension` body the enclosing type is the CONFORMER — so the
-siblings of `extension Box`'s methods are every method `Box` has, wherever it was declared.
-
-The sibling walk is a token walk, and it begins at the **extension's** member list, because a bare call
-here may name a sibling extension method. That walk therefore cannot see the conformer's own body: it is
-a different declaration, possibly in a different file. The conformer's methods have to come from the
-whole-program declaration index instead, which is the only reader that has them all.
+Inside a method body, a bare `name(...)` resolves to a sibling method of the enclosing type before it resolves to a free
+function. Inside the body of an extension of a `type` the enclosing type is the conformer, so the siblings are every method it
+has, wherever it was declared.
 
 ```maxon
 type Box
@@ -38,51 +32,28 @@ extension Box
 end 'Box'
 ```
 
-Two facts are needed per declaration, and the index publishes both under the same
-`<Conformer>.<method>` key: that the declaration EXISTS, and whether it takes a **receiver**. The second
-is not a refinement — a `static` handed a `self` it never declared fails its own arity check, and an
-instance method denied one is called on nothing.
+The body of an extension of an interface is checked once, generic over the conformer: a bare call inside it reaches what the
+interface requires and the methods its extensions declare, and a method that only a conformer has is refused. Its methods are
+dispatched statically, so a bare call to a name that both the extension and a conformer declare runs the extension's.
 
-### A member the corpus declares, reached through the fall-through
+### A member of the library reached through an extension
 
-A receiver whose surface the compiler still synthesizes (`String`, `Character`, `StringIndex`) asks its roster
-first and the CORPUS second: a member the roster does not carry, and a listed module declares, becomes an
-ordinary call to an ordinary declared function. That door has to ask **"is this member declared on this
-type?"** — and it asked *"does the conformer declare it in its own body?"*, which is a different question
-with a different answer for every method an `extension` published.
+A method the library's extension of an interface publishes onto a type is that type's method: `String` implements `Iterable`,
+and the extension of `Iterable` publishes `map`, `filter` and `withIterator` onto it, so a receiver of the corpus reaches them
+though `String`'s own body declares none.
 
-`stdlib/String.maxon` declares `type String implements … Iterable`, and `stdlib/Interfaces.maxon`'s
-`extension Iterable` publishes `map`, `filter` and `withIterator` onto it. All three are `String`
-methods; none is declared in `String`'s own body.
+Two extensions publishing one method name onto one conformer are a duplicate definition, whichever of them is read first.
 
-### The question the two doors must NOT share
+### An extension publishes a conformance too, and it joins the conformer's own
 
-*"Does the conformer declare this in its OWN body?"* is still asked, by exactly one caller: the extension
-fold, deciding whether a conformer's own declaration **shadows** the extension's. That verdict must
-exclude what an extension published, and the exclusion is what makes it independent of FOLD ORDER — two
-extensions publishing one `<Conformer>.<method>` are a genuine duplicate definition and stay `E3006`
-whichever of them folds first, because neither of them is the conformer's own declaration. The doors
-above ask about EXISTENCE and must not inherit that exclusion.
-
-### An extension publishes a CONFORMANCE too, and it JOINS the conformer's own
-
-`extension X implements I` publishes a conformance onto `X` exactly as an extension method publishes a
-method: from that moment `X` implements `I` **as well as** everything its own `implements` clause named.
-The two declarations are a union, never a replacement, and which of them the author wrote first decides
-nothing.
-
-That is worth a pair of cases because the two are recorded as two separate declarations under one
-conformer name — a `type` clause's and an extension's — and a reader that files the second over the first
-answers *"type 'X' does not implement interface 'I'"* about a program that plainly declares it, for
-whichever of the two happens to be written earlier.
+`extension X implements I` publishes a conformance onto `X` as an extension method publishes a method: `X` implements `I` as
+well as everything its own `implements` clause named. The two declarations are a union, never a replacement, and which of them
+the author wrote first decides nothing.
 
 ## Tests
 
 <!-- test: a-bare-call-inside-a-type-extension-reaches-the-conformers-own-method -->
-The headline case. `self.tag()` compiled and bare `tag()` was
-**`E3004: call to undefined function 'tag'`** — two spellings of one call, one of which the language says
-are the same. Nothing about generics is involved; the conformer is generic here only because that is the
-shape the gap was found on.
+The headline case: a bare `tag()` inside an extension of a type is `self.tag()`, two spellings of one call. The conformer is generic here, and nothing about generics is involved.
 ```maxon
 typealias Idx = int(0 to u64.max)
 
@@ -118,10 +89,7 @@ end 'main'
 ```
 
 <!-- test: a-bare-call-inside-a-type-extension-reaches-a-conformer-declared-static -->
-⚠ **THE RECEIVER HALF IS A SEPARATE FACT AND GETTING IT WRONG IS A WRONG REFUSAL.** `Box.of` is
-`static`, so a bare `of(7)` must be called with NO instance; handed the enclosing `self` it would fail
-the arity check on a parameter its author never wrote. The index publishes staticness per declaration for
-exactly this, beside the declaration's visibility and its file.
+`Box.of` is `static`, so a bare `of(7)` is called with no instance: handed the enclosing `self` it would fail the arity check on a parameter its author never wrote.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -148,11 +116,8 @@ end 'main'
 11
 ```
 
-<!-- test: a-bare-call-inside-an-interface-extension-reaches-a-non-requirement-of-the-conformer -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-The same rule where the enclosing declaration is an INTERFACE extension. An interface's own requirements
-already reach this body — they are added to the sibling map from the requirement list — so the case that
-distinguishes the two readers is a conformer method the interface does **not** require: `Five.bonus`.
+<!-- test: error.a-bare-call-inside-an-interface-extension-cannot-reach-a-non-requirement-of-the-conformer -->
+The body of an interface's extension is checked once, generic over the conformer, so a bare call inside it reaches what the interface requires and nothing else: `Five.bonus` is a conformer method the interface does not require, and the call is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -162,7 +127,7 @@ end 'Tagged'
 
 extension Tagged
 	function score() returns Integer
-		return tag() + bonus()
+		return try tag() + bonus() otherwise panic("out of range")
 	end 'score'
 end 'Tagged'
 
@@ -182,16 +147,15 @@ end 'Five'
 
 function main() returns ExitCode
 	let f = Five.make()
-	return f.score() as ExitCode
+	return try f.score() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-35
+```maxoncstderr
+error E3004: <fragment>:10:22: call to undefined function 'bonus'
 ```
 
 <!-- test: a-bare-call-inside-an-extension-reaches-a-method-a-sibling-extension-published -->
-A published method IS the conformer's, so a second extension's body reaches it by the same rule and
-through the same index entry. Nothing here can be answered by reading either extension's own member list.
+A published method is the conformer's, so a second extension's body reaches it by the same rule.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -225,9 +189,7 @@ end 'main'
 ```
 
 <!-- test: a-bare-call-inside-the-type-body-reaches-a-method-an-extension-published -->
-The same gap seen from the other side, and it is the same one sentence: the walk reads ONE declaration's
-member list, so a `type` body could not see what an `extension` published onto it either. `self.tripled()`
-compiled here too; bare `tripled()` was **`E3004: call to undefined function 'tripled'`**.
+The same seen from the other side: a bare `tripled()` inside the `type` body reaches what an extension published onto it, as `self.tripled()` does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -262,11 +224,8 @@ end 'main'
 30
 ```
 
-<!-- test: a-bare-call-reaches-the-conformers-own-body-where-it-shadows-an-extensions -->
-<!-- skip: language difference: an extension of an interface is checked once, generic over the conformer, and its methods are dispatched statically, so a bare call inside it runs the extension's method where maxon's copy for a conformer calls the conformer's own method of that name (docs/DIFFERENCES.md: extension) -->
-The shadow rule, seen from the bare-call door. `Bag` declares its own `has`, so `extension Holder`'s
-`has` is never published onto it and its body is never emitted — a bare `has()` inside a sibling
-extension body must therefore reach `Bag.has`, the only declaration there is. `40 + 3`.
+<!-- test: a-bare-call-inside-an-extension-runs-the-extensions-method-though-the-conformer-declares-one -->
+`Bag` declares its own `has`, and `extension Holder` declares one too. The extension's body is checked once, generic over the conformer, and its methods are dispatched statically, so the bare `has()` inside the sibling `report` runs the extension's `has` (1) and not `Bag.has` (40): `1 + 3`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -280,7 +239,7 @@ extension Holder
 	end 'has'
 
 	function report() returns Integer
-		return has() + only()
+		return try has() + only() otherwise panic("out of range")
 	end 'report'
 end 'Holder'
 
@@ -300,17 +259,15 @@ end 'Bag'
 
 function main() returns ExitCode
 	let b = Bag.make()
-	return b.report() as ExitCode
+	return try b.report() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
-43
+4
 ```
 
 <!-- test: error.a-bare-call-to-a-name-no-declaration-carries-is-still-refused -->
-⛔ **THE REFUSAL MUST SURVIVE.** Widening what a bare call inside an extension body may reach is worth
-nothing if a name nothing declares becomes a silent no-op or a call to something else. `Box` declares no
-`missing`, no extension publishes one, and no free function of that name exists.
+A name nothing declares is refused, not a silent no-op or a call to something else: `Box` declares no `missing`, no extension publishes one, and no free function of that name exists.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -340,17 +297,12 @@ error E3004: <fragment>:14:10: call to undefined function 'missing'
 ### The corpus fall-through
 
 <!-- test: an-extension-published-method-is-reachable-on-a-corpus-receiver -->
-<!-- skip: language difference: a loop over a String gives each grapheme cluster as a String, a view of its bytes, where maxon's gives a Character (docs/DIFFERENCES.md: for loops) -->
-⭐ **`String.filter` IS A `String` METHOD, AND THE FALL-THROUGH REFUSED IT.** It is published onto
-`String` by `stdlib/Interfaces.maxon`'s `extension Iterable`, so `String`'s own body does not declare it
-— and the door asked whether the conformer declares it in its own body. The refusal read
-**`E2015 … 'filter' — the compiler provides hash/equals/compare; that list IS the surface, so nothing else is served
-here`**, about a method the program plainly has.
+`String.filter` is a `String` method published by the library's extension of `Iterable`, so `String`'s own body does not declare it, and a receiver of the corpus reaches it all the same. The loop over a `String` gives each cluster as a `String`, so the predicate takes one.
 ```maxon
 function main() returns ExitCode
 	let s = "hello"
-	let ells = s.filter(function(c Character) gives c == 'l')
-	return ells.count() as ExitCode
+	let ells = s.filter(function(c String) gives c == "l")
+	return try ells.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -358,10 +310,7 @@ end 'main'
 ```
 
 <!-- test: error.a-corpus-receiver-member-no-declaration-carries-still-meets-the-roster -->
-⛔ **THE OTHER HALF OF THAT DOOR.** The fall-through admits any declaration rather than only
-the type's own, so the case that shows it is not *"admit everything"* is a member no declaration
-anywhere carries: the roster refusal is what a program gets, naming the list it checks
-against.
+A member that no declaration anywhere carries is refused with the list a receiver of that kind supplies.
 ```maxon
 function main() returns ExitCode
 	let s = "hello"
@@ -369,17 +318,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:4:11: Unsupported: `String` member 'reticulate' — the compiler provides hash/equals/compare; that list IS the surface, so nothing else is served here
+error E2015: <fragment>:4:11: Unsupported: `String` member 'reticulate' — the compiler provides addressableBytes/byteAt/byteAtOrPanic/byteLength/bytes/charAt/clone/codepoints/compare/contains/containsCharacter/containsWhere/count/createIterator/cstr/endIndex/endsWith/equals/filter/findFirst/findLast/hasSingleByteGraphemes/hash/indexAfter/isAscii/isEmpty/map/readWord16/readWord32/readWord64/replace/replaceFirst/slice/sliceBytes/sliceLength/startIndex/startsWith/toByteArray/toLower/toString/toUpper/utf16; that list IS the surface, so nothing else is served here
 ```
 
 ### A conformance an extension adds
 
 <!-- test: an-extension-conformance-joins-the-conformers-own-rather-than-replacing-it -->
-⛔ **THE UNION IS NOT A REPLACE, AND THE LAST DECLARATION DOES NOT WIN.** `Thing` declares `Shower` on its
-own body and `Sizer` on an extension; the declared-conformance index joins them into one set. A fresh set
-per declaration would let the extension's entry overwrite the type's and refuse `display(t)` with
-**`E3005 … type 'Thing' does not implement interface 'Shower'`** — about the clause written three lines
-above it.
+`Thing` declares `Shower` on its own body and `Sizer` on an extension, and both hold, so `display(t)` is accepted.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -427,11 +372,7 @@ end 'main'
 ```
 
 <!-- test: an-extension-conformance-written-before-the-type-joins-it-too -->
-⚠ **THE ORDER CONTROL, AND IT IS THE HALF THAT PROVES THE CAUSE.** The same program with the extension
-written FIRST refused the other interface — `E3005 … does not implement interface 'Sizer'` — so the
-verdict was decided by declaration order rather than by what the program declares. A case pinning only
-one order would pass on a reader that kept the FIRST declaration instead of the last, which is the same
-bug facing the other way.
+The same program with the extension written first: both conformances hold, whichever the author wrote first.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -511,7 +452,7 @@ end 'main'
 ### An extension's conformance is the type's conformance to every reader
 
 <!-- test: a-type-extension-conformance-satisfies-a-generic-constraint -->
-`T is Sizer` is decided from the declarations, and an `implements` an `extension` declares is one of them.
+`T implements Sizer` is decided from the declarations, and an `implements` an `extension` declares is one of them.
 ```maxon
 interface Sizer
 	function size() returns ExitCode
@@ -544,8 +485,7 @@ end 'main'
 ```
 
 <!-- test: a-type-extension-conformance-satisfies-a-conditional-type-extension -->
-`extension Container where Element is Sizer` is available on `Container with Tag` when
-`extension Tag implements Sizer` is what makes `Tag` a `Sizer`.
+`extension Container where Element implements Sizer` is available on `Container with Tag` when `extension Tag implements Sizer` is what makes `Tag` a `Sizer`.
 ```maxon
 interface Sizer
 	function size() returns ExitCode
@@ -591,7 +531,7 @@ end 'main'
 ```
 
 <!-- test: a-type-extension-conformance-satisfies-a-conditional-interface-extension -->
-`extension HasItems where Element is Sizer` is available on a conformer that binds `Element` to `Tag`.
+`extension HasItems where Element implements Sizer` is available on a conformer that binds `Element` to `Tag`.
 ```maxon
 interface Sizer
 	function size() returns ExitCode

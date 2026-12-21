@@ -122,27 +122,16 @@ for u in emoji.utf16() 'loop'
 end 'loop'
 ```
 
-### UTF-16 Utility Functions
+### UTF-16 code units of a codepoint
 
-The `stdlib/string/utf16.maxon` module provides utility functions for working with UTF-16 encoding:
+The count of a string's `utf16()` view is its length in UTF-16 code units. A codepoint of the basic plane (up to U+FFFF) is one code unit; a supplementary codepoint is two, its lead surrogate (`0xD800` to `0xDBFF`) and then its trail surrogate (`0xDC00` to `0xDFFF`):
 
 ```maxon
-// Check surrogate types
-utf16IsLeadSurrogate(55357)   // true (0xD83D)
-utf16IsTrailSurrogate(56832)  // true (0xDE00)
-utf16IsSurrogate(55357)        // true
-
-// Get encoding width (1 or 2 code units)
-utf16Width(65)      // 1 (ASCII 'A')
-utf16Width(128512)  // 2 (😀 U+1F600 needs surrogate pair)
-
-// Encode codepoint to surrogates
-utf16LeadSurrogate(128512)   // 55357 (0xD83D)
-utf16TrailSurrogate(128512)  // 56832 (0xDE00)
-
-// Decode surrogate pair to codepoint
-utf16DecodeSurrogates(55357, low: 56832)  // 128512 (U+1F600)
+let emoji = "😀"
+print("{emoji.utf16().count()}\n")  // 2 (U+1F600 needs a surrogate pair)
 ```
+
+The functions that classify and decode surrogates (`utf16IsLeadSurrogate`, `utf16IsTrailSurrogate`, `utf16IsValidSurrogatePair`, `utf16DecodeSurrogates`) are the JSON module's own, for its `\u` escapes, and are not part of the library's surface.
 
 ### String Slicing
 
@@ -873,7 +862,7 @@ end 'main'
 ```
 
 <!-- test: utf16-is-lead-surrogate -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- tier: stdlib/text/json -->
 ```maxon
 function main() returns ExitCode
 	// 0xD83D = 55357 (high surrogate for 😀)
@@ -897,7 +886,7 @@ end 'main'
 ```
 
 <!-- test: utf16-is-trail-surrogate -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- tier: stdlib/text/json -->
 ```maxon
 function main() returns ExitCode
 	// 0xDE00 = 56832 (low surrogate for 😀)
@@ -921,16 +910,21 @@ end 'main'
 ```
 
 <!-- test: utf16-is-surrogate -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- tier: stdlib/text/json -->
+A code unit is a surrogate when it is a lead or a trail surrogate: the two predicates of the JSON module cover the whole block `0xD800` to `0xDFFF` between them.
 ```maxon
+function isSurrogate(codeUnit CodeUnit16) returns bool
+	return utf16IsLeadSurrogate(codeUnit) or utf16IsTrailSurrogate(codeUnit)
+end 'isSurrogate'
+
 function main() returns ExitCode
-	if utf16IsSurrogate(55357) 'c7'
+	if isSurrogate(55357) 'c7'
 		print("1\n")
 	end 'c7'
-	if utf16IsSurrogate(56832) 'c8'
+	if isSurrogate(56832) 'c8'
 		print("2\n")
 	end 'c8'
-	if utf16IsSurrogate(65) 'c9'
+	if isSurrogate(65) 'c9'
 		print("0\n")
 	end 'c9'
 	return 0
@@ -944,13 +938,16 @@ end 'main'
 2
 ```
 
-<!-- test: utf16-width -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- test: a-codepoint-takes-one-or-two-utf16-code-units -->
+A string's UTF-16 view holds one code unit for a codepoint of the basic plane (`A`, Greek `α`) and two for a supplementary one.
 ```maxon
 function main() returns ExitCode
-	print("{utf16Width(65)}\n") // ASCII 'A' = 1 code unit
-	print("{utf16Width(945)}\n") // Greek α = 1 code unit (BMP)
-	print("{utf16Width(128512)}\n") // 😀 U+1F600 = 2 code units
+	let ascii = "A"
+	let greek = "α"
+	let emoji = "😀"
+	print("{ascii.utf16().count()}\n") // ASCII 'A' = 1 code unit
+	print("{greek.utf16().count()}\n") // Greek α = 1 code unit (BMP)
+	print("{emoji.utf16().count()}\n") // 😀 U+1F600 = 2 code units
 	return 0
 end 'main'
 ```
@@ -963,13 +960,14 @@ end 'main'
 2
 ```
 
-<!-- test: utf16-encode-surrogates -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- test: a-supplementary-codepoint-encodes-as-a-lead-and-a-trail-code-unit -->
+The view of U+1F600 holds the lead surrogate `0xD83D` and then the trail surrogate `0xDE00`.
 ```maxon
 function main() returns ExitCode
-	// 😀 U+1F600 = 128512
-	print("{utf16LeadSurrogate(128512)}\n") // 55357 (0xD83D)
-	print("{utf16TrailSurrogate(128512)}\n") // 56832 (0xDE00)
+	let emoji = "😀"
+	for unit in emoji.utf16() 'each'
+		print("{unit}\n")
+	end 'each'
 	return 0
 end 'main'
 ```
@@ -982,7 +980,7 @@ end 'main'
 ```
 
 <!-- test: utf16-decode-surrogates -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- tier: stdlib/text/json -->
 ```maxon
 function main() returns ExitCode
 	// Decode surrogate pair back to codepoint
@@ -998,20 +996,25 @@ end 'main'
 128512
 ```
 
-<!-- test: utf16-is-bmp -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- test: a-bmp-codepoint-is-one-utf16-code-unit -->
+A codepoint of the basic multilingual plane is one code unit of the view, up to its last one, U+FFFF; a supplementary codepoint is two.
 ```maxon
 function main() returns ExitCode
-	if utf16IsBmp(65) 'c10'
+	let ascii = "A"
+	let greek = "α"
+	let last = '\uFFFF'
+	let lastText = "{last}"
+	let emoji = "😀"
+	if ascii.utf16().count() == 1 'c10'
 		print("1\n") // ASCII
 	end 'c10'
-	if utf16IsBmp(945) 'c11'
+	if greek.utf16().count() == 1 'c11'
 		print("2\n") // Greek α
 	end 'c11'
-	if utf16IsBmp(65535) 'c12'
+	if lastText.utf16().count() == 1 'c12'
 		print("3\n") // U+FFFF (last BMP)
 	end 'c12'
-	if utf16IsBmp(128512) 'c13'
+	if emoji.utf16().count() == 1 'c13'
 		print("0\n") // 😀 (not BMP)
 	end 'c13'
 	return 0
@@ -1027,7 +1030,7 @@ end 'main'
 ```
 
 <!-- test: utf16-valid-surrogate-pair -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- tier: stdlib/text/json -->
 ```maxon
 function main() returns ExitCode
 	if utf16IsValidSurrogatePair(55357, low: 56832) 'c14'
@@ -1051,9 +1054,8 @@ end 'main'
 
 <!-- test: split-result-crosses-a-user-function-and-a-struct-field -->
 ### An owned `Array with String` survives being returned out of the corpus body
-`split` is the only corpus `String` member that CONSTRUCTS a container. The corpus builds it through
-`StringArray.create(0)` (`stdlib/String.maxon:621-625`), so the corpus decides that array's element size
-and its `element_destroy@40` stamp.
+`split` is the only library `String` member that CONSTRUCTS a container. The library builds it itself, so the
+library decides that array's element size and how each element is destroyed.
 
 ⚠ **A WRONG STAMP ANNOUNCES ITSELF IN NEITHER DIRECTION**: too small and the segments leak, too eager and
 they are freed twice, and both compile clean. So the result is carried across every boundary that could
@@ -1106,13 +1108,11 @@ end 'main'
 ```
 
 <!-- test: a-split-result-and-an-array-literal-are-one-type -->
-### The corpus's `StringArray` and a caller's `Array with String` are ONE instance
-The corpus declares `typealias StringArray = Array with String` INSIDE `type String`
-(`stdlib/String.maxon:621`) and this file declares its own `Array with String`. Two spellings, and the
-retirement is only sound if they are one `GenericInstanceId` — interning is keyed on `(typeNameId, args)`
-across the whole program, so they cannot be two, and this is what says so out loud: a split result is
-passed where the literal's type is declared and a literal is passed where the corpus's return type would
-be, which are the two directions a second instance would break as an `E3005`.
+### The library's `split` result and a caller's `Array with String` are ONE type
+The library's `split` returns an `Array with String`, and this file declares its own `Array with String`. Two spellings of
+one type: a split result is
+passed where the literal's type is declared and a literal is passed where the library's return type would
+be, which are the two directions a second type would break as an `E3005`.
 ```maxon
 typealias Pieces = Array with String
 

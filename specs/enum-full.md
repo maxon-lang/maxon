@@ -1064,8 +1064,8 @@ end 'main'
 error E3034: specs/enum-full/error.match-enum-unknown-case.maxon:13:3: unknown union case: 'unknown'
 ```
 
-<!-- test: error.match-discarded-bindings -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: enum-full.match-discarded-bindings-are-accepted -->
+A `match` arm that writes `value(_)` where `value` would do is accepted (maxon's style rule E3081 is not checked here): the arm is taken for `value(42)` and the program returns `0`.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -1083,8 +1083,8 @@ function main() returns ExitCode
 	end 'check'
 end 'main'
 ```
-```maxoncstderr
-error E3081: specs/enum-full/error.match-discarded-bindings.maxon:14:3: use 'value' instead of 'value(_)' to ignore associated values
+```exitcode
+0
 ```
 
 <!-- test: implicit-string-backed -->

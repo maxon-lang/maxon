@@ -112,6 +112,9 @@ function carvedRecord(context Count, code Count, kind Count, numbered bool) retu
 	__Raw.storeWord(g, offset: greenCancelOffset, value: unset)
 	__Raw.storeWord(g, offset: greenHandedOffset, value: noBehaviour)
 	__Raw.storeWord(g, offset: greenCpuKeptOffset, value: unset)
+	__Raw.storeWord(g, offset: greenHeapAllocsOffset, value: 0)
+	__Raw.storeWord(g, offset: greenHeapFreesOffset, value: 0)
+	__Raw.storeWord(g, offset: greenHeapBytesOffset, value: 0)
 	__Raw.storeWord(g, offset: greenServiceOffset, value: noService)
 	__Raw.storeWord(g, offset: greenMuteOffset, value: 0)
 	__Raw.storeWord(g, offset: greenSendOnOffset, value: noService)
@@ -415,6 +418,7 @@ function parkGreen(context Count, g Count, reason Count, subject Count)
 	end 'handed'
 	__Raw.storeWord(g, offset: greenParkReasonOffset, value: reason)
 	__Raw.storeWord(g, offset: greenParkSubjectOffset, value: subject)
+	__Raw.storeWord(g, offset: greenParkedAtOffset, value: __Raw.loadAcquire(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: schedClockOffset))
 	switchToScheduler(context, intent: intentPark)
 	// The green thread may run on after the park on another thread than context's.
 	honourAsk(__Raw.threadContext(), g: g)
@@ -424,7 +428,8 @@ end 'parkGreen'
 // which does what intent asks on its own stack. It returns when the green thread runs again, on whatever thread. A green
 // thread that has read its CPU clock reads its thread's on both sides of the gap and takes the difference out of the
 // clock (greenCpuClockOffset), so the clock stands still while it does not run and goes on from there on the thread it
-// comes back on, as maxon's park does; one that never read it pays one load.
+// comes back on, as maxon's park does; one that never read it pays one load. Its heap figures are kept so too, by every
+// switch (shiftGreenHeap), as Go's mcache flushes its per-goroutine figures at a switch rather than at each allocation.
 function switchToScheduler(context Count, intent Count)
 	// Go's schedule throws on m.locks: the count is the thread's, and a green thread that runs again on another thread would leave
 	// this one counting a lock it no longer holds, which its next blocking call would refuse.
@@ -439,19 +444,38 @@ function leaveForScheduler(context Count, intent Count)
 		let g = __Raw.loadWord(context, offset: contextGreenOffset)
 		__Raw.storeWord(context, offset: contextIntentOffset, value: intent)
 		let from = __Raw.wrappingAdd(g, right: greenSwitchOffset)
+		shiftGreenHeap(context, g: g, arriving: false)
 		if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'unkept'
 			switchStacks(context, from: from, onto: threadBlockSwitch(context))
+			shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
 			return
 		end 'unkept'
 		let left = threadCpuTime()
 		switchStacks(context, from: from, onto: threadBlockSwitch(context))
 		let gap = __Raw.wrappingSub(left, right: threadCpuTime())
 		_ = addWord(g, offset: greenCpuClockOffset, change: gap)
+		shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
 	#endif
 end 'leaveForScheduler'
+
+// shiftGreenHeap keeps a green thread's heap figures (heapThreadAllocs) across a switch: leaving the heap of context, the
+// green thread g's words take in what that heap has counted, and arriving on one, they give up what it has counted so far,
+// so a figure read between two switches is what each heap counted while g ran on it.
+function shiftGreenHeap(context Count, g Count, arriving bool)
+	let heap = __Raw.loadWord(context, offset: contextHeapOffset)
+	if heap == noHeap then return
+	shiftGreenWord(g, offset: greenHeapAllocsOffset, count: __Raw.loadWord(heap, offset: heapAllocsOffset), arriving: arriving)
+	shiftGreenWord(g, offset: greenHeapFreesOffset, count: __Raw.loadWord(heap, offset: heapFreesOffset), arriving: arriving)
+	shiftGreenWord(g, offset: greenHeapBytesOffset, count: __Raw.loadWord(heap, offset: heapAllocBytesOffset), arriving: arriving)
+end 'shiftGreenHeap'
+
+function shiftGreenWord(g Count, offset Count, count Count, arriving bool)
+	let kept = __Raw.loadWord(g, offset: offset)
+	__Raw.storeWord(g, offset: offset, value: __Raw.wrappingSub(kept, right: count) if arriving else __Raw.wrappingAdd(kept, right: count))
+end 'shiftGreenWord'
 
 // setGreenClockAside and takeGreenClockBack keep the scheduler's own work that runs on a green thread's stack out of its
 // CPU clock, as Go keeps it off the goroutine by running it on the system stack (startm, the slow path of exitsyscall): the
@@ -470,9 +494,7 @@ function shiftGreenClock(context Count, ending bool)
 		let g = __Raw.loadWord(context, offset: contextGreenOffset)
 		if g == noGreen then return
 		if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset then return
-		let now = threadCpuTime()
-		let clock = __Raw.loadWord(g, offset: greenCpuClockOffset)
-		__Raw.storeWord(g, offset: greenCpuClockOffset, value: __Raw.wrappingSub(clock, right: now) if ending else __Raw.wrappingAdd(clock, right: now))
+		shiftGreenWord(g, offset: greenCpuClockOffset, count: threadCpuTime(), arriving: ending)
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
@@ -823,6 +845,7 @@ end 'unpinGreen'
 // thread's code, keeps the word that gave back, and finishes it, never to return. A strand's root gives the strand up
 // here, a coroutine in finished.
 function greenMain(g Count)
+	shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
 	let result = __Raw.callCode1(__Raw.loadWord(g, offset: greenCodeOffset), arg1: __Raw.loadWord(g, offset: greenArgOffset))
 	__Raw.storeWord(g, offset: greenResultOffset, value: result)
 	if __Raw.loadWord(g, offset: greenKindOffset) == greenBehaviour then runTurn(g)

@@ -15,19 +15,21 @@ INSTANTIATED with concrete type arguments through a `with` clause on a `typealia
 ### Declaring a generic type
 
 `uses` names one or more type parameters (comma-separated, no parentheses). A parameter
-is an opaque type usable anywhere a type is: a field's type, a parameter's type, a return
-type.
+is a type usable anywhere a type is: a field's type, a parameter's type, a return
+type. The body is checked once, against the bounds of its `where` clauses, so what a body may do
+with a value of a parameter is what its bounds give: a copy takes `where T implements Copyable`
+and `.clone()`.
 
 ```text
 type Box uses T
 	export var value as T
 
-	export static function create(v T) returns Self
-		return Self{value: v}
+	export static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 
-	export function get() returns T
-		return self.value
+	export function get() returns T where T implements Copyable
+		return self.value.clone()
 	end 'get'
 end 'Box'
 ```
@@ -45,8 +47,8 @@ end 'Pair'
 
 A `typealias` binds a name to a `Base with Args` instantiation. A single argument needs no
 parentheses; two or more are a parenthesized, comma-separated list. The alias name is then a
-static-call base for the base type's methods, which are SHARED across every instantiation
-(one compiled body, keyed on the opaque type parameter):
+static-call base for the base type's methods, and a generic type is named with its type
+arguments wherever it is written (`E2056` otherwise):
 
 ```text
 typealias IntBox = Box with Integer
@@ -56,16 +58,16 @@ let b = IntBox.create(42)
 let v = b.get()
 ```
 
-### Type arguments: trivial (borrowed) and managed (owned)
+### Type arguments: trivial and managed
 
-A **trivial** type argument — a scalar (`int`/`bool`/`float`/`ExitCode`, a ranged alias) or a
-struct/instance whose fields are all trivial — is passed opaque and **borrowed**: the box aliases
-it and the caller keeps and drops it (`PointBox.create(p)` leaves `p` usable). A **managed** type
-argument — a `String`, a struct with a managed field, a boxed union, or a nested instance that owns
-managed heap — is **owned**: the concrete constructor call MOVES it into the box, and the box drops
-it exactly once through its synthesized `__destruct_<instance>` cascade. So a returned or
-escaping managed instance carries VALID content, and there is no leak or double-free. A non-generic
-base, or the wrong number of arguments, is rejected.
+A **trivial** type argument, a scalar (`int`/`bool`/`float`/`ExitCode`, a ranged alias) or a
+record whose fields are all trivial, owns no heap: `PointBox.create(p)` copies `p` and leaves
+`p` usable. A **managed** type argument, a `String`, a record with a managed field, a boxed
+union, or a nested instance that owns managed heap, is owned by the box, which drops it exactly
+once. So a returned or escaping managed instance carries valid content, and there is no leak or
+double free. A non-generic base, or the wrong number of arguments, is rejected.
+
+## Tests
 
 ## Tests
 
@@ -298,26 +300,42 @@ end 'main'
 error E2056: specs/generic-types/error.wrong-arity.maxon:9:17: 'Pair' declares 2 type parameter(s) and is given 1: write 'Pair with (A, B)'
 ```
 
-<!-- test: error.an-instance-with-more-than-sixty-four-type-arguments-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-An instance records which of its arguments are `immutable` in a 64-bit mask, so a type-argument list past 64 is refused
-where its sixty-fifth argument is written.
-
+<!-- test: a-type-with-more-than-sixty-four-type-arguments-keeps-each-argument -->
+An instance may be written with more than 64 type arguments: `Widest` has 65, a `String` at the first position, an `Integer` at the middle one and an `Array with String` at the last, and each keeps its own type. The value is built, cloned and read through all three fields, so the last argument is the one it was written as.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
+typealias Names = Array with String
+
 type Widest uses P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14, P15, P16, P17, P18, P19, P20, P21, P22, P23, P24, P25, P26, P27, P28, P29, P30, P31, P32, P33, P34, P35, P36, P37, P38, P39, P40, P41, P42, P43, P44, P45, P46, P47, P48, P49, P50, P51, P52, P53, P54, P55, P56, P57, P58, P59, P60, P61, P62, P63, P64
+	export let first as P0
+	export let middle as P32
 	export let last as P64
+
+	static function create(consumes first P0, consumes middle P32, consumes last P64) returns Self
+		return Self{first: first, middle: middle, last: last}
+	end 'create'
 end 'Widest'
 
-typealias TooWide = Widest with (Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer)
+typealias Wide = Widest with (String, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Names)
 
 function main() returns ExitCode
+	var names = Names.create(0)
+	names.push("tail")
+	names.push("more")
+	let w = Wide.create("head", middle: 32, last: names)
+	let c = w.clone()
+	print("{w.first} {w.middle} {w.last.count()} {try w.last.get(1) otherwise "x"}\n")
+	print("{c.first} {c.middle} {c.last.count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:8:610: Unsupported: a type-argument list with more than 64 arguments — an argument spelled `immutable` are recorded as one bit per position of a 64-bit mask, so an instance has no position to record a later argument at
+```stdout
+head 32 2 more
+head 32 2
+```
+```exitcode
+0
 ```
 
 <!-- test: managed-string-arg -->
@@ -611,9 +629,7 @@ end 'main'
 ```
 
 <!-- test: opaque-field-reassign-trivial-instantiation-inert -->
-Reassigning a bare opaque `T` field inside a shared generic method body is INERT when every instantiation
-is trivial (`Box with SmallInt`): the opaque word owns no heap, so the write is a sound scalar plain store
-with no drop, exercised on all targets.
+Reassigning a bare `T` field inside a generic method body is inert when every instantiation is trivial (`Box with SmallInt`): the value owns no heap, so the write is a plain store with no drop, on every target.
 ```maxon
 type Box uses Element
 	export var saved as Element
@@ -642,10 +658,7 @@ end 'main'
 ```
 
 <!-- test: reassign-managed-opaque-field-in-generic-method -->
-Reassigning a bare opaque `T` field INSIDE a shared generic method body (`self.saved = next`) WORKS when an
-instantiation makes it MANAGED (`Box with String`): the field's old opaque value is dropped through the
-descriptor-gated single-value drop (`__drop_type_param`), whose install is independent of the array floor,
-and the new value transfers in. Old `"alpha"` is freed exactly once — leak-free under `__mm_free` poisoning.
+Reassigning a bare `T` field inside a generic method body (`self.saved = next`) works when an instantiation makes it managed (`Box with String`): the field's old value is dropped, and the new value moves in. The old `"alpha"` is freed exactly once, and the program leaks nothing.
 ```maxon
 type Box uses Element
 	export var saved as Element
@@ -672,10 +685,7 @@ end 'main'
 ```
 
 <!-- test: reassign-managed-opaque-field-concrete-instance -->
-The same reassignment on a CONCRETE instance (`b.saved = "beta"` where `b` is `Box with String`) WORKS too:
-the field retypes to the instance's substituted `String`, so the old String drops through `__str_decref`
-and the new one moves in — no descriptor needed, the field is concrete here.
-Leak-free under `__mm_free` poisoning.
+The same reassignment on a concrete instance (`b.saved = "beta"` where `b` is `Box with String`) works too: the field is the instance's `String`, so the old one is dropped and the new one moves in. The program leaks nothing.
 ```maxon
 type Box uses Element
 	export var saved as Element
@@ -698,10 +708,7 @@ end 'main'
 ```
 
 <!-- test: reassign-opaque-managed-field-in-loop -->
-Reassigning a managed opaque `T` field REPEATEDLY (a loop of `b.replace(...)`) drops each previous value
-before storing the next: every iteration frees the old String exactly once and stores a fresh one, and the
-final value drops at the container's own scope exit — a balanced drop-per-store, leak-free under `__mm_free`
-poisoning.
+Reassigning a managed `T` field repeatedly (a loop of `b.replace(...)`) drops each previous value before storing the next: every iteration frees the old `String` exactly once and stores a fresh one, and the final value drops when the container's scope ends. The program leaks nothing.
 ```maxon
 type Box uses Element
 	export var saved as Element
@@ -732,10 +739,7 @@ end 'main'
 ```
 
 <!-- test: reassign-opaque-field-struct-element -->
-The opaque `T` need not be a String: a `Box with Holder` whose `Holder` owns a `String` field drops the old
-struct through the descriptor's `destroyFunc@40` (`__destruct_<Holder>`, which frees the Holder's String),
-then moves the new struct in. Both the shared-body reassign (`self.saved = next`) and the container's own
-scope-exit drop free each Holder exactly once — leak-free under `__mm_free` poisoning.
+The `T` need not be a `String`: a `Box with Holder` whose `Holder` owns a `String` field drops the old record, freeing the `Holder`'s `String`, then moves the new record in. Both the reassignment inside the generic method (`self.saved = next`) and the container's own drop at its scope's end free each `Holder` exactly once. The program leaks nothing.
 ```maxon
 type Holder
 	export var text as String
@@ -770,10 +774,7 @@ end 'main'
 ```
 
 <!-- test: reassign-managed-opaque-field-reached-through-a-declaration-view -->
-No `with` in the program names `Box with String`: `Box` is instantiated only as `Outer`'s `Box with T`, and
-`Outer with String` is what makes that a `Box with String`. The shared `replace` still drops the old String,
-because an instance written over another type's parameter stands for every instantiation of that parameter.
-Leak-free under `__mm_free` poisoning.
+No `with` in the program names `Box with String`: `Box` is instantiated only as `Outer`'s `Box with T`, and `Outer with String` is what makes that a `Box with String`. The generic `replace` still drops the old `String`, because an instance written over another type's parameter stands for every instantiation of that parameter. The program leaks nothing.
 ```maxon
 type Box uses Element
 	export var saved as Element
@@ -809,9 +810,7 @@ end 'main'
 ```
 
 <!-- test: reassign-managed-opaque-fields-around-an-odd-ring-of-flipped-declaration-views -->
-Three generics name each other in a ring at `(B, A)`, and the ring closes after an odd number of flips, so
-`main`'s one `with (String, Tally)` makes every parameter of every member a `String` through the declaration
-views. Each shared `replace` drops the old `String` of both fields. Leak-free under `__mm_free` poisoning.
+Three generics name each other in a ring at `(B, A)`, and the ring closes after an odd number of flips, so `main`'s one `with (String, Tally)` makes every parameter of every member a `String`. Each generic `replace` drops the old `String` of both fields. The program leaks nothing.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -905,8 +904,7 @@ a-2 2 3 b-3 c-4 4
 ```
 
 <!-- test: reassign-scalar-opaque-fields-around-an-odd-ring-of-flipped-declaration-views -->
-The same odd ring entered only at `(Tally, Tally)`: no parameter of any member receives a managed type, so each
-shared `replace` stores the new integers and drops nothing.
+The same odd ring entered only at `(Tally, Tally)`: no parameter of any member receives a managed type, so each `replace` stores the new integers and drops nothing.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -990,10 +988,7 @@ end 'main'
 ```
 
 <!-- test: reassign-opaque-fields-around-an-even-ring-of-flipped-declaration-views -->
-Two generics name each other at `(B, A)`, so the ring closes after an even number of flips and its parameters
-split into two cycles: `EvenRingA`'s `A` with `EvenRingB`'s `B`, which `main`'s `with (String, Tally)` makes a
-`String`, and `EvenRingA`'s `B` with `EvenRingB`'s `A`, which only ever hold a `Tally`. Each shared `replace`
-drops the old `String` field and stores the integer one without a drop. Leak-free under `__mm_free` poisoning.
+Two generics name each other at `(B, A)`, so the ring closes after an even number of flips and its parameters split into two cycles: `EvenRingA`'s `A` with `EvenRingB`'s `B`, which `main`'s `with (String, Tally)` makes a `String`, and `EvenRingA`'s `B` with `EvenRingB`'s `A`, which only ever hold a `Tally`. Each `replace` drops the old `String` field and stores the integer one without a drop. The program leaks nothing.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -1060,9 +1055,7 @@ a-2 2 3 b-3 c-4 4
 ```
 
 <!-- test: reassign-opaque-field-whose-parameter-closes-on-a-cut-outer-first-alias-last -->
-`Outer`'s `P` has two rows, `Outer with Q` written inside `Inner` and `Outer with String` named by the program,
-and `Inner`'s `Q` has one, `Inner with P` written inside `Outer`. So `Q` reaches `String` only back through `P`,
-and `Inner`'s shared `replace` still drops the old `String` it holds. Leak-free under `__mm_free` poisoning.
+`Outer`'s `P` has two rows, `Outer with Q` written inside `Inner` and `Outer with String` named by the program, and `Inner`'s `Q` has one, `Inner with P` written inside `Outer`. So `Q` reaches `String` only back through `P`, and `Inner`'s `replace` still drops the old `String` it holds. The program leaks nothing.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -1303,8 +1296,7 @@ s-2 a-2 s-4 a-4
 ```
 
 <!-- test: reassign-opaque-field-whose-parameter-closes-on-a-cut-instantiated-by-another-file-generics-first -->
-The cut shape with `Outer with String` and `main` in a second file: the generics' file names no instance at
-`String`, so the drops in its shared bodies come from the whole program's instantiations.
+The cut shape with `Outer with String` and `main` in a second file: the generics' file names no instance at `String`, so the drops in its bodies come from the whole program's instantiations.
 ```maxon
 // --- file: a_generics.maxon
 type CutOuterE uses P
@@ -1365,8 +1357,7 @@ s-2 a-2 s-4 a-4
 ```
 
 <!-- test: reassign-opaque-field-whose-parameter-closes-on-a-cut-instantiated-by-another-file-use-first -->
-The same program with the file naming `Outer with String` first: the drops in the generics' shared bodies are
-the same whichever file is read first.
+The same program with the file naming `Outer with String` first: the drops in the generics' bodies are the same whichever file is read first.
 ```maxon
 // --- file: a_use.maxon
 typealias Tally = int(0 to 1000)
@@ -1427,10 +1418,7 @@ s-2 a-2 s-4 a-4
 ```
 
 <!-- test: reassign-opaque-field-whose-parameter-closes-on-a-cut-reached-only-from-a-shared-body -->
-`CutOuterW` holds no `CutInnerW`: it names `CutInnerW with P` only inside its shared `push`, and `CutInnerW` names
-`CutOuterW with Q` back. So `Q` receives a `String` only through `P`, whose own arguments include `Q` again.
-`CutOuterW with String` still makes `Q` a `String`, so the shared `replace` drops the `String` it displaces.
-Leak-free under `__mm_free` poisoning.
+`CutOuterW` holds no `CutInnerW`: it names `CutInnerW with P` only inside its `push`, and `CutInnerW` names `CutOuterW with Q` back. So `Q` receives a `String` only through `P`, whose own arguments include `Q` again. `CutOuterW with String` still makes `Q` a `String`, so `replace` drops the `String` it displaces. The program leaks nothing.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -1533,18 +1521,15 @@ end 'main'
 error E3005: specs/generic-types/error.instance-arg-wrong-instance.maxon:35:9: argument type mismatch for '_': expected 'LeafBox', got 'OtherBox'
 ```
 
-### ⚠ `Box with Leaf` BELOW IS THE INSTANCE'S SOURCE FORM — and the `typealias` line is the tell
+### A type is named by the `typealias` the author wrote
 
-A diagnostic names a type by the `typealias` the author wrote, and every case in
-this file that HAS such a line reads it back: `expected 'LeafBox'` above, `Cannot return 'OtherBox' …` below.
-The cases that print `Box with Leaf` are the ones whose type has **no declaration to quote** —
-`typealias LeafBoxBox = Box with (Box with Leaf)` declares `LeafBoxBox`, and the `Box with Leaf` inside its
-argument list has no name of its own. The message spells that instance the way source writes it
-(`ProgramSignatures.instanceDisplayName`).
+A diagnostic names a type by the `typealias` the author wrote, and every case in this file that has such a line reads it
+back: `expected 'LeafBox'` above, `Cannot return 'OtherBox' …` below. The cases that print `Box with Leaf` are the ones whose
+type has no declaration to quote: `typealias LeafBoxBox = Box with (Box with Leaf)` declares `LeafBoxBox`, and the
+`Box with Leaf` inside its argument list has no name of its own, so the message spells that instance the way source writes it.
 
-The discriminator is mechanical: add `typealias LeafBox = Box with Leaf` to one of these programs and the
-`expected` side becomes `LeafBox`. **A source-form instance here beside a declaration that names the same
-type would be a bug; one with no such declaration is the rule working.**
+Add `typealias LeafBox = Box with Leaf` to one of these programs and the `expected` side becomes `LeafBox`. A source-form
+instance here beside a declaration that names the same type would be a bug; one with no such declaration is the rule working.
 
 <!-- test: error.type-parameter-arg-wrong-instance -->
 ```maxon
@@ -2252,13 +2237,7 @@ xy
 ```
 
 <!-- test: alias-named-type-argument-owning-heap-is-not-co-owned-trivial -->
-⭐⭐ **A `Box with N0` whose `N0` owns a String is an OWNING argument, and the CONSUME boundary has to
-say so as loudly as the DROP boundary does.** A generic-instance typealias is in neither `structTypes`
-nor `enumTypes`, so `typeArgIsOwned` must resolve it to its instance rather than look the alias name up
-there — its twin `typeIsManaged` ends in `isGenericAlias(name)` and answers "managed". Managed and not
-owned is the borrowed, feed-retained class, so a "not owned" here would make every construction pay an
-`__mm_incref` plus a destructor call where a move is owed. This program reassigns `Box.value` in a shared
-body and exits 0 whatever the walk order.
+A `Box with N0` whose `N0` owns a `String` is an owning argument: constructing the box moves the `N0` in, and the box drops it. This program reassigns `Box.value` in a generic body and exits 0 whatever the order of the declarations.
 ```maxon
 type S0
 	export var s as String
@@ -2423,14 +2402,7 @@ xx
 ```
 
 <!-- test: a-bare-generic-factory-binds-t-from-its-argument -->
-⭐⭐ **`Box.create(…)` ON THE BASE BINDS `T` FROM THE FACTORY'S OWN ARGUMENT.** Called on the BASE rather
-than on an instance alias, an unbound `T` would yield no concrete instance, hence no layout descriptor,
-hence no synthesized `__destruct_<instance>` — and the record it built would never be dropped (**exit
-101**). Binding `T` from the argument closes that leak at its cause rather than forbidding the program.
-The instance is `Box with S0`, so the descriptor exists and the destructor is
-synthesized. **The exit code is the whole assertion twice over**: `3` says `T` really bound to `S0` — the
-body reads `b.value.s`, which is a `String` field reachable only through the binding — and NOT `101` says the
-record is dropped.
+`Box.create(...)` on the base binds `T` from the factory's own argument: the instance is `Box with S0`, and the record it built is dropped. The exit code is the whole assertion twice over: `3` says `T` really bound to `S0`, since the body reads `b.value.s`, a `String` field reachable only through the binding, and not `101` says the record is dropped.
 ```maxon
 type S0
 	export var s as String
@@ -2530,7 +2502,6 @@ end 'main'
 ```
 
 <!-- test: a-bare-generic-factory-binds-t-from-a-generic-static-result -->
-<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
 The same with the argument produced by a generic static function of another generic type.
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -2538,8 +2509,8 @@ typealias Tally = int(0 to u64.max)
 type Wrap uses T
 	export let held as T
 
-	static function create(held T) returns Self
-		return Self{held: held}
+	static function create(held T) returns Self where T implements Copyable
+		return Self{held: held.clone()}
 	end 'create'
 end 'Wrap'
 
@@ -2551,8 +2522,10 @@ type Mid uses T
 	end 'boxUp'
 end 'Mid'
 
+typealias TallyMid = Mid with Tally
+
 function main() returns ExitCode
-	let w = Wrap.create(Mid.boxUp(3 as Tally))
+	let w = Wrap.create(TallyMid.boxUp(3 as Tally))
 	print("{w.held}\n")
 	return 0
 end 'main'
@@ -2622,9 +2595,7 @@ error E3004: specs/generic-types/error.a-bare-generic-factory-argument-from-an-u
 ```
 
 <!-- test: a-throwing-generic-factory-releases-a-consumed-managed-argument -->
-A throwing generic factory that fails before it builds `Self` releases the `T`-typed argument it consumed. The
-argument is a heap string, so the call leaks it (**exit 101**) unless the shared generic body drops the parameter
-on its throw edge.
+A throwing generic factory that fails before it builds `Self` releases the `T`-typed argument it consumed. The argument is a heap string, so the call leaks it (exit 101) unless the generic body drops the parameter on its throw path.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
@@ -2904,21 +2875,7 @@ error E2012: specs/generic-types/error.self-cycle-alias-used.maxon:18:24: Circul
 ```
 
 <!-- test: error.field-access-on-builtin-array-base -->
-⭐⭐ **A MISSING FIELD ON AN `Array` INSTANCE IS AN UNKNOWN FIELD, NOT AN UNIMPLEMENTED CONSTRUCT.**
-`stdlib/Array.maxon` is LISTED, it IS compiled, and its `type Array` declaration carries a field table
-with exactly one entry in it — `managed`.
-
-⇒ The answer is `E3018 type 'Array' has no field named 'value'`, which is what the program's mistake
-actually is: the diagnostic does not apologise for the compiler, it points at the FIELD token (`:8:13`)
-rather than at the receiver (`:8:9`), and it is the same sentence any user `type` gets for
-the same mistake instead of a container-specific copy of one.
-
-⚠ The field named here is deliberately NOT `managed`: that spelling is library-tier (E3185 outside
-`stdlib/` and `runtime/`), and where it is legal it is served — in both the chained (`arr.managed.setLength(2)`) and the value (`f(arr.managed)`) forms —
-because it is routed to the array dispatcher ahead of the field machinery
-(`arrayManagedFieldAt`). It is ALSO the one field the corpus
-declaration genuinely has, so the two doors agree on the roster; `value`
-is refused by both.
+A missing field on an `Array` instance is an unknown field: `E3018 type 'Array' has no field named 'value'`. The diagnostic points at the field token rather than at the receiver, and it is the same sentence any user `type` gets for the same mistake. The field named here is deliberately not `managed`: that spelling is library-tier (E3185 outside `stdlib/` and `runtime/`), and where it is legal it is served in both the chained (`arr.managed.setLength(2)`) and the value (`f(arr.managed)`) forms.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -3154,15 +3111,7 @@ error E3008: specs/generic-types/error.a-directory-qualified-generic-base-the-di
 ```
 
 <!-- test: error.undeclared-generic-base-reaches-no-layout-query -->
-An instance is interned for whatever base a `with` names, declared or not, so the
-whole-program instance walks (`noteDestructorUsage`'s managed-opaque-element rooting
-among them) meet an undeclared base with no fields to read. They must answer "no
-fields" and let the unknown name already recorded at the base be the verdict, rather than
-die inside `ProgramSignatures.baseLayoutOf` before any diagnostic is printed. ⚠ This case
-and its `sizeof` sibling below spell the undeclared base `Nonexistent`, not the name of a
-real generic: a base that is undeclared only until someone builds it dates the test to the
-day it was written, and `Nonexistent` is undeclared by construction — the same spelling the
-field-access case above uses.
+An instance may be named over a base that is declared nowhere, and the refusal of the unknown base (`E3011`) is the verdict: no other diagnostic and no crash follows it. The undeclared base is spelled `Nonexistent`, not the name of a real generic: a base that is undeclared only until someone builds it dates the test to the day it was written, and `Nonexistent` is undeclared by construction, as in the field-access case above.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -3176,85 +3125,57 @@ end 'main'
 error E3011: specs/generic-types/error.undeclared-generic-base-reaches-no-layout-query.maxon:4:20: Unknown type 'Nonexistent'
 ```
 
-<!-- test: error.field-write-on-builtin-base-a-declaration-also-claims -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-The third way a generic instance's base has no layout OF ITS OWN, and the one that is not
-about a layout being ABSENT: a declaration claims a BUILTIN base name. `type Array uses T`
-registers a field table, but every door that decides what the VALUE is — `create`, the
-method router, the box size, the drop callee — is routed to the synthesized runtime record
-by `isArrayInstance`, so the declaration's field offsets address that record. The field
-access must ask the same walk gate the destructor walks do, not `structOf`, which answers
-the different question "is a type of this NAME declared". Asked through `structOf`, this
-program would compile with no diagnostic at all: the write would land on the array record's
-element buffer POINTER and the teardown would take an access violation (0xC0000005). Reading
-is as bad and quieter — `a.value` would hand the raw heap address back as an Integer.
+<!-- test: a-field-write-on-a-type-declared-under-a-library-types-name-is-its-own -->
+A type the program declares under the name of a library type, `Array`, is the program's own: its field is written and read as any record's field, and the library's `Array` is not involved.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
 type Array uses T
 	export var value as T
+
+	static function create(value T) returns Self where T implements Copyable
+		return Self{value: value.clone()}
+	end 'create'
 end 'Array'
 
 typealias IntArray = Array with Int
 
 function main() returns ExitCode
-	var a = IntArray.create(0)
-	a.push(1)
-	a.value = 4242
-	return 0
+	var a = IntArray.create(1)
+	a.value = 42
+	return a.value as ExitCode
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:13:2: Unsupported: a field access on 'a': `Array` is a BUILTIN whose runtime record the compiler SYNTHESIZES rather than compiling a declaration for, so a value of it carries that record's own words and not the fields `stdlib/Array.maxon` declares. The field is missing from this compiler, not from the language; reach the contents through the methods
+```exitcode
+42
 ```
 
-<!-- test: error.field-read-on-the-second-builtin-base-a-declaration-also-claims -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-The SECOND-NAME twin, and the READ direction — the two builtins are one rule, so a check
-that reached only one of them would leave the other silently handing out its record's own
-words as if they were the declared field.
-
-⚠ **THE CASE NAME CARRIES NO CONTAINER, because the subject is whichever base a declaration can
-claim while the compiler still owns its record.** `Set` and `List` are not such bases: their
-modules are listed, so a user `type Set` / `type List` CONTESTS a declared type rather than a
-synthesized record and takes the "a declaration wins" road instead of this gate — `a member access
-'add'/'append' on a 'unknown' value`.
-
-⇒ **`FixedArray` is the subject.** `stdlib/FixedArray.maxon` is loaded and every member of a `FixedArray` is its
-declaration's, but what this case turns on is not who serves the members but who owns the RECORD, and
-that is the compiler (`isBuiltinGenericBaseName`, which decides what `FixedArray with 3 Int` MEANS). The
-refusal's own sentence says exactly that. The `Array` write-direction twin directly above does not cover
-this direction, and `Array` would not carry the second-name half of the question at all — the
-roster's other members (`__ManagedList`, `__ManagedListNode`, `__ManagedMemoryCursor`) cannot
-serve, because `E2051` refuses a declaration whose name starts with `__` before this gate is ever
-reached.
+<!-- test: a-field-read-on-a-type-declared-under-a-library-types-name-is-its-own -->
+A type the program declares under the name of a library type, `FixedArray`, is the program's own: its field is read as any record's field, and the library's `FixedArray` is not involved.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
 type FixedArray uses T
 	export var value as T
+
+	static function create(value T) returns Self where T implements Copyable
+		return Self{value: value.clone()}
+	end 'create'
 end 'FixedArray'
 
-typealias IntVec = FixedArray with 3 Int
+typealias IntVec = FixedArray with Int
 
 function main() returns ExitCode
-	var v = IntVec.create()
-	return v.value
+	let v = IntVec.create(7)
+	return try v.value as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:12:9: Unsupported: a field access on 'v': `FixedArray` is a BUILTIN whose runtime record the compiler SYNTHESIZES rather than compiling a declaration for, so a value of it carries that record's own words and not the fields `stdlib/FixedArray.maxon` declares. The field is missing from this compiler, not from the language; reach the contents through the methods
+```exitcode
+7
 ```
 
 <!-- test: error.sizeof-of-undeclared-generic-base -->
-The other query that assumes an instance's base exists, and it is NOT the field walks'
-gate: `genericInstanceBoxSize` answers for a BUILTIN (the fixed 48-byte record) as happily
-as for a declared base, and has nothing to say only when the base is neither. `sizeof`
-folds at PARSE time, while the unknown name recorded at this base is
-drained whole-program afterwards — so `sizeof` must refuse the unknown base itself, or it dies
-inside `ProgramSignatures.baseLayoutOf`'s sibling with a stack trace and the real diagnostic never
-printed. `sizeof(Array with Int)` folds to 48; only an unknown base is refused. (`Nonexistent`
-for the reason the case above records.)
+`sizeof` of an instance over an undeclared base is refused at the unknown base, as the case above is, and the real diagnostic is printed rather than a stack trace. `sizeof(Array with Int)` is `48`; only an unknown base is refused. (`Nonexistent` for the reason the case above records.)
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -3269,11 +3190,7 @@ error E3011: specs/generic-types/error.sizeof-of-undeclared-generic-base.maxon:4
 ```
 
 <!-- test: error.bare-int-type-arg -->
-⭐ **A BARE `int` IS NOT A TYPE ARGUMENT (E2061).** Everywhere else in the language a numeric
-domain has to be DECLARED — that is the whole of the ranged-typealias rule — and a `with` clause
-is no exception. `parseTypeReference` mints a bare keyword as a CONCRETE tag, so it never enters the
-name cascade that validates every other spelling; the type-argument check must refuse it itself. The fix the message names is the declaration the rule
-wants.
+A bare `int` is not a type argument (E2061). Everywhere else in the language a numeric domain has to be declared, which is the ranged-typealias rule, and a `with` clause is no exception. The fix the message names is the declaration the rule wants.
 ```maxon
 type Box uses T
 	export var value as T
@@ -3290,19 +3207,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2061: specs/generic-types/error.bare-int-type-arg.maxon:10:29: Cannot use bare type 'int' as a type argument; use a ranged typealias instead (e.g. typealias MyType = int(...))
+error E2061: specs/generic-types/error.bare-int-type-arg.maxon:10:29: Cannot use bare type 'int' as a type argument; use FullRangeInt for the whole range, or a ranged typealias instead (e.g. typealias MyType = int(...))
 ```
 
 <!-- test: error.float-type-arg -->
-⭐ **A FLOAT TYPE ARGUMENT IS REFUSED HOWEVER IT IS SPELLED (E2062).** A monomorphizing compiler would
-give the instantiation a genuine f64 slot and the question would never arise. The compiler
-DICTIONARY-PASSES: a type
-parameter is one opaque 8-byte GENERAL-PURPOSE slot, so a float value, which is born in a
-floating-point register, has no way to travel through it. Reaching the backend it would PANIC —
-*"a register-to-register move from xmm0 to rcx crosses register files"* — with no `where` constraint,
-no comparison and no method call needed; the instantiation and one call are the whole reproducer.
-This is a compiler limitation, not a language rule, so the message names no workaround: there
-is none.
+A bare `float` is not a type argument (E2062): a float domain has to be declared, as for an `int`, and the message names the ranged `typealias` to use instead. A ranged float alias is accepted.
 ```maxon
 type Box uses T
 	export var value as T
@@ -3320,46 +3229,19 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2062: specs/generic-types/error.float-type-arg.maxon:10:31: Cannot use bare type 'float' as a type argument; use a ranged typealias instead (e.g. typealias MyType = float(...))
+error E2062: specs/generic-types/error.float-type-arg.maxon:10:31: Cannot use bare type 'float' as a type argument; use FullRangeFloat for the whole range, or a ranged typealias instead (e.g. typealias MyType = float(...))
 ```
 
-<!-- test: error.float-alias-type-arg -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2062: a float type argument, since its type parameter is an opaque 8-byte general-purpose slot), which this compiler does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-⭐ **THE CASE THAT CLOSES THE SECOND SPELLING, AND THE REASON E2062 IS ASKED BEFORE E2061.**
-A ranged FLOAT typealias reaches the identical backend assertion — the alias is not the problem, the
-float is — so refusing only the bare keyword would leave the crash reachable through the very
-declaration E2061 recommends. Which is also why a bare `float`, which satisfies BOTH rules, is
-claimed by this one: "use a ranged typealias instead" is true for `int` and a trap for `float`, and a
-compiler must not route a reader into a panic with its own diagnostic. The message names the ALIAS
-the source wrote, not `float`, so a reader of the line `Box with Real` is told about `Real`.
-
-⚠ **IT CLOSES THE TYPE-ARGUMENT DOOR, NOT THE VALUE DOOR — and the difference is two lines of
-source.** Every spelling of a float TYPE ARGUMENT is refused above, but a float VALUE handed to a
-`T`-typed formal has no float in the type arguments at all: `typealias SBox = Box with String` then
-`SBox.create(1.5)`, and the same call on a `Box with Integer`. Unchecked, it reaches
-`X64Backend.emitRegRegMove` and PANICS the compiler. That door is the OPPOSITE side of one thesis
-E2062's own message states — a float cannot travel through a type parameter's general-purpose slot —
-but it is a different mechanism (`tagIsIntegral` answers `false` for `typeParameter` precisely so that
-a float into a `T` does NOT read as a lossy conversion, which is right INSIDE a generic body), so this
-rule does not reach it.
-
-⭐ **WHAT CLOSES IT IS THAT A GENERIC CALL SITE SUBSTITUTES ITS INSTANCE'S TYPE ARGUMENTS BEFORE THE
-ACTUAL-VS-FORMAL CHECK.** `IntBox.create(1.5)` is therefore the ordinary E3009
-the non-generic `takeInt(1.5)` reports, and `StrBox.create(1.5)` the ordinary E3005 —
-`error.float-actual-at-opaque-formal` and `error.float-actual-at-opaque-formal-string` below pin
-both, byte-for-byte against the non-generic wording, and `int-actual-at-opaque-formal-still-works`
-pins that an ordinary generic call is untouched. ONE RULE, BOTH PATHS. Refusing a float actual at an
-opaque formal outright is the wrong rule: it decides from the FORMAL's shape rather than from the
-instance's real type, and answers wrongly the moment a float type argument becomes legal — which
-E2062's own message says is temporary.
+<!-- test: a-float-alias-type-argument-travels-through-a-type-parameter -->
+A float is no obstacle to a type argument: `Box with Real` holds the `Real` it is given, the value goes through the type parameter's slot unchanged, and `1.5` is read back from the field.
 ```maxon
 typealias Real = float(f64.min to f64.max)
 
 type Box uses T
 	export var value as T
 
-	static function create(v T) returns Self
-		return Self{value: v}
+	static function create(v T) returns Self where T implements Copyable
+		return Self{value: v.clone()}
 	end 'create'
 end 'Box'
 
@@ -3367,25 +3249,19 @@ typealias FloatBox = Box with Real
 
 function main() returns ExitCode
 	let b = FloatBox.create(1.5)
+	print("{b.value}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2062: <fragment>:9:31: Cannot use 'Real' as a type argument: a float type argument is not supported yet. A type parameter is an opaque 8-byte general-purpose slot under the compiler's dictionary-passing, and a float value travels in a floating-point register, so it has no way through
+```stdout
+1.5
+```
+```exitcode
+0
 ```
 
-<!-- test: error.float-type-arg-builtin-generic -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2062: a float type argument, since its type parameter is an opaque 8-byte general-purpose slot), which this compiler does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-Both float spellings again on a BUILTIN base: the rule is about the ARGUMENT, so a synthesized base
-reaches it through the same `parseGenericArgNode` a declared generic does. Only the FIRST offending
-argument in a file is shown here because each alias is its own declaration — two declarations, two
-diagnostics.
-
-`Set` and `List` are the bases under the rule, and `Array` and `FixedArray` are the two that are not:
-a buffer STRIDE is written and read at the element's own type, where a
-dictionary-passed type parameter is one opaque general-purpose slot. `Set` hashes its key and `List`
-boxes its payload, and each refuses a float in its own terms at its own door — so the refusal that
-belongs at the DECLARATION is theirs.
+<!-- test: error.a-bare-float-type-argument-of-a-library-generic-is-refused -->
+A float alias is a type argument of a library generic, as `Set with Real` shows by compiling; the bare `float` is not, and `List with float` is refused where it is written, naming the ranged `typealias` to use instead.
 ```maxon
 typealias Real = float(f64.min to f64.max)
 
@@ -3398,15 +3274,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2062: <fragment>:3:30: Cannot use 'Real' as a type argument: a float type argument is not supported yet. A type parameter is an opaque 8-byte general-purpose slot under the compiler's dictionary-passing, and a float value travels in a floating-point register, so it has no way through
-error E2062: <fragment>:4:33: Cannot use 'float' as a type argument: a float type argument is not supported yet. A type parameter is an opaque 8-byte general-purpose slot under the compiler's dictionary-passing, and a float value travels in a floating-point register, so it has no way through
+error E2062: specs/generic-types/error.a-bare-float-type-argument-of-a-library-generic-is-refused.maxon:6:33: Cannot use bare type 'float' as a type argument; use FullRangeFloat for the whole range, or a ranged typealias instead (e.g. typealias MyType = float(...))
 ```
 
 <!-- test: a-float-element-is-admitted-on-a-buffer-base -->
-### The exemption, stated as an acceptance
-The refusal above is about a dictionary-passed type-parameter slot, so it lifts exactly where there is
-no such slot. Both buffer bases take both float spellings, and this is the case that turns RED if the
-exemption is ever narrowed back to `FixedArray` alone.
+### Both buffer bases take a ranged float alias
+A ranged float alias is a type argument of `Array` and of `FixedArray` both, and this is the case that turns red if either
+stops taking it.
 ```maxon
 typealias Real = float(f64.min to f64.max)
 
@@ -3427,11 +3301,9 @@ end 'main'
 ```
 
 <!-- test: error.bare-float-type-arg-on-a-buffer-base -->
-### A BARE `float` on a buffer base is E2061, and only there is its advice true
-The rules overlap on the bare keyword, and the order between them decides which sentence a reader
-gets. Off a buffer base E2062 claims it, because *"declare a ranged typealias"* would send the reader
-into the very refusal they are already in. ON one the exemption lifts E2062, E2061 takes the keyword
-back, and its advice is a working program.
+### A bare `float` on a buffer base is E2061
+A bare `float` as a type argument is refused with the advice to declare a ranged `typealias`, and the program that follows the
+advice compiles, as the case above shows. The code depends on the base: E2062 off a buffer base, E2061 on one.
 ```maxon
 typealias FloatArray = Array with float
 
@@ -3440,15 +3312,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2061: <fragment>:2:35: Cannot use bare type 'float' as a type argument; use a ranged typealias instead (e.g. typealias MyType = float(...))
+error E2061: specs/generic-types/error.bare-float-type-arg-on-a-buffer-base.maxon:2:35: Cannot use bare type 'float' as a type argument; use FullRangeFloat for the whole range, or a ranged typealias instead (e.g. typealias MyType = float(...))
 ```
 
 <!-- test: error.bare-type-arg-builtin-generic -->
-The rule is about the ARGUMENT, so it does not care what the base is: a BUILTIN generic (`Array`,
-whose runtime record the compiler synthesizes rather than declaring) reaches the identical check, because
-every `Base with Args` — builtin base or declared base — parses its arguments through the one
-`parseGenericArgNode`. `Array with Int` over a declared `typealias Int = int(...)` is the spelling
-every array spec in this suite already uses.
+The rule is about the argument, so it does not care what the base is: a library generic (`Array`) reaches the identical check as a declared one. `Array with Int` over a declared `typealias Int = int(...)` is the spelling every array spec in this suite uses.
 ```maxon
 typealias IntArray = Array with int
 
@@ -3457,15 +3325,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2061: <fragment>:2:33: Cannot use bare type 'int' as a type argument; use a ranged typealias instead (e.g. typealias MyType = int(...))
+error E2061: specs/generic-types/error.bare-type-arg-builtin-generic.maxon:2:33: Cannot use bare type 'int' as a type argument; use FullRangeInt for the whole range, or a ranged typealias instead (e.g. typealias MyType = int(...))
 ```
 
 <!-- test: error.bare-type-arg-nested -->
-A NESTED argument is checked by the same call, which is what makes one edit cover every reachable
-position: `parseGenericArgNode` recurses into an inner `with` and every LEAF it reaches — at any
-depth — goes through `checkGenericArgType`. The diagnostic points at the offending `int` rather
-than at the alias name, so a reader of a deeply nested instantiation is told WHICH argument is
-wrong and not merely that one of them is.
+A nested argument is checked by the same rule, at any depth. The diagnostic points at the offending `int` rather than at the alias name, so a reader of a deeply nested instantiation is told which argument is wrong and not merely that one of them is.
 ```maxon
 type Box uses T
 	export var value as T
@@ -3482,7 +3346,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2061: specs/generic-types/error.bare-type-arg-nested.maxon:10:40: Cannot use bare type 'int' as a type argument; use a ranged typealias instead (e.g. typealias MyType = int(...))
+error E2061: specs/generic-types/error.bare-type-arg-nested.maxon:10:40: Cannot use bare type 'int' as a type argument; use FullRangeInt for the whole range, or a ranged typealias instead (e.g. typealias MyType = int(...))
 ```
 
 <!-- test: bool-type-arg-admitted -->
@@ -3602,12 +3466,7 @@ end 'main'
 ```
 
 <!-- test: error.float-actual-at-opaque-formal -->
-A `float` actual meeting a `T`-typed formal is refused by the type the INSTANCE substitutes for `T`,
-not by the formal's own spelling. `IntBox`'s `T` is `Integer`, so this is the identical E3009 the
-non-generic `takeInt(1.5)` gives -- one rule, both paths. Without the substitution the front
-end has nothing to check against and the float reaches the x64 emitter, which dies on a
-register-to-register move across register files -- a compiler panic on a
-program whose only defect is an ordinary lossy conversion.
+A `float` actual meeting a `T`-typed formal is refused by the type the instance gives `T`, not by the formal's own spelling. `IntBox`'s `T` is `Integer`, so this is the identical E3009 the non-generic `takeInt(1.5)` gives: one rule, both paths.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3631,10 +3490,7 @@ error E3009: specs/generic-types/error.float-actual-at-opaque-formal.maxon:15:17
 ```
 
 <!-- test: error.float-actual-at-opaque-formal-string -->
-The same rule where the substituted type is not numeric at all: `StrBox`'s `T` is `String`, so a
-float actual is a plain type mismatch (E3005), matching the non-generic `takeStr(1.5)`. This case
-exists because the panic is NOT specific to `Integer`, so a check
-that only taught the numeric arm would leave half the defect live.
+The same rule where the type the instance gives `T` is not numeric at all: `StrBox`'s `T` is `String`, so a float actual is a plain type mismatch (E3005), matching the non-generic `takeStr(1.5)`.
 ```maxon
 type Box uses T
 	export var value as T
@@ -3905,12 +3761,7 @@ end 'main'
 ```
 
 <!-- test: opaque-field-write-on-a-concrete-instance-drops-a-generic-alias-argument -->
-⭐⭐ **THE WRITE TWIN OF THE READ ABOVE, AND A SECOND SPELLING OF IT IS A READ-AFTER-FREE.**
-`emitFieldWrite` resolves the stored type through the same derivation the read does. Resolved any other
-way — a bare `named` handed to a cascade with a struct arm but NO generic-alias arm — this write would fall
-through to `undeclaredName`, take the SCALAR store, and neither drop the old box nor move the new one
-in: the temporary would be freed at the statement and the field would keep pointing at it, so the read
-would print `4557430888798830399` — `0x3F3F3F3F3F3F3F3F`, the free poison.
+The write twin of the read above: assigning a field of a concrete instance whose argument is a generic alias drops the old box and moves the new one in. The program prints the new value, not freed memory.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3992,14 +3843,7 @@ end 'main'
 ```
 
 <!-- test: error.opaque-field-write-on-a-concrete-instance-refuses-another-struct -->
-⭐⭐ **THE REFUSAL THE TWO CASES ABOVE NEED, AND WITHOUT IT THE WRITE THEY PIN IS A WILD ONE.**
-`b.value = <a Label>` is legal on a `Box with Label` because the instance binds `T`;
-`b.value = <an Other>` is the same door with the identity that binds it VIOLATED.
-The store resolves `T` → `Label` (`emitFieldWrite`); a type CHECK handed the unsubstituted `T` — which
-admits everything — would let an `Other` box be written into a `Label` slot, and reading it back would
-exit **0xC0000005**. Both readers take
-the field type from one derivation (`storedFieldType`), so the verdict and the store cannot disagree
-about what the slot holds.
+The refusal the two cases above need. `b.value = <a Label>` is legal on a `Box with Label` because the instance binds `T`; `b.value = <an Other>` is the same write with that identity violated, and it is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4041,14 +3885,7 @@ error E3005: specs/generic-types/error.opaque-field-write-on-a-concrete-instance
 ```
 
 <!-- test: error.opaque-field-write-in-the-shared-body-refuses-a-concrete-value -->
-⭐⭐ **THE OTHER HALF OF THAT DOOR: A SHARED BODY CANNOT NAME A CONCRETE TYPE FOR `T`.** `Box uses T`'s
-body is compiled ONCE for every instantiation, so `self.value = Label.create(77)` claims that every
-`Box with X` holds a `Label` — true of at most one instantiation and unjustifiable for the rest. Here the
-slot legitimately stays opaque (a `structRef` receiver binds nothing), so the cure is not substitution but
-the ordinary identity comparison: an empty aggregate name meeting `Label` is a conflict, exactly as
-`namedAggregatesConflict` says. No blanket "an opaque slot has no identity, so return" may stand in front
-of that comparison: unguarded, this program compiles and exits **101 — a leak** — after printing the
-`Label` box's ADDRESS as the integer the field is declared to hold.
+The other half: a generic body cannot name a concrete type for `T`. `Box uses T`'s body serves every instantiation, so `self.value = Label.create(77)` would claim that every `Box with X` holds a `Label`, which is true of at most one instantiation. It is refused in the body.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4085,13 +3922,7 @@ error E3005: specs/generic-types/error.opaque-field-write-in-the-shared-body-ref
 ```
 
 <!-- test: generic-alias-union-payload-round-trips -->
-⭐⭐ **A UNION PAYLOAD IS A SLOT TOO, AND IT ANSWERS THE SLOT QUESTION THROUGH THE SAME DOOR.**
-`ProgramSignatures.declaredSlotType` re-tags a bare `named` that names a generic alias to the instance
-it denotes, and `classifyUnionPayload` resolves a payload's `named` through the same door
-(`denotedSlotType`). A cascade of its own, with a struct arm and NO generic-alias arm, would send a
-payload declared `b PB` to `undeclaredName`: the binding would keep the bare `named`, and reading it
-would be `E3011 Unknown type 'PB'` on a legal program. One door means a name
-cannot denote one thing to a struct field and another to a payload.
+A union payload is a slot too, and a name that denotes a generic instance denotes it there as it does in a struct field. A payload declared `b PB`, where `PB` is a generic alias, is the instance: reading it back works, rather than `E3011 Unknown type 'PB'` on a legal program. A name cannot denote one thing to a struct field and another to a payload.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -4127,9 +3958,7 @@ v=7
 ```
 
 <!-- test: array-alias-union-payload-round-trips -->
-The same door under the alias form the corpus actually writes: an `Array` typealias is a generic alias,
-so without it `list(xs Nums)` would be `E3011 Unknown type 'Nums'` at the binding — and with it every
-container-typed payload. The payload is the instance, so `xs.count()` dispatches.
+The same under the alias form the corpus actually writes: an `Array` typealias is a generic alias, so `list(xs Nums)` names it, and every container-typed payload works. The payload is the instance, so `xs.count()` dispatches.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4160,13 +3989,7 @@ n=2 first=4
 ```
 
 <!-- test: managed-instance-union-payload-moves-out-and-drops-once -->
-⚠ **THE OWNERSHIP DIRECTION, AND IT IS WHY A MISCLASSIFIED PAYLOAD IS NOT MERELY A REFUSAL.** Classified
-`undeclaredName`, the payload would NOT be managed: `moveInPayload` would store the pointer without
-consuming the temporary, so the box would be freed at the end of the construct statement while the union
-kept pointing at it — the same dangling store a misresolved `emitFieldWrite` prints the free poison from. Classified as
-the instance it is, the construct MOVES it in and the match binding moves it out and drops it once. The
-instance owns a `String`, so a missed drop leaks (exit 101) and a double drop faults — the runner treats
-either as a failure.
+The ownership direction: a payload that is a managed instance is moved into the union by the construct and moved out by the match binding, which drops it once. The instance owns a `String`, so a missed drop leaks (exit 101) and a double drop faults; the runner treats either as a failure.
 ```maxon
 type Label
 	export var text as String
@@ -4213,12 +4036,7 @@ t=9
 ```
 
 <!-- test: generic-alias-union-payload-drops-through-the-cascade -->
-The drop half, with NOTHING bound: an unmatched managed payload is freed by the union's own
-`__destruct_<U>` cascade, which is synthesized only when `caseHasManagedField` says the case carries
-one — a whole-program walk that reads the payload column with no reader file and so asks the same
-door. Misclassified, this program would still compile, and that is the point: the payload would be
-silently freed at the construct statement instead, so the box would outlive its own content. The box
-owns it and the cascade frees it exactly once.
+The drop half, with nothing bound: an unmatched managed payload is freed when the union is dropped, exactly once. The box owns it and the union's drop frees it.
 ```maxon
 type Label
 	export var text as String
@@ -4260,10 +4078,7 @@ boxed
 ```
 
 <!-- test: function-alias-union-payload-calls-through -->
-The THIRD arm the shared door gives a payload: a FUNCTION typealias is re-tagged exactly as a generic
-one is. Bound out of the payload as a bare `named` — an int — interpolating it would be
-`E2015 … a value of type 'unknown'` and calling it would have no signature to check. It is a code
-pointer, a scalar payload, and it calls.
+A function typealias is a payload as a generic one is. Bound out of the payload it is a function value: it interpolates as one and it calls.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4295,12 +4110,7 @@ f=6
 ```
 
 <!-- test: a-field-chain-through-a-generic-instance-field -->
-⭐⭐ **A FIELD CHAIN THROUGH A GENERIC-INSTANCE-TYPED FIELD.** `structLayoutOfType` — the door a
-chain's BASE resolves through — knows `genericInstance`, and so must `structLayoutOfField`, the door
-each later HOP resolves through. Without it `o.b.value` on a plain `type Outer` with `export var b as
-IntBox` would be refused by a message that contradicts itself, because `typeTagName(genericInstance)` prints
-`"struct"`: *"a field access through 'Outer.b', which is declared 'struct' and not a struct"*. No type
-parameter appears anywhere in this program's chain — the receiver `o` is an ordinary struct.
+A field chain through a generic-instance-typed field: `o.b.value` on a plain `type Outer` with `export var b as IntBox` reads through each hop. No type parameter appears in this program's chain: the receiver `o` is an ordinary record.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4336,13 +4146,7 @@ end 'main'
 ```
 
 <!-- test: a-field-chain-through-a-type-parameter-field -->
-⭐ **THE SECOND SPELLING, AND IT IS THE SAME DOOR.** `pb.value.x` hops through a field the shared generic
-body typed `T`, so `structLayoutOfField` sees a `typeParameter` where the first case gives it a
-`genericInstance` — one function, two tags. Continuing the walk therefore needs the hop's type
-SUBSTITUTED through the instance in hand, which is the same substitution `emitFieldLoad` applies to
-the loaded VALUE (`instanceSubstitutedType`); left unsubstituted a `typeParameter` reads as an INTEGER
-(`tagIsIntegral`). `opaque-field-read-of-a-struct-argument-is-that-struct` above is this program with the
-read SPLIT INTO TWO STATEMENTS, which is precisely the hop that does not go through the walk.
+The second spelling: `pb.value.x` hops through a field the generic body typed `T`, and the walk continues through the type the receiver's instance gives it, a `Point` here. `opaque-field-read-of-a-struct-argument-is-that-struct` above is this program with the read split into two statements.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4424,26 +4228,7 @@ end 'main'
 ```
 
 <!-- test: error.a-field-chain-through-a-builtin-instance-field-is-still-refused -->
-⛔⛔ **THE MEMORY-SAFETY GATE, CARRIED ACROSS TO THE HOP DOOR.** `structLayoutOfType` does not ask `structOf`
-for an instance — it asks `genericInstanceHasBaseLayout` first, and its header records what happens without
-that, with no diagnostic anywhere and a compile that exits 0: `a.value` on an `Array with Integer`
-prints the element buffer POINTER read as an Integer, and `a.value = 4242` overwrites that
-pointer and takes an access violation (0xC0000005) in the teardown. `structOf` answering "a type of this name
-is declared" is NOT the same fact as "this instance's fields live at that layout": for a BUILTIN base the
-runtime record is a synthesized struct unrelated to any user `type` of the same name.
-
-So a HOP door that knows `genericInstance` without the gate would carry that miscompile one door over.
-This case is what says it does not.
-
-⭐⭐ **THE GATE HOLDS AGAINST A REAL DECLARATION, AND THAT IS THE POINT WORTH PINNING.** There IS a
-`type Array` declaration — `stdlib/Array.maxon` is listed — and it DOES carry a `StructLayout`, so
-`structOf` answers YES for this name. That is precisely the condition `genericInstanceHasBaseLayout`
-exists to distinguish from — *"a type of this name is declared"* is NOT the fact *"this instance's fields
-live at that layout"*, because the buffer an `Array with Integer` carries is the synthesized runtime
-record and not the corpus struct. The miscompile in the paragraph above (`a.value` reading the element
-buffer POINTER, `a.value = 4242` overwriting it and taking a 0xC0000005) is what the gate prevents.
-
-⇒ The refusal is `E3018 type 'Array' has no field named 'value'`.
+A field chain through a library instance's field is still refused. There is a `type Array` declaration in the library, but its fields are not the fields of an `Array with Integer` value: `a.value` is refused as `E3018 type 'Array with Integer' has no field named 'value'`, as the same mistake on any other type is, and it neither reads nor overwrites the array's buffer.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4468,17 +4253,7 @@ error E3018: specs/generic-types/error.a-field-chain-through-a-builtin-instance-
 ```
 
 <!-- test: generic-managed-return-round-trips -->
-⭐⭐ **A `T`-RETURNING METHOD ON A MANAGED CONCRETE INSTANCE HANDS BACK THE CONCRETE TYPE, AND THE ROUND TRIP
-IS WHAT PROVES IT.** `bx.echo(Alpha.create())` is accepted — its argument is the opaque `T`, which
-agrees with everything — and FEEDING THE RESULT BACK is accepted too. Left opaque, the result would be
-refused at the second call (`E3005 … expected 'Alpha', got 'type parameter'`) and at `back.a`
-(`E2015 … declared 'type parameter' and not a struct type`): one instantiation, one method, and the two
-directions disagreeing.
-
-What makes both halves true is an ORDER, not a rule: the drop enrolment (`valueIsManagedHeap` →
-`trackOwnedTemp`) runs AFTER the retype. Enrolled inside the MINT, while the tag is still the opaque `T`,
-it would always answer "owns nothing", and the retype would have to decline to fire for a managed argument
-because that decision had already been made.
+A `T`-returning method on a managed concrete instance hands back the concrete type, and the round trip proves it. `bx.echo(Alpha.create())` is accepted, and feeding the result back is accepted too: the result is an `Alpha`, so `back.a` is a field of it. The program leaks nothing.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4520,10 +4295,7 @@ a=1
 ```
 
 <!-- test: generic-managed-return-drops-once -->
-⛔⛔ **A managed `T` return bound to a `let` and left to fall out of scope.** The enrolment is asked after
-the retype, so the value the retype makes managed is the value the drop decision enrolls — the two agree,
-and this is the case that says so: a hundred boxes allocated, each dropped exactly once. A missed enrolment is a
-leak (the runner reports exit 101); a doubled one faults on the poisoned box.
+A managed `T` return bound to a `let` and left to fall out of scope is dropped once: a hundred boxes are allocated, each dropped exactly once. A missed drop is a leak (the runner reports exit 101); a doubled one faults.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4566,10 +4338,7 @@ end 'main'
 ```
 
 <!-- test: generic-managed-string-return-drops-once -->
-The OTHER half of `valueIsManagedHeap` — a BYTE RECORD rather than an aggregate. `Box with String` reaches
-the enrolment through `tagIsByteRecord`, not `valueIsNonTextAggregate`, so an enrolment that covered only
-the aggregate half would pass the case above and leak here. A hundred fused String records, each returned out
-of the shared body and dropped once; the byte lengths of `0`…`99` sum to 190.
+The `String` half of the case above: a `Box with String` hands back a `String` that is dropped once. A hundred strings are each returned out of the generic body and dropped once; the byte lengths of `0` to `99` sum to 190.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4604,12 +4373,7 @@ end 'main'
 ```
 
 <!-- test: generic-managed-return-passed-on -->
-⚠ **THE ENROLMENT AND THE CALLER-SIDE CONSUME MEET HERE, AND THIS IS THE PATH THAT DOUBLE-FREES IF THEY
-DISAGREE.** The `T` result is enrolled as an owned temporary and then MOVED into `Wrap`'s field by
-`applyCallerConsume`, which poisons the source and takes it back off the pending list. Enrol without the
-transfer and the box is freed at the statement while the field still points at it; transfer without the
-enrolment and nobody ever owed the drop. The answer is the non-generic `Wrap.create(Alpha.create(5))`'s,
-which reads back 5.
+The `T` result is moved into `Wrap`'s field: the box is dropped once, by its new owner, not at the statement and not twice. The answer is the non-generic `Wrap.create(Alpha.create(5))`'s, which reads back 5.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4658,15 +4422,7 @@ end 'main'
 ```
 
 <!-- test: generic-managed-return-relayed-inside-the-generic-body -->
-⭐⭐ **THE CO-OWN MUST NOT COMPOUND, AND THIS IS THE SHAPE THAT WOULD MAKE IT.** `relay()` returns what
-`self.get()` returned — a `T` produced by a call made INSIDE the shared body. If both returns took a
-reference the box would take two and be dropped once: a LEAK, not a double free, and therefore invisible
-to a crash and visible only to the leak gate. The `+1` is the CALLEE's, taken at its `return`
-(`emitOwnedValueReturn` → `coOwnBorrowedOpaque` → `__retain_type_param`) and only for a value its frame
-does not already own (`borrowedValueOwesAHandoffReference`). `get` returns the borrowed `self.value` and
-takes it; inside `relay` that call's result is an owned temporary (`enrolOwnedCallTemp`), so `relay`
-hands it on with no second reference. Pinned because a second reference here would pass every other case
-in this file.
+A returned `T` is not owned twice. `relay()` returns what `self.get()` returned, a `T` produced by a call made inside the generic body; if both returns took a reference the box would take two and be dropped once, a leak that no crash shows and only the leak check sees. Pinned because a second reference here would pass every other case in this file.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4711,9 +4467,7 @@ r=3
 ```
 
 <!-- test: generic-managed-return-is-retyped-at-the-call -->
-⭐ **THE RETYPE IS WHAT MAKES THE ARGUMENT AN `Alpha`.** `b.get()` yields an opaque-tagged value, and
-retyped it is the `Alpha` that `overAlpha` declares. The value 7 is the non-generic
-`overAlpha(Alpha.create(3))`'s answer, which this program must agree with.
+`b.get()` is the `Alpha` that `overAlpha` declares. The value 7 is the non-generic `overAlpha(Alpha.create(3))`'s answer, which this program agrees with.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4757,11 +4511,7 @@ end 'main'
 ```
 
 <!-- test: generic-managed-union-return-is-retyped-at-the-call -->
-⛔⛔ **`Box with Shape` for a BOXED UNION: THE SUBSTITUTED TYPE IS THE UNION ITSELF.** Were the substituted
-type left a bare `named` (which reads as an INTEGER), the argument of `overShape(b.get())` would be an
-Integer and not the union. The substitution goes through `declaredSlotType`, so the union name is
-re-interned as itself and `overShape` takes it, and this case is what says so. The non-generic
-`overShape(Shape.circle(3))` answers 7, and so must this program.
+`Box with Shape` for a boxed union: the type `get` gives back is the union itself, so `overShape(b.get())` takes it. The non-generic `overShape(Shape.circle(3))` answers 7, and so does this program.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4805,21 +4555,7 @@ end 'main'
 ```
 
 <!-- test: generic-managed-return-of-an-rdata-literal-copies -->
-⛔ **THE REASON THE REFERENCE CANNOT BE A BARE INCREF.** `"hi"` is a wholly immortal `.rdata` literal —
-record AND bytes, `capacity@16 == ImmortalRecordCapacity` — whose header lives in read-only memory, so
-`__mm_incref` on it is a read-modify-write of a page the loader mapped read-only. What the hand-off emits
-CLONES it instead, which is what the case name records and what its `byteLength()` of 2 measures.
-
-⚠ **THE ROUTE, AND WHY BOTH ROADS END IN ONE CLONE.** The `+1` for a `returns T` hand-off
-is the CALLEE's, taken in `emitOwnedValueReturn` through the enclosing instance's descriptor
-(`coOwnBorrowedOpaque` → `__retain_type_param`, whose `retainFunc@64` is `__str_clone` for a byte-record
-instantiation), and `main` emits nothing at all after the call. The concrete callee takes no
-COPY either — `retainBorrowedByteRecord` → `__str_retain`, which clones an immortal record and increfs a heap
-one off that same `capacity@16`. And `-2` is `RdataBufferCapacity`, a byte-string literal whose record is an
-ordinary `__mm_alloc` box; a String literal's wholly-immortal record has its own
-`ImmortalRecordCapacity`. Both roads end in ONE clone, which is why the answer is the same either way.
-
-The answer agrees with the non-generic `let s = "hi"`, whose `byteLength()` is 2.
+`"hi"` is a literal in read-only data, so a returned `T` that is that literal is a copy: the hand-off cannot take a reference to read-only memory. The `byteLength()` of 2 measures the copy, and agrees with the non-generic `let s = "hi"`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4852,13 +4588,7 @@ hi
 ```
 
 <!-- test: generic-managed-return-routed-through-a-try-block -->
-⚠ **THE SUBSTITUTED RESULT MEETS THE BLOCK-FORM `try`'s ROUTING, WHICH IS AN ORDERING THE RETYPE CANNOT
-MOVE.** `routeToTryBlock` rewrites the call to a `tryCall` and builds the throw edge, and
-it depends on the result's drop obligation being settled before the op is appended — on the error edge the
-result register is never written, so releasing it there faults. The callee takes the SUBSTITUTED result's
-reference at its own `return` (`emitOwnedValueReturn`), so the caller emits nothing after the call and
-adopts the result as an owned temporary (`enrolOwnedCallTemp`), which `routeToTryBlock` takes back off the
-pending drops while it builds the error edge. Both paths run here: `run(0)` returns through the body, `run(1)` throws out of the same call.
+A substituted result met by a block-form `try`: on the error path the result is never written, so nothing is released there. Both paths run here: `run(0)` returns through the body, `run(1)` throws out of the same call.
 ```maxon
 typealias Integer = int(0 to 125)
 
@@ -4919,17 +4649,7 @@ caught
 ```
 
 <!-- test: expression-form-try-over-a-substituted-return -->
-⭐⭐ **THE EXPRESSION FORM OF THE CASE THE BLOCK FORM ABOVE HANDLES.** What it pins is the ANSWER — `v=9`
-off the ok edge of an expression-form `try` over a substituted managed return.
-
-⚠ An expression `try` splits on the error flag right after the call, and on the error edge the result
-register is never written — so nothing that takes a reference to the result may sit in the block both
-edges flow from.
-
-**THERE IS NOTHING AT THE CALL TO PLACE.** The `+1` for a substituted `T` return is the CALLEE's
-(`emitOwnedValueReturn` → `coOwnBorrowedOpaque` → `__retain_type_param`), so the caller emits no promotion
-for a substituted `T` at all — this case's emitted code shows `Box.fetch` making that call and
-`tryok:` holding a single `jmp trycont`.
+The expression form of the case the block form above handles. What it pins is the answer, `v=9`, off the ok path of an expression-form `try` over a substituted managed return, and that the error path releases nothing it never held.
 ```maxon
 typealias Integer = int(0 to 125)
 
@@ -4977,12 +4697,7 @@ v=9
 ```
 
 <!-- test: expression-form-try-over-a-substituted-string-return -->
-The other managed spelling: a `String` substitution. Both spellings are ONE construct, and nothing is
-emitted at this call for either: the `+1` for a substituted `T` return is taken by the CALLEE
-(`emitOwnedValueReturn`), so nothing trails the call, and a borrowed `String`
-handed off is RETAINED rather than copied (`retainBorrowedByteRecord` → `__str_retain`).
-What the case pins is the ANSWER: `v=hi` off the ok edge of an expression-form `try`
-over a substituted managed return.
+The other managed spelling, a `String` substitution. What the case pins is the answer: `v=hi` off the ok path of an expression-form `try` over a substituted managed return.
 ```maxon
 enum Boom implements Error
 	bad
@@ -5020,11 +4735,7 @@ v=hi
 ```
 
 <!-- test: expression-form-try-over-a-trivial-substituted-return -->
-⭐ **THE NEGATIVE CONTROL: A TRIVIAL INSTANTIATION.** It owns no heap, and there is no caller-side promotion
-for either instantiation: the `+1` belongs to the CALLEE, so `Box with Alpha` emits nothing after its call
-either (see `expression-form-try-over-a-substituted-return`), and `Box with Integer` and `Box with Alpha`
-are symmetric at the call. What this case holds is the ANSWER for the trivial instantiation — it compiles,
-runs and returns 9.
+The negative control, a trivial instantiation: it owns no heap, so `Box with Integer` and `Box with Alpha` are symmetric at the call. What this case holds is the answer for the trivial instantiation: it compiles, runs and returns 9.
 ```maxon
 typealias Integer = int(0 to 125)
 
@@ -5064,11 +4775,7 @@ v=9
 ```
 
 <!-- test: condition-form-try-over-a-substituted-return -->
-⚠ **THE SIBLING DOOR.** `if let x = try …` does not
-go through `parseTry` at all — `parseCatchingCondition` runs the same three steps and lets the `if` own the
-fork — but it takes the target's VALUE through the identical `parseTryCallTarget`. Its ok edge is the
-`if`'s THEN block, where the expression form's is `tryok` (the condition tests `flag == 0`, so then IS the
-ok edge).
+The sibling door: `if let x = try ...` takes the target's value as the expression form does, and its ok path is the `if`'s then block.
 ```maxon
 typealias Integer = int(0 to 125)
 
@@ -5119,11 +4826,7 @@ v=9
 ```
 
 <!-- test: try-over-a-call-whose-argument-is-a-substituted-return -->
-⭐ **THE SECOND NEGATIVE CONTROL: A SUBSTITUTED RESULT AS AN ARGUMENT OF THE TRY TARGET.** `bx.get()`
-returns `Alpha`, and `get` takes that reference at its own `return` (`emitOwnedValueReturn`), so the caller
-adopts the result as an owned temporary (`enrolOwnedCallTemp`) BEFORE `consume`'s call, on the
-unconditional path. The value is one `consume` is handed, not one the fork's ok edge produces, so the fork
-owes it nothing beyond releasing it once on whichever edge runs.
+The second negative control: a substituted result as an argument of the `try` target. `bx.get()` returns `Alpha`, handed to `consume` on the unconditional path, and the value is released once on whichever path runs.
 ```maxon
 typealias Integer = int(0 to 125)
 
@@ -5175,16 +4878,7 @@ n=9
 ```
 
 <!-- test: try-over-a-substituted-return-whose-receiver-is-a-fork-temporary -->
-⭐⭐ **THE RESULT'S REFERENCE IS TAKEN BEFORE THE FORK'S OWN DROPS — AND THIS IS THE PROGRAM THAT CAN
-TELL.** `try make(f).fetch()` builds its receiver as a TEMPORARY, and `desugarTry` releases the fork's
-temporaries at the top of BOTH edges (they are live on each and each must drop them once). The box's
-release runs `__destruct_Box_Alpha`, which decrefs the very `Alpha` the result names — so a reference taken
-after those drops would retain a freed record and `got.a` would read the `0x3F3F…` poison. `fetch` takes it
-at its own `return` (`emitOwnedValueReturn` → `coOwnBorrowedOpaque`), before the call returns, so it holds
-the field alive across the box's death and the answer is **11**.
-
-Every other case in this family binds its receiver, so the box outlives the statement and the ordering is
-unobservable.
+The result stays alive after the box that produced it is gone. `try make(f).fetch()` builds its receiver as a temporary that dies at the end of the statement, and the result it hands out is still the `Alpha` the box held: the answer is 11. Every other case in this family binds its receiver, so the box outlives the statement and the order is unobservable.
 ```maxon
 typealias Integer = int(0 to 125)
 
@@ -5240,14 +4934,7 @@ ok=11 err=1
 ```
 
 <!-- test: condition-form-try-over-a-substituted-return-whose-receiver-is-a-fork-temporary -->
-⛔⛔ **THE SIBLING DOOR'S FORK TEMPORARY.** A catching `if` releases its condition's temporaries PER EDGE
-(`takeCatchingForkTemps`), at the head of its then block and of its else block. One release in the ENTRY
-block, dominating both edges, is right for every plain condition and wrong for exactly this one:
-`__destruct_Box_Alpha` would run before the branch, so a read on the then edge would reach a freed record
-and `got.a` would read the poison (`ok=4557430888798830399`).
-
-⭐ The pair of cases — this one and its `otherwise` twin above — is what keeps the two `try` doors from
-drifting apart.
+The sibling door's temporary: a catching `if` releases its condition's temporaries on each path, at the head of its then block and of its else block. A single release before the branch would free the box before the then path reads the result, and `got.a` would read freed memory. The pair of cases, this one and its `otherwise` twin above, keeps the two `try` forms from drifting apart.
 ```maxon
 typealias Integer = int(0 to 125)
 
@@ -5306,36 +4993,7 @@ ok=11 err=1
 ```
 
 <!-- test: error.a-type-parameter-belongs-to-the-type-that-declares-it -->
-⭐⭐ **`Array with U` IN ONE GENERIC TYPE AND `Array with V` IN ANOTHER ARE TWO TYPES, AND A DIAGNOSTIC
-MUST SAY WHICH.** A `typeParameter` is identified by a digest of `(declaring type, parameter name)`
-(`ProgramSignatures.typeParamTokenFor`), not by its POSITION in its declaring type's `uses` list. Keyed
-by position, `HoldA`'s first parameter and `HoldB`'s first parameter would be ONE value — and
-`GenericInstanceRegistry.instanceKey`, which mixes each argument's `(tag, id)` pair, would give
-`Array with U` and `Array with V` ONE key: not two names for two types, but one interned type.
-`deriveInstanceDisplayNames` would then settle the two spellings by FIRST DECLARATION, which is the
-right rule for two names that really are true of one type and the wrong one for a type the key had
-merged by accident — so this program, and its twin below that differs only in which type is declared
-first, would name the value's type `HoldA.Items` in one order and `HoldB.Items` in the other: one
-program, two answers, decided by declaration order. That is the build-order artifact
-`StdlibLoader.maxon` bars from a diagnostic.
-
-⭐ **THE PAIR IS THE GATE, AND NO ORDER-DEPENDENT CITATION CAN PASS IT**: the two cases pin ONE
-byte-identical sentence, so a compiler that lets declaration order pick the name must fail exactly one
-of them WHATEVER text is pinned. The rule is in the KEY, and NOT in the display rule.
-
-The refusal itself is correct in both orders: an `Array` of `Num` and an `Array` of `String` are
-different types. Only the NAME is at stake.
-
-⚠ **THE `got` SIDE IS THE INSTANCE VIEW.** `b.items` on a `HoldB with String` does not keep the shared
-body's `Array with V` — it is substituted to the type the receiver actually fixes, `Array with String` — so
-the sentence names that type by the `typealias` the program declares for it (`Strs`) rather than by the
-inner alias of the declaration it was read through (`HoldB.Items`). The two orders must still print ONE
-byte-identical sentence, and a compiler that lets declaration order pick the name fails exactly one of them.
-
-⚠ `Strs` is declared here ON PURPOSE, in both cases identically. Without it the program names
-`Array with String` nowhere, and `instanceDisplayName` falls back to a name no line of this program
-wrote — an alias the standard library declares for that instance, or the instance's own rendering. That
-fallback is not pinned here, because pinning it would couple this case to the library's names.
+`Array with U` in one generic type and `Array with V` in another are two types, and a diagnostic says which. Keyed by position in the `uses` list, `HoldA`'s first parameter and `HoldB`'s first parameter would be one type; they are not: an `Array` of `Num` and an `Array` of `String` are different types, and handing one to a parameter of the other is refused. The pair of cases pins one byte-identical sentence in both declaration orders, so the name in the message does not depend on which type is declared first. `Strs` is declared here on purpose, in both cases identically: without it the program names `Array with String` nowhere and the message would fall back to a name no line of the program wrote.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -5386,10 +5044,7 @@ error E3005: specs/generic-types/error.a-type-parameter-belongs-to-the-type-that
 ```
 
 <!-- test: error.a-type-parameter-belongs-to-the-type-that-declares-it-swapped -->
-The RED-GATE CONTROL of the case above: the same program with the two type declarations exchanged, and
-the same pinned sentence, to the byte. `HoldA` is 14 lines and `HoldB` is 10 either way, so
-`a.total(b.items)` sits at the same line in both — which is what leaves declaration order as the only
-difference between the two cases, and therefore the only thing the pair can be measuring.
+The control of the case above: the same program with the two type declarations exchanged, and the same pinned sentence, to the byte. `HoldA` is 14 lines and `HoldB` is 10 either way, so `a.total(b.items)` sits at the same line in both, which leaves declaration order as the only difference between the two cases.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -5440,21 +5095,9 @@ error E3005: specs/generic-types/error.a-type-parameter-belongs-to-the-type-that
 ```
 
 <!-- test: an-inner-alias-field-crosses-into-a-parameter-of-its-own-instance -->
-<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (docs/DIFFERENCES.md: `resize` of an array whose element may have no zero value) -->
-⭐⭐ **THE LEGAL COUNTERPART OF THE PAIR ABOVE.** The two cases above pin that
-`HoldA`'s `Items` and `HoldB`'s `Items` are DIFFERENT types and a diagnostic must say which. This one pins
-the other half of that sentence: **`HoldA`'s `Items` and `HoldA`'s `Items` are the SAME type**, so a value
-read out of one `HoldA with Num` may be handed to a parameter of another one. Refusing it would read
-**`E3005: argument type mismatch for 'other': expected 'HoldANum.Items', got 'HoldA.Items'`** — a program
-handing a value to a parameter of its own type, refused, with a sentence naming one type twice. It builds,
-runs and prints `ok`.
+The legal counterpart of the pair above. The two cases above pin that `HoldA`'s `Items` and `HoldB`'s `Items` are different types and a diagnostic must say which. This one pins the other half of that sentence: `HoldA`'s `Items` and `HoldA`'s `Items` are the same type, so a value read out of one `HoldA with Num` may be handed to a parameter of another one. Refusing it would read `E3005: argument type mismatch for 'other': expected 'HoldANum.Items', got 'HoldA.Items'`, a program handing a value to a parameter of its own type refused, with a sentence naming one type twice. It builds, runs and prints `ok`.
 
-⚠ **THE MECHANISM IS THE SAME DECLARATION-VIEW/INSTANCE-VIEW SPLIT the extension crash is made of**, one
-surface over: substitution must not stop at a bare `typeParameter`. A field whose declared type is a generic
-INSTANCE (`Array with T`, reached through the inner `typealias Items`) is substituted too, so `b.items` is
-the `Array with Num` the receiver fixes rather than the shared body's opaque `Array with T`. The NON-generic
-control is the case below: the identical store on a plain `type`, which is what says the store is
-ownership-legal and the question is purely one of substitution.
+A field whose declared type is a generic instance (`Array with T`, reached through the inner `typealias Items`) takes the receiver's argument, so `b.items` is the `Array with Num`. The non-generic control is the case below: the identical store on a plain `type`.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -5462,15 +5105,14 @@ type HoldA uses T
 	export typealias Items = Array with T
 	export var items as Items
 
-	static function create(seed T) returns Self
-		let arr = Items.create(0)
-		arr.resize(1)
-		try arr.set(0, value: seed) otherwise panic("seeded slot 0 must exist after resize(1)")
+	static function create(seed T) returns Self where T implements Copyable
+		var arr = Items.create(0)
+		arr.push(seed.clone())
 		return Self{items: arr}
 	end 'create'
 
-	function adopt(other Items)
-		self.items = other
+	function adopt(mutates self, other Items) where T implements Copyable
+		self.items = other.clone()
 	end 'adopt'
 
 	function isSingle() returns bool
@@ -5482,7 +5124,7 @@ typealias HoldANum = HoldA with Num
 
 function main() returns ExitCode
 	let b = HoldANum.create(7)
-	let a = HoldANum.create(1)
+	var a = HoldANum.create(1)
 	a.adopt(b.items)
 	if a.isSingle() 'ok'
 		print("ok\n")
@@ -5498,10 +5140,7 @@ ok
 ```
 
 <!-- test: the-same-field-store-on-a-non-generic-type -->
-The one-variable CONTROL of the case above: the identical program with the type parameter removed and the
-array alias hoisted to file scope, so nothing is substituted and nothing can fail to be. It is what ties a
-refusal of the case above to the substitution and not to the store, to the array's ownership, or to
-`adopt`'s signature.
+The one-variable control of the case above: the identical program with the type parameter removed and the array alias hoisted to file scope, so nothing is substituted. It ties a refusal of the case above to the type parameter and not to the store, to the array's ownership, or to `adopt`'s signature.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -5543,33 +5182,15 @@ end 'main'
 ok
 ```
 
-### ⭐⭐ An OPAQUE type parameter may not stand where a CONCRETE AGGREGATE is declared
+### An opaque type parameter may not stand where a concrete aggregate is declared
 
-A generic body compiles ONCE, for the declaration view, and a `T` there is one opaque machine word whose
-representation no instantiation has fixed. A CONCRETE AGGREGATE place — a `String`, a struct, a generic
-instance, a function value, a `Character` — is a promise that the word is a POINTER to a particular record
-with a particular destructor, and the shared body cannot keep that promise: it is dereferenced, stored and
-DROPPED under the declared type. Admitted, a `T` passed there compiles with no diagnostic at all and the
-program faults (`0xC0000005`), because the deferral that admits a type parameter lives in the TAG domain and
-a primitive formal has no other domain to be judged in.
-
-**The refusal does NOT depend on what the instantiations bind.** It is refused at `Outer with String` — where
-`T` really is `String` — exactly as it is refused at `Outer with Integer`, and
-`error.opaque-type-parameter-at-a-concrete-aggregate-argument-is-refused-at-a-matching-instantiation` below
-pins that.
-The MANAGED FIELD door answers it the same way: it compares the tags EXACTLY (`Parser.requireManagedValueMatches`), so `self.s = t` is refused at every
-instantiation.
-Deciding it from the instantiation set instead would need an ALL-fold over every `with` in the program, and
-would make a body's validity change when an unrelated file adds a second instantiation.
-
-⚠ **The SCALAR quadrant is deliberately NOT refused, and that is a BOUND on this rule rather than a claim
-that it is sound.** A `T` meeting a declared `int`/`bool` place is a word moving to a word-shaped slot: it
-dereferences nothing and drops nothing, so the worst it can produce is a wrong NUMBER, never the fault above —
-and `array-declared-record`'s `the-self-spelling-of-a-corpus-served-member-reaches-the-same-body` is a
-committed program that returns an opaque element as its ranged-int alias and depends on being allowed to.
-Refusing that quadrant as well costs three committed cases, two of
-them `error.` cases whose own subject it masks; separating the sound instances from the unsound ones needs the
-instantiation fold this rule deliberately does without.
+A generic body is checked once, against its bounds, and a `T` there is a value of no particular type. A place declared as a
+concrete aggregate, a `String`, a record, a generic instance, a function value or a `Character`, is a promise that the value
+is that type, and the body cannot keep it. So a `T` passed there is refused, whatever the instantiations bind: it is refused
+at `Outer with String`, where `T` really is `String`, exactly as it is refused at `Outer with Integer`, and
+`error.opaque-type-parameter-at-a-concrete-aggregate-argument-is-refused-at-a-matching-instantiation` below pins that. Storing
+a `T` in a managed field of a concrete type is refused the same way. Deciding it from the instantiations instead would make a
+body's validity change when an unrelated file adds a second instantiation.
 
 <!-- test: error.opaque-type-parameter-at-a-concrete-aggregate-argument -->
 ```maxon
@@ -5615,9 +5236,7 @@ error E3005: <fragment>:22:13: argument type mismatch for 's': expected 'String'
 ```
 
 <!-- test: error.opaque-type-parameter-at-a-concrete-aggregate-argument-of-a-plain-function -->
-The same rule with no generic in the CALLEE at all — a plain `takeText(s String)` reached from inside a
-generic body. It is the wider shape and the one that shows the rule is not about the callee's own
-instance: the argument door alone decides it.
+The same rule with no generic in the callee at all, a plain `takeText(s String)` called from inside a generic body: a `T` is refused where a `String` is declared, whatever the instantiations are.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -5650,11 +5269,7 @@ error E3005: <fragment>:12:10: argument type mismatch for 's': expected 'String'
 ```
 
 <!-- test: error.opaque-type-parameter-at-a-concrete-aggregate-argument-is-refused-at-a-matching-instantiation -->
-⭐ **THE CONTROL, AND IT IS A REFUSAL.** The first case's program with its ONE instantiation changed to
-`Outer with String`, so `T` is bound to exactly the type the formal declares — without this rule it would
-compile and print `3`. It is refused, for the reason the section above gives: the body is checked once,
-against a declaration view no `with` has reached, and the answer cannot be allowed to depend on which
-instantiations the rest of the program happens to contain.
+The control, and it is a refusal. The first case's program with its one instantiation changed to `Outer with String`, so `T` is bound to exactly the type the formal declares. It is refused, because the body is checked once, against its bounds, and the answer does not depend on which instantiations the rest of the program contains.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -5698,14 +5313,7 @@ error E3005: <fragment>:22:13: argument type mismatch for 's': expected 'String'
 ```
 
 <!-- test: error.opaque-type-parameter-returned-at-a-concrete-aggregate-return -->
-⚠ **THE RETURN QUADRANT HAS TWO REFUSALS, AND THIS CASE RECORDS WHICH ONE SPEAKS.**
-The DESCRIPTOR door refuses this program as well (`E2015`, "takes a reference to a
-borrowed type-parameter value"): returning a `T` means taking a reference to it, and a `static function` has
-no `self` to read the instantiation's descriptor from. The coercion rule answers first, because the type
-fault is the more fundamental one — following E2015's advice and moving the body to an instance method lands
-on this same refusal — and because its cure ("declare the place at the type parameter too", i.e. `returns T`)
-is the one that makes the program compile. It is pinned so that the ordering is a decision on the record
-rather than a side effect nothing observes.
+Returning a `T` from a function declared to return a `String` is refused as a type mismatch, whatever the instantiations are. Declare the result at the type parameter too (`returns T`), and the program compiles.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -5733,10 +5341,7 @@ error E3005: <fragment>:8:3: Cannot return 'type parameter' from function declar
 ```
 
 <!-- test: error.opaque-type-parameter-at-a-boxed-union-argument-explains-itself -->
-A boxed UNION formal carries a NOMINAL identity, so this pairing is refused by the argument door's identity
-arm and never reaches the tag rule at all. It is pinned because the READER is
-the same reader: one fault gets one explanation, so the identity arm quotes the same tail the tag arm does
-whenever the ARGUMENT is the opaque one.
+A boxed union formal is refused as the case above is, and quotes the same explanation: one fault gets one explanation whenever the argument is the type parameter.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -5777,23 +5382,7 @@ error E3005: <fragment>:20:10: argument type mismatch for 'm': expected 'Message
 ```
 
 <!-- test: error.concrete-value-passed-to-a-type-parameter-parameter -->
-The mirror of `error.opaque-field-write-in-the-shared-body-refuses-a-concrete-value`, one door along: a
-concrete `Label` handed to a parameter the shared body declares as `T`. Both are the same rule about
-the same thing — a `T` place is opaque inside the shared body — and both are decided by the one
-identity comparison (`ProgramSignatures.aggregatesConflict`) over an EMPTY expected name meeting
-`Label`. Unguarded, this program compiles with no diagnostic at all and passes the
-`Label` box's ADDRESS into a slot the instantiation has fixed as an integer, so `b.clobber() as
-ExitCode` range-checks a pointer and dies `panic: Range check failed: value outside typealias
-'ExitCode'` — a wrong answer that reaches runtime, which is why this case exists.
-
-The door decides only the case where the binding question answers itself: the receiver is a value of
-the declaring type ITSELF (a `structRef`, so no `with` has reached it) and the formal is that
-declaration's OWN parameter, so no concrete aggregate can be that `T`. It must NOT refuse by the
-value's runtime identity — `stdlib/Interfaces.maxon` hands a concrete iterator to a parameter declared
-`Source` and is correct, because the instance two levels up binds `Source` to exactly that iterator,
-and that call reaches the SUBSTITUTED check instead. A receiverless call is out for a different
-reason: its subject is the call's own result, which is the unbound-`T` construct
-`error.bare-generic-constructor-unbound-t` already pins where the value meets a typed place.
+The mirror of `error.opaque-field-write-in-the-shared-body-refuses-a-concrete-value`, one door along: a concrete `Label` handed to a parameter the generic body declares as `T`. Both are the same rule: a `T` place is opaque inside the body. The refusal is of a value whose type is concrete meeting the parameter's own `T`; an instance that binds `T` to a concrete type accepts it.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -6318,23 +5907,21 @@ error E3184: specs/generic-types/error.mutually-recursive-generics-growing-throu
 ```
 
 <!-- test: error.generic-value-passed-at-two-consuming-arguments -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-A value of an opaque type parameter handed to two parameters that each keep it would be released twice, so the
-second argument is refused: it names a value the first already gave away.
+A value of a type parameter handed to two parameters that each keep it would be released twice, so the second argument is refused: it names a value the first already gave away.
 ```maxon
 type DPair uses T
 	export var a as T
 	export var b as T
 
-	static function create(a T, b T) returns Self
+	static function create(consumes a T, consumes b T) returns Self
 		return Self{a: a, b: b}
 	end 'create'
 
-	static function echo(v T) returns T
+	static function echo(consumes v T) returns T
 		return v
 	end 'echo'
 
-	static function twice(v T) returns Self
+	static function twice(consumes v T) returns Self
 		let w = DPair.echo(v)
 		return DPair.create(w, b: w)
 	end 'twice'
@@ -6349,7 +5936,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:16:26: use of moved value 'w': it is passed at two arguments of this call, and handing it to a parameter that takes it moves it
+error E3102: <fragment>:16:29: use of moved value 'w': its ownership moved to parameter 'a'
 ```
 
 <!-- test: a-generic-factory-builds-two-records-from-one-managed-argument -->
@@ -6519,7 +6106,6 @@ refused
 ```
 
 <!-- test: a-generic-factory-drops-an-argument-on-every-path-that-did-not-store-it -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 A generic factory that stores `item` on one branch and `spare` on the other drops whichever it did not store on
 every path, whether it returns or throws. The same body over a `String` and over a promise leaks neither the
 string nor the promise's green thread, on the path that stored the argument and on the path that did not.
@@ -6544,11 +6130,11 @@ function longText(tag String) returns String
 	return sb
 end 'longText'
 
-type Holder uses T
+type Holder uses T where T implements Droppable
 	public var slot as T
 	var origin as Whole
 
-	static function create(item T, spare T, keep bool, refuse bool) returns Self throws KeepError
+	static function create(consumes item T, consumes spare T, keep bool, refuse bool) returns Self throws KeepError
 		if keep 'kept'
 			let built = Self{slot: item, origin: 1}
 			if refuse 'refusedKept'
@@ -6707,7 +6293,6 @@ kept payload long enough to allocate
 ```
 
 <!-- test: a-generic-factory-drops-an-argument-stored-on-only-some-paths-into-a-join -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 A generic factory that stores `item` into a local record on one branch and goes on to the code both branches
 share drops it on the path that skipped the store, whether the factory then returns or throws. The same body over
 a `String` and over a promise leaks neither the string nor the promise's green thread.
@@ -6732,13 +6317,13 @@ function longText(tag String) returns String
 	return sb
 end 'longText'
 
-type Holder uses T
+type Holder uses T where T implements Droppable
 	public var slot as T
 	var origin as Whole
 	typealias Pieces = Array with Self
 
-	static function create(item T, spare T, keep bool, refuse bool) returns Self throws KeepError
-		let pieces = Pieces.create(0)
+	static function create(consumes item T, consumes spare T, keep bool, refuse bool) returns Self throws KeepError
+		var pieces = Pieces.create(0)
 		var made = 2 as Whole
 		if keep 'kept'
 			pieces.push(Self{slot: item, origin: 1})
@@ -6796,7 +6381,6 @@ refused
 ```
 
 <!-- test: a-generic-factory-drops-an-argument-stored-in-a-loop-only-when-it-breaks -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 A generic factory that stores `item` in a loop only on the iteration that breaks drops it when the loop runs out
 instead, with the record it stored beforehand released either way. The same body over a `String` and over a
 promise leaks neither.
@@ -6817,11 +6401,11 @@ function longText(tag String) returns String
 	return sb
 end 'longText'
 
-type Holder uses T
+type Holder uses T where T implements Droppable
 	public var slot as T
 	var origin as Whole
 
-	static function create(item T, spare T, stopAt Whole) returns Self
+	static function create(consumes item T, consumes spare T, stopAt Whole) returns Self
 		var found = Self{slot: spare, origin: 0}
 		var round = 1 as Whole
 		while round < 4 'scan'
@@ -6872,7 +6456,6 @@ spare payload long enough to allocate 0
 ```
 
 <!-- test: a-generic-factory-instantiated-only-at-a-promise-drops-it-when-it-throws-first -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 A generic factory instantiated at a promise alone, with no managed instantiation beside it, drops the promise it
 was handed on the path that throws before storing it, and keeps it in the record on the path that stores it.
 ```maxon
@@ -6889,11 +6472,11 @@ function work(n Whole) returns Whole
 	return n
 end 'work'
 
-type Holder uses T
+type Holder uses T where T implements Droppable
 	public var slot as T
 	var origin as Whole
 
-	static function create(item T, refuse bool) returns Self throws KeepError
+	static function create(consumes item T, refuse bool) returns Self throws KeepError
 		if refuse 'refused'
 			throw KeepError.refused
 		end 'refused'
@@ -7071,9 +6654,7 @@ spare payload long enough to allocate
 ```
 
 <!-- test: error.a-generic-factory-over-a-promise-stores-its-argument-in-a-loop -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-A shared generic body means what it means at a concrete type: a `T` argument stored on every iteration of a loop is
-refused when some instantiation of `T` is a promise, exactly as the same body over a promise parameter is.
+A generic body means what it means at a concrete type: a `T` argument stored on every iteration of a loop is refused as moved in an earlier iteration, whichever type `T` is.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
@@ -7084,16 +6665,16 @@ function work(n Whole) returns Whole
 	return n
 end 'work'
 
-type Holder uses T
+type Holder uses T where T implements Droppable
 	public var slot as T
 	var origin as Whole
 
-	static function create(item T, spare T, n Whole) returns Self
+	static function create(consumes item T, consumes spare T, n Whole) returns Self
 		var found = Self{slot: spare, origin: 0}
 		var round = 0 as Whole
 		while round < n 'scan'
-			found = Self{slot: item, origin: round + 1}
-			round = round + 1
+			found = Self{slot: item, origin: try round + 1 otherwise panic("out of range")}
+			round = try round + 1 otherwise panic("out of range")
 		end 'scan'
 		return found
 	end 'create'
@@ -7147,7 +6728,6 @@ error E3102: <fragment>:19:23: use of moved value 'item': it was moved in an ear
 ```
 
 <!-- test: error.a-generic-factory-over-a-promise-stores-its-argument-twice -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 A `T` argument stored in two records is refused when some instantiation of `T` is a promise, as a promise
 parameter stored twice is: a green thread has one owner.
 ```maxon
@@ -7160,13 +6740,13 @@ function work(n Whole) returns Whole
 	return n
 end 'work'
 
-type Holder uses T
+type Holder uses T where T implements Droppable
 	public var slot as T
 	var origin as Whole
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		let first = Self{slot: item, origin: 1}
-		return Self{slot: item, origin: first.origin + 1}
+		return Self{slot: item, origin: try first.origin + 1 otherwise panic("out of range")}
 	end 'create'
 end 'Holder'
 
@@ -7178,7 +6758,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:16:21: use of moved value 'item': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:17:21: use of moved value 'item': its ownership moved to field 'slot'
 ```
 
 <!-- test: error.a-concrete-factory-stores-a-promise-argument-twice -->
@@ -7213,7 +6793,6 @@ error E3102: specs/generic-types/error.a-concrete-factory-stores-a-promise-argum
 ```
 
 <!-- test: error.a-generic-factory-over-a-promise-hands-its-argument-back-through-a-closure -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 A `T` argument captured by a closure that gives it away is refused when some instantiation of `T` is a promise,
 as a captured promise is: the closure owns its capture and its body may run any number of times.
 ```maxon
@@ -7226,11 +6805,11 @@ function work(n Whole) returns Whole
 	return n
 end 'work'
 
-type Holder uses T
+type Holder uses T where T implements Droppable
 	public var slot as T
 	var origin as Whole
 
-	static function create(item T, spare T, keep bool) returns Self
+	static function create(consumes item T, consumes spare T, keep bool) returns Self
 		let f = function() gives item
 		if keep 'kept'
 			return Self{slot: f(), origin: 1}
@@ -7247,14 +6826,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: <fragment>:15:22: a promise cannot be borrowed through 'item': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. This one is a closure's capture: the closure owns it for as long as the closure lives, and its body may run any number of times, so no run of it may give the promise away. Await it in the function that spawned it, or hand the closure what it needs as a parameter
+error E3900: <fragment>:16:28: 'item' is borrowed, not owned, so it cannot be moved into the return value; 'T' cannot be copied (the type parameter 'T' is not known to be Copyable); add the bound 'where T implements Copyable', then use 'item.clone()' to give it its own copy, or move the whole value instead of copying it
 ```
 
-<!-- test: error.a-factory-reached-through-a-declaration-view-of-a-promise-stores-its-argument-twice -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-A promise reaches a shared body only through a view: `Holder with U` inside `Outer uses U`, with `Holder` never
-written at a promise and no field of `Outer` holding one. Its factory storing the `T` argument twice is refused
-with the sentence the same factory gets when `Holder` is written at the promise.
+<!-- test: error.a-factory-reached-through-an-alias-at-the-enclosing-parameter-stores-a-promise-twice -->
+A promise reaches a generic body only through an alias: `Holder with U` inside `Outer uses U`, with `Holder` never written at a promise and no field of `Outer` holding one. Its factory storing the `T` argument twice is refused with the sentence the same factory gets when `Holder` is written at the promise.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
@@ -7265,13 +6841,13 @@ function work(n Whole) returns Whole
 	return n
 end 'work'
 
-type Holder uses T
+type Holder uses T where T implements Droppable
 	public var slot as T
 	var origin as Whole
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		let first = Self{slot: item, origin: 1}
-		return Self{slot: item, origin: first.origin + 1}
+		return Self{slot: item, origin: try first.origin + 1 otherwise panic("out of range")}
 	end 'create'
 
 	function source() returns Whole
@@ -7279,11 +6855,11 @@ type Holder uses T
 	end 'source'
 end 'Holder'
 
-type Outer uses U
+type Outer uses U where U implements Droppable
 	typealias Inner = Holder with U
 	public var count as Whole
 
-	static function build(item U) returns Self
+	static function build(consumes item U) returns Self
 		let made = Inner.create(item)
 		return Self{count: made.source()}
 	end 'build'
@@ -7298,13 +6874,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:16:21: use of moved value 'item': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:17:21: use of moved value 'item': its ownership moved to field 'slot'
 ```
 
-<!-- test: error.a-factory-reached-through-a-declaration-view-of-a-promise-stores-its-argument-in-a-loop -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The loop twin of the case above: a `T` argument stored on every iteration is refused through the view with the
-sentence it gets when `Holder` is written at the promise.
+<!-- test: error.a-factory-reached-through-an-alias-at-the-enclosing-parameter-stores-a-promise-in-a-loop -->
+The same through the alias, with the argument stored on every iteration of a loop: it was moved in an earlier iteration, as the factory written at the promise is refused.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
@@ -7315,16 +6889,16 @@ function work(n Whole) returns Whole
 	return n
 end 'work'
 
-type Holder uses T
+type Holder uses T where T implements Droppable
 	public var slot as T
 	var origin as Whole
 
-	static function create(item T, spare T, n Whole) returns Self
+	static function create(consumes item T, consumes spare T, n Whole) returns Self
 		var found = Self{slot: spare, origin: 0}
 		var round = 0 as Whole
 		while round < n 'scan'
-			found = Self{slot: item, origin: round + 1}
-			round = round + 1
+			found = Self{slot: item, origin: try round + 1 otherwise panic("out of range")}
+			round = try round + 1 otherwise panic("out of range")
 		end 'scan'
 		return found
 	end 'create'
@@ -7334,11 +6908,11 @@ type Holder uses T
 	end 'source'
 end 'Holder'
 
-type Outer uses U
+type Outer uses U where U implements Droppable
 	typealias Inner = Holder with U
 	public var count as Whole
 
-	static function build(item U, spare U) returns Self
+	static function build(consumes item U, consumes spare U) returns Self
 		let made = Inner.create(item, spare: spare, n: 1)
 		return Self{count: made.source()}
 	end 'build'
@@ -7429,12 +7003,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-factory-reached-through-a-ring-of-flipped-declaration-views-of-a-promise-stores-its-argument-twice -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-A promise reaches a shared body only around a ring: `RingLeft` and `RingRight` name each other at `(V, U)`, and
-`Holder with U` inside `RingLeft` is a promise only because `main` names `RingRight` with the promise second.
-Its factory storing the `T` argument twice is refused with the sentence the same factory gets when `Holder` is
-written at the promise.
+<!-- test: error.a-factory-reached-through-a-ring-of-flipped-aliases-stores-a-promise-twice -->
+A promise reaches a generic body only around a ring: `RingLeft` and `RingRight` name each other at `(V, U)`, and `Holder with U` inside `RingLeft` is a promise only because `main` names `RingRight` with the promise second. Its factory storing the `T` argument twice is refused with the sentence the same factory gets when `Holder` is written at the promise.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
@@ -7445,13 +7015,13 @@ function work(n Whole) returns Whole
 	return n
 end 'work'
 
-type Holder uses T
+type Holder uses T where T implements Droppable
 	public var slot as T
 	var origin as Whole
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		let first = Self{slot: item, origin: 1}
-		return Self{slot: item, origin: first.origin + 1}
+		return Self{slot: item, origin: try first.origin + 1 otherwise panic("out of range")}
 	end 'create'
 
 	function source() returns Whole
@@ -7459,12 +7029,12 @@ type Holder uses T
 	end 'source'
 end 'Holder'
 
-type RingLeft uses U, V
+type RingLeft uses U, V where U implements Droppable, V implements Droppable
 	typealias Inner = Holder with U
 	typealias Across = RingRight with (V, U)
 	public var count as Whole
 
-	static function build(item U, other V, deep bool) returns Self
+	static function build(consumes item U, consumes other V, deep bool) returns Self
 		if deep 'turn'
 			let turned = Across.build(other, other: item, deep: false)
 			return Self{count: turned.count}
@@ -7474,11 +7044,11 @@ type RingLeft uses U, V
 	end 'build'
 end 'RingLeft'
 
-type RingRight uses U, V
+type RingRight uses U, V where U implements Droppable, V implements Droppable
 	typealias Across = RingLeft with (V, U)
 	public var count as Whole
 
-	static function build(item U, other V, deep bool) returns Self
+	static function build(consumes item U, consumes other V, deep bool) returns Self
 		let turned = Across.build(other, other: item, deep: deep)
 		return Self{count: turned.count}
 	end 'build'
@@ -7493,24 +7063,22 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:16:21: use of moved value 'item': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:17:21: use of moved value 'item': its ownership moved to field 'slot'
 ```
 
-<!-- test: error.a-factory-reached-through-a-ring-of-flipped-declaration-views-of-a-promise-in-another-file-stores-its-argument-twice -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The same ring with the promise named only in a second file: the generics' file names no promise, and the
-refusal still lands on the factory's second store.
+<!-- test: error.a-factory-reached-through-a-ring-of-flipped-aliases-in-another-file-stores-a-promise-twice -->
+The same ring with the promise named only in a second file: the generics' file names no promise, and the refusal still lands on the factory's second store.
 ```maxon
 // --- file: a_generics.maxon
 typealias Whole = int(i64.min to i64.max)
 
-type Holder uses T
+type Holder uses T where T implements Droppable
 	public var slot as T
 	var origin as Whole
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		let first = Self{slot: item, origin: 1}
-		return Self{slot: item, origin: first.origin + 1}
+		return Self{slot: item, origin: try first.origin + 1 otherwise panic("out of range")}
 	end 'create'
 
 	function source() returns Whole
@@ -7518,12 +7086,12 @@ type Holder uses T
 	end 'source'
 end 'Holder'
 
-type RingLeft uses U, V
+type RingLeft uses U, V where U implements Droppable, V implements Droppable
 	typealias Inner = Holder with U
 	typealias Across = RingRight with (V, U)
 	public var count as Whole
 
-	static function build(item U, other V, deep bool) returns Self
+	static function build(consumes item U, consumes other V, deep bool) returns Self
 		if deep 'turn'
 			let turned = Across.build(other, other: item, deep: false)
 			return Self{count: turned.count}
@@ -7533,11 +7101,11 @@ type RingLeft uses U, V
 	end 'build'
 end 'RingLeft'
 
-type RingRight uses U, V
+type RingRight uses U, V where U implements Droppable, V implements Droppable
 	typealias Across = RingLeft with (V, U)
 	public var count as Whole
 
-	static function build(item U, other V, deep bool) returns Self
+	static function build(consumes item U, consumes other V, deep bool) returns Self
 		let turned = Across.build(other, other: item, deep: deep)
 		return Self{count: turned.count}
 	end 'build'
@@ -7559,7 +7127,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:11:21: use of moved value 'item': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:11:21: use of moved value 'item': its ownership moved to field 'slot'
 ```
 
 <!-- test: error.a-field-reaching-its-owner-through-a-held-container-nests-without-end -->
@@ -7597,4 +7165,42 @@ end 'main'
 ```
 ```maxoncstderr
 error E3184: <fragment>:16:21: field 'kids' of generic type 'Nest' is declared 'Nest.Kids', which holds 'Nest' again over a type built from its own type parameters: instantiating it would nest without end. Declare the field over the type's own parameters, or remove the recursion
+```
+
+<!-- test: error.an-unknown-base-with-an-argument-is-an-unknown-type-wherever-it-is-written -->
+A name that no declaration gives is an unknown type whatever follows it: the base of `Base with Args` is judged as a bare type name
+is, first, and `E2055` is for a base that resolves and declares no type parameters. The same holds at a typealias, a field, a
+variable's annotation and a cast.
+```maxon
+typealias Chain = Foo with String
+
+type Holder
+	var field as Foo with String
+end 'Holder'
+
+function main() returns ExitCode
+	var local as Bar with String
+	let cast = 1 as Baz with String
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3011: <fragment>:2:19: Unknown type 'Foo'
+error E3011: <fragment>:5:15: Unknown type 'Foo'
+error E3011: <fragment>:9:15: Unknown type 'Bar'
+error E3011: <fragment>:10:15: Unknown type 'Baz'
+```
+
+<!-- test: error.an-unknown-base-with-an-argument-in-a-body-is-an-unknown-type -->
+The bodies are checked once the declarations are sound, so the same refusal at a variable's annotation and a cast stands alone.
+```maxon
+function main() returns ExitCode
+	var local as Bar with String
+	let cast = 1 as Baz with String
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3011: <fragment>:3:15: Unknown type 'Bar'
+error E3011: <fragment>:4:15: Unknown type 'Baz'
 ```

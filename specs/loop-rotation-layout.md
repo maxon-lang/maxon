@@ -305,9 +305,7 @@ end 'main'
 ```
 
 <!-- test: a-range-check-fires-inside-a-rotated-loop -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-Control. The counter walks below zero, so the range check's sunk panic block runs from inside the
-rotated loop.
+Control. The counter walks below zero, so the range check on `i as ElementIndex` fails from inside the rotated loop, and its sunk panic block runs.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
@@ -317,25 +315,25 @@ function walkDown(a WordArray, start Word) returns Word
 	var t = 0 as Word
 	var i = start
 	while i > -2 'down'
-		t = t + (try a.get(i as ElementIndex) otherwise 0)
+		t = try t + (try a.get(try i as ElementIndex otherwise panic("walkDown: i >= 0")) otherwise 0) otherwise panic("out of range")
 		i = i - 1
 	end 'down'
 	return t
 end 'walkDown'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 1 to 3 'seed'
 		a.push(i)
 	end 'seed'
-	return walkDown(a, start: 1)
+	return try walkDown(a, start: 1) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 2
 ```
 ```stderr
-panic at a-range-check-fires-inside-a-rotated-loop.test:9: Range check failed: value outside typealias 'ElementIndex'
+panic at a-range-check-fires-inside-a-rotated-loop.test:10: walkDown: i >= 0
 Stack trace:
   in walkDown
   in main

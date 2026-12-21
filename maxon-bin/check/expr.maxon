@@ -19,21 +19,6 @@ function typeHasKind(p ast.Project, ms ast.ModuleState, t ast.TypeID, kind ast.T
 	return t != ast.noType and kindOfType(p, ms: ms, t: t) == kind
 end 'typeHasKind'
 
-// rawSurfaceCauseOfTypes is the cause of an error about two types: rawSurface when one is a type of maxon's raw memory surface and
-// the other is not, as an array is not a buffer here without `.managed`, and when both are and print alike, which only the
-// identity of an element's alias can tell apart: a program's own `typealias Byte` is another type than the built-in's that a
-// buffer of a built-in wears, which maxon's raw surface does not tell apart. Two buffers that differ otherwise are a mismatch of
-// their elements.
-function rawSurfaceCauseOfTypes(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns diag.ErrorCause
-	let nameA = nameOfType(p, ms: ms, t: a)
-	let nameB = nameOfType(p, ms: ms, t: b)
-	let first = diag.rawSurfaceCause(nameA)
-	let second = diag.rawSurfaceCause(nameB)
-	if first != second then return diag.ErrorCause.rawSurface
-	if first == diag.ErrorCause.rawSurface and nameA == nameB then return diag.ErrorCause.rawSurface
-	return diag.ErrorCause.none
-end 'rawSurfaceCauseOfTypes'
-
 // declaredNameOfType is the name a type was declared with, which a generic instance shares with its generic. A function type
 // is declared by nothing and only its instances spell their shape, so it keeps its own name.
 function declaredNameOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
@@ -309,7 +294,7 @@ function checkQualifiedName(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let name = ast.nameExprName(ms.tree(), id: e).clone()
 	if not checkShadowedQualifier(c, p: p, ms: ms, e: e, name: name, errs: errs) then return ast.noType
 	match consumes ast.nodeDecl(p, ms: ms, node: e as Count) 'bound'
-		some(ref) then return checkDeclaredName(c, p: p, ms: ms, e: e, ref: ref, name: name, errs: errs)
+		some(ref) then return checkDeclaredName(c, p: p, ms: ms, e: e, ref: ref, name: name, bare: false, errs: errs)
 		none then panic("a qualified name '{name}' was resolved to no declaration")
 	end 'bound'
 end 'checkQualifiedName'
@@ -331,9 +316,11 @@ function checkNameExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	end 'local'
 	let rt = selfRecord(p, ms: ms, fn: c.fn)
 	if rt != ast.noType 'inMethod'
-		match consumes ast.fieldIndexOf(ms.types, reads: p.types, t: rt, name: name) 'field'
-			some(index) then return selfFieldType(c, p: p, ms: ms, e: e, rt: rt, name: name, index: index)
-			none then break
+		match consumes checkedReadMember(c, p: p, ms: ms, e: e, t: rt, member: name, errs: errs) 'field'
+			field(index) then return selfFieldType(c, p: p, ms: ms, e: e, rt: rt, name: name, index: index)
+			refused then return ast.noType
+			view(_) then panic("check: the record '{nameOfType(p, ms: ms, t: rt)}' has a view of built-in type")
+			nothing then break
 		end 'field'
 		if refusedReaching(c, p: p, ms: ms, t: rt) 'refused'
 			// The receiver's type lacks what an error refused, which may be the field the name reads.
@@ -346,9 +333,13 @@ function checkNameExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		if fieldTy != ast.noType or failedSince(errs, mark: mark) then return fieldTy
 	end 'inClosure'
 	match consumes ast.nodeDecl(p, ms: ms, node: e as Count) 'bound'
-		some(ref) then return checkDeclaredName(c, p: p, ms: ms, e: e, ref: ref, name: name, errs: errs)
+		some(ref) then return checkDeclaredName(c, p: p, ms: ms, e: e, ref: ref, name: name, bare: true, errs: errs)
 		none then break
 	end 'bound'
+	match consumes receiverView(c, p: p, ms: ms, name: name) 'view'
+		some(view) then return checkReceiverView(c, p: p, ms: ms, e: e, view: view, errs: errs)
+		none then break
+	end 'view'
 	if name == "Self" 'selfName'
 		checkFail(c.modID, off: off, code: diag.errExpressionError, msg: "'Self' is a type, not a value", errs: errs)
 		return ast.noType
@@ -369,6 +360,18 @@ function checkNameExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	return ast.noType
 end 'checkNameExpr'
 
+// receiverView is the view of the receiver's type that a bare name names, in a method that has a receiver or a closure in one.
+function receiverView(c Checker, p ast.Project, ms ast.ModuleState, name String) returns Option with ast.BuiltinView
+	let method = methodAround(c)
+	if c.owner == ast.noType or method == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).hasReceiver then return Option.none
+	return match consumes readMemberOf(p, ms: ms, t: c.owner, member: name) 'read'
+		view(found) gives Option.some(found)
+		field(_) gives Option.none
+		refused gives Option.none
+		nothing gives Option.none
+	end 'read'
+end 'receiverView'
+
 // selfFieldType records that a name stands for a field of the receiver, and gives the type the field has in the receiver.
 function selfFieldType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, rt ast.TypeID, consumes name String, index Count) returns ast.TypeID
 	c.typing.names.insert(e as Count, value: ast.NameInfo.selfFieldName(name, fieldIndex: index, holder: ast.noLocal))
@@ -382,9 +385,11 @@ function closureSelfField(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let rt = nominalRecordOrNone(p, ms: ms, t: c.owner)
 	if rt == ast.noType then return ast.noType
 	var index = 0 as Count
-	match consumes ast.fieldIndexOf(ms.types, reads: p.types, t: rt, name: name) 'field'
-		some(i) then index = i
-		none then return ast.noType
+	match consumes checkedReadMember(c, p: p, ms: ms, e: e, t: rt, member: name, errs: errs) 'field'
+		field(i) then index = i
+		refused then return ast.noType
+		view(_) then panic("check: the record '{nameOfType(p, ms: ms, t: rt)}' has a view of built-in type")
+		nothing then return ast.noType
 	end 'field'
 	let holder = captureOuter(c, p: p, ms: ms, use: e, name: ast.receiverName, errs: errs)
 	if holder == ast.noLocal then return ast.noType
@@ -392,8 +397,9 @@ function closureSelfField(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	return ast.fieldType(ms.types, reads: p.types, owner: rt, index: index)
 end 'closureSelfField'
 
-function checkDeclaredName(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef, name String, mutates errs diag.ErrorList) returns ast.TypeID
+function checkDeclaredName(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef, name String, bare bool, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = offsetOf(c, p: p, ms: ms, node: e)
+	if refusesHiddenDecl(c, p: p, ref: ref, off: off, bare: bare, errs: errs) then return ast.noType
 	if ast.declIsType(p, ref: ref) 'type'
 		if ast.declRefused(p, ms: ms, ref: ref) 'refused'
 			// The type's declaration was refused, which its own error reported, and the name was meant as the type.
@@ -790,8 +796,9 @@ end 'isWordOp'
 // kind of operator.
 function refuseOperands(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, op String, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = offsetOf(c, p: p, ms: ms, node: e)
-	let lName = operandName(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l)
-	let rName = operandName(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e), t: r)
+	let names = operandClash(c, p: p, ms: ms, e: e, l: l, r: r)
+	let lName = names.first
+	let rName = names.second
 	if ast.isIntegerSelf(ms.types, reads: p.types, t: l) or ast.isIntegerSelf(ms.types, reads: p.types, t: r) 'self'
 		let selfSide = ast.binaryExprL(ms.tree(), id: e) if ast.isIntegerSelf(ms.types, reads: p.types, t: l) else ast.binaryExprR(ms.tree(), id: e)
 		refuseSelfOperation(c, p: p, ms: ms, off: off, use: ast.selfUseOfOperator(op), operation: diag.nonNumericOperands(lName, right: rName), operand: selfSide, errs: errs)
@@ -1041,7 +1048,7 @@ function checkComparison(mutates c Checker, p ast.Project, mutates ms ast.Module
 		setOperand(c, node: e, operand: joined)
 		return methodOperatorCall(c, p: p, ms: ms, e: e, op: op, t: joined, errs: errs)
 	end 'constants'
-	let names = clashNames(p, ms: ms, a: l, b: r, aBrand: operandBrand(c, p: p, ms: ms, e: left, t: l), bBrand: operandBrand(c, p: p, ms: ms, e: right, t: r), targetReads: c.reads)
+	let names = clashNames(c, p: p, ms: ms, a: l, b: r, aBrand: operandBrand(c, p: p, ms: ms, e: left, t: l), bBrand: operandBrand(c, p: p, ms: ms, e: right, t: r))
 	checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.comparisonTypeMismatch(names.first, right: names.second), errs: errs)
 	return ast.noType
 end 'checkComparison'
@@ -1331,7 +1338,8 @@ function castBetween(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let fromInterface = typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.interfaceTy)
 	if typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.interfaceTy) 'interface'
 		if fromInterface 'otherInterface'
-			checkFail(c.modID, off: at, code: diag.errUnsafeCast, msg: diag.castFormsAValue("interface '{nameOfType(p, ms: ms, t: src)}'", target: "interface '{nameOfType(p, ms: ms, t: target)}'", remedy: "an interface value converts to no other interface"), errs: errs)
+			let names = clashTypes(p, ms: ms, a: src, b: target)
+			checkFail(c.modID, off: at, code: diag.errUnsafeCast, msg: diag.castFormsAValue("interface '{names.first}'", target: "interface '{names.second}'", remedy: "an interface value converts to no other interface"), errs: errs)
 			return false
 		end 'otherInterface'
 		return boxValue(c, p: p, ms: ms, at: at, src: src, iface: target, wrong: Mismatch.expectedGot, lent: false, queue: queue, errs: errs)
@@ -1340,7 +1348,8 @@ function castBetween(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if fromInterface then return castRecovers(c, p: p, ms: ms, at: at, src: src, target: target, queue: queue, errs: errs)
 	if ast.isTupleType(ms.types, reads: p.types, t: src) and ast.isTupleType(ms.types, reads: p.types, t: target) then return checkTupleCast(c, p: p, ms: ms, at: at, src: src, target: target, queue: queue, errs: errs)
 	if ast.typeEntry(ms.types, reads: p.types, t: target).typeArgs.count() > 0 and not ast.isTupleType(ms.types, reads: p.types, t: target) 'container'
-		checkFailCaused(c.modID, off: at, code: diag.errCastTargetIsAContainer, msg: diag.castTargetIsAContainer(nameOfType(p, ms: ms, t: target), source: nameOfType(p, ms: ms, t: src)), cause: rawSurfaceCauseOfTypes(p, ms: ms, a: target, b: src), errs: errs)
+		let names = clashTypes(p, ms: ms, a: target, b: src)
+		checkFail(c.modID, off: at, code: diag.errCastTargetIsAContainer, msg: diag.castTargetIsAContainer(names.first, source: names.second), errs: errs)
 		return false
 	end 'container'
 	let toFloat = typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.floatRange)
@@ -1366,9 +1375,8 @@ function refusesFreezing(c Checker, p ast.Project, ms ast.ModuleState, at diag.U
 	var plainTarget = target
 	if frozenTarget then plainTarget = ast.contentType(ms.types, reads: p.types, t: target)
 	if not ast.retags(ms.types, reads: p.types, a: plainSrc, b: plainTarget) then return false
-	let got = nameOfType(p, ms: ms, t: src)
-	let expected = nameOfType(p, ms: ms, t: target)
-	let msg = diag.castThaws(got, expected: expected) if frozenSrc else diag.castFreezes(got, expected: expected)
+	let names = clashTypes(p, ms: ms, a: target, b: src)
+	let msg = diag.castThaws(names.second, expected: names.first) if frozenSrc else diag.castFreezes(names.second, expected: names.first)
 	checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: msg, errs: errs)
 	return true
 end 'refusesFreezing'
@@ -1509,7 +1517,8 @@ function failCast(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, sr
 	end 'toEnum' else if kindOfType(p, ms: ms, t: target) == ast.TypeKind.unionTy 'toUnion'
 		msg = diag.castFormsAValue(source, target: "union '{tName}'", remedy: diag.castToUnionRemedy())
 	end 'toUnion' else if kindOfType(p, ms: ms, t: target) == ast.TypeKind.funcTy and kindOfType(p, ms: ms, t: src) == ast.TypeKind.funcTy 'toFunction'
-		msg = diag.functionShapeCast(tName, got: nameOfType(p, ms: ms, t: src))
+		let shapes = clashTypes(p, ms: ms, a: target, b: src)
+		msg = diag.functionShapeCast(shapes.first, got: shapes.second)
 	end 'toFunction'
 	checkFail(c.modID, off: off, code: diag.errUnsafeCast, msg: msg, errs: errs)
 end 'failCast'
@@ -1670,7 +1679,7 @@ function checkFallback(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	if viewForArray(p, ms: ms, src: result, target: other) 'view'
 		// A slice's view against an array fallback: the copy of the view is the value the try gives on a success.
 		let fix = toArrayFix(ms.tree(), e: e)
-		let names = clashNames(p, ms: ms, a: other, b: result, targetReads: c.reads)
+		let names = clashNames(c, p: p, ms: ms, a: other, b: result)
 		checkFailFixed(c.modID, off: off, code: diag.errErrorTypeMismatch, msg: diag.otherwiseTypeMismatch(names.first, expected: names.second), fix: fix, errs: errs)
 		return ast.noType
 	end 'view'

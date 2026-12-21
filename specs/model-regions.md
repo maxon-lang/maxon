@@ -3061,7 +3061,7 @@ end 'main'
 error E3900: specs/model-regions/model-hand-ao-o1r-onecall-open-cond-field-holder-first.maxon:16:18: 't' is borrowed, not owned, so it cannot be moved into field 't'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
 error E2013: specs/model-regions/model-hand-ao-o1r-onecall-open-cond-field-holder-first.maxon:21:2: 'b.t' cannot be changed because 'b' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 error E2013: specs/model-regions/model-hand-ao-o1r-onecall-open-cond-field-holder-first.maxon:22:2: 'a.n' cannot be changed because 'a' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
-error E3102: specs/model-regions/model-hand-ao-o1r-onecall-open-cond-field-holder-first.maxon:28:13: 'h' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/model-regions/model-hand-ao-o1r-onecall-open-cond-field-holder-first.maxon:28:13: 'h' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once
 ```
 
 <!-- test: model-hand-ao-o6-two-opens-same-cond-slot -->
@@ -3141,7 +3141,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-regions/model-hand-ao-o6c-two-opens-same-slot-control.maxon:28:16: 'h.t' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/model-regions/model-hand-ao-o6c-two-opens-same-slot-control.maxon:28:16: 'h.t' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once
 ```
 
 <!-- test: model-hand-ao-o6m-open-cond-slot-plus-path-slot -->

@@ -45,8 +45,6 @@ has, and the UTF-16 boundary they cross is Windows' own.
 ## Tests
 
 <!-- test: an-argument-from-a-wide-parent-arrives-as-utf8 -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 PowerShell starts the program with the argument `日本`, and `CommandLine.args()` hands it over as the
 six bytes of its UTF-8 spelling.
@@ -57,9 +55,9 @@ function codepointsOf(text String) returns String
 	var out = ""
 	for cp in text.codepoints() 'each'
 		if out.byteLength() > 0 'separator'
-			out.append(",")
+			out = "{out},"
 		end 'separator'
-		out.append("{cp}")
+		out = "{out}{cp}"
 	end 'each'
 	return out
 end 'codepointsOf'
@@ -74,16 +72,16 @@ function printLines(text String)
 end 'printLines'
 
 function powershell(script String) returns String
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-NoProfile")
 	argv.push("-NonInteractive")
 	argv.push("-Command")
-	argv.push(script)
+	argv.push(script.clone())
 	var outcome = ""
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
-		outcome = result.stdout
+		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
+			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -94,7 +92,7 @@ end 'powershell'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 1 'child'
-		let received = try args.get(1) otherwise return 3
+		let received = args.get(1)
 		print("{codepointsOf(received)} {received.byteLength()}\n")
 		return 0
 	end 'child'
@@ -111,8 +109,6 @@ end 'main'
 ```
 
 <!-- test: an-environment-variable-from-a-wide-parent-arrives-as-utf8 -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 PowerShell sets `MAXON_WIDE_TEXT` to `日本` and starts the program, and `Process.environmentVariable`
 hands the value over as the six bytes of its UTF-8 spelling.
@@ -123,9 +119,9 @@ function codepointsOf(text String) returns String
 	var out = ""
 	for cp in text.codepoints() 'each'
 		if out.byteLength() > 0 'separator'
-			out.append(",")
+			out = "{out},"
 		end 'separator'
-		out.append("{cp}")
+		out = "{out}{cp}"
 	end 'each'
 	return out
 end 'codepointsOf'
@@ -140,16 +136,16 @@ function printLines(text String)
 end 'printLines'
 
 function powershell(script String) returns String
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-NoProfile")
 	argv.push("-NonInteractive")
 	argv.push("-Command")
-	argv.push(script)
+	argv.push(script.clone())
 	var outcome = ""
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
-		outcome = result.stdout
+		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
+			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -177,7 +173,6 @@ end 'main'
 ```
 
 <!-- test: an-argument-handed-to-a-child-reaches-it-in-utf16 -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 The program hands PowerShell the argument `'日本'`, and PowerShell reads the two characters U+65E5 U+672C.
 ```maxon
@@ -212,7 +207,6 @@ end 'main'
 ```
 
 <!-- test: an-environment-variable-handed-to-a-child-reaches-it-in-utf16 -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 A subprocess is refused on wasm32-wasi with E3074, ahead of E3104, which the harness does not count as a SKIP.
 
@@ -252,8 +246,6 @@ end 'main'
 ```
 
 <!-- test: a-file-maxon-names-is-so-named-on-disk -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 The program writes `日本.txt`, and PowerShell finds a file of exactly that name in the directory.
 ```maxon
@@ -269,16 +261,16 @@ function printLines(text String)
 end 'printLines'
 
 function powershell(script String) returns String
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-NoProfile")
 	argv.push("-NonInteractive")
 	argv.push("-Command")
-	argv.push(script)
+	argv.push(script.clone())
 	var outcome = ""
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
-		outcome = result.stdout
+		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
+			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -310,8 +302,6 @@ end 'main'
 ```
 
 <!-- test: a-file-named-on-disk-is-listed-and-opened-in-utf8 -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 PowerShell makes a directory `日本` and a file `日本.txt` holding `ok`. `Directory.list` names both in
 UTF-8, `File.exists`, `Directory.exists` and `File.readText` find them by their UTF-8 names, and
@@ -329,16 +319,16 @@ function printLines(text String)
 end 'printLines'
 
 function powershell(script String) returns String
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-NoProfile")
 	argv.push("-NonInteractive")
 	argv.push("-Command")
-	argv.push(script)
+	argv.push(script.clone())
 	var outcome = ""
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
-		outcome = result.stdout
+		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
+			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -389,8 +379,6 @@ content ok
 ```
 
 <!-- test: a-directory-maxon-creates-renames-and-removes-is-named-so-on-disk -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 The program makes a directory `日本`, writes `日本.txt` inside it and renames that to `本日.txt`, and
 PowerShell finds exactly those names on disk. The program then removes both, and PowerShell finds
@@ -408,16 +396,16 @@ function printLines(text String)
 end 'printLines'
 
 function powershell(script String) returns String
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-NoProfile")
 	argv.push("-NonInteractive")
 	argv.push("-Command")
-	argv.push(script)
+	argv.push(script.clone())
 	var outcome = ""
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
-		outcome = result.stdout
+		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
+			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -464,8 +452,6 @@ end 'main'
 ```
 
 <!-- test: the-current-directory-and-the-executable-path-come-back-in-utf8 -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 PowerShell copies the program into a directory `日本` and runs the copy from inside it.
 `Directory.currentPath()` and `Process.executablePath()` both name that directory in UTF-8.
@@ -476,9 +462,9 @@ function codepointsOf(text String) returns String
 	var out = ""
 	for cp in text.codepoints() 'each'
 		if out.byteLength() > 0 'separator'
-			out.append(",")
+			out = "{out},"
 		end 'separator'
-		out.append("{cp}")
+		out = "{out}{cp}"
 	end 'each'
 	return out
 end 'codepointsOf'
@@ -493,16 +479,16 @@ function printLines(text String)
 end 'printLines'
 
 function powershell(script String) returns String
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-NoProfile")
 	argv.push("-NonInteractive")
 	argv.push("-Command")
-	argv.push(script)
+	argv.push(script.clone())
 	var outcome = ""
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
-		outcome = result.stdout
+		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
+			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -544,8 +530,6 @@ current directory 26085,26412 6
 ```
 
 <!-- test: a-child-started-in-a-utf8-working-directory-sees-it-in-utf16 -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 A subprocess is refused on wasm32-wasi with E3074, ahead of E3104, which the harness does not count as a SKIP.
 
@@ -564,19 +548,19 @@ function printLines(text String)
 end 'printLines'
 
 function powershell(script String, workingDirectory FilePath) returns String
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-NoProfile")
 	argv.push("-NonInteractive")
 	argv.push("-Command")
-	argv.push(script)
-	let config = Configuration.create(Executable.name("powershell"), deadline: childRunDeadlineMs)
+	argv.push(script.clone())
+	var config = Configuration.create(Executable.name("powershell"), deadline: childRunDeadlineMs)
 	config.arguments = argv
-	config.workingDirectory = WorkingDirectory.at(workingDirectory)
+	config.workingDirectory = WorkingDirectory.at(workingDirectory.clone())
 	var outcome = ""
 	if let result = try config.run() 'ran'
-		outcome = result.stdout
+		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
+			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -603,8 +587,6 @@ end 'main'
 ```
 
 <!-- test: a-supplementary-plane-argument-arrives-as-utf8 -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 PowerShell starts the program with the argument U+1F600, which UTF-16 spells as the surrogate pair
 D83D DE00. `CommandLine.args()` hands it over as one code point in four UTF-8 bytes.
@@ -615,9 +597,9 @@ function codepointsOf(text String) returns String
 	var out = ""
 	for cp in text.codepoints() 'each'
 		if out.byteLength() > 0 'separator'
-			out.append(",")
+			out = "{out},"
 		end 'separator'
-		out.append("{cp}")
+		out = "{out}{cp}"
 	end 'each'
 	return out
 end 'codepointsOf'
@@ -632,16 +614,16 @@ function printLines(text String)
 end 'printLines'
 
 function powershell(script String) returns String
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-NoProfile")
 	argv.push("-NonInteractive")
 	argv.push("-Command")
-	argv.push(script)
+	argv.push(script.clone())
 	var outcome = ""
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
-		outcome = result.stdout
+		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
+			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -652,7 +634,7 @@ end 'powershell'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 1 'child'
-		let received = try args.get(1) otherwise return 3
+		let received = args.get(1)
 		print("{codepointsOf(received)} {received.byteLength()}\n")
 		return 0
 	end 'child'
@@ -669,8 +651,6 @@ end 'main'
 ```
 
 <!-- test: a-file-name-with-a-lone-surrogate-is-listed-as-the-replacement-character -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 NTFS stores a name as UTF-16 units without checking that they pair, so PowerShell can make a file named
 `a`, a lone high surrogate D800, then `b.txt`. UTF-8 has no spelling for a lone surrogate, so
@@ -682,9 +662,9 @@ function codepointsOf(text String) returns String
 	var out = ""
 	for cp in text.codepoints() 'each'
 		if out.byteLength() > 0 'separator'
-			out.append(",")
+			out = "{out},"
 		end 'separator'
-		out.append("{cp}")
+		out = "{out}{cp}"
 	end 'each'
 	return out
 end 'codepointsOf'
@@ -699,16 +679,16 @@ function printLines(text String)
 end 'printLines'
 
 function powershell(script String) returns String
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-NoProfile")
 	argv.push("-NonInteractive")
 	argv.push("-Command")
-	argv.push(script)
+	argv.push(script.clone())
 	var outcome = ""
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
-		outcome = result.stdout
+		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
+			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -741,8 +721,6 @@ end 'main'
 ```
 
 <!-- test: a-name-of-the-longest-component-is-listed-whole -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 NTFS allows a name component of 255 UTF-16 units. PowerShell makes a file named with 255 of U+65E5, and
 `Directory.list` names it whole: 255 code points in 765 UTF-8 bytes. The full path is longer than
@@ -761,16 +739,16 @@ function printLines(text String)
 end 'printLines'
 
 function powershell(script String) returns String
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-NoProfile")
 	argv.push("-NonInteractive")
 	argv.push("-Command")
-	argv.push(script)
+	argv.push(script.clone())
 	var outcome = ""
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
-		outcome = result.stdout
+		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
+			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -791,7 +769,7 @@ function main() returns ExitCode
 		let name = entry.filename()
 		var units = 0 as FullRangeInt
 		for _ in name.codepoints() 'count'
-			units = units + 1
+			units = try units + 1 otherwise panic("out of range")
 		end 'count'
 		print("{units} code points {name.byteLength()} bytes\n")
 	end 'each'
@@ -807,8 +785,6 @@ end 'main'
 ```
 
 <!-- test: a-program-in-a-utf8-path-directory-is-found-by-name -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 PowerShell copies the program into a directory `日本` as `maxon-wide-probe.exe`. The program starts
 itself with that directory at the head of `PATH`, and that child starts `maxon-wide-probe` by its bare
@@ -826,16 +802,16 @@ function printLines(text String)
 end 'printLines'
 
 function powershell(script String) returns String
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-NoProfile")
 	argv.push("-NonInteractive")
 	argv.push("-Command")
-	argv.push(script)
+	argv.push(script.clone())
 	var outcome = ""
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
-		outcome = result.stdout
+		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
+			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -850,7 +826,7 @@ end 'removeTree'
 function outcomeOf(config Configuration) returns String
 	var outcome = ""
 	if let result = try config.run() 'ran'
-		outcome = result.stdout
+		outcome = result.stdout.clone()
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
 	end 'refused'
@@ -860,14 +836,14 @@ end 'outcomeOf'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 1 'child'
-		let role = try args.get(1) otherwise return 3
+		let role = args.get(1)
 		if role == "probe" 'probe'
 			print("found\n")
 			return 0
 		end 'probe'
-		let argv = StringArray.create(0)
+		var argv = StringArray.create(0)
 		argv.push("probe")
-		let probe = Configuration.create(Executable.name("maxon-wide-probe"), deadline: childRunDeadlineMs)
+		var probe = Configuration.create(Executable.name("maxon-wide-probe"), deadline: childRunDeadlineMs)
 		probe.arguments = argv
 		print(outcomeOf(probe))
 		return 0
@@ -878,11 +854,11 @@ function main() returns ExitCode
 	removeTree(base)
 	printLines(powershell("$d = Join-Path '{base.path}' ([string]([char]0x65E5) + [char]0x672C); New-Item -ItemType Directory -Force -Path $d | Out-Null; Copy-Item -LiteralPath '{me.path}' -Destination (Join-Path $d 'maxon-wide-probe.exe')"))
 	let inheritedPath = try Process.environmentVariable("PATH") otherwise return 4
-	let overrides = EnvMap.create()
+	var overrides = EnvMap.create()
 	overrides.upsert("PATH", value: "{directory.path};{inheritedPath}")
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("resolve")
-	let resolver = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
+	var resolver = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	resolver.arguments = argv
 	resolver.environment = Environment.inheritUpdating(overrides)
 	print(outcomeOf(resolver))
@@ -898,8 +874,6 @@ found
 ```
 
 <!-- test: a-redirect-file-with-a-utf8-name-is-written-and-read -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 A subprocess is refused on wasm32-wasi with E3074, ahead of E3104, which the harness does not count as a SKIP.
 
@@ -920,12 +894,12 @@ function printLines(text String)
 end 'printLines'
 
 function powershellConfiguration(script String) returns Configuration
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-NoProfile")
 	argv.push("-NonInteractive")
 	argv.push("-Command")
-	argv.push(script)
-	let config = Configuration.create(Executable.name("powershell"), deadline: childRunDeadlineMs)
+	argv.push(script.clone())
+	var config = Configuration.create(Executable.name("powershell"), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	return config
 end 'powershellConfiguration'
@@ -933,9 +907,9 @@ end 'powershellConfiguration'
 function outcomeOf(config Configuration) returns String
 	var outcome = ""
 	if let result = try config.run() 'ran'
-		outcome = result.stdout
+		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
+			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -955,7 +929,7 @@ function main() returns ExitCode
 	let base = Directory.currentPath().join("wide_text_redirect_files")
 	removeTree(base)
 	printLines(powershell("New-Item -ItemType Directory -Force -Path '{base.path}' | Out-Null; Set-Content -LiteralPath (Join-Path '{base.path}' ([string]([char]0x672C) + [char]0x65E5 + '.txt')) -Value 'ping' -NoNewline"))
-	let copier = powershellConfiguration("[Console]::Out.Write([Console]::In.ReadToEnd())")
+	var copier = powershellConfiguration("[Console]::Out.Write([Console]::In.ReadToEnd())")
 	copier.standardInput = InputSource.file(base.join("本日.txt"))
 	copier.standardOutput = OutputDestination.file(base.join("日本.txt"))
 	printLines(outcomeOf(copier))
@@ -974,8 +948,6 @@ ping
 ```
 
 <!-- test: a-redirect-to-a-utf8-name-that-cannot-open-reports-the-failure -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 A subprocess is refused on wasm32-wasi with E3074, ahead of E3104, which the harness does not count as a SKIP.
 
@@ -996,12 +968,12 @@ function printLines(text String)
 end 'printLines'
 
 function powershellConfiguration(script String) returns Configuration
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-NoProfile")
 	argv.push("-NonInteractive")
 	argv.push("-Command")
-	argv.push(script)
-	let config = Configuration.create(Executable.name("powershell"), deadline: childRunDeadlineMs)
+	argv.push(script.clone())
+	var config = Configuration.create(Executable.name("powershell"), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	return config
 end 'powershellConfiguration'
@@ -1009,9 +981,9 @@ end 'powershellConfiguration'
 function outcomeOf(config Configuration) returns String
 	var outcome = ""
 	if let result = try config.run() 'ran'
-		outcome = result.stdout
+		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
+			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -1032,10 +1004,10 @@ function main() returns ExitCode
 	let directory = base.join("日本")
 	removeTree(base)
 	printLines(powershell("$d = Join-Path '{base.path}' ([string]([char]0x65E5) + [char]0x672C); New-Item -ItemType Directory -Force -Path (Join-Path $d 'in.txt') | Out-Null; New-Item -ItemType Directory -Force -Path (Join-Path $d 'out.txt') | Out-Null"))
-	let reader = powershellConfiguration("'launched'")
+	var reader = powershellConfiguration("'launched'")
 	reader.standardInput = InputSource.file(directory.join("in.txt"))
 	print("stdin {outcomeOf(reader)}")
-	let writer = powershellConfiguration("'launched'")
+	var writer = powershellConfiguration("'launched'")
 	writer.standardOutput = OutputDestination.file(directory.join("out.txt"))
 	print("stdout {outcomeOf(writer)}")
 	removeTree(base)
@@ -1051,8 +1023,6 @@ stdout spawn failed: os error 5
 ```
 
 <!-- test: a-shared-memory-segment-named-in-utf8-is-adopted-under-that-name -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 PowerShell publishes a named section `maxon-wide-日本` through .NET's `MemoryMappedFile`, writes 42 into
 its first word and starts the program. `SharedSegment.create` under the UTF-8 name adopts that section:
@@ -1070,16 +1040,16 @@ function printLines(text String)
 end 'printLines'
 
 function powershell(script String) returns String
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("-NoProfile")
 	argv.push("-NonInteractive")
 	argv.push("-Command")
-	argv.push(script)
+	argv.push(script.clone())
 	var outcome = ""
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
-		outcome = result.stdout
+		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
+			outcome = "{outcome}powershell exit {result.exitCode()}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"

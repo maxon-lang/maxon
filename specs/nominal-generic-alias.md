@@ -557,18 +557,17 @@ error E3005: <fragment>:15:9: argument type mismatch for 'rows': expected 'Rows'
 ```
 
 <!-- test: error.a-two-segment-qualified-generic-alias-parameter-refuses-another-alias -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The same parameter spelled through two directories, `lib.inner.Xs`. It names the same alias as the bare
 spelling, so a `Ys` is refused the same way.
 ```maxon
 // --- file: lib/inner/rows.maxon
-export typealias Xs = Array with String
+public typealias Xs = Array with String
 
 // --- file: main.maxon
 typealias Ys = Array with String
 
 function total(xs lib.inner.Xs) returns ExitCode
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("count is not an exit code")
 end 'total'
 
 function main() returns ExitCode
@@ -1102,7 +1101,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3131: app/specs/nominal-generic-alias/error.a-cast-between-fixed-arrays-of-two-sizes-is-not-a-rebrand.maxon:21:34: Cannot cast to 'FixedArray with 4 Limit': a container's elements have a storage layout of their own, so 'FixedArray with 8 Limit' cannot be retagged as one — build the container with the element type you need, or convert it element by element
+error E3131: app/specs/nominal-generic-alias/error.a-cast-between-fixed-arrays-of-two-sizes-is-not-a-rebrand.maxon:21:34: Cannot cast to 'FixedArray with 4 app.Limit': a container's elements have a storage layout of their own, so 'FixedArray with 8 pkg.Limit' cannot be retagged as one — build the container with the element type you need, or convert it element by element
 error E3167: pkg/specs/nominal-generic-alias/error.a-cast-between-fixed-arrays-of-two-sizes-is-not-a-rebrand.maxon:8:22: exported field 'pkg.Holder.slots' names unexported typealias 'Wide' in its type
 ```
 
@@ -1168,14 +1167,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3131: app/specs/nominal-generic-alias/error.a-cast-between-elements-of-two-ranges-is-refused.maxon:21:34: Cannot cast to 'Array with Limit': a container's elements have a storage layout of their own, so 'Array with Limit' cannot be retagged as one — build the container with the element type you need, or convert it element by element
+error E3131: app/specs/nominal-generic-alias/error.a-cast-between-elements-of-two-ranges-is-refused.maxon:21:34: Cannot cast to 'Array with app.Limit': a container's elements have a storage layout of their own, so 'Array with pkg.Limit' cannot be retagged as one — build the container with the element type you need, or convert it element by element
 error E3167: pkg/specs/nominal-generic-alias/error.a-cast-between-elements-of-two-ranges-is-refused.maxon:8:22: exported field 'pkg.Holder.slots' names unexported typealias 'Lows' in its type
 ```
 
 <!-- test: error.a-managed-buffer-of-one-brand-does-not-reach-another-brands-parameter -->
 <!-- tier: stdlib -->
-`Xs` and `Ys` are two brands of one instance. `ys.managed` is `ys`'s own record, so handing it to a
-parameter declared `Xs` crosses from `Ys` to `Xs` without the `as` that door requires.
+`ys.managed` is a `__ManagedMemory`, a type of its own, and a parameter declared with an array alias
+(`Xs` here, another brand of `Ys`'s instance) takes an array and not that view.
 ```maxon
 typealias Xs = Array with Byte
 
@@ -1195,11 +1194,10 @@ end 'main'
 error E3005: specs/nominal-generic-alias/error.a-managed-buffer-of-one-brand-does-not-reach-another-brands-parameter.maxon:13:9: argument type mismatch for 'x': expected 'Xs', got '__ManagedMemory (the view of Ys)'
 ```
 
-<!-- test: a-managed-view-reaches-a-parameter-of-its-own-arrays-alias -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: error.a-managed-view-does-not-reach-its-own-arrays-alias-parameter -->
 <!-- tier: stdlib -->
-The control for the refusal above: `a.managed` keeps `a`'s brand, so it reaches a parameter declared with the
-alias `a` was built from, without a cast.
+The view of an array built from `Bytes` is no more an array of `Bytes` than another brand's is: the parameter
+declared `Bytes` takes the array, and the view is the type mismatch.
 ```maxon
 typealias Bytes = Array with Byte
 
@@ -1208,7 +1206,28 @@ function first(b Bytes) returns ExitCode
 end 'first'
 
 function main() returns ExitCode
-	let a = Bytes.create(0)
+	var a = Bytes.create(0)
+	a.push(7)
+	return first(a.managed)
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:11:9: argument type mismatch for 'b': expected 'Bytes', got '__ManagedMemory (the view of Bytes)'
+```
+
+<!-- test: a-managed-view-reaches-a-view-parameter-of-its-own-arrays-element -->
+<!-- tier: stdlib -->
+A parameter declared `__ManagedMemory with Byte` takes the view of an array of `Byte`, whichever alias the array
+was built from.
+```maxon
+typealias Bytes = Array with Byte
+
+function first(b __ManagedMemory with Byte) returns ExitCode
+	return (try b.get(0) otherwise 0) as ExitCode
+end 'first'
+
+function main() returns ExitCode
+	var a = Bytes.create(0)
 	a.push(7)
 	return first(a.managed)
 end 'main'
@@ -1267,24 +1286,21 @@ end 'main'
 error E3005: specs/nominal-generic-alias/error.a-view-join-does-not-merge-two-aliases-views.maxon:9:10: match arms give incompatible types: '__ManagedMemory (the view of Other)' vs '__ManagedMemory (the view of Bytes)'
 ```
 
-<!-- test: an-unbranded-view-reaches-a-branded-parameter-of-its-instance -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: a-view-of-an-unbranded-row-reaches-a-view-parameter -->
 <!-- tier: stdlib -->
-A row read out of `Rows` is unbranded, because `Rows` spells its element inline, so its view carries no
-brand either and decays into `Bytes`, a brand of the same instance.
+A row read out of `Rows` is unbranded, because `Rows` spells its element inline, and its view reaches a
+parameter declared `__ManagedMemory with Byte` as a branded array's view does.
 ```maxon
-typealias Bytes = Array with Byte
-
 typealias Rows = Array with (Array with Byte)
 
-function first(b Bytes) returns ExitCode
+function first(b __ManagedMemory with Byte) returns ExitCode
 	return (try b.get(0) otherwise 0) as ExitCode
 end 'first'
 
 function main() returns ExitCode
-	let rows = Rows.create(0)
+	var rows = Rows.create(0)
 	rows.push([7, 9])
-	let row = try rows.get(0) otherwise panic("no row")
+	let row = rows.get(0)
 	print("{first(row.managed)}\n")
 	return 0
 end 'main'

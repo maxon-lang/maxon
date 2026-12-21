@@ -1,7 +1,7 @@
 ---
 feature: parameter-reassignment
 status: stable
-keywords: [parameter, let, reassign, assignment, mutable, by-reference, E2013]
+keywords: [parameter, let, reassign, assignment, mutates, E2013]
 category: statements
 ---
 
@@ -11,19 +11,19 @@ category: statements
 
 A parameter is a `let` binding: reassigning it is **E2013**, whether the statement is a plain assignment
 (`n = n + 1`), a store of a fresh record (`r = Row.create(9)`), or a method that writes a value in place
-(`s.append("!")` over a `String` parameter). Writing THROUGH a record parameter — a field store
-(`p.field = x`) or a mutating call on a field (`p.items.push(x)`) — is not a reassignment of the parameter and is
-unaffected.
+(`s = "{s}!"` over a `String` parameter). Writing THROUGH a record parameter, a field store (`p.field = x`) or a
+mutating call on a field (`p.items.push(x)`), is not a reassignment of the parameter, and needs `mutates` as any
+write to the caller's record does.
 
 ```text
-error E2013: <fragment>:5:2: 'n' is a parameter and cannot be reassigned; mark it mutable or copy it into a local var
+error E2013: <fragment>:5:2: 'n' cannot be changed because 'n' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 ```
 
-A parameter of a value type (a number, `bool`, an enum or `String`) that the function does reassign is declared
-`mutable` before its type, which makes it a by-reference parameter (`pass-by-reference.md`). A record-type
-parameter is never rebound, marked or not: copy it into a local `var` and reassign the local. A generic body is
-checked against the bound of its type parameter only, so a parameter whose type is a type parameter is never
-reassigned either, marked or not: the function returns the new value.
+A parameter the function does reassign is declared `mutates` before its type, whatever the type is: a number, a
+`bool`, an enum, a `String`, a record, or a type parameter `T` (whose old value is dropped, so the body needs
+`where T implements Droppable`). The caller then hands it a `var`, and sees the new value after the call
+(`pass-by-reference.md`). A caller that cannot hand a `var` copies the parameter into a local `var` and reassigns the
+local.
 
 ## Tests
 
@@ -148,17 +148,18 @@ end 'main'
 error E2013: specs/parameter-reassignment/error.a-parameter-reassigned-on-one-branch-is-refused.maxon:6:3: 'n' cannot be changed because 'n' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 ```
 
-<!-- test: error.mutable-on-a-record-parameter-does-not-allow-reassigning-it -->
-<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (docs/DIFFERENCES.md) -->
-A record is never rebound through a parameter, so the marker does not lift the refusal.
+<!-- test: a-mutates-record-parameter-may-be-reassigned -->
+A `mutates` parameter may be replaced whatever its type, so the marker lifts the refusal of a record parameter:
+the caller's variable holds the new record after the call, and the record it replaced, with its `String`, is dropped once.
 ```maxon
 typealias Count = int(0 to 1000)
 
 type Row
 	export var n as Count
+	export var tag as String
 
 	static function create(n Count) returns Row
-		return Row{n: n}
+		return Row{n: n, tag: "a record built with the number {n}"}
 	end 'create'
 end 'Row'
 
@@ -169,11 +170,16 @@ end 'swap'
 
 function main() returns ExitCode
 	var r = Row.create(1)
-	return swap(r) as ExitCode
+	let seen = swap(r)
+	print("{seen} {r.n}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2013: <fragment>:13:2: 'r' is a record parameter and cannot be reassigned; copy it into a local var
+```exitcode
+0
+```
+```stdout
+9 9
 ```
 
 <!-- test: a-field-store-and-a-push-through-a-record-parameter-are-writes-through -->
@@ -357,7 +363,7 @@ error E3005: specs/parameter-reassignment/error.a-function-with-a-mutable-parame
 ```
 
 <!-- test: error.a-closure-with-a-mutable-parameter-does-not-fit-an-unmarked-function-type -->
-The marker must match exactly in both directions, so a closure that declares `mutable` and only reads does not fit
+The marker must match exactly in both directions, so a closure that declares `mutates` and only reads does not fit
 `function(Count)` either.
 ```maxon
 typealias Count = int(0 to 100)
@@ -377,11 +383,11 @@ end 'main'
 error E3005: specs/parameter-reassignment/error.a-closure-with-a-mutable-parameter-does-not-fit-an-unmarked-function-type.maxon:11:10: argument type mismatch for 'f': expected 'fn(Count) returns Count', got 'fn(mutates Count) returns Count'
 ```
 
-<!-- test: error.a-generic-body-may-not-reassign-a-mutable-parameter-of-its-type-parameter -->
-<!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (docs/DIFFERENCES.md) -->
-A generic body is checked against the bound of `T` only, and an unbounded `T` may be a record, which is never replaced through a parameter, so the marker does not lift the refusal inside a generic function. The generic function returns the new value instead.
+<!-- test: a-generic-body-may-reassign-a-mutates-parameter-of-its-type-parameter -->
+A `mutates` parameter may be replaced whatever its type, so a generic body replaces one of type `T` as any other
+body does. The old value is dropped, so the body needs `T` to be droppable, and the new value is moved in.
 ```maxon
-function reset(mutates item T, fresh T) uses T
+function reset(mutates item T, consumes fresh T) uses T where T implements Droppable
 	item = fresh
 end 'reset'
 
@@ -392,12 +398,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2013: <fragment>:3:2: 'item' is a generic parameter and cannot be reassigned; return the new value
+```exitcode
+0
+```
+```stdout
+new
 ```
 
 <!-- test: error.a-message-parameter-may-not-be-marked-mutable -->
-A message hands its arguments to another green thread, which owns them and writes nothing back, so no message parameter is by reference.
+A message hands its arguments to another green thread, which owns them and writes nothing back, so a message parameter takes no marker: `mutable` is not a word of the language, and fails as any stray word does.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -425,7 +434,7 @@ error E2010: specs/parameter-reassignment/error.a-message-parameter-may-not-be-m
 ```
 
 <!-- test: error.a-factory-parameter-may-not-be-marked-mutable -->
-A `spawn` hands the factory's arguments to the service, which owns them and writes nothing back, so no factory parameter is by reference.
+A `spawn` hands the factory's arguments to the service, which owns them and writes nothing back, so a factory parameter takes no marker: `mutable` is not a word of the language, and fails as any stray word does.
 ```maxon
 typealias Count = int(0 to 1000)
 

@@ -415,12 +415,8 @@ end 'main'
 ```
 
 <!-- test: error.propagate-from-non-throwing-function -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
-// A bare `try` (the PROPAGATE form) needs somewhere to re-publish the caught flag, and a function
-// declaring no `throws` has nowhere: `propagateError` writes an error register the caller never reads,
-// so the error is silently discarded and the callee's throw-path primary (0) comes back as a real
-// answer. Accepted, this program exited 0. The runnable oracle refuses it too.
+// A bare `try` passes the error to the caller, and a function that declares no `throws` has nowhere to send it.
 typealias Integer = int(i64.min to i64.max)
 
 enum MyError implements Error
@@ -436,11 +432,11 @@ function outer() returns Integer
 end 'outer'
 
 function main() returns ExitCode
-	return outer() as ExitCode
+	return try outer() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3059: specs/error-handling/error.propagate-from-non-throwing-function.maxon:17:9: type mismatch: 'try propagates 'MyError' but the enclosing function declares no 'throws' — the error has nowhere to go and would be dropped; add 'otherwise' to handle it, or declare 'throws MyError''
+error E3059: <fragment>:14:9: a 'try' without 'otherwise' passes a failure to the caller, but 'outer' does not throw: give 'otherwise' what to do, or declare 'outer' 'throws' the error
 ```
 
 <!-- test: error.main-cannot-throw -->
@@ -458,10 +454,9 @@ end 'main'
 error E3054: specs/error-handling/error.main-cannot-throw.maxon:7:10: main cannot throw: 'main'
 ```
 
-<!-- test: error.throws-but-can-never-throw -->
-<!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (docs/DIFFERENCES.md: Errors) -->
-A function that declares `throws` must be able to throw. This one only returns, so every caller is made to
-handle an error that can never arrive.
+<!-- test: a-throws-clause-on-a-function-that-cannot-fail-is-accepted -->
+A function that declares `throws` may never throw. This one only returns, and its caller handles the error
+that cannot arrive and gets the value.
 ```maxon
 enum Failure implements Error
 	broken
@@ -477,14 +472,13 @@ function main() returns ExitCode
 	return try answer() otherwise 1
 end 'main'
 ```
-```maxoncstderr
-error E3168: <fragment>:8:10: 'throws Failure' is declared but nothing in the body throws — no 'throw', no bare 'try' and no 'otherwise throw' reaches a caller. Remove the clause
+```exitcode
+42
 ```
 
-<!-- test: error.throws-but-every-call-it-makes-is-handled -->
-<!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (docs/DIFFERENCES.md: Errors) -->
+<!-- test: a-throws-clause-on-a-function-that-handles-every-call-it-makes-is-accepted -->
 Calling a throwing function is not throwing. `careful`'s one throwing call handles its error with
-`otherwise`, so nothing leaves the body.
+`otherwise`, so nothing leaves the body, and its caller still gets the value.
 ```maxon
 enum Failure implements Error
 	broken
@@ -507,14 +501,13 @@ function main() returns ExitCode
 	return try careful(3) otherwise 1
 end 'main'
 ```
-```maxoncstderr
-error E3168: <fragment>:15:10: 'throws Failure' is declared but nothing in the body throws — no 'throw', no bare 'try' and no 'otherwise throw' reaches a caller. Remove the clause
+```exitcode
+3
 ```
 
-<!-- test: error.throws-but-its-only-throw-is-caught-by-a-try-block -->
-<!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (docs/DIFFERENCES.md: Errors) -->
+<!-- test: a-throws-clause-on-a-function-whose-only-throw-is-caught-by-a-try-block-is-accepted -->
 A `throw` inside a block-form `try` goes to that block's handler, not to the caller. The handler here
-returns, so the function's error can never reach a caller.
+returns, so the function's error can never reach a caller, and the clause is still accepted.
 ```maxon
 enum Failure implements Error
 	broken
@@ -539,13 +532,12 @@ function main() returns ExitCode
 	return try guarded(3) otherwise 1
 end 'main'
 ```
-```maxoncstderr
-error E3168: <fragment>:8:10: 'throws Failure' is declared but nothing in the body throws — no 'throw', no bare 'try' and no 'otherwise throw' reaches a caller. Remove the clause
+```exitcode
+3
 ```
 
-<!-- test: error.throws-method-can-never-throw -->
-<!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (docs/DIFFERENCES.md: Errors) -->
-The rule covers methods as well as top-level functions.
+<!-- test: a-throws-clause-on-a-method-that-cannot-fail-is-accepted -->
+The same holds for a method as for a top-level function.
 ```maxon
 enum Failure implements Error
 	broken
@@ -570,14 +562,13 @@ function main() returns ExitCode
 	return try g.read() otherwise 1
 end 'main'
 ```
-```maxoncstderr
-error E3168: <fragment>:15:11: 'throws Failure' is declared but nothing in the body throws — no 'throw', no bare 'try' and no 'otherwise throw' reaches a caller. Remove the clause
+```exitcode
+7
 ```
 
-<!-- test: error.throws-service-message-can-never-throw -->
-<!-- skip: language difference: a throws that nothing can make fail is allowed, so a sharper analysis never breaks a program (docs/DIFFERENCES.md: Errors) -->
-A service message is checked like any other function. A `throws` clause gives the message a reply slot, but a
-body that cannot throw still makes the clause false.
+<!-- test: a-throws-clause-on-a-service-message-that-cannot-fail-is-accepted -->
+A service message with a `throws` clause has a reply slot even when its body cannot throw: the sender's `try`
+gets the reply, and the program ends the service.
 ```maxon
 enum Failure implements Error
 	broken
@@ -592,7 +583,7 @@ service Store
 		return Self{n: 0}
 	end 'create'
 
-	export function wipe() throws Failure
+	export function wipe(mutates self) throws Failure
 		self.n = 0
 	end 'wipe'
 end 'Store'
@@ -600,11 +591,13 @@ end 'Store'
 function main() returns ExitCode
 	let h = spawn Store.create()
 	_ = try h.wipe() otherwise panic("send wipe")
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3168: <fragment>:15:18: 'throws Failure' is declared but nothing in the body throws — no 'throw', no bare 'try' and no 'otherwise throw' reaches a caller. Remove the clause
+```exitcode
+0
 ```
 
 <!-- test: error.otherwise-type-mismatch -->
@@ -703,7 +696,6 @@ error E3057: specs/error-handling/error.throwing-method-requires-try.maxon:13:12
 ```
 
 <!-- test: error.try-on-non-throwing-function -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -715,40 +707,15 @@ end 'noFail'
 
 function main() returns ExitCode
 	let val = try noFail() otherwise 0
-	return val
+	return try val as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3055: specs/error-handling/error.try-on-non-throwing-function.maxon:11:12: try requires a throwing function: 'noFail' does not throw'
-```
-
-<!-- test: error.try-on-non-throwing-method -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-```maxon
-typealias Int = int(i64.min to i64.max)
-
-function foo() returns Int
-	return 42
-end 'foo'
-
-// Using try on a non-throwing method is an error
-function main() returns ExitCode
-	let val = try foo() otherwise 0
-	return val
-end 'main'
-```
-```maxoncstderr
-error E3055: specs/error-handling/error.try-on-non-throwing-method.maxon:10:12: try requires a throwing function: 'foo' does not throw'
+error E3944: <fragment>:11:12: 'noFail()' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
 ```
 
 <!-- test: error.try-on-non-throwing-instance-method -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-
-Regression: `try recv.method()` on a non-throwing **instance method** must also
-report E3055. The error-handling check inspects `tryMethodCall` (the op a method
-receiver produces) as well as `call` / `tryCall`: it resolves the method's qualified
-callee via `resolvedCallees` and reports E3055 when it is registered non-throwing.
-
+A `try` on a call of a non-throwing instance method is refused, as it is on a function.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -760,22 +727,21 @@ type Counter
 	end 'create'
 
 	function bump() returns Int
-		return self.value + 1
+		return try self.value + 1 otherwise panic("bump overflowed")
 	end 'bump'
 end 'Counter'
 
 function main() returns ExitCode
 	var c = Counter.create()
 	let v = try c.bump() otherwise 0
-	return v
+	return try v as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3055: specs/error-handling/error.try-on-non-throwing-instance-method.maxon:18:10: try requires a throwing function: 'Counter.bump' does not throw'
+error E3944: <fragment>:18:10: 'c.bump()' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
 ```
 
 <!-- test: error.otherwise-without-try -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -793,12 +759,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3058: specs/error-handling/error.otherwise-without-try.maxon:13:22: otherwise requires try expression
+error E2010: <fragment>:13:22: Expected the end of the line but got 'otherwise'
 ```
 
 <!-- test: error.otherwise-without-try-after-a-return -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-A stray `otherwise` after a `return`'s value is still E3058: it ends the `return`, it is not a statement after one.
+A stray `otherwise` after a `return`'s value ends the `return`, and the rest of the line is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -819,12 +784,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3058: specs/error-handling/error.otherwise-without-try-after-a-return.maxon:13:19: otherwise requires try expression
+error E2010: <fragment>:13:19: Expected the end of the line but got 'otherwise'
 ```
 
 <!-- test: error.otherwise-without-try-after-an-assignment -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-The same stray `otherwise` after a reassignment is still E3058, not a complaint about the line.
+The same stray `otherwise` after a reassignment ends the statement, and the rest of the line is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -843,7 +807,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3058: specs/error-handling/error.otherwise-without-try-after-an-assignment.maxon:14:18: otherwise requires try expression
+error E2010: <fragment>:14:18: Expected the end of the line but got 'otherwise'
 ```
 
 <!-- test: error.otherwise-ignore-in-assignment -->
@@ -2077,8 +2041,8 @@ late 900
 kept 9
 ```
 
-<!-- test: throw-sole-owned-field-to-a-try-block-leaves-the-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: error.throw-of-a-field-moves-it-out-of-its-holder -->
+A `throw` of a field gives the field to the error, so the holder no longer has it, and reading it after the `try` block is a use of a moved value.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -2103,7 +2067,7 @@ type Holder
 			end 'fault'
 		end 'handler'
 		match holder.fault 'again'
-			bad(text, _) then return caught + text.byteLength() as Tally
+			bad(text, _) then return try caught + text.byteLength() as Tally otherwise panic("sum too large")
 		end 'again'
 	end 'probe'
 end 'Holder'
@@ -2120,11 +2084,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-906 5
+```maxoncstderr
+error E3102: specs/error-handling/error.throw-of-a-field-moves-it-out-of-its-holder.maxon:24:16: 'holder.fault' was moved into the thrown error at line 16; assign 'holder.fault' again before using it
 ```
 
 <!-- test: error.throw-payload-expr-temp-decref -->

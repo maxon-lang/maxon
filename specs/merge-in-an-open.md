@@ -1,21 +1,19 @@
 ---
 feature: merge-in-an-open
 status: stable
-keywords: [merge, isolated, modify, one-statement open]
+keywords: [move, field, consumes, E3102]
 category: semantics
 ---
-# merge inside an open
+# A record moved into a field
 
 ## Documentation
 
-`merge x` moves an isolated region into the region the enclosing open writes, so `built.reader = merge reader` is accepted in a one-statement open and inside `modify built`, and so is a call into `built` that takes `merge reader`. A `merge` bound to a local first is ordinary mutable data of the current region.
+`built.reader = reader` moves a local record into a field of another record, and so does the same store in a function that holds the owner as a `mutates` parameter, and a call to a method that takes the record `consumes` and keeps it in its receiver. The field is then the only name for the record, whether it came straight from the local, through a second local, or from a local that was read before it moved; the moved local is not readable again (`E3102`).
 
 ## Tests
 
-<!-- test: a-merge-in-a-one-statement-open-joins-the-opened-region -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`merge reader` hands an isolated region over to the region `built.reader = …` opens, whether the open is a one-statement open or a `modify` block, so both forms store it.
+<!-- test: a-record-moved-into-a-field-is-read-through-the-field -->
+`built.reader = reader` moves the local record into the field, so the field is the only name for it and it reads back what was stored. The store reads back the same where it is written in a callee that holds the owner as a `mutates` parameter.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -36,32 +34,31 @@ type Built
 		return Self{reader: Reader.create(1), total: 0}
 	end 'create'
 
-	function adopt(next Reader)
+	function adopt(mutates self, consumes next Reader)
 		self.reader = next
 	end 'adopt'
 end 'Built'
 
 function oneStatement() returns Num
-	let built = Built.create() as Built
-	let reader = Reader.create(7) as Reader
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	built.reader = merge reader
+	var built = Built.create()
+	let reader = Reader.create(7)
+	built.reader = reader
 	return built.reader.n
 end 'oneStatement'
 
-function inBlock() returns Num
-	let built = Built.create() as Built
-	let reader = Reader.create(8) as Reader
-	// TODO: modify blocks are not supported in minimaxon
-	modify built 'fill'
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		built.reader = merge reader
-	end 'fill'
+function fill(mutates built Built, consumes reader Reader)
+	built.reader = reader
+end 'fill'
+
+function throughAParameter() returns Num
+	var built = Built.create()
+	let reader = Reader.create(8)
+	fill(built, reader: reader)
 	return built.reader.n
-end 'inBlock'
+end 'throughAParameter'
 
 function main() returns ExitCode
-	print("{oneStatement()} {inBlock()}\n")
+	print("{oneStatement()} {throughAParameter()}\n")
 	return 0
 end 'main'
 ```
@@ -72,9 +69,8 @@ end 'main'
 7 8
 ```
 
-<!-- test: a-merge-in-a-call-into-an-isolated-region-joins-it -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-A call that opens `built` takes `merge reader` as an argument for the same reason: the merged region joins the one the call opens.
+<!-- test: a-record-handed-to-a-method-that-keeps-it-is-read-through-the-receiver -->
+A method that takes the record `consumes` keeps it in its receiver's field, so the receiver is the only name for it and it reads back what was handed over.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -95,16 +91,15 @@ type Built
 		return Self{reader: Reader.create(1), total: 0}
 	end 'create'
 
-	function adopt(next Reader)
+	function adopt(mutates self, consumes next Reader)
 		self.reader = next
 	end 'adopt'
 end 'Built'
 
 function work() returns Num
-	let built = Built.create() as Built
-	let reader = Reader.create(7) as Reader
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	built.adopt(merge reader)
+	var built = Built.create()
+	let reader = Reader.create(7)
+	built.adopt(reader)
 	return built.reader.n
 end 'work'
 
@@ -120,9 +115,8 @@ end 'main'
 7
 ```
 
-<!-- test: error.a-merge-bound-to-a-local-first-is-outside-data-for-a-later-open -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-`merged` was merged in a statement of its own, so it is mutable data of this region and a later open of `built` cannot take it.
+<!-- test: a-record-moved-into-a-local-and-then-into-a-field-is-stored -->
+`merged` takes the record from `reader` in a statement of its own, and `built.reader = merged` moves it on, so the field is the only name for it and reads back what `reader` held.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -143,18 +137,17 @@ type Built
 		return Self{reader: Reader.create(1), total: 0}
 	end 'create'
 
-	function adopt(next Reader)
+	function adopt(mutates self, consumes next Reader)
 		self.reader = next
 	end 'adopt'
 end 'Built'
 
 function work() returns Num
-	let built = Built.create() as Built
-	let reader = Reader.create(7) as Reader
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let merged = merge reader
+	var built = Built.create()
+	let reader = Reader.create(7)
+	let merged = reader
 	built.reader = merged
-	return 1
+	return built.reader.n
 end 'work'
 
 function main() returns ExitCode
@@ -162,13 +155,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3201: <fragment>:29:17: 'merged' is mutable outside 'built'; a store into an isolated region takes values, immutable or isolated
+```exitcode
+0
+```
+```stdout
+7
 ```
 
-<!-- test: error.a-merge-of-a-value-that-is-not-isolated-is-refused-in-an-open -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-`reader` is ordinary mutable data that was already read once, so it is no longer a fresh local to recover and there is no isolated region for `merge` to move.
+<!-- test: a-record-read-before-it-is-moved-into-a-field-is-stored -->
+`reader` was read once before it moves, and reading leaves it whole: the field gets the record, and `seen` is the value read before.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -189,18 +184,17 @@ type Built
 		return Self{reader: Reader.create(1), total: 0}
 	end 'create'
 
-	function adopt(next Reader)
+	function adopt(mutates self, consumes next Reader)
 		self.reader = next
 	end 'adopt'
 end 'Built'
 
 function work() returns Num
-	let built = Built.create() as Built
+	var built = Built.create()
 	let reader = Reader.create(7)
 	let seen = reader.n
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	built.reader = merge reader
-	return seen
+	built.reader = reader
+	return try seen + built.reader.n otherwise panic("out of range")
 end 'work'
 
 function main() returns ExitCode
@@ -208,13 +202,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:29:17: 'reader' is not an isolated value; `merge` moves an isolated region into the current one
+```exitcode
+0
+```
+```stdout
+14
 ```
 
-<!-- test: error.a-merged-value-is-moved-and-cannot-be-read-again -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-`merge reader` moves the region, so `reader` is not readable after the statement.
+<!-- test: error.a-record-moved-into-a-field-cannot-be-read-again -->
+`built.reader = reader` moves the record, so `reader` is not readable after the statement.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -235,17 +231,16 @@ type Built
 		return Self{reader: Reader.create(1), total: 0}
 	end 'create'
 
-	function adopt(next Reader)
+	function adopt(mutates self, consumes next Reader)
 		self.reader = next
 	end 'adopt'
 end 'Built'
 
 function work() returns Num
-	let built = Built.create() as Built
-	let reader = Reader.create(7) as Reader
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	built.reader = merge reader
-	return built.reader.n + reader.n
+	var built = Built.create()
+	let reader = Reader.create(7)
+	built.reader = reader
+	return try built.reader.n + reader.n otherwise panic("out of range")
 end 'work'
 
 function main() returns ExitCode
@@ -254,5 +249,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:30:26: use of moved value 'reader': its ownership moved to another binding at an earlier bind or assignment
+error E3102: <fragment>:29:30: use of moved value 'reader': its ownership moved to field 'reader'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```

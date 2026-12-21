@@ -8,43 +8,35 @@ category: codegen
 
 ## Documentation
 
-`refineValueRanges` carries, beside a value's numeric interval, a SYMBOLIC upper bound of the form
-`base + offset`, where `base` is a value known to be non-negative — one that appeared as the limit of
-an unsigned bounds guard, whose stated precondition is `length ≥ 0` — and `offset` a small constant.
-The true edge of `a < b` gives `a ≤ b − 1`; when `b` itself is bounded by `base + k` the bound
-COMPOSES to `a ≤ base + k − 1`; adding a constant moves the offset when the numeric interval proves
-no wrap; a phi keeps the bound only when every incoming edge names the same base, at the largest
-offset. An unsigned bounds guard `idx <u base` is then decided true when `idx` is numerically
-non-negative and bounded by `base + k` with `k ≤ −1`.
+The walk of the optimizer that merges what is computed twice (`opt/cse.maxon`) knows, where a block is entered by only one side
+of a branch, the branch's condition, and it proves an index below a length, as unsigned words, from what it knows: a
+branch's comparison on the side that says so, and a block parameter that every edge into the block gives a value so proven
+below one length defined above the block, as a counted loop's index is at its header (below the length at the guard and at
+each iteration's test). A bounds check of a proven index against its length goes with its failure block. A branch on
+`index <= length - n` (`n` a constant, no wrap), where the path also holds `length >= n`, proves the index below the length by
+`n`, so `index + c` is below it for each `c` under `n`.
 
 ### The shape it exists for
 
-Inside a loop `unswitchInvariantGuards` has versioned, the array length is one hoisted value, and
-every access's bound is a compare against it. `for i in 0 upto a.count()` bounds `i` by the length
-directly; `while low < high` with `high = firstValue − 1` and `firstValue` itself checked against the
-length bounds both ends of the reverse loop through composition. Every such check was the last test
-an access paid after the shape guards left the loop.
+The array length is one value that the loop reads once, and every access's bound is a compare against it. `for i in 0 upto a.count()`
+bounds `i` by the length directly: the loop's own test is the only compare the element accesses need. A reverse loop such as
+`while low < high` with `high = first − 1`, where `first` is itself an index into the array, relates both indices to the length
+through the checks the program already makes of them.
 
-### What the pass refuses, and why
+### What keeps its check
 
-- **A bound below a value not known non-negative.** The upper operand of any `<`/`<=` compare may
-  serve as a base, unsigned or signed, but only when the LOWER operand is known non-negative: the
-  derivation is exact arithmetic on non-wrapped values, a bounded value is really non-negative on
-  every execution, and a signed decision additionally asks the base's own interval to be
-  non-negative so that its unsigned and signed readings agree.
-- **An index that is not known non-negative.** `a.count() − 1` on an empty array is `−1`; the
-  symbolic bound `length − 1` holds and the check must still fire, which the numeric interval
-  decides (`an-index-below-zero-keeps-its-check`).
-- **Two loads of one length.** A bound derived against one load of `length@8` says nothing about a
-  compare against another load of it; only one value relates a bound to a check. Inside a versioned
-  loop that value is the hoisted length, and `unswitchInvariantGuards` reuses a load the preheader
-  already made — a `for` bound's `a.count()` — rather than minting a second one, so the loop bound
-  and the accesses' checks compare against the same value. A loop whose length changes (a `push`
-  inside it) is not versioned, its accesses load the length afresh, and its checks stay.
+- **An index that is not known non-negative.** `a.count() − 1` on an empty array is `−1`; the check
+  must still fire, which the numeric interval decides: the cast to `ElementIndex` fails into the `otherwise`
+  (`an-index-below-zero-keeps-its-check`).
+- **A bound that is not the length, and a length that changes.** A compare against a parameter `n` says nothing about the
+  length. A loop that pushes to the array it indexes reads the length afresh on every access, and a bound computed before it
+  says nothing about the value each check compares against: its accesses keep their checks.
+- **An offset that reaches the length.** `i + 1` inside `for i in 0 upto a.count()` is at most the length, which proves
+  `j <= length` and NOT `j < length`: the check stays and fires at the last iteration.
 
 ⚠ A green case here proves nothing on its own — a check that is deleted was one the program never
 failed. The evidence is the emitted code (`--emit-ir`) of the shape cases (no bound compare in the loop
-body), which nothing in the suite pins, and the CONTROLS, each a program whose index CAN exceed the length and whose fallback the
+body), and the CONTROLS, each a program whose index CAN exceed the length and whose fallback the
 program reads back.
 
 ## Tests
@@ -86,11 +78,11 @@ end 'main'
 
 <!-- test: a-reverse-loop-bounded-through-its-first-element -->
 The composed shape, as the fannkuch flip loop has it. `first` is read from the array, so nothing
-numeric bounds it — until the outer loop's own test uses it as an index: past that access's join
-`first ≤ length − 1` is known, `high = first − 1` inherits `length − 2`, and the inner `low < high`
-composes `low ≤ length − 3`. Both loops are versioned together, so every access compares against
-the one hoisted length; in the fast copy of `flips` the inner loop's body holds no compare against
-it — two loads and two stores under the loop test alone — and the outer loop's body checks `first`
+numeric bounds it — until the outer loop's own test uses it as an index: past that access, `first` is below the length,
+`high = first − 1` is below it too, and the inner `low < high` keeps `low` below `high`. In the emitted code
+(`--emit-ir`) the outer loop checks `first` once, at the test, and the inner loop checks each of its two indices once per
+iteration, the two loads and the two stores sharing those checks: two compares for the four accesses. The answer is exact,
+and it is what this case pins.
 once, at the test.
 ```maxon
 typealias Word = int(i64.min to i64.max)
@@ -150,7 +142,7 @@ end 'main'
 ```
 
 <!-- test: one-index-checked-once-per-iteration -->
-Inside a versioned loop, the first access checks `i` against the hoisted length and every later
+Inside the loop, the first access checks `i` against the length and every later
 access on `i` is decided by that check: `double`'s emitted code (`--emit-ir`) holds one bound compare per iteration,
 not three.
 ```maxon
@@ -247,10 +239,9 @@ end 'main'
 ```
 
 <!-- test: an-index-below-zero-keeps-its-check -->
-<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (docs/DIFFERENCES.md: try x as T is the checked cast of any value) -->
-Control for non-negativity. `last` is `a.count()` read as a signed word, less one: it is bounded by
-`length − 1` exactly, and on an empty array it is `−1`; the numeric interval does not prove it
-non-negative, so the `ElementIndex` range check stays — and a negative index is refused at the door, uncatchably, before any bound.
+Control for non-negativity. `last` is `a.count()` read as a signed word, less one: it is `length − 1` exactly, and on an
+empty array it is `−1`; the numeric interval does not prove it
+non-negative, so the `ElementIndex` check stays — and a negative index fails into the `otherwise` of the `try` around the cast, where the fallback answers.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
@@ -258,7 +249,8 @@ typealias WordArray = Array with Word
 
 function lastOr(a WordArray, fallback Word) returns Word
 	let last = (a.count() as Word) - 1
-	return try a.get(last as ElementIndex) otherwise fallback
+	let index = try last as ElementIndex otherwise return fallback
+	return try a.get(index) otherwise fallback
 end 'lastOr'
 
 function main() returns ExitCode
@@ -266,7 +258,7 @@ function main() returns ExitCode
 	if lastOr(empty, fallback: 7) != 7 'emptyFallsBack'
 		return 1
 	end 'emptyFallsBack'
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	a.push(3)
 	a.push(8)
 	if lastOr(a, fallback: 7) != 8 'lastElement'
@@ -276,18 +268,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-2
-```
-```stderr
-panic at an-index-below-zero-keeps-its-check.test:7: Range check failed: value outside typealias 'ElementIndex'
-Stack trace:
-  in lastOr
-  in main
-  in mrt_start
+0
 ```
 
 <!-- test: a-growing-array-keeps-its-checks -->
-Control for two loads of one length. The loop pushes, so it is not versioned and every access reads
+Control for two loads of one length. The loop pushes, so every access reads
 the length afresh; the bound computed before the loop is a different value from the one each check
 compares against, and the checks stay. Every read is in bounds and the answer is exact.
 ```maxon
@@ -323,10 +308,10 @@ end 'main'
 ```
 
 <!-- test: an-index-one-past-the-length-fires -->
-Control for the offset's strictness. `j = i + 1` inside `for i in 0 upto a.count()` is bounded by
-`length + 0` and non-negative, which proves `j <= length` and NOT `j < length`: the check stays, and
-the last iteration's read of slot `count` takes the fallback. Under a strict compare that accepts
-offset 0, the check is deleted and the read returns the zeroed slot past the end: 90 where 1090 is
+Control for the offset's strictness. `j = i + 1` inside `for i in 0 upto a.count()` is at most
+the length and non-negative, which proves `j <= length` and NOT `j < length`: the check stays, and
+the last iteration's read of slot `count` takes the fallback. Were the check deleted, the read would return the zeroed slot
+past the end: 90 where 1090 is
 right.
 ```maxon
 typealias Word = int(i64.min to i64.max)

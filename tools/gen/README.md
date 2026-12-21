@@ -5,7 +5,7 @@ The generators of the repository's `*_gen.maxon` files. One program, a module pe
 | Module | Holds |
 |---|---|
 | `main.maxon` | `gen` runs every generator; `gen <name> [arguments]` runs one. The generators are the enum `Generator`, in the order `gen` runs them; `main` refuses a word after a generator's name that it does not take (only `diag` takes one, `--maxon=<maxon repository>`), calls the generator's `run`, which gives every output, and writes them |
-| `diag/` | `maxon-bin/diag/codes.tsv`, `messages.tsv` and `maxon-bin/driver/skips.tsv` to `codes_gen.maxon`, `descriptions_gen.maxon` (a line a code with its description, which `describeCode` reads), `messages_gen.maxon` and `skips_gen.maxon`; `gen diag --maxon=<maxon repository>` checks the code table against maxon's `ErrorCodeRegistry.maxon` instead |
+| `diag/` | `maxon-bin/diag/codes.tsv`, `messages.tsv` to `codes_gen.maxon`, `descriptions_gen.maxon` (a line a code with its description, which `describeCode` reads) and `messages_gen.maxon`; `gen diag --maxon=<maxon repository>` checks the code table against maxon's `ErrorCodeRegistry.maxon` instead |
 | `instructions/` | the preamble of `docs/WRITING_MAXON_CODE.md` (its text between the title and the first `##` heading, without the closing `---`) to `maxon-bin/mcp/instructions_gen.maxon`, the constant `AgentInstructions` that `maxon mcp` answers `initialize` with |
 | `releases/` | `RELEASE_NOTES.md` to `maxon-bin/driver/releases_gen.maxon`: the releases its `## X.Y.Z — <date>` headings name, newest first (`releasedVersions`), and the breaking changes of `## Unreleased` and of each release, in the file's order (`notedBreakingChanges`, a change's version being `unreleasedVersion` under `## Unreleased`), which `maxon-bin/driver/releases.maxon` reports from. It owns the format of a breaking change: a `- ` bullet under `### Breaking changes`, with exactly one `Fix:` line, both wrapping onto lines indented two spaces, `####` headings grouping them; a heading that is neither `## Unreleased`, first, nor a release older than the one above it, a line that is neither, a bullet with no fix or a second one, and a file with no release are refused at their line |
 | `grammar/` | `maxon-bin/syntax/Maxon.g4` to `maxon-bin/ast/nodes_gen.maxon`, `maxon-bin/syntax/tokens_gen.maxon` (with the lexer's DFA), `maxon-bin/syntax/parser_gen.maxon` and `tools/convert/reserved_gen.maxon`; with `maxon-bin/syntax/keywords.tsv` (the class of each keyword and contextual word) and its template `grammar/maxon.tmLanguage.template.json`, the editor's grammar `vscode-extension/syntaxes/maxon.tmLanguage.json` (`textmate.maxon`), whose name has no marker, so the gate lists it (`sys.unmarkedGeneratedFiles`) |
@@ -67,7 +67,7 @@ of the sources builds until the generators ran. A stale generated file fails the
 
 Write `tools/gen/<name>/` beside `diag/`, whose `run` gives every output it writes, and add it to `main.maxon`'s `Generator` and `outputsOf`; its tests go in `tools/gen/<name>/<name>.maxtest` (a test that
 regenerates and diffs is the gate's step already). A generator that refuses its input `throws` a union of its problems, a case per problem with the line it is at, and the
-case's `text()` writes the `path:line: what` that `main` prints (`CodeError`, `MessageError`, `SkipError`, wrapped in
+case's `text()` writes the `path:line: what` that `main` prints (`CodeError`, `MessageError`, wrapped in
 `DiagError`): the language's spelling of Go's `(T, error)`. It reads its inputs with `output.readText` and wraps the
 `output.FileError` in a case of its union, so a file it cannot read is refused by its path, never read as empty.
 
@@ -84,7 +84,7 @@ case's `text()` writes the `path:line: what` that `main` prints (`CodeError`, `M
   which every read would have to prove or `try`.
 - `{mask:X}` of a `bits(64)` writes a mask as Go's `%X` does, and `trimEnd(CharacterSet.newlines)` is Go's
   `strings.TrimRight(s, "\n")` on generated text.
-- Building text by `b = "{b}..."` is fast enough: the 627 KB `skips_gen.maxon` is written in about 15 ms.
+- Building text by `b = "{b}..."` is fast enough for every generated file.
 - The range analysis proves many `get(i)` and `last()` in range, and refuses a `try` there (`E3944`); write the `try` only
   where it asks for one.
 - The grammar's pointers (a rule, an alternative, an element, a field, a regular expression) are handles, indices into arrays

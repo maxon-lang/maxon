@@ -1,28 +1,24 @@
 ---
 feature: returned-parameters
 status: stable
-keywords: [refcount, retain, release, parameter, return, ownership, fusion, leak]
+keywords: [parameter, return, ownership, clone, consumes, leak]
 category: memory
 ---
 
 # A function that returns its parameter
 
-A function whose every return hands back one parameter returns that record counted: the caller adopts the
-reference and releases it, or the one it overwrote, later. A `var` rebound through such a call
-(`last = step(last)`) takes a reference to the record it already holds and releases the old one, so the net
-change in the count is nothing; the compiler does not emit the pair.
+A function whose every return hands back one parameter returns the record it was given: a parameter it consumes is
+handed on as it is, and a parameter it only borrows or mutates is returned as a `clone()`. A `var` rebound through such a
+call (`last = step(last)`) ends a loop holding one record.
 
 These cases pin that nothing observable changes: every record is released exactly once (exit 0, never the leak
-gate's 101), a write through one name is seen through every name that shares the record, and a function that
-is reached other than by a direct call keeps returning a counted reference.
-
-The cases whose subject is the emitted code are in `ir-specs/returned-parameters.md`.
+check's 99), a write through a name lands in the record that name owns, and a function that is reached other than by a
+direct call, through a closure, a function value, an interface, a spawn or a generic instance, returns the same record.
 
 ## Tests
 
 <!-- test: a-rebound-var-keeps-its-record-across-a-loop -->
-`last = touch(last)` returns the record `last` already holds, a thousand times. The record is written
-through each time, the loop ends with one record, and the leak gate finds nothing.
+`last = touch(last)` returns a record that `last` already held, a thousand times. The record is written through each time, the loop ends with one record, and the leak check finds nothing.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -50,40 +46,36 @@ end 'main'
 0
 ```
 
-<!-- test: the-result-is-the-argument-whichever-name-holds-it -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`let` and `var` names bound to the result of `touch(a)` share `a`'s record: a write through any of them is
-seen through all, and the record is released once when the last name goes.
+<!-- test: a-consumed-parameter-is-handed-on-through-every-name -->
+A function that returns the parameter it consumes hands the record on: `touch(a)` spends `a`, `touch(b)` spends `b`, and the one record is written through `c` and released once when `c` goes.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 typealias TallyArray = Array with Tally
 
-function touch(cells TallyArray) returns TallyArray
+function touch(consumes cells TallyArray) returns TallyArray
 	return cells
 end 'touch'
 
 function main() returns ExitCode
-	let a = TallyArray.create(0)
+	var a = TallyArray.create(0)
 	a.push(1)
 	let b = touch(a)
-	let c = touch(b)
+	var c = touch(b)
 	c.push(2)
-	print("{a.count()} {b.count()} {c.count()}\n")
+	print("{c.count()}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-2 2 2
+2
 ```
 ```exitcode
 0
 ```
 
-<!-- test: a-returned-parameter-also-stored-in-a-field-is-counted-for-both -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`keep` stores its parameter in a field and also returns it, so the one record has the field, the returned
-name and the caller's name as owners. Releasing them in any order frees it once.
+<!-- test: a-returned-parameter-also-stored-as-a-copy-in-a-field-is-released-once-for-each -->
+`keep` stores a copy of its consumed parameter in a field and returns the parameter itself, so the field's record and the returned record are two records, released once each. The write through `again` does not reach the field, and the reassigned `cells` is a third.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -96,17 +88,17 @@ type Shelf
 		return Self{held: TallyArray.create(0)}
 	end 'create'
 
-	function keep(cells TallyArray) returns TallyArray
-		self.held = cells
+	function keep(mutates self, consumes cells TallyArray) returns TallyArray
+		self.held = cells.clone()
 		return cells
 	end 'keep'
 end 'Shelf'
 
 function main() returns ExitCode
-	let shelf = Shelf.create()
+	var shelf = Shelf.create()
 	var cells = TallyArray.create(0)
 	cells.push(5)
-	let again = shelf.keep(cells)
+	var again = shelf.keep(cells)
 	again.push(6)
 	cells = TallyArray.create(0)
 	print("{shelf.held.count()} {again.count()} {cells.count()}\n")
@@ -114,15 +106,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-2 2 0
+1 2 0
 ```
 ```exitcode
 0
 ```
 
 <!-- test: a-function-that-returns-a-parameter-on-one-path-only-still-balances -->
-`pick` returns its parameter on one path and a fresh record on the other, so it is not a function that
-returns a parameter; both paths hand back one counted reference.
+`pick` returns a copy of its parameter on one path and a fresh record on the other, so it is not a function that returns only its parameter; both paths hand back one record, and every record is released once.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -155,8 +146,7 @@ end 'main'
 ```
 
 <!-- test: a-returned-parameter-reached-through-a-function-value-is-counted -->
-`touch` is passed as a function value, so it is also reached through a pointer by a caller that expects a
-counted reference. Calling it directly and through the value must both leave one owner per name.
+`touch` is passed as a function value, so it is also reached through a pointer. Calling it directly and through the value must both leave one owner per name.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -191,8 +181,7 @@ end 'main'
 ```
 
 <!-- test: a-returned-parameter-reached-through-an-interface-is-counted -->
-`Stepper.advance` returns its parameter and implements an interface requirement, so a call through the
-interface and a call on the concrete type must both hand back a counted reference.
+`Stepper.advance` returns its parameter and implements an interface requirement, so a call through the interface and a call on the concrete type must both hand back a record, released once.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -238,8 +227,7 @@ end 'main'
 ```
 
 <!-- test: a-returned-parameter-that-is-a-field-read-survives-the-field-being-replaced -->
-`touch(shelf.held)` returns the record the field holds while `reset` replaces that field. The result must
-keep the old record alive until its last use.
+`touch(shelf.held)` returns a copy of the record the field holds while `reset` replaces that field. The result keeps the old contents: it still reads 7 after the field holds the new, empty array.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -278,39 +266,37 @@ end 'main'
 0
 ```
 
-<!-- test: two-parameters-naming-one-record-return-the-first-counted -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
-`first` returns its first parameter and is called with one record as both arguments, so the one record is
-returned counted and each parameter name is a borrow.
+<!-- test: two-parameters-one-consumed-and-one-mutated-return-the-first -->
+`first` consumes `a`, writes to `b` and returns `a`; it is called with two distinct records, and the returned record is handed back through the second call. Neither parameter name stands for the other's record.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 typealias TallyArray = Array with Tally
 
-function first(a TallyArray, b TallyArray) returns TallyArray
+function first(consumes a TallyArray, mutates b TallyArray) returns TallyArray
 	b.push(a.count() as Tally)
 	return a
 end 'first'
 
 function main() returns ExitCode
-	let cells = TallyArray.create(0)
+	var cells = TallyArray.create(0)
 	cells.push(4)
-	var out = first(cells, b: cells)
-	out = first(out, b: out)
-	print("{out.count()} {cells.count()}\n")
+	var other = TallyArray.create(0)
+	var out = first(cells, b: other)
+	out = first(out, b: other)
+	print("{out.count()} {other.count()}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-3 3
+1 2
 ```
 ```exitcode
 0
 ```
 
 <!-- test: a-throwing-function-that-returns-its-parameter-balances-on-both-edges -->
-`touch` throws on an odd count and returns its parameter otherwise, so a call is balanced whether it returns
-or throws.
+`touch` throws on an odd count and returns its parameter otherwise, so a call releases what it must whether it returns or throws.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -348,9 +334,7 @@ end 'main'
 ```
 
 <!-- test: a-record-handed-on-by-reassigning-its-old-name-survives -->
-`b = touch(a)` names the record `a` holds, and `a` is then given a new record. The record is released by
-`a`'s reassignment only if `b` did not take it over, so it must still be there, whole and writable, through
-`b`.
+`b = touch(a)` names a record that `a` held, and `a` is then given a new record. The record `b` holds must still be there, whole and writable, after `a`'s reassignment.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -378,8 +362,7 @@ end 'main'
 ```
 
 <!-- test: a-write-through-the-result-before-the-old-name-is-released-is-kept -->
-A write through the result lands between taking the reference and releasing the old name's, so the two
-cannot be treated as a pair that does nothing: the write is seen by the record that outlives `a`.
+A write through the result lands before the old name is released, and the record that outlives `a` sees it.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -408,8 +391,7 @@ end 'main'
 ```
 
 <!-- test: a-result-stored-in-a-container-outlives-the-name-it-came-from -->
-`holder.push(touch(a))` stores the record `a` holds, and `a` is then reassigned. The container's reference
-must keep the record alive after `a`'s is released.
+`holder.push(touch(a))` stores the result of a call on `a`, and `a` is then reassigned. The container's record must be intact after `a` is given a new one.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -442,8 +424,7 @@ end 'main'
 ```
 
 <!-- test: a-call-nested-in-a-call-of-the-same-function-balances -->
-`touch(touch(last))` hands the record of the inner call to the outer one, and `last` takes the outer
-result; every step of the chain is a counted reference to one record.
+`touch(touch(last))` hands the record of the inner call to the outer one, and `last` takes the outer result: every step of the chain hands one record on, and one is released.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -480,9 +461,7 @@ end 'main'
 ```
 
 <!-- test: an-image-literal-passed-through-a-returning-function-is-written-through-a-copy -->
-`b"abc"` is an immortal record in read-only memory, and `touch` returns its parameter, so `touch(b"abc")` is the
-literal itself: reading it is free and writing it is refused. The caller writes a `.clone()`, a private copy
-passed through `touch`; the writes, and the rebinds that follow, must not fault or reach the literal.
+`b"abc"` is an immortal record in read-only memory: reading it is free and writing it is refused. The caller writes a `.clone()`, a private copy passed through `touch`; the writes, and the rebinds that follow, must not fault or reach the literal.
 ```maxon
 function touch(bytes ByteArray) returns ByteArray
 	return bytes.clone()
@@ -540,8 +519,7 @@ end 'main'
 ```
 
 <!-- test: a-struct-method-that-returns-self-rebinds-without-a-reference -->
-`bump` returns `self`, the plain-box form of a returned parameter. A loop rebinding its `var` to the
-result must end with one record whose count is the lap count.
+`bump` returns a copy of `self`, the plain-box form of a returned parameter. A loop rebinding its `var` to the result must end with one record whose count is the lap count.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -575,9 +553,7 @@ end 'main'
 ```
 
 <!-- test: a-closure-that-returns-its-argument-through-a-returning-function-balances -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-A closure calls `touch` and a free function value is built from `touch` itself, so both a direct call
-inside a lifted body and a call through a pointer reach the function.
+A closure calls `touch` and a free function value is built from `touch` itself, so both a direct call inside a closure body and a call through a function value reach the function. The `mutates` parameter is passed through each, and the twelve pushes land in the one array.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -587,11 +563,11 @@ typealias Step = function(mutates TallyArray) returns TallyArray
 
 function touch(mutates cells TallyArray) returns TallyArray
 	cells.push(1)
-	return cells
+	return cells.clone()
 end 'touch'
 
 function main() returns ExitCode
-	let viaClosure = function(cells TallyArray) gives touch(cells)
+	let viaClosure = function(mutates cells TallyArray) gives touch(cells)
 	let viaValue = touch as Step
 	var last = TallyArray.create(0)
 	for _ in 0 upto 4 'each'
@@ -611,8 +587,7 @@ end 'main'
 ```
 
 <!-- test: an-async-spawn-of-a-returning-function-hands-back-a-counted-record -->
-`async touch(cells)` runs the function on another green thread and `await` returns what it returned; the
-record it hands back must be counted for the awaiting `var`.
+`async touch(array)` runs the function on another green thread and `await` returns what it returned; the record it hands back is bound to the awaiting `var` and released once.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -642,8 +617,7 @@ end 'main'
 ```
 
 <!-- test: a-generic-instantiation-of-a-returning-function-balances -->
-`Pass with TallyArray` instantiates a method that returns its parameter. The instance is a distinct
-function, called directly and through the instance's own methods.
+`Pass with TallyArray` instantiates a method that returns its parameter. The instance is a distinct function, called directly and through the instance's own methods.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -717,8 +691,7 @@ end 'main'
 ```
 
 <!-- test: a-retain-in-code-nothing-reaches-is-left-alone -->
-The statement after the exhaustive `if`/`else` returns is never reached. Its call to `touch` still lowers,
-holds a retain that has no partner on any path, and must not trip the pairing walk.
+The statement after the exhaustive `if`/`else` returns is never reached. Its call to `touch` still compiles, and must neither change the answer nor trouble the checks of the reachable paths.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -756,9 +729,7 @@ end 'main'
 ```
 
 <!-- test: a-rebind-in-one-arm-of-a-branch-beside-an-image-literal-in-the-other-is-written-through-a-copy -->
-`route` rebinds `last` through `touch` in one arm and takes `touch(b"xyz".clone())` in the other, so the join is
-reached from a predecessor that holds a counted record and one that holds the literal's copy. Each call writes
-to its result; none may write to the literal, and the counts must not drift between calls.
+`route` rebinds `last` through `touch` in one arm and takes `touch(b"xyz".clone())` in the other, so the join is reached from a predecessor that holds a record and one that holds the literal's copy. Each call writes to its result; none may write to the literal, and the counts must not drift between calls.
 ```maxon
 function touch(bytes ByteArray) returns ByteArray
 	return bytes.clone()
@@ -789,9 +760,7 @@ end 'main'
 ```
 
 <!-- test: a-struct-with-a-managed-field-rebinds-through-a-method-that-returns-self -->
-`bump` returns `self` for a struct that owns an array, so the owned copy of the struct and its release run
-the field's own release. A loop rebinding through `bump` and through a free function that returns its
-parameter must keep each struct's array whole.
+`bump` returns a copy of `self` for a struct that owns an array, so the copy and its release run the field's own release. A loop rebinding through `bump` and through a free function that returns its parameter must keep each struct's array whole.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -843,11 +812,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-parameter-stored-in-a-container-and-returned-keeps-one-owner-per-holder -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`stash` pushes its parameter into a container and returns it, so the record is owned by the container, by the
-returned reference and by the caller's name. Rebinding the name through `stash` repeatedly must leave every
-slot of the container naming the one record.
+<!-- test: a-parameter-stored-as-a-copy-in-a-container-and-returned-keeps-one-owner-per-holder -->
+`stash` pushes a copy of its consumed parameter into a container and returns the parameter. Rebinding the name through `stash` repeatedly leaves the container holding three copies, each as long as the record was when it was stashed (0, 1 and 2 elements).
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -855,13 +821,13 @@ typealias TallyArray = Array with Tally
 
 typealias TallyArrays = Array with TallyArray
 
-function stash(holder TallyArrays, cells TallyArray) returns TallyArray
-	holder.push(cells)
+function stash(mutates holder TallyArrays, consumes cells TallyArray) returns TallyArray
+	holder.push(cells.clone())
 	return cells
 end 'stash'
 
 function main() returns ExitCode
-	let holder = TallyArrays.create(0)
+	var holder = TallyArrays.create(0)
 	var last = TallyArray.create(0)
 	for _ in 0 upto 3 'each'
 		last = stash(holder, cells: last)
@@ -873,7 +839,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-3 3 3
+3 3 2
 ```
 ```exitcode
 0
@@ -908,8 +874,7 @@ end 'main'
 ```
 
 <!-- test: a-closure-that-returns-its-parameter-balances-through-a-rebound-var -->
-The closure's whole body is its array parameter, so the function behind the value returns one of its parameters.
-The caller rebinds its `var` through the closure on every lap and writes through the result.
+The closure's whole body is its array parameter, so the function behind the value returns one of its parameters. The caller rebinds its `var` through the closure on every lap and writes through the result.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -934,21 +899,21 @@ end 'main'
 ```
 
 <!-- test: a-recursive-function-that-returns-its-parameter-balances -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`descend` recurses and returns the parameter its caller handed it, so the references it takes unwind to one.
+`descend` recurses, consuming its parameter and handing it on: each level moves the record into a `var`, pushes, and returns what the inner call returned, so the five pushes and five zeros land in one array and it is released once.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 typealias TallyArray = Array with Tally
 
-function descend(cells TallyArray, depth Tally) returns TallyArray
+function descend(consumes cells TallyArray, depth Tally) returns TallyArray
 	if depth == 0 'bottom'
 		return cells
 	end 'bottom'
-	cells.push(depth)
-	let inner = descend(cells, depth: depth - 1)
+	var own = cells
+	own.push(depth)
+	var inner = descend(own, depth: depth - 1)
 	inner.push(0)
-	return cells
+	return inner
 end 'descend'
 
 function main() returns ExitCode

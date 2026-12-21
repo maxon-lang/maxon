@@ -16,7 +16,7 @@ category: stdlib
 Checks if a collection contains a specific element. Requires the element type to be `Equatable`.
 
 ```text
-let numbers = [1, 2, 3, 4, 5]
+let numbers = IntArray from [1, 2, 3, 4, 5]    // IntArray = Array with Integer
 numbers.contains(3)    // true
 numbers.contains(99)   // false
 
@@ -56,10 +56,13 @@ end 'main'
 ```
 
 <!-- test: array-int-not-found -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
+typealias IntArray = Array with Integer
+
 function main() returns ExitCode
-	let arr = [10, 20, 30]
+	let arr = IntArray from [10, 20, 30]
 	if arr.contains(99) 'check'
 		return 1
 	end 'check'
@@ -173,7 +176,6 @@ end 'main'
 ```
 
 <!-- test: set-contains -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
 function main() returns ExitCode
 	let s = Set from [1, 2, 3, 4, 5]
@@ -252,10 +254,13 @@ end 'main'
 ```
 
 <!-- test: array-subsequence-longer-than-array -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
+typealias IntArray = Array with Integer
+
 function main() returns ExitCode
-	let arr = [1, 2]
+	let arr = IntArray from [1, 2]
 	if arr.containsSequence([1, 2, 3]) 'check'
 		return 1
 	end 'check'
@@ -299,10 +304,13 @@ end 'main'
 ```
 
 <!-- test: array-subsequence-equal-length-mismatch -->
-<!-- skip: language difference: the bare numbers of an array or map literal keep their range as the element type of that one literal (docs/DIFFERENCES.md: Array and map literals) -->
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
+typealias IntArray = Array with Integer
+
 function main() returns ExitCode
-	let arr = [1, 2, 3]
+	let arr = IntArray from [1, 2, 3]
 	if arr.containsSequence([1, 2, 4]) 'check'
 		return 1
 	end 'check'

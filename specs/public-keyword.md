@@ -9,10 +9,8 @@ category: infrastructure
 
 ## Documentation
 
-`public` is a visibility modifier, written where `export` is written and
-mutually exclusive with it. It makes a declaration visible to
-every file — exactly as `export` does — and additionally states that the
-declaration is **API surface**.
+`public` is a visibility modifier, written where `export` is written and mutually exclusive with it. It makes a
+declaration visible to every file, and states that the declaration is **API surface**.
 
 ```text
 public function parse(text String) returns Config
@@ -24,19 +22,18 @@ end 'parse'
 
 | modifier | visible to | audited by the unused-declaration checks? |
 |---|---|---|
-| *(none)* | the declaring DIRECTORY and its subdirectories | yes (E3219) |
-| `export` | every file | yes (E3092) |
+| *(none)* | the declaring MODULE (its directory) | yes (E3219) |
+| `export` | the tree of the module's parent: the parent module and the modules under it | yes (E3092) |
 | `public` | every file | **no** |
 
-### `export` and `public` are the same visibility and a different claim
+### `export` and `public` differ in reach and in what they claim
 
-Anything that asks *"may this file name that symbol?"* must answer
-identically for the two. They differ in one thing only, which is what the
-author is saying about USE:
+Anything that asks *"may this file name that symbol?"* answers by the tier: a file outside the tree that `export`
+reaches names a `public` declaration and is refused for an `export` one (`E3008`). They also differ in what the author
+is saying about USE:
 
-- `export` — other files may see this, **and I expect this program to use
-  it**. If nothing outside the declaring directory's subtree references it, that is a
-  real finding (E3092).
+- `export` — other modules may see this, **and I expect this program to use it**. If nothing outside the declaring
+  directory references it, that is a real finding (E3092).
 - `public` — this is **API surface**; do not ask who calls it. A shared
   library may legitimately publish a symbol that this particular program
   never reaches, and "no caller in this compilation" is not the same fact
@@ -44,10 +41,9 @@ author is saying about USE:
 
 ### The modifiers are mutually exclusive
 
-`export` and `public` on one declaration is **E2001**, positioned at the second
-one — the modifier that cannot be there is the one the message is about. The
-pair is named in a fixed order (`export`, then `public`) whichever order the
-author wrote them in, so one illegal program has one diagnostic.
+`export` and `public` on one declaration is a syntax error (`E2010`) at the second one: the grammar takes at most one
+modifier before a declaration, whichever order they are written in.
+
 
 ## Tests
 
@@ -203,12 +199,10 @@ error E3092: api/<fragment>:5:17: exported function 'api.neverCalledFromOutside'
 
 ## The modifiers are mutually exclusive
 
-⚠ Each pair is tested in BOTH orders, and both orders must render the SAME sentence: the words are
-named in a fixed order rather than the order they were written, so one illegal program has exactly one
-diagnostic.
+Each pair is tested in BOTH orders: the grammar takes at most one modifier before a declaration, so the second one is
+where the program stops, whichever it is.
 
 <!-- test: error.export-then-public-combined -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 export public function bad() returns ExitCode
 	return 0
@@ -219,11 +213,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: <fragment>:2:8: 'export' and 'public' cannot be combined
+error E2010: <fragment>:2:8: Expected 'extension' but got 'public'
 ```
 
 <!-- test: error.public-then-export-combined -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 public export function bad() returns ExitCode
 	return 0
@@ -234,11 +227,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: <fragment>:2:8: 'export' and 'public' cannot be combined
+error E2010: <fragment>:2:8: Expected 'extension' but got 'export'
 ```
 
 <!-- test: error.module-after-public-is-a-stray-word -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 `module` is no modifier, so after `public` it is a stray word where a declaration keyword belongs.
 ```maxon
 public module function bad() returns ExitCode
@@ -250,7 +242,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: <fragment>:2:8: Expected function declaration, got 'module'
+error E2010: <fragment>:2:8: Expected 'extension' but got 'module'
 error E3004: <fragment>:7:9: call to undefined function 'bad'
 ```
 

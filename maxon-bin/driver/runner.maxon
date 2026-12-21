@@ -245,15 +245,17 @@ type SharedExecutable
 end 'SharedExecutable'
 
 // SpecPending is a test of a spec file that compiled, whose executable is run once, and then, where the run sanitizes, compiled
-// again with the sanitizer and run once more.
+// again with the sanitizer and run once more; startsHostProcess is whether its link reaches an entry that starts a process of
+// the host (runDeadlineMs).
 type SpecPending
 	var index as Count
 	var exe as String
 	var test as SpecTest
 	var file as Count
+	var startsHostProcess as bool
 
-	static function make(index Count, consumes exe String, consumes test SpecTest, file Count) returns SpecPending
-		return SpecPending{index: index, exe: exe, test: test, file: file}
+	static function make(index Count, consumes exe String, consumes test SpecTest, file Count, startsHostProcess bool) returns SpecPending
+		return SpecPending{index: index, exe: exe, test: test, file: file, startsHostProcess: startsHostProcess}
 	end 'make'
 end 'SpecPending'
 
@@ -981,10 +983,11 @@ end 'runCompiledProgram'
 function runSpecPending(bench frozen with Bench, consumes pending SpecPending)
 	let started = Clock.nowNanos() as Count
 	let file = try bench.files.get(pending.file) otherwise panic("files: index out of range")
-	var result = checkSpecRun(pending.test, text: file.text, exe: pending.exe, serial: pending.index, options: bench.corpus)
+	var result = checkSpecRun(pending.test, text: file.text, exe: pending.exe, serial: pending.index, deadlineMs: runDeadlineMs(bench.corpus.deadlineMs, startsHostProcess: pending.startsHostProcess), options: bench.corpus)
 	if result.outcome == TestOutcome.testPassed 'timed'
 		result.runNanos = elapsedSince(started)
 		result.runs = 1
+		result.startsHostProcess = pending.startsHostProcess
 	end 'timed'
 	if result.outcome == TestOutcome.testPassed and bench.corpus.sanitizes 'sanitized'
 		let sanitized = sanitizedSpecRun(bench.runtimes, test: pending.test, text: file.text, exe: bench.scratch.sanitizedExecutableAt(pending.index), serial: pending.index, options: bench.corpus)
@@ -1010,6 +1013,7 @@ function keepingTimes(consumes result TestResult, earlier TestResult) returns Te
 	var kept = result
 	kept.runNanos = earlier.runNanos
 	kept.runs = earlier.runs
+	kept.startsHostProcess = earlier.startsHostProcess
 	return kept
 end 'keepingTimes'
 

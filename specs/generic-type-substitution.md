@@ -9,15 +9,14 @@ category: type-system
 
 ## Documentation
 
-the compiler compiles ONE body per generic type, so everything written inside `type Outer uses T` is
-written in the **declaration view**: in terms of `T`, of `Self`, and of instances over those.
-A concrete receiver fixes every one of them. This spec covers the case where the declaration
-let reaches **another generic type**.
+Everything written inside `type Outer uses T` is written in terms of `T`, of `Self`, and of instances over those. A
+concrete receiver fixes every one of them. This spec covers the case where the declaration reaches **another generic
+type**.
 
 ### A bare generic type name inside a type-parameter scope
 
-Inside the body of `type Outer uses T`, a bare reference to another generic type `Inner` means
-`Inner with Outer.T`. The arguments are not absent — they are the enclosing scope's:
+Inside the body of `type Outer uses T`, a bare reference to another generic type `Inner` whose parameters the scope
+declares by name means `Inner with Outer.T`. The arguments are not absent: they are the enclosing scope's.
 
 ```text
 type Inner uses T
@@ -37,67 +36,51 @@ type Outer uses T
 end 'Outer'
 ```
 
-This carries both halves of one mechanism:
+This carries both halves of one rule:
 
-- **the ARGUMENT.** `Inner.make`'s parameter is declared `Array with Inner.T`. A type parameter's
-  identity is `(declaring type, parameter name)`, so `Array with Inner.T` and `Array with Outer.T`
-  are genuinely two different instances — and the call is legal only because the bare `Inner`
-  binds `Inner.T` to `Outer.T`, which makes the parameter read as `Array with Outer.T`.
-- **the RETURN.** `wrap()` returns `Inner with Outer.T`, so at a call site where the receiver is
-  an `Outer with Integer` the result must be an `Inner with Integer` — or nothing downstream can
-  type a call on it.
+- **the ARGUMENT.** `Inner.make`'s parameter is declared `Array with Inner.T`. A type parameter's identity is
+  `(declaring type, parameter name)`, so `Array with Inner.T` and `Array with Outer.T` are two different instances, and
+  the call is legal only because the bare `Inner` binds `Inner.T` to `Outer.T`, which makes the parameter read as
+  `Array with Outer.T`.
+- **the RETURN.** `wrap()` returns `Inner with Outer.T`, so at a call site where the receiver is an `Outer with Integer`
+  the result is an `Inner with Integer`.
 
 ### The binding is by parameter NAME, and it is all-or-nothing
 
-Each of the named type's own `uses` names must be a name the enclosing scope declares. A partial
-overlap binds nothing rather than binding what it can — `type Pair uses A, B` named inside
-`type Outer uses A` has no `B` for the scope to stand for — and the name then resolves exactly as
-it did before, with the ordinary refusals speaking for it.
+Each of the named type's own `uses` names must be a name the enclosing scope declares. A partial overlap binds nothing
+rather than binding what it can: `type Pair uses A, B` named inside `type Outer uses A` has no `B` for the scope to
+stand for, and the name is then a generic type written without its type arguments.
 
-### A base the scope does not bind may not be fed the scope's parameters, nor laid out
+### A generic type written without its type arguments is refused where it is written
 
-A bare name that binds nothing — `Box uses Element` inside `type Outer uses T` — is the BASE, and no
-instance stands behind a value of it. Two calls on such a subject are refused (**E3162**), whether the base
-is named statically (`Box.create(…)`) or is the type of the receiver (`self.tag.width()`):
+A bare name the scope does not bind, such as `Box uses Element` inside `type Outer uses T`, is a generic type with no
+type arguments. It is refused (**E2056**) in a field, a parameter, a result and any other place it is written, whether or
+not a call on it would hand it a value typed at the enclosing type's parameters or ask it for a layout. Name the instance
+with a `typealias` that gives each parameter a type argument, `typealias Inner = Box with T`, and the same feed and the
+same layout-needing call are ordinary.
 
-- a call that hands a slot written over one of the base's own type parameters — `Element` itself, or an
-  instance such as `Array with Element` — a value typed at the enclosing type's parameters: `Box.create(first)`
-  with `first as T`. The value would be stored where no type argument describes it, so nothing releases it;
-- a call whose callee needs a layout descriptor — `Holder.create()` whose body sizes an `Element`. The base
-  has no descriptor of its own, and the enclosing frame's describes `Outer`'s parameters, not `Holder`'s.
-
-A static call whose arguments fix every one of the base's parameters to a concrete type is not a bare
-subject at all: it builds that instance. Name the instance with a `typealias` — `typealias Inner = Box with T`
-— and both calls are ordinary; a field typed `Box with T` inline does not parse.
-
-Outside a generic type body there is no scope to feed, but a layout-needing call on a bare base has no
-descriptor either unless the calling function carries one of its own: a static whose arguments do not fix every
-one of the base's parameters (`Holder.create()` in `main`), and a method called through a receiver of the bare
-base type (`t.width()` in `main`), are refused the same way.
+Outside a generic type's body there is no scope to bind it, and a static call that fixes none of the type arguments,
+`Holder.create()` in `main`, is refused (**E3162**) naming the `typealias` that gives the instance its arguments.
 
 ### The type's own name still means `Self`
 
-`Self.make(x)`, and the type's own name written inside its own body, are the DECLARATION view (the
-base), not an instance over the enclosing parameters. The instance is supplied at the call site.
+`Self.make(x)`, and the type's own name written inside its own body, are the declaration's own type. The instance is
+supplied at the call site.
 
 ### A generic type may conform to a generic interface
 
-A generic type's `implements … with (…)` clause may bind an associated type to one of its own type
-parameters and to another generic type of the program, and `for … in` walks it through the cursor
-protocol exactly as it walks a non-generic conformer.
+A generic type's `implements … with (…)` clause may bind an associated type to one of its own type parameters and to
+another generic type of the program, and `for … in` walks it through the cursor protocol exactly as it walks a
+non-generic conformer.
 
-### The DROP CASCADE reads the same instance view every other door does
+### The DROP CASCADE reads the instance
 
-A bare generic name in a field position is not a scalar and not the base struct — it is an INSTANCE,
-and the instance is what owns the heap. So `Holder with String`'s destructor must reach the
-`Cell with String` its `cell` field holds, and through it that cell's `String`. Reaching only the base
-`Cell` instead drops the field through the base's own classification — `Cell`'s single field is the
-opaque `T`, which owns nothing — so the cell's BOX is reclaimed and everything the type argument
-brought with it is stranded.
+A bare generic name in a field position is an instance, and the instance is what owns the heap. So `Holder with String`'s
+drop reaches the `Cell with String` its `cell` field holds, and through it that cell's `String`.
 
-That is a leak with no diagnostic (exit **101**, the leak gate), and it is invisible to a test whose
-type argument is trivial: `Holder with Integer` has nothing for the missing drop to strand, which is
-exactly why the case above passes and the one below did not.
+A drop that stopped at the base `Cell` would strand everything the type argument brought with it, as a leak (exit **101**,
+the leak check), and it would be invisible to a test whose type argument is trivial: `Holder with Integer` has nothing for
+a missing drop to strand, which is why the case above passes with either.
 
 ## Tests
 
@@ -194,9 +177,8 @@ end 'main'
 
 <!-- test: bare-generic-name-as-a-managed-field-type -->
 ### A bare generic name holding a MANAGED type argument is dropped through its instance
-The `Integer` case above cannot see this: the outer cascade reached the BASE `Cell`, whose only field is
-the opaque `T`, and so released the cell's box and nothing else. With a `String` argument that is a
-stranded heap record — exit 101, the leak gate — while the program prints the right answer.
+The `Integer` case above cannot see this: with a `String` argument, a drop that stopped at the base `Cell` would
+strand a heap record, exit 101 from the leak check, while the program prints the right answer.
 ```maxon
 type Cell uses T
 	export var v as T
@@ -237,11 +219,9 @@ end 'main'
 
 <!-- test: inner-alias-nested-instance-is-dropped-through-its-substituted-instance -->
 ### The same nesting reached through an INNER TYPEALIAS
-`typealias Inner = Cell with T` inside `type Holder uses T` is the other spelling of the same field, and it
-is the spelling `stdlib/Array.maxon` uses for its own buffer (`typealias ElementMemory = __ManagedMemory
-with Element`). The sweep records it as a bare `named("Holder.Inner")` because the alias registry is filled
-after the file is swept, so a cascade that classified the field by its ALIAS NAME would resolve that to the
-UNSUBSTITUTED `Cell with Holder.T` — the trivial box drop, and a stranded string (the leak gate's exit 101).
+`typealias Inner = Cell with T` inside `type Holder uses T` is the other spelling of the same field, and it is the
+spelling the library's `Array` uses for its own buffer. Reading the alias as the `Cell` of `Holder`'s own parameter,
+rather than as `Cell with String`, would strand the string (exit 101).
 ```maxon
 type Cell uses T
 	export var v as T
@@ -339,9 +319,8 @@ end 'main'
 
 <!-- test: bare-generic-name-managed-field-reassigned -->
 ### Reassigning the field through a CONCRETE receiver releases the OLD instance exactly once
-The receiver fixes the argument, so the write drops the displaced value through the concrete
-`__destruct_Cell_String`: a missing release leaks the first string and a doubled one drives the allocation
-count negative, and both are exit 101.
+The receiver fixes the argument, so the write drops the displaced value: a missing release leaks the first string and a
+doubled one drives the allocation count negative, and both are exit 101.
 ```maxon
 type Cell uses T
 	export var v as T
@@ -382,10 +361,8 @@ end 'main'
 ```
 
 <!-- test: bare-generic-name-field-reassigned-in-the-shared-body -->
-### The SHARED body reassigns such a field, releasing the displaced value
-`self.cell = next` inside `Holder`'s shared body reserves the method's layout descriptor, and that descriptor
-carries the per-instantiation destructor of `Cell with T`, so the displaced cell and the string it holds are
-released at every instantiation.
+### A generic body reassigns such a field, releasing the displaced value
+`self.cell = next` inside `Holder`'s body releases the displaced cell and the string it holds at every instantiation.
 ```maxon
 type Cell uses T
 	export var v as T
@@ -423,8 +400,7 @@ end 'main'
 
 <!-- test: a-bare-field-reassignment-reserves-the-descriptor-it-releases-through -->
 ### …and so does the bare spelling of the reassignment
-`one = b` names the field without `self.`; the method it is written in carries the layout descriptor the displaced
-record is released through, exactly as `self.one = b` does.
+`one = b` names the field without `self.`; the displaced record is released exactly as `self.one = b` releases it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -521,10 +497,9 @@ hello heap world 350 a heap string of some length 49
 ```
 
 <!-- test: bare-generic-name-managed-field-as-array-element -->
-### The same cascade reached through an array element's descriptor
-An `Array with (Holder with String)` releases each element through the layout descriptor's
-`destroyFunc`, which is the very `__destruct_Holder_String` the direct scope-exit drop names — so the
-element walk strands the same string when the cascade stops at the base.
+### The same cascade reached through an array element
+An `Array with (Holder with String)` releases each element as a `Holder with String`, as the direct scope-exit drop
+does, so the element walk strands the same string when the cascade stops at the base.
 ```maxon
 type Cell uses T
 	export var v as T
@@ -561,19 +536,11 @@ end 'main'
 
 <!-- test: bare-generic-name-nesting-is-deep-cloneable -->
 ### The CLONE direction CASCADES two instances deep, and is not silently shallow
-⭐ **ITS SUBJECT IS THE CLONE CASCADE.** The drop side of a nested bare generic name cascades, and the
-clone side must cascade the same levels: a gate that admitted the copy with no cloner behind it would
-byte-blit the inner box's pointer and free it twice.
-
-The cloner is the exact dual of the drop cascade it mirrors: `__clone_Holder_String` clones
-its `cell` field through `__clone_Cell_String`, which clones its `v` through `__str_clone` — the same three
-levels `__destruct_Holder_String` → `__destruct_Cell_String` → `__str_decref` releases. Neither inner cloner
-is named anywhere the module scan can see, so `noteCascadeUsage`'s closure has to reach them through the
-instance nodes it registers.
-
-The source array is built and dropped inside the helper, so what `main` reads is the clone alone: a shallow
-copy at ANY of the three levels would leave it pointing at a freed record, and the leak gate would see the
-other half of the same mistake.
+Its subject is the clone cascade. The drop side of a nested bare generic name cascades, and the clone side cascades the
+same levels: a copy of the outer value clones its `cell`, whose clone copies its `v` string, the same three levels the drop
+releases. The source array is built and dropped inside the helper, so what `main` reads is the clone alone: a shallow
+copy at any of the three levels would leave it pointing at a freed record, and the leak check would see the other half
+of the same mistake.
 ```maxon
 type Cell uses T
 	export var v as T
@@ -619,10 +586,9 @@ end 'main'
 
 <!-- test: bare-generic-name-trivial-argument-stays-inert -->
 ### A trivial type argument gets NO release, with the leak gate live
-The control for the four cases above: `Cell with Integer` owns nothing but its box, so its cascade must
-stay the trivial box drop. A spurious release here would decref an `Integer` as if it were a record —
-a wild free, or an over-release the same gate reports. The `String` local is what keeps that gate
-meaningful rather than vacuous.
+The control for the four cases above: `Cell with Integer` owns nothing but its box, so its drop releases nothing else.
+A spurious release of the `Integer` would be a wild free, or an over-release the leak check reports. The `String` local
+is what keeps that check meaningful rather than vacuous.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -710,17 +676,9 @@ end 'main'
 5
 ```
 
-<!-- test: error.a-name-the-scope-does-not-bind-binds-nothing -->
-<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
-### A parameter name the enclosing scope does not declare binds nothing
-`Inner uses U` inside `type Outer uses T` has no `U` for the scope to stand for, so the bare
-`Inner` is left alone and stays the base. `make`'s slot is `Array with U`, written over the base's own
-parameter, and `items` is an `Array with T`, so the call hands the unbound base a value typed at `Outer`'s
-parameter: E3162, positioned at the call rather than accepted silently and left to die in the assembler
-(`E9001: Unresolved label: Inner.first`).
-
-⚠ `main` hands the unbound `Inner` on without calling a method on it. `first()` needs a layout descriptor and
-the value is the bare base, so calling it would be a second refusal of the same code.
+<!-- test: error.a-bare-generic-name-the-scope-does-not-bind-is-refused-where-it-is-written -->
+### A bare generic name is refused where it is written, whatever the scope declares
+`Inner uses U` inside `type Outer uses T` has no `U` for the scope to stand for, and a generic type is named with its type arguments, so the bare `Inner` is refused at each place it is written: `wrap`'s result and `takes`'s parameter. Name the instance with a `typealias` that gives `U` a type argument.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -728,12 +686,12 @@ type Inner uses U
 	export typealias UArr = Array with U
 	var v as UArr
 
-	static function make(v UArr) returns Self
-		return Self{v: v}
+	static function make(v UArr) returns Self where U implements Copyable
+		return Self{v: v.clone()}
 	end 'make'
 
-	function first() returns U throws ArrayError
-		return try v.get(0)
+	function first() returns U throws ArrayError where U implements Copyable
+		return try v.get(0).clone()
 	end 'first'
 end 'Inner'
 
@@ -741,11 +699,11 @@ type Outer uses T
 	export typealias OArr = Array with T
 	var items as OArr
 
-	static function create(items OArr) returns Self
-		return Self{items: items}
+	static function create(items OArr) returns Self where T implements Copyable
+		return Self{items: items.clone()}
 	end 'create'
 
-	function wrap() returns Inner
+	function wrap() returns Inner where T implements Copyable
 		return Inner.make(items)
 	end 'wrap'
 end 'Outer'
@@ -766,32 +724,30 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3162: <fragment>:22:16: 'Inner' is named without type arguments inside 'type Outer uses T', where its parameter 'U' binds to nothing, so 'Inner.make' may not be handed a value typed at a parameter of 'Outer': no instance of 'Inner' describes what it would hold. Name the instance with a typealias, e.g. 'typealias InnerInstance = Inner with T'
+error E2056: specs/generic-type-substitution/error.a-bare-generic-name-the-scope-does-not-bind-is-refused-where-it-is-written.maxon:25:26: 'Inner' declares 1 type parameter(s) and is given 0: write 'Inner with U'
+error E2056: specs/generic-type-substitution/error.a-bare-generic-name-the-scope-does-not-bind-is-refused-where-it-is-written.maxon:34:18: 'Inner' declares 1 type parameter(s) and is given 0: write 'Inner with U'
 ```
 
-<!-- test: error.a-bare-generic-base-may-not-be-fed-the-enclosing-types-parameter -->
-<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
-### A base the scope does not bind may not be handed a value of the scope's parameter
-`Box uses Element` binds nothing inside `type Outer uses T`, so `inner` holds the base and `Box.create(first)`
-fixes no instance. `Outer with String`'s drop reaches `inner` through the base, whose `Element` owns nothing,
-and the `String` is never released.
+<!-- test: error.a-bare-generic-field-is-refused-where-it-is-written-before-it-is-fed -->
+### A bare generic field type is refused before any value of the scope's parameter reaches it
+`inner` is written as the bare `Box` inside `type Outer uses T`, so the field's type is refused where it is written, and `Box.create(first)` is never asked to take a `T`. Name the instance with `typealias Inner = Box with T` and the same feed is accepted (the control below).
 ```maxon
 type Box uses Element
 	export var saved as Element
 
-	static function create(first Element) returns Self
-		return Self{saved: first}
+	static function create(first Element) returns Self where Element implements Copyable
+		return Self{saved: first.clone()}
 	end 'create'
 
-	function replace(next Element)
-		self.saved = next
+	function replace(mutates self, next Element) where Element implements Copyable
+		self.saved = next.clone()
 	end 'replace'
 end 'Box'
 
 type Outer uses T
 	export var inner as Box
 
-	static function create(first T) returns Self
+	static function create(first T) returns Self where T implements Copyable
 		return Self{inner: Box.create(first)}
 	end 'create'
 end 'Outer'
@@ -805,23 +761,21 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3162: <fragment>:15:26: 'Box' is named without type arguments inside 'type Outer uses T', where its parameter 'Element' binds to nothing, so 'Box.create' may not be handed a value typed at a parameter of 'Outer': no instance of 'Box' describes what it would hold. Name the instance with a typealias, e.g. 'typealias BoxInstance = Box with T'
+error E2056: specs/generic-type-substitution/error.a-bare-generic-field-is-refused-where-it-is-written-before-it-is-fed.maxon:15:22: 'Box' declares 1 type parameter(s) and is given 0: write 'Box with Element'
 ```
 
-<!-- test: error.a-bare-generic-base-may-not-take-a-layout-needing-call -->
-<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
-### A base the scope does not bind may not take a layout-needing call
-`Holder.create` sizes a `FixedArray with 4 Element`, so it is handed a layout descriptor. The bare `Holder` has
-none, and the enclosing frame's describes `Outer`'s parameters rather than `Holder`'s.
+<!-- test: error.a-bare-generic-field-is-refused-where-a-layout-needing-static-would-be-called -->
+### A bare generic field type is refused where its type needs a layout
+`Holder.create` builds an `Array with Element`, which needs `Element`'s layout, and `holder` is written as the bare `Holder`: the field's type is refused where it is written.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
 type Holder uses Element
-	typealias Slot = FixedArray with 4 Element
+	typealias Slot = Array with Element
 	var slot as Slot
 
 	static function create() returns Self
-		return Self{slot: Slot.create()}
+		return Self{slot: Slot.create(0)}
 	end 'create'
 
 	function size() returns Int
@@ -849,14 +803,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3162: <fragment>:22:30: 'Holder' is named without type arguments inside 'type Outer uses T', where its parameter 'Element' binds to nothing, so 'Holder.create' has no layout descriptor to be handed: the base has none, and this frame's describes the parameters of 'Outer'. Name the instance with a typealias, e.g. 'typealias HolderInstance = Holder with T'
+error E2056: specs/generic-type-substitution/error.a-bare-generic-field-is-refused-where-a-layout-needing-static-would-be-called.maxon:18:16: 'Holder' declares 1 type parameter(s) and is given 0: write 'Holder with Element'
 ```
 
-<!-- test: error.a-receiver-of-a-bare-generic-base-may-not-be-fed-the-enclosing-types-parameter -->
-<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
-### The receiver spelling of the same feed
-`Tag.create()` is neither fed nor laid out, so it stays legal and `tag` holds the base. Handing that receiver a
-`T` is the feed the static spelling above refuses, reached one call later.
+<!-- test: error.a-bare-generic-field-is-refused-where-its-receiver-would-be-fed -->
+### A bare generic field type is refused before its receiver is fed
+`tag` is written as the bare `Tag`, so the field's type is refused where it is written, and `tag.accepts(x)`, which would hand its receiver a `T`, is not reached.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -892,14 +844,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3162: <fragment>:24:14: 'Tag' is named without type arguments inside 'type Outer uses T', where its parameter 'Element' binds to nothing, so 'Tag.accepts' may not be handed a value typed at a parameter of 'Outer': no instance of 'Tag' describes what it would hold. Name the instance with a typealias, e.g. 'typealias TagInstance = Tag with T'
+error E2056: specs/generic-type-substitution/error.a-bare-generic-field-is-refused-where-its-receiver-would-be-fed.maxon:17:13: 'Tag' declares 1 type parameter(s) and is given 0: write 'Tag with Element'
 ```
 
-<!-- test: error.a-receiver-of-a-bare-generic-base-may-not-take-a-layout-needing-call -->
-<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
-### The receiver spelling of the layout-needing call
-`Tag.width` reads `sizeof(Element)` out of the descriptor it is handed. Through the bare receiver there is no
-`Element` to size, and the only descriptor in reach is `Outer with String`'s.
+<!-- test: error.a-bare-generic-field-is-refused-where-its-receiver-would-take-a-layout-needing-call -->
+### A bare generic field type is refused before its receiver takes a layout-needing call
+`tag` is written as the bare `Tag`, so the field's type is refused where it is written, and `tag.width()`, which sizes an `Element`, is not reached.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -935,23 +885,21 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3162: <fragment>:24:14: 'Tag' is named without type arguments inside 'type Outer uses T', where its parameter 'Element' binds to nothing, so 'Tag.width' has no layout descriptor to be handed: the base has none, and this frame's describes the parameters of 'Outer'. Name the instance with a typealias, e.g. 'typealias TagInstance = Tag with T'
+error E2056: specs/generic-type-substitution/error.a-bare-generic-field-is-refused-where-its-receiver-would-take-a-layout-needing-call.maxon:17:13: 'Tag' declares 1 type parameter(s) and is given 0: write 'Tag with Element'
 ```
 
-<!-- test: error.a-bare-generic-base-outside-a-generic-body-may-not-take-a-layout-needing-call -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
-### Outside a generic body a bare base's layout-needing static has no descriptor either
-`main` has no type parameters to bind `Holder` over and `create` takes no argument that could fix
-`Element`, so the call names the base, and a frame that is no generic body has no descriptor to hand on.
+<!-- test: error.a-static-call-that-fixes-no-type-argument-is-refused-outside-a-generic-body -->
+### Outside a generic body a static call that fixes no type argument is refused
+`main` has no type parameters to bind `Holder` over and `create` takes no argument that could fix `Element`, so the call is refused, naming the `typealias` that gives the instance its type arguments.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
 type Holder uses Element
-	typealias Slot = FixedArray with 4 Element
+	typealias Slot = Array with Element
 	var slot as Slot
 
 	static function create() returns Self
-		return Self{slot: Slot.create()}
+		return Self{slot: Slot.create(0)}
 	end 'create'
 
 	function size() returns Int
@@ -965,14 +913,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3162: <fragment>:19:17: 'Holder' is named without type arguments and nothing binds its parameter 'Element', so 'Holder.create' has no layout descriptor to be handed: the base has none, and neither does this function. Name the instance with a typealias, giving each of its parameters a type argument
+error E3162: <fragment>:18:17: the type argument 'Element' of '(Holder with Element).create' is fixed neither by the arguments nor by where the result goes: pass an argument whose type names it, use the result where its type is declared (a return, an argument, an assignment), or call it through a typealias of the instance
 ```
 
-<!-- test: error.a-receiver-of-a-bare-generic-base-outside-a-generic-body-may-not-take-a-layout-needing-call -->
-<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
-### Outside a generic body a bare receiver's layout-needing method has no descriptor either
-`Tag.create()` needs no descriptor, so `t` holds the bare base legally. `width` sizes an `Element`, and neither
-the base nor `main` has a descriptor to hand it.
+<!-- test: error.a-static-constructor-that-fixes-no-type-argument-is-refused-outside-a-generic-body -->
+### Outside a generic body a constructor that fixes no type argument is refused before its receiver is used
+`Tag.create()` fixes no type argument of `Tag`, since it takes no argument and `main` has no type to bind it by, so it is refused there, and `t.width()` is not reached.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -994,14 +940,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3162: <fragment>:18:11: 'Tag' is named without type arguments and nothing binds its parameter 'Element', so 'Tag.width' has no layout descriptor to be handed: the base has none, and neither does this function. Name the instance with a typealias, giving each of its parameters a type argument
+error E3162: <fragment>:17:14: the type argument 'Element' of '(Tag with Element).create' is fixed neither by the arguments nor by where the result goes: pass an argument whose type names it, use the result where its type is declared (a return, an argument, an assignment), or call it through a typealias of the instance
 ```
 
-<!-- test: error.a-bare-generic-base-call-is-judged-by-the-member-it-names -->
-<!-- skip: language difference: a generic type written without its type arguments is refused where it is written (E2056), where maxon keeps a bare base that binds nothing and refuses a call on it that hands its parameters a value or needs a layout descriptor (E3162) (docs/DIFFERENCES.md: a generic type is named with its arguments) -->
-### A factory is judged by the member the call names
-`items` is an `Array with T`, so the call `Box.create(items)` hands the bare base's `Element` slot a value typed at
-`Outer`'s parameter. `createFrom` takes no such value, and it is not the member the call names.
+<!-- test: error.a-bare-generic-field-is-refused-whatever-the-member-a-call-names -->
+### A bare generic field type is refused whatever member a call names
+`inner` is written as the bare `Box`, so the field's type is refused where it is written. `Box.create(items)` and `Box.createFrom` are not the subject: the written type is.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -1038,7 +982,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3162: <fragment>:24:26: 'Box' is named without type arguments inside 'type Outer uses T', where its parameter 'Element' binds to nothing, so 'Box.create' may not be handed a value typed at a parameter of 'Outer': no instance of 'Box' describes what it would hold. Name the instance with a typealias, e.g. 'typealias BoxInstance = Box with T'
+error E2056: specs/generic-type-substitution/error.a-bare-generic-field-is-refused-whatever-the-member-a-call-names.maxon:20:22: 'Box' declares 1 type parameter(s) and is given 0: write 'Box with Element'
 ```
 
 <!-- test: a-base-written-with-the-enclosing-parameter-is-fed-and-released -->
@@ -1085,17 +1029,17 @@ beta
 ```
 
 <!-- test: a-base-written-with-the-enclosing-parameter-takes-a-layout-needing-call -->
-<!-- skip: language difference: a generic body is checked once and an enum's first case is no zero value, so a create of zero-filled slots of a type parameter or an enum is refused, where maxon's admits each instance whose element has a zero (docs/DIFFERENCES.md: `FixedArray`) -->
 ### The control: the same layout-needing call through `typealias Held = Holder with T`
+The instance is spelled, so `holder` holds a `Holder with Int` at `Outer with Int`, whose `FixedArray with 4 Element` is made for `Int`, each of its four slots filled from the value `create` is handed.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
-type Holder uses Element
+type Holder uses Element where Element implements Copyable
 	typealias Slot = FixedArray with 4 Element
 	var slot as Slot
 
-	static function create() returns Self
-		return Self{slot: Slot.create()}
+	static function create(value Element) returns Self
+		return Self{slot: Slot.create(value: value.clone())}
 	end 'create'
 
 	function size() returns Int
@@ -1103,12 +1047,12 @@ type Holder uses Element
 	end 'size'
 end 'Holder'
 
-type Outer uses T
+type Outer uses T where T implements Copyable
 	typealias Held = Holder with T
 	var holder as Held
 
-	static function create() returns Self
-		return Self{holder: Held.create()}
+	static function create(value T) returns Self
+		return Self{holder: Held.create(value)}
 	end 'create'
 
 	function size() returns Int
@@ -1119,7 +1063,7 @@ end 'Outer'
 typealias IntOuter = Outer with Int
 
 function main() returns ExitCode
-	let o = IntOuter.create()
+	let o = IntOuter.create(7)
 	print("{o.size()}\n")
 	return 0
 end 'main'
@@ -1129,15 +1073,13 @@ end 'main'
 ```
 ```stdout
 4
-
 ```
 
 <!-- test: error.a-managed-instantiation-a-later-body-mints-refuses-the-fixed-array-body-first -->
 ### …and at a MANAGED argument the fixed array is refused, though the instance is minted below the body that asks
-`Holder with String` is written nowhere: `Outer`'s body mints it, below `Holder`'s. A parse asks whether some
-instantiation makes the fixed array's element managed while it emits `Slot.create()`, and the answer it acts on must
-be the whole program's rather than the rows the file had minted by then — admitted, this program compiles and a
-`for … in` read of a published slot dereferences a null.
+`Holder with String` is written nowhere: `Outer`'s body mints it, below `Holder`'s. A fixed array of a managed element is
+refused, and the answer is the whole program's rather than that of what is written above the use: admitted, this program
+would compile and a `for … in` read of a published slot would dereference a null.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -1180,7 +1122,7 @@ error E3106: specs/generic-type-substitution/error.a-managed-instantiation-a-lat
 ```
 
 <!-- test: error.a-managed-instantiation-a-later-body-mints-refuses-the-fixed-array-use-first -->
-The same program with the minting body ABOVE the fixed array's, which the file's own rows answered all along.
+The same program with the minting body above the fixed array's.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -1223,7 +1165,7 @@ error E3106: specs/generic-type-substitution/error.a-managed-instantiation-a-lat
 ```
 
 <!-- test: own-name-in-a-generic-body-is-still-Self -->
-### The type's own name inside its own body is the declaration view
+### The type's own name inside its own body is the declaration's own type
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1251,9 +1193,8 @@ end 'main'
 
 <!-- test: for-in-over-a-generic-instance -->
 ### `for … in` walks a generic instance through the cursor protocol
-A generic instance carries its base name AND its concrete type arguments, which is strictly more
-than a plain struct has — so the loop reads its `current()`/`advance()` off the base and the
-element off the instance.
+The loop reads the cursor's `current()` and `advance()` from the generic type and the element type from the instance's
+argument.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1299,28 +1240,12 @@ end 'main'
 ```
 
 <!-- test: substituted-return-of-a-built-record-is-already-owned -->
-### A substituted return the shared body BUILT is already owned, and the caller must not co-own it
-⭐⭐ **THE EXTRA `+1` IS OWED FOR AN OPAQUE `T` AND FOR NOTHING ELSE.** A shared generic body cannot classify
-a bare `T` — an unconditional retain there would fault on a trivial instantiation's raw scalar — so
-`Walker.current() returns T` needs a descriptor-gated one. That obligation is a property of the **opaque**
-return, not of substitution: a return type that is a CONCRETE managed record — a tuple `(T, T)`, whose shape
-the body knows whichever type `T` is — is classified by `emitOwnedValueReturn` like any other, so the body
-already promotes-or-passes-through an OWNED record and the hand-off is discharged before the caller sees it.
-
-⚠ **THAT `+1` IS THE CALLEE'S.** It is emitted in `emitOwnedValueReturn` through `coOwnBorrowedOpaque` →
-`__retain_type_param`. The discrimination this case is about therefore lives at that one door:
-`emitOwnedValueReturn` promotes only a BORROWED value, and the tuple the body just built is already owned. On this
-program `Holder.pair` `__mm_alloc`s the pair record and `__retain_type_param`s each opaque ELEMENT into
-it, and `main` spends exactly one `__mm_decref` on the result and takes no reference of its own.
-
-⛔ **Co-owning the record anyway leaks it, once per call, and that is what the exit code is for.** The caller
-minted a SECOND reference — a trivial tuple got a whole fresh record (`copyTupleValue`), a managed-element
-one an `__mm_retain` — and then dropped only that one, while the record the body actually built was adopted
-by nobody. The answer stays correct either way and the leak gate is the only thing that can see it, which is
-why this case asserts an exit code that is only reachable through `__mm_leak_check`.
-
-The reaching program needs no loop, no iterator and no `Map`: one generic method whose substituted return
-type is a freshly built tuple, called once. Returns `42`, and exits 101 if the record is leaked.
+### A generic method's built result is owned by the caller alone
+A generic method whose return type is a freshly built tuple of its type parameter hands the caller an owned record: the
+caller releases it once and takes no reference of its own. Co-owning it anyway leaks the record once per call, which only
+the leak check sees: the answer stays correct either way, so the case asserts an exit code that is only reachable through
+the leak check. The reaching program needs no loop, no iterator and no `Map`: one generic method whose return type is a
+freshly built tuple, called once. Returns `42`, and exits 101 if the record is leaked.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1358,10 +1283,10 @@ end 'main'
 ```
 
 <!-- test: substituted-return-of-a-managed-element-tuple-is-already-owned -->
-### The same, through the INCREF arm rather than the record copy
-A tuple with a MANAGED element is not copyable — a shallow copy would free one `String` twice — so the
-promotion increfs it instead. That is the other arm of the same door, and it leaks the same way: `+1`
-taken by the caller, `-1` spent by the caller, and the body's own record adopted by nobody. Returns `42`.
+### The same, with a managed element
+A tuple with a managed element is not copyable, since a shallow copy would free one `String` twice, and the caller still
+owns the one record the body built and releases it once. A second reference taken and dropped would leave the body's own
+record adopted by nobody. Returns `42`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

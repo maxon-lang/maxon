@@ -447,7 +447,7 @@ own local. `weigh(other Item)` takes the conformer's binding, so on `Packed` it 
 type `other` as an array of strings.
 
 <!-- test: conditional-extensions.associated-type-in-an-extension-body-over-an-alias-two-files-declare -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
+Three files declare an alias `Bag`, and each means its own array. The body of the extension in `holder/` names `Bag` for its own `Array with String`, and takes an `other` of the conformer's `Item`, which for `Packed` is `packed/`'s `Bag`, an array of bytes, read through the bound alone (`Equatable`). `Loose` binds `Item` to an array of a type that is not `Equatable`, so the extension does not reach it. `1 + 0` and `0`.
 ```maxon
 // --- file: holder/holder.maxon
 typealias Bag = Array with String
@@ -459,14 +459,15 @@ end 'Holder'
 extension Holder where Item implements Equatable
 	export function weigh(other Item) returns ExitCode
 		let names = Bag.create(0)
-		return (other.count() as ExitCode) + (names.count() as ExitCode)
+		let same = 1 if other == other else 0
+		return try (same as ExitCode) + (names.count() as ExitCode) otherwise panic("out of range")
 	end 'weigh'
 end 'Holder'
 
 // --- file: packed/packed.maxon
 typealias Bag = Array with Byte
 
-type Packed implements Holder with Bag
+type Packed implements holder.Holder with Bag
 	let tag as ExitCode
 
 	static function create() returns Packed
@@ -489,7 +490,7 @@ end 'Opaque'
 
 typealias Bag = Array with Opaque
 
-type Loose implements Holder with Bag
+type Loose implements holder.Holder with Bag
 	let tag as ExitCode
 
 	static function create() returns Loose
@@ -501,7 +502,7 @@ type Loose implements Holder with Bag
 	end 'get'
 
 	function size() returns ExitCode
-		return self.get().count() as ExitCode
+		return try self.get().count() as ExitCode otherwise panic("out of range")
 	end 'size'
 end 'Loose'
 
@@ -511,11 +512,11 @@ end 'looseSize'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return packedWeight() + looseSize()
+	return try packed.packedWeight() + loose.looseSize() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
-3
+1
 ```
 
 ### An extension's where list stops at its first refused bound

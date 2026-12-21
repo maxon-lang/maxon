@@ -1,7 +1,7 @@
 ---
 feature: param-default-list-walks
 status: selfhosted
-keywords: [default, default-values, parameters, ownership, generics, token-scan]
+keywords: [default, default-values, parameters, ownership, generics]
 category: core
 ---
 
@@ -9,19 +9,13 @@ category: core
 
 ## Documentation
 
-the compiler answers several whole-program questions about a function from its TOKENS, before any file is
-parsed — which parameters a body moves into durable storage, which type parameter each parameter
-feeds, which are bare inner aliases. Each of those is a peek-only walk of the parameter list, and each
-advances from one parameter to the next by finding the token that ENDS the current one.
+A parameter with a default does not hide the parameters after it. What the compiler knows about a function's
+parameters, which of them its body moves into durable storage, which type parameter each feeds and which are bare inner
+aliases, is the same whether or not an earlier parameter has a default: every one of those facts is an ownership or a
+typing fact about a later parameter, and a refusal or an acceptance that depended on the earlier default would be wrong.
 
-A `= <default>` sits between a parameter's type and that end. A walk that steps by the end of the
-TYPE therefore stops at the first defaulted parameter and reports a parameter list with every later
-parameter missing — silently, because a short list is a well-formed list. The facts those scans exist
-to publish then go unrecorded for the dropped parameters, and every one of them is an OWNERSHIP fact.
-
-These cases pin that the scans see the whole list. Each pairs a program that declares a default
-BEFORE the parameter the fact belongs to with the identical program that does not, so the two must
-agree; the second is the control, and it passed throughout.
+These cases pin that the whole list is seen. Each pairs a program that declares a default before the parameter the fact
+belongs to with the identical program that does not, so the two must agree; the second is the control.
 
 ## Tests
 
@@ -465,9 +459,10 @@ end 'main'
 kept
 ```
 
-<!-- test: error.a-message-whose-handler-writes-its-parameter-after-a-discard-refuses-a-shared-value -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The message's first parameter is a defaulted `_`, so `p` is the second parameter and the second payload slot. A handler that writes `p` may not be sent a read-only value both threads reach.
+<!-- test: a-message-whose-handler-writes-its-parameter-after-a-discard-is-sent-a-copy-of-a-shared-value -->
+The message's first parameter is a defaulted `_`, so `p` is the second parameter and the second payload slot. A handler
+that writes its copy of `p` is sent a copy of the shared value both threads reach: the global keeps its one element
+while the handler counts two.
 ```maxon
 typealias Cells = Array with Integer
 
@@ -478,10 +473,11 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function bump(_ Integer = 1, consumes p Cells) returns Integer
-		p.push(1)
-		self.seen = self.seen + 1
-		return p.count() as Integer
+	export function bump(mutates self, _ Integer = 1, consumes p Cells) returns Integer
+		var q = p
+		q.push(1)
+		self.seen = try self.seen + 1 otherwise panic("out of range")
+		return q.count() as Integer
 	end 'bump'
 end 'Store'
 
@@ -489,13 +485,20 @@ let Shared = [7 as Integer]
 
 function main() returns ExitCode
 	let h = spawn Store.create()
-	return (try await h.bump(p: Shared) otherwise 0) as ExitCode
+	let got = try await h.bump(p: Shared) otherwise 0
+	print("{got} {Shared.count()}\n")
+	h.handle.shutdown()
+	h.wait()
+	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```maxoncstderr
-error E3200: <fragment>:22:30: 'Shared' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+```exitcode
+0
+```
+```stdout
+2 1
 ```
 
 <!-- test: a-message-whose-handler-only-reads-its-parameter-after-a-discard-accepts-a-shared-value -->
@@ -536,9 +539,8 @@ typealias Integer = int(i64.min to i64.max)
 7
 ```
 
-<!-- test: error.a-message-with-an-interface-parameter-before-a-discard-refuses-a-shared-value -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An interface-typed first parameter takes a witness half in the payload slot after its own, so `p` is the fourth payload slot but the third parameter.
+<!-- test: a-message-with-an-interface-parameter-before-a-discard-is-sent-a-copy-of-a-shared-value -->
+An interface-typed first parameter takes a witness half in the payload slot after its own, so `p` is the fourth payload slot but the third parameter. The handler's copy of the shared value counts two, and the global keeps its one element.
 ```maxon
 interface Describable
 	function describe() returns Integer
@@ -565,10 +567,11 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function bump(consumes d Describable, _ Integer = 1, consumes p Cells) returns Integer
-		p.push(d.describe())
-		self.seen = self.seen + 1
-		return p.count() as Integer
+	export function bump(mutates self, consumes d Describable, _ Integer = 1, consumes p Cells) returns Integer
+		var q = p
+		q.push(1)
+		self.seen = try self.seen + 1 otherwise panic("out of range")
+		return q.count() as Integer
 	end 'bump'
 end 'Store'
 
@@ -576,17 +579,23 @@ let Shared = [7 as Integer]
 
 function main() returns ExitCode
 	let h = spawn Store.create()
-	return (try await h.bump(Tag.create(), p: Shared) otherwise 0) as ExitCode
+	let got = try await h.bump(Tag.create(), p: Shared) otherwise 0
+	print("{got} {Shared.count()}\n")
+	h.handle.shutdown()
+	h.wait()
+	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
-```maxoncstderr
-error E3200: <fragment>:38:44: 'Shared' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+```exitcode
+0
+```
+```stdout
+2 1
 ```
 
 <!-- test: a-promise-forwarded-by-a-method-with-discards-through-a-later-function-parameter-is-handed-on -->
-<!-- skip: language difference: the convention of a parameter is part of a function type, so a function that takes a parameter consumes does not stand where one that borrows it is expected (docs/DIFFERENCES.md) -->
 An instance method with a receiver and two `_` parameters hands its promise to a function-typed parameter that comes after them. The function-typed parameter's position is read in the method's own numbering, receiver included, and the promise is taken by the function it reaches.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -600,9 +609,9 @@ function work() returns Integer
 	return 7
 end 'work'
 
-typealias Sink = function(mutates IntPromiseArray, IntPromise)
+typealias Sink = function(mutates IntPromiseArray, consumes IntPromise)
 
-function keep(mutates pending IntPromiseArray, p IntPromise)
+function keep(mutates pending IntPromiseArray, consumes p IntPromise)
 	pending.push(p)
 end 'keep'
 
@@ -613,19 +622,19 @@ type Hub
 		return Self{relayed: 0}
 	end 'create'
 
-	function relay(_ Integer = 1, _ Integer = 2, sink Sink, pending IntPromiseArray, p IntPromise)
-		self.relayed = self.relayed + 1
+	function relay(mutates self, _ Integer = 1, _ Integer = 2, sink Sink, mutates pending IntPromiseArray, consumes p IntPromise)
+		self.relayed = try self.relayed + 1 otherwise panic("out of range")
 		sink(pending, p)
 	end 'relay'
 end 'Hub'
 
 function main() returns ExitCode
-	let hub = Hub.create()
+	var hub = Hub.create()
 	var pending = IntPromiseArray.create(0)
 	hub.relay(sink: keep, pending: pending, p: async work())
 	var sum = 0 as Integer
 	for q in pending.drain() 'drain'
-		sum = sum + await q
+		sum = try sum + await q otherwise panic("out of range")
 	end 'drain'
 	print("{sum}\n")
 	return 0
@@ -639,7 +648,6 @@ end 'main'
 ```
 
 <!-- test: a-conformer-that-discards-a-parameter-another-conformer-stores-leaks-nothing -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 One requirement, two conformers: `Keeper` stores the record it is handed, `Dropper` declares the same parameter `_`. Called through dispatch, the record the caller built is owned by `Keeper` and released by the caller for `Dropper`, so the program ends clean.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -663,9 +671,8 @@ type Keeper implements Taker
 		return Self{held: Record.create(0)}
 	end 'create'
 
-	function take(consumes item Record)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		self.held = merge item
+	function take(mutates self, consumes item Record)
+		self.held = item
 	end 'take'
 end 'Keeper'
 
@@ -676,13 +683,14 @@ type Dropper implements Taker
 		return Self{count: 0}
 	end 'create'
 
-	function take(consumes _ Record)
-		self.count = self.count + 1
+	function take(mutates self, consumes _ Record)
+		self.count = try self.count + 1 otherwise panic("out of range")
 	end 'take'
 end 'Dropper'
 
-function feed(sink Taker)
-	sink.take(Record.create(1))
+function feed(consumes sink Taker)
+	var s = sink
+	s.take(Record.create(1))
 end 'feed'
 
 function main() returns ExitCode

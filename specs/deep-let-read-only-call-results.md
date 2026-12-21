@@ -1,7 +1,7 @@
 ---
 feature: deep-let-read-only-call-results
 status: experimental
-keywords: [let, immutable, call result, let field, immutable, module let, keeper]
+keywords: [let, frozen, call result, let field, module let, keeper]
 category: memory
 ---
 
@@ -9,12 +9,11 @@ category: memory
 
 ## Documentation
 
-A function that returns a value read out of a `let` field returns the record the field holds, and the caller sees
-that record: a `let` field of another record keeps it without a copy, whether or not its owner's `var` fields are
-written. A module-level `let` is `immutable`, so a function that returns it declares the result `immutable`, and
-the field that keeps the result is declared `immutable` too. A result that is the field on some paths and a fresh
-value on the others is accepted by a `let` field. A function that returns an element of a `immutable` container
-returns a value nothing can ever write, and another `immutable` container keeps it without a copy.
+A function that returns a value read out of a `let` field hands the caller a copy of it, which a `let` field of another
+record keeps whether or not its owner's `var` fields are written. A function that returns a `frozen with` element of an
+array returns a value nothing can write, and an array of owned elements keeps a `thaw` of it. A writable value pushed into
+an array of frozen elements, or handed to a parameter that takes frozen data, is refused (E3005), and a result that joins fresh data with a frozen parameter has two types, so
+the `otherwise` value that joins them is refused (E3059).
 
 ## Tests
 
@@ -183,44 +182,41 @@ end 'main'
 1
 ```
 
-<!-- test: error.a-writable-element-read-through-a-method-is-refused-by-a-immutable-container -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The twin of the case above with elements that are not `immutable`: `Table.nameOf` hands back a mutable
-element, so storing the result into a `immutable` container is refused until it is frozen.
-
+<!-- test: error.a-writable-element-read-through-a-method-is-refused-by-a-container-of-frozen-elements -->
+The twin of the case above with elements that are not frozen: `Table.nameOf` hands back a writable element, so pushing the result into an array of frozen elements is refused until it is frozen.
 ```maxon
 typealias Names = Array with ByteArray
 
-typealias Roster = Array with ByteArray
+typealias Roster = Array with frozen with ByteArray
 
 type Table
 	var names as Names
 
 	static function create() returns Self
-		let names = Names.create(0)
+		var names = Names.create(0)
 		names.push("alpha".toByteArray())
 		return Self{names: names}
 	end 'create'
 
-	function register(name ByteArray)
+	function register(mutates self, consumes name ByteArray)
 		self.names.push(name)
 	end 'register'
 
 	function nameOf(index ElementIndex) returns ByteArray
-		return try self.names.get(index) otherwise panic("nameOf: no such name")
+		return (try self.names.get(index) otherwise panic("nameOf: no such name")).clone()
 	end 'nameOf'
 end 'Table'
 
 function main() returns ExitCode
-	let table = Table.create()
+	var table = Table.create()
 	table.register("gamma".toByteArray())
-	let roster = Roster.create(0)
+	var roster = Roster.create(0)
 	roster.push(table.nameOf(1))
-	return roster.count() as ExitCode
+	return try roster.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E3196: <fragment>:27:14: cannot store a mutable 'ByteArray' into 'an element of the container push writes', which holds an immutable 'ByteArray'; freeze it
+error E3005: <fragment>:28:9: argument type mismatch for 'value': expected 'frozen with (Array with Byte)', got 'ByteArray'
 ```
 
 <!-- test: a-module-let-returned-by-a-function-is-kept-by-a-let-field -->
@@ -386,23 +382,20 @@ end 'main'
 4
 ```
 
-<!-- test: a-lookup-or-the-argument-is-read-only-when-the-argument-is -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types, where maxon gives the joined value the read-only side (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-`spell` returns a read-only lookup on one path and its own parameter on the other. Its result is read-only when
-the argument is, here an element of a `immutable` array, so the `let` field of the label keeps it and the label is
-read-only too.
+<!-- test: error.a-writable-value-is-refused-where-a-lookup-or-the-argument-takes-frozen-data -->
+`spell` returns a lookup on one path and its own parameter on the other, and the table holds frozen names, so the join is
+frozen with frozen. The same `spell` handed a writable `var` that is read again is refused by type: the parameter takes frozen
+data, and `scratch` is still writable.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-typealias RenameMap = Map with (ByteArray, ByteArray)
-
-typealias Roster = Array with ByteArray
+typealias RenameMap = Map with (ByteArray, frozen with ByteArray)
 
 type Labelled
-	export let label as ByteArray
+	export let label as frozen with ByteArray
 
-	static function create(label ByteArray) returns Self
+	static function create(consumes label frozen with ByteArray) returns Self
 		return Self{label: label}
 	end 'create'
 
@@ -419,64 +412,65 @@ type Names
 	end 'create'
 
 	function spell(name frozen with ByteArray) returns frozen with ByteArray
-		return try self.renames.get(name) otherwise name
+		return (try self.renames.get(name) otherwise name).clone()
 	end 'spell'
 end 'Names'
 
 function main() returns ExitCode
 	let names = Names.create()
-	let roster = Roster.create(0)
-	roster.push(b"first")
-	let labelled = Labelled.create(names.spell(try roster.get(0) otherwise panic("the roster holds one name")))
-	return labelled.size() as ExitCode
-end 'main'
-```
-```exitcode
-5
-```
-
-<!-- test: error.a-lookup-or-the-argument-is-refused-when-the-argument-may-be-written -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same `spell` handed a mutable `var` that is read again is refused: `spell` takes an `immutable` name, and
-`scratch` is still writable.
-
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias RenameMap = Map with (ByteArray, ByteArray)
-
-type Labelled
-	export let label as ByteArray
-
-	static function create(label ByteArray) returns Self
-		return Self{label: label}
-	end 'create'
-
-	function size() returns Integer
-		return self.label.count() as Integer
-	end 'size'
-end 'Labelled'
-
-type Names
-	var renames as RenameMap
-
-	static function create() returns Self
-		return Self{renames: RenameMap.create()}
-	end 'create'
-
-	function spell(name frozen with ByteArray) returns frozen with ByteArray
-		return try self.renames.get(name) otherwise name
-	end 'spell'
-end 'Names'
-
-function main() returns ExitCode
-	let names = Names.create()
-	let scratch = ByteArray.create(0)
+	var scratch = ByteArray.create(0)
 	scratch.push(1)
 	let labelled = Labelled.create(names.spell(scratch))
-	return (labelled.size() + scratch.count() as Integer) as ExitCode
+	return try (labelled.size() + scratch.count() as Integer) as ExitCode otherwise panic("a small size")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:33:45: 'spell' takes `immutable` 'name'; 'scratch' is mutable. Freeze it first
+error E3005: <fragment>:34:39: argument type mismatch for 'name': expected 'frozen with (Array with Byte)', got 'ByteArray'
+```
+
+<!-- test: error.a-lookup-or-the-argument-joins-fresh-and-frozen-data -->
+`spell` returns a lookup on one path and its own parameter on the other. The lookup is fresh data and the parameter is
+frozen, and frozen and fresh data are different types, so the `otherwise` value that joins them is refused.
+
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+typealias RenameMap = Map with (ByteArray, ByteArray)
+
+typealias Roster = Array with (frozen with ByteArray)
+
+type Labelled
+	export let label as frozen with ByteArray
+
+	static function create(consumes label frozen with ByteArray) returns Self
+		return Self{label: label}
+	end 'create'
+
+	function size() returns Integer
+		return self.label.count() as Integer
+	end 'size'
+end 'Labelled'
+
+type Names
+	var renames as RenameMap
+
+	static function create() returns Self
+		return Self{renames: RenameMap.create()}
+	end 'create'
+
+	function spell(name frozen with ByteArray) returns frozen with ByteArray
+		return try self.renames.get(name) otherwise name
+	end 'spell'
+end 'Names'
+
+function main() returns ExitCode
+	let names = Names.create()
+	var roster = Roster.create(0)
+	roster.push(freeze(b"first"))
+	let labelled = Labelled.create(names.spell(try roster.get(0) otherwise panic("the roster holds one name")))
+	return try labelled.size() as ExitCode otherwise panic("a small size")
+end 'main'
+```
+```maxoncstderr
+error E3059: <fragment>:28:10: type mismatch: 'otherwise type 'frozen with (Array with Byte)' does not match expected type 'Array with Byte''
 ```

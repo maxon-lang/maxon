@@ -19,6 +19,8 @@ enum OwnDestKind
 	destParameter
 	destField
 	destReturn
+	// destThrow is the error that a throw gives to the handler or to the caller, which takes the value as a return does.
+	destThrow
 	destResult
 	destLiteral
 	destMatch
@@ -41,13 +43,15 @@ end 'OwnDestKind'
 type OwnDest
 	var kind as OwnDestKind
 	var name as String
+	// viaCast is whether the value went on through a cast that only re-brands it, which the move is named by.
+	var viaCast as bool
 
 	static function make(kind OwnDestKind, consumes name String) returns OwnDest
-		return OwnDest{kind: kind, name: name}
+		return OwnDest{kind: kind, name: name, viaCast: false}
 	end 'make'
 
 	static function of(kind OwnDestKind) returns OwnDest
-		return OwnDest{kind: kind, name: ""}
+		return OwnDest{kind: kind, name: "", viaCast: false}
 	end 'of'
 
 	function text() returns String
@@ -56,6 +60,7 @@ type OwnDest
 			destParameter gives "parameter '{name}'"
 			destField gives "field '{name}'"
 			destReturn gives "the return value"
+			destThrow gives "the thrown error"
 			destResult gives "the result of a conditional or match"
 			destLiteral gives "an element of a literal"
 			destMatch gives "a 'match consumes'"
@@ -85,8 +90,8 @@ type OwnFact implements table.Keyed
 	// aroundLoop is whether the fact reached where it is over a loop's back edge, from a later iteration's code: a use that
 	// comes before the move in the source then meets the move of an earlier iteration.
 	var aroundLoop as bool
-	// maybe is whether only some of the paths that joined here consumed the promise by an await, so the others still hold
-	// it: a later use of it is a use of a consumed promise, and a way out drops it.
+	// maybe is whether only some of the paths that joined here spent the promise (an await, a cancel, a store, a move), so
+	// the others still hold it: a later use of it is a use of a spent promise, and a way out drops it.
 	var maybe as bool
 	// said is whether a use of the moved value was reported, after which a value that must be ended stays moved and its
 	// later uses say nothing more.
@@ -449,14 +454,28 @@ enum OwnDropKind
 	dropDrained
 end 'OwnDropKind'
 
-// OwnDrop is an implicit drop: the kind, and the name of the variable, parameter or payload it concerns.
+// OwnDrop is an implicit drop: the kind, and the name of the variable, parameter or payload it concerns. A walk of a drain
+// (dropDrained) is named by its array, and element is its variable where that still holds the current element, which the
+// walk drops with the rest.
 type OwnDrop
 	var kind as OwnDropKind
 	var name as String
+	var element as Option with String
 
 	static function make(kind OwnDropKind, consumes name String) returns OwnDrop
-		return OwnDrop{kind: kind, name: name}
+		return OwnDrop{kind: kind, name: name, element: Option.none}
 	end 'make'
+
+	static function drained(consumes name String, consumes element Option with String) returns OwnDrop
+		return OwnDrop{kind: OwnDropKind.dropDrained, name: name, element: element}
+	end 'drained'
+
+	function heldText() returns String
+		match element 'held'
+			some(variable) then return "the element '{variable}' holds and "
+			none then return ""
+		end 'held'
+	end 'heldText'
 
 	function text() returns String
 		return match kind 'k'
@@ -471,7 +490,7 @@ type OwnDrop
 			dropPayload gives "this arm drops the payload '{name}' that it does not name"
 			dropOtherPath gives "'{name}' is moved on one path only, so the other path drops it"
 			dropFailure gives "'{name}' still holds its value where this can fail, and a failure leaves its scope, which drops it"
-			dropDrained gives "a walk of '{name}.drain()' that ends early, by a 'break', a 'return' or a failure, drops the elements it has not reached"
+			dropDrained gives "a walk of '{name}.drain()' that ends early, by a 'break', a 'return' or a failure, drops {heldText()}the elements it has not reached"
 		end 'k'
 	end 'text'
 end 'OwnDrop'
@@ -512,16 +531,17 @@ end 'OwnFrame'
 typealias OwnFrames = Array with OwnFrame
 
 // OwnDrain is a walk of a drain whose elements cannot be dropped: the frame of its loop and the count of the tries around it
-// where it starts, which tell a jump or a failure that ends it early, and the elements' type and the array's name for the
-// message.
+// where it starts, which tell a jump or a failure that ends it early, the local that holds its current element, and the
+// elements' type and the array's name for the message.
 type OwnDrain
 	var frame as Count
 	var catches as Count
+	var element as ast.LocalID
 	var ty as ast.TypeID
 	var name as String
 
-	static function make(frame Count, catches Count, ty ast.TypeID, consumes name String) returns OwnDrain
-		return OwnDrain{frame: frame, catches: catches, ty: ty, name: name}
+	static function make(frame Count, catches Count, element ast.LocalID, ty ast.TypeID, consumes name String) returns OwnDrain
+		return OwnDrain{frame: frame, catches: catches, element: element, ty: ty, name: name}
 	end 'make'
 end 'OwnDrain'
 
@@ -1281,13 +1301,16 @@ function requireTemporaryDroppable(mutates o Ownership, p ast.Project, mutates m
 end 'requireTemporaryDroppable'
 
 // requireEnded checks the obliged locals from index from on at a place where they are dropped: each must hold nothing.
-// The scope's end reports at the declaration, an exit at its own statement.
-function requireEnded(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, from Count, s OwnState, site diag.U32, kind OwnDropKind)
+// The scope's end reports at the declaration, an exit at its own statement. drains is the index of the first walk of a drain
+// in linearDrains that this exit ends early, which leaveDrains refuses once for the walk: the local that holds the walk's
+// element is that finding's, and is not refused again under its own name.
+function requireEnded(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, from Count, drains Count, s OwnState, site diag.U32, kind OwnDropKind)
 	if s.dead then return
 	var owners = ast.LocalIDList.create(0)
 	var ownersAt = site
 	for i in from upto o.obliged.count() 'each'
 		let ob = o.obligedAt(i).clone()
+		if holdsEndedDrainElement(o, l: ob.local, drains: drains) then continue 'each'
 		var at = site
 		if kind == OwnDropKind.dropScopeEnd then at = ob.site
 		if isOwnerArrayLocal(o, p: p, ms: ms, l: ob.local) and not s.has(ob.local) and not s.isEmptied(AccessPath.at(ob.local)) 'ownerArray'
@@ -1309,6 +1332,15 @@ function requireEnded(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	if owners.count() > 0 then ownersLeft(o, p: p, ms: ms, owners: owners, site: ownersAt, kind: kind)
 end 'requireEnded'
 
+// holdsEndedDrainElement is whether the local l holds the current element of a walk of a drain from the index drains of
+// linearDrains on.
+function holdsEndedDrainElement(o Ownership, l ast.LocalID, drains Count) returns bool
+	for i in drains upto o.linearDrains.count() 'each'
+		if o.linearDrains.get(i).element == l then return true
+	end 'each'
+	return false
+end 'holdsEndedDrainElement'
+
 // strip removes the facts of the obliged locals from index from on, so none outlives its local.
 function strip(o Ownership, from Count, consumes s OwnState) returns OwnState
 	var out = s
@@ -1322,7 +1354,7 @@ end 'strip'
 // endScope ends the scope that started at mark: its obliged locals must hold nothing.
 function endScope(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, mark Count, consumes s OwnState) returns OwnState
 	if o.obliged.count() == mark then return s
-	requireEnded(o, p: p, ms: ms, from: mark, s: s, site: 0 as diag.U32, kind: OwnDropKind.dropScopeEnd)
+	requireEnded(o, p: p, ms: ms, from: mark, drains: o.linearDrains.count(), s: s, site: 0 as diag.U32, kind: OwnDropKind.dropScopeEnd)
 	let out = strip(o, from: mark, s: s)
 	truncate(o.obliged, mark: mark)
 	return out
@@ -1340,9 +1372,9 @@ end 'endBlockScope'
 
 // leave is a jump out of the scopes above from: their obliged locals must hold nothing, and their facts do not travel on
 // to where the jump lands.
-function leave(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, from Count, consumes s OwnState, site diag.U32, kind OwnDropKind) returns OwnState
+function leave(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, from Count, drains Count, consumes s OwnState, site diag.U32, kind OwnDropKind) returns OwnState
 	if o.obliged.count() == from then return s
-	requireEnded(o, p: p, ms: ms, from: from, s: s, site: site, kind: kind)
+	requireEnded(o, p: p, ms: ms, from: from, drains: drains, s: s, site: site, kind: kind)
 	return strip(o, from: from, s: s)
 end 'leave'
 
@@ -1360,7 +1392,7 @@ function joinLoop(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 end 'joinLoop'
 
 function joinPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, consumes a OwnState, consumes b OwnState, loopBack bool) returns OwnState
-	var awaitedOnSome = ast.LocalIDList.create(0)
+	var spentOnSome = ast.LocalIDList.create(0)
 	if o.obliged.count() > 0 and not a.dead and not b.dead 'obliged'
 		for i in 0 upto o.obliged.count() 'each'
 			let ob = o.obligedAt(i).clone()
@@ -1370,8 +1402,8 @@ function joinPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 				continue 'each'
 			end 'agree'
 			if loopBack and not inA and isPromiseLocal(o, p: p, ms: ms, l: ob.local) then continue 'each'
-			if not loopBack and isPromiseLocal(o, p: p, ms: ms, l: ob.local) and (awaitedWhole(a, l: ob.local) or awaitedWhole(b, l: ob.local)) 'maybe'
-				awaitedOnSome.push(ob.local)
+			if not loopBack and isPromiseLocal(o, p: p, ms: ms, l: ob.local) and (spentWhole(a, l: ob.local) or spentWhole(b, l: ob.local)) 'maybe'
+				spentOnSome.push(ob.local)
 				continue 'each'
 			end 'maybe'
 			lostOnOnePath(o, p: p, ms: ms, ob: ob, lost: a, other: b)
@@ -1380,21 +1412,21 @@ function joinPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	end 'obliged'
 	if loopBack then return mergeOwn(a, b: aroundLoop(b), steps: o.mergeSteps)
 	var out = mergeOwn(a, b: b, steps: o.mergeSteps)
-	for l in awaitedOnSome 'maybes'
+	for l in spentOnSome 'maybes'
 		match out.find(l) 'fact'
 			some(j) then out.factAt(j).maybe = true
-			none then panic("ownership: a promise awaited on one path has no fact past the join")
+			none then panic("ownership: a promise spent on one path has no fact past the join")
 		end 'fact'
 	end 'maybes'
 	return out
 end 'joinPaths'
 
-// awaitedWhole is whether the path's state says an await or a cancel consumed the promise in the local l.
-function awaitedWhole(s OwnState, l ast.LocalID) returns bool
+// spentWhole is whether the path's state says the promise in the local l was spent: awaited, cancelled, stored or moved
+// on, any of which ends the local's duty to it.
+function spentWhole(s OwnState, l ast.LocalID) returns bool
 	if not s.has(l) or s.hasPartial(l) then return false
-	let fact = s.factOf(l)
-	return fact.kind == OwnFactKind.factMoved and fact.dest.kind == OwnDestKind.destAwait
-end 'awaitedWhole'
+	return s.factOf(l).kind == OwnFactKind.factMoved
+end 'spentWhole'
 
 // aroundLoop is a state that reaches the top of a loop over its back edge, each fact marked as come from a later
 // iteration.
@@ -1430,21 +1462,25 @@ function disagreeWhole(mutates o Ownership, p ast.Project, mutates ms ast.Module
 end 'disagreeWhole'
 
 // report records an error once: a loop body is walked twice and would repeat a finding that does not depend on the
-// state. A use of a moved value is all that is said of its site, as maxon says: what else the use would do is of a value
+// state. A drop is a finding of its own for each value it names, since one way out drops every local still holding one. A use of a moved value is all that is said of its site, as maxon says: what else the use would do is of a value
 // that is gone. A compile for fix hears every error, whose fixes it makes together.
 function report(mutates o Ownership, consumes err diag.CompileError)
 	if not o.c.reportsAll and diag.haltsSince(o.errs, mark: o.errsMark) then return
 	for i in 0 upto o.errs.count() 'each'
 		let sameSite = o.errs.get(i).site.module == err.site.module and o.errs.get(i).site.offset == err.site.offset
-		if sameSite and (o.errs.get(i).code == err.code or (not o.c.reportsAll and o.errs.get(i).code == diag.errUseAfterMove)) 'seen'
-			return
-		end 'seen'
+		let sameFinding = o.errs.get(i).code == err.code and (o.errs.get(i).message == err.message or not namesItsDrop(err.code))
+		if sameSite and (sameFinding or (not o.c.reportsAll and o.errs.get(i).code == diag.errUseAfterMove)) then return
 	end 'each'
 	if not o.c.reportsAll and err.code == diag.errUseAfterMove then dropSaidOfSite(o, site: err.site)
 	o.errs.push(err)
 end 'report'
 
-// dropFindingsBesideErrors ends the check of a function: the misfits held for it are reported unless the pass refused something
+// namesItsDrop is whether an error of the code refuses the drop of a value it names.
+function namesItsDrop(code String) returns bool
+	return code == diag.errNotDroppable or code == diag.errPromiseDropped or code == diag.errTiedPromise
+end 'namesItsDrop'
+
+/// dropFindingsBesideErrors ends the check of a function: the misfits held for it are reported unless the pass refused something
 // in it, and its owner findings join its errors unless it has errors of its own.
 function dropFindingsBesideErrors(mutates o Ownership)
 	let found = exchange(o.ownerFound, value: diag.ErrorList.create(0))
@@ -1499,13 +1535,6 @@ function failProvisional(mutates o Ownership, p ast.Project, site diag.U32, code
 	err.provisional = true
 	report(o, err: err)
 end 'failProvisional'
-
-// failCaused is fail for an error that a tool tells apart from the others of its code by its cause.
-function failCaused(mutates o Ownership, p ast.Project, site diag.U32, code String, consumes msg String, cause diag.ErrorCause)
-	var err = siteError(o, site: site, code: code, msg: msg)
-	err.cause = cause
-	report(o, err: err)
-end 'failCaused'
 
 // failFixed is fail for an error whose message names the change that fix makes.
 function failFixed(mutates o Ownership, p ast.Project, site diag.U32, code String, consumes msg String, consumes fix diag.Fix)

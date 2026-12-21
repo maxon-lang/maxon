@@ -30,10 +30,10 @@ caught by `try … otherwise …`. The bound is `at + width <= source.count()` d
 near `u64.max` fails. An append always succeeds: it grows `output` by `width` once, detaching a shared buffer first,
 exactly as `width` `push` calls would.
 
-An append writes its `output` argument, and `__Builtins.fillRandom`, `__ManagedFile.read`,
-`__ManagedFile.readAppending` and `__ManagedSocket.recv` write their buffer argument. Each follows `push`'s
-rules: a `let` binding only forbids reassigning the name, so the buffer it names is written in place, and a
-function that hands one of them its parameter writes that parameter. A frozen or `immutable` buffer is refused (E3207).
+An append writes its `output` argument, and `__Builtins.fillRandom`, `__ManagedFile.readAppending` and
+`__ManagedSocket.recv` write their buffer argument. Each follows `push`'s rules: the buffer is a `var`, since a
+`let` is a read-only place (E2013), and a function that hands one of them its parameter writes that parameter, so
+the parameter is `mutates`. A frozen buffer is refused (E3197).
 
 ## Tests
 
@@ -379,7 +379,6 @@ end 'main'
 ```
 
 <!-- test: builtins-byte-order.a-generic-born-byte-array-reads-and-appends-as-bytes -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 <!-- tier: stdlib -->
 `Bag with Byte`'s `items` is created inside a shared generic body, and its record strides one byte (`elementSize()`
 is 1) as a `ByteArray` created in a concrete body does. The built-ins see the bytes the array holds: a four-byte read
@@ -393,7 +392,7 @@ type Bag uses Element
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function add(value Element)
+	function add(mutates self, consumes value Element)
 		items.push(value)
 	end 'add'
 end 'Bag'
@@ -401,7 +400,7 @@ end 'Bag'
 typealias ByteBag = Bag with Byte
 
 function main() returns ExitCode
-	let bag = ByteBag.create()
+	var bag = ByteBag.create()
 	for byte in [1, 2, 3, 4, 5, 6, 7, 8] 'fill'
 		bag.add(byte)
 	end 'fill'
@@ -481,28 +480,6 @@ end 'main'
 0
 ```
 ```stdout
-0
-```
-
-<!-- test: builtins-byte-order.a-file-read-into-a-let-binding-is-accepted -->
-<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
-<!-- tier: stdlib -->
-`read` and `readAppending` fill the buffer they are given, so a `let` binding is accepted for each. The function is not
-called: there is no input file, and the case pins that the program compiles.
-```maxon
-public function load() returns ExitCode
-	let file = try __ManagedFile.openRead("input.bin".toByteArray()) otherwise return 1
-	let managed = try ByteMemory.create(16, 1) otherwise return 1
-	let got = try file.read(managed, 16) otherwise return 1
-	print("{got}\n")
-	return 0
-end 'load'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```exitcode
 0
 ```
 

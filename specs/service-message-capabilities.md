@@ -1,29 +1,36 @@
 ---
 feature: service-message-capabilities
 status: experimental
-keywords: [spawn, services, isolated, immutable, capability, message, reply, factory, E3217]
+keywords: [spawn, services, consumes, message, reply, factory, move, E3102, E3217]
 category: concurrency
 ---
 
-# Service messages carry a capability word on their data
+# What crosses a service message
 
 ## Documentation
 
-A message hands its arguments to another green thread and its reply to the thread that awaits it, so data that
-crosses must be owned by one side or read-only on both. A message parameter, a message reply or a factory
-parameter whose type is a record, a union carrying data, an array or an interface value names which of the two it
-is: `isolated` gives the value away, `immutable` shares it frozen. A type with no data of its own to share needs
-no word: numbers, `bool`, `String`, `Character`, enums and unions that hold no payload, service handles and
-`SharedValue` cells cross as they are. A type that holds a `unique` value moves on a send and needs none either.
+A message hands its arguments to another green thread and its reply to the thread that awaits it, and a factory hands its
+arguments to the service the `spawn` starts. Nothing is shared between the two sides: an argument moves into the message
+(the service keeps it only through a `consumes` parameter), so the sender
+that uses the value after the send is refused (`E3102`), and a reply or a field the service keeps comes out of its state
+only as a value of its own (`E3900` for a field of `self` returned as it stands; `.clone()` copies it).
 
-The roster is checked at the `spawn` that makes the type a service, once for the type's messages and once for the
-factory that `spawn` names. A message parameter that is a promise, a function value or an opaque type parameter is refused at the same `spawn`, also as E3217.
+A type that cannot be dropped, such as a `TcpListener` or a record holding one, moves into the message with `consumes` and
+the service ends it; a send that fails hands it back in its send error, which the sender takes with `otherwise (e)` and
+ends with `match consumes e`. Numbers, `bool`, `String`, `Character`, enums and service handles cross as they are. A message
+may throw a union whose cases carry a payload: the reply holds the error.
+
+A message parameter that is a promise, a function value or an opaque type parameter is refused at the `spawn` that makes the
+type a service (`E3217`), and a state that holds a promise is `E3216`.
+
+A message that calls through an interface needs the interface to declare `requires service`, because what it could call
+may wait on another party (`E3221`).
 
 ## Tests
 
-<!-- test: error.an-unmarked-record-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`plot` takes a `Point` with no capability word.
+<!-- test: error.a-record-written-after-it-is-sent-as-a-message-parameter-is-refused -->
+`plot` takes a `Point`, so the argument moves into the message: the sender that writes the record after
+the send is refused, where it would share the record with the service.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -44,24 +51,33 @@ service Plotter
 		return Self{total: 0}
 	end 'create'
 
-	export function plot(point Point)
-		self.total = self.total + point.x + point.y
+	export function plot(mutates self, point Point)
+		self.total = try self.total + point.x + point.y otherwise panic("out of range")
 	end 'plot'
+
+	export function sum() returns Integer
+		return self.total
+	end 'sum'
 end 'Plotter'
 
 function main() returns ExitCode
 	let plotter = spawn Plotter.create()
-	plotter.shutdown()
+	var point = Point.create(1, y: 2)
+	try plotter.plot(point) otherwise ignore
+	point.x = 40
+	let total = try await plotter.sum() otherwise 0
+	print("{total} {point.x}\n")
+	plotter.handle.shutdown()
+	plotter.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:26:16: parameter `point` of the message `Plotter.plot` is a `Point` with no capability word, and this `spawn` makes `Plotter` a service — whose messages hand their arguments to another green thread, so what crosses must be owned by one side or read-only on both. `isolated` gives the value away: the sender builds it for this one send and no other name reaches it afterwards. `immutable` shares it: the sender freezes it (`freeze x.clone()`), and both threads only read it. Write it `plot(point isolated …)` or `plot(point immutable …)`
+error E3102: <fragment>:33:2: use of moved value 'point': its ownership moved to parameter 'point'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-unmarked-record-reply-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`origin` returns a `Point` with no capability word.
+<!-- test: error.a-service-field-is-refused-as-the-reply-of-a-message -->
+`origin` replies with the service's own `Point`: a reply moves out of the message, and a field of `self` is lent to it.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -76,30 +92,32 @@ type Point
 end 'Point'
 
 service Plotter
-	var total as Integer
+	var pt as Point
 
 	static function create() returns Self
-		return Self{total: 0}
+		return Self{pt: Point.create(1, y: 2)}
 	end 'create'
 
 	export function origin() returns Point
-		return Point.create(self.total, y: 0)
+		return self.pt
 	end 'origin'
 end 'Plotter'
 
 function main() returns ExitCode
 	let plotter = spawn Plotter.create()
-	plotter.shutdown()
+	let got = try await plotter.origin() otherwise panic("origin")
+	print("{got.x}\n")
+	plotter.handle.shutdown()
+	plotter.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:26:16: the message `Plotter.origin` returns a `Point` with no capability word, and this `spawn` makes `Plotter` a service — whose reply is handed to the green thread that awaits it, so what crosses must be owned by one side or read-only on both. `isolated` gives the value away: the sender builds it for this one send and no other name reaches it afterwards. `immutable` shares it: the sender freezes it (`freeze x.clone()`), and both threads only read it. Write it `returns isolated …` or `returns immutable …`
+error E3900: <fragment>:21:15: 'self.pt' is borrowed, not owned, so it cannot be moved into the return value; use 'self.pt.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-unmarked-union-reply-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A union that carries a `ByteArray` is data of the region like a record.
+<!-- test: error.a-union-used-after-it-is-sent-as-a-message-parameter-is-refused -->
+A union that carries a `ByteArray` moves into a message the same way: the sender that reads it after the send is refused.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -116,63 +134,35 @@ service Finder
 		return Self{calls: 0}
 	end 'create'
 
-	export function find(key Integer) returns Outcome
-		self.calls = self.calls + key
-		return Outcome.missing
-	end 'find'
-end 'Finder'
-
-function main() returns ExitCode
-	let finder = spawn Finder.create()
-	finder.shutdown()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3217: <fragment>:23:15: the message `Finder.find` returns a `Outcome` with no capability word, and this `spawn` makes `Finder` a service — whose reply is handed to the green thread that awaits it, so what crosses must be owned by one side or read-only on both. `isolated` gives the value away: the sender builds it for this one send and no other name reaches it afterwards. `immutable` shares it: the sender freezes it (`freeze x.clone()`), and both threads only read it. Write it `returns isolated …` or `returns immutable …`
-```
-
-<!-- test: error.an-unmarked-union-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same union as a parameter.
-
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-union Outcome
-	found(name ByteArray)
-	missing
-end 'Outcome'
-
-service Finder
-	var calls as Integer
-
-	static function create() returns Self
-		return Self{calls: 0}
-	end 'create'
-
-	export function record(outcome Outcome)
+	export function record(mutates self, outcome Outcome)
 		let weight = match outcome 'weight'
 			found(name) gives name.count() as Integer
 			missing gives 0 as Integer
 		end 'weight'
-		self.calls = self.calls + weight
+		self.calls = try self.calls + weight otherwise panic("out of range")
 	end 'record'
 end 'Finder'
 
 function main() returns ExitCode
 	let finder = spawn Finder.create()
-	finder.shutdown()
+	let outcome = Outcome.found(b"abc")
+	try finder.record(outcome) otherwise ignore
+	let again = match outcome 'again'
+		found(name) gives name.count() as Integer
+		missing gives 0 as Integer
+	end 'again'
+	print("{again}\n")
+	finder.handle.shutdown()
+	finder.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:27:15: parameter `outcome` of the message `Finder.record` is a `Outcome` with no capability word, and this `spawn` makes `Finder` a service — whose messages hand their arguments to another green thread, so what crosses must be owned by one side or read-only on both. `isolated` gives the value away: the sender builds it for this one send and no other name reaches it afterwards. `immutable` shares it: the sender freezes it (`freeze x.clone()`), and both threads only read it. Write it `record(outcome isolated …)` or `record(outcome immutable …)`
+error E3102: <fragment>:29:20: use of moved value 'outcome': its ownership moved to parameter 'outcome'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-unmarked-array-of-records-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An array is data of the region whatever its element.
+<!-- test: error.an-array-pushed-to-after-it-is-sent-as-a-message-parameter-is-refused -->
+An array moves into a message whatever its elements are: the sender that pushes to it after the send is refused.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -194,60 +184,35 @@ service Plotter
 		return Self{total: 0}
 	end 'create'
 
-	export function plotAll(points PointArray)
-		self.total = self.total + (points.count() as Integer)
+	export function plotAll(mutates self, points PointArray)
+		self.total = try self.total + (points.count() as Integer) otherwise panic("out of range")
 	end 'plotAll'
 end 'Plotter'
 
 function main() returns ExitCode
 	let plotter = spawn Plotter.create()
-	plotter.shutdown()
+	var points = PointArray.create(0)
+	points.push(Point.create(1))
+	try plotter.plotAll(points) otherwise ignore
+	points.push(Point.create(2))
+	print("{points.count()}\n")
+	plotter.handle.shutdown()
+	plotter.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:26:16: parameter `points` of the message `Plotter.plotAll` is a `PointArray` with no capability word, and this `spawn` makes `Plotter` a service — whose messages hand their arguments to another green thread, so what crosses must be owned by one side or read-only on both. `isolated` gives the value away: the sender builds it for this one send and no other name reaches it afterwards. `immutable` shares it: the sender freezes it (`freeze x.clone()`), and both threads only read it. Write it `plotAll(points isolated …)` or `plotAll(points immutable …)`
+error E3102: <fragment>:31:2: use of moved value 'points': its ownership moved to parameter 'points'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-unmarked-array-of-numbers-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An array of numbers is still an array: the elements are values, the array is not.
-
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias IntegerArray = Array with Integer
-
-service Summer
-	var total as Integer
-
-	static function create() returns Self
-		return Self{total: 0}
-	end 'create'
-
-	export function add(numbers IntegerArray)
-		self.total = self.total + (numbers.count() as Integer)
-	end 'add'
-end 'Summer'
-
-function main() returns ExitCode
-	let summer = spawn Summer.create()
-	summer.shutdown()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3217: <fragment>:18:15: parameter `numbers` of the message `Summer.add` is a `IntegerArray` with no capability word, and this `spawn` makes `Summer` a service — whose messages hand their arguments to another green thread, so what crosses must be owned by one side or read-only on both. `isolated` gives the value away: the sender builds it for this one send and no other name reaches it afterwards. `immutable` shares it: the sender freezes it (`freeze x.clone()`), and both threads only read it. Write it `add(numbers isolated …)` or `add(numbers immutable …)`
-```
-
-<!-- test: error.an-unmarked-interface-value-parameter-is-refused -->
-<!-- skip: language difference: maxon refuses an interface value that holds a function value as a message's parameter (E3217), and this compiler lets it cross (D5); the call through the interface value that the message then makes is judged by E3221 unless the interface requires service (docs/SUBSET.md, Services) -->
-A value held at an interface type is a record behind a witness.
+<!-- test: error.an-interface-value-used-after-it-is-sent-as-a-message-parameter-is-refused -->
+A value held at an interface type moves into a message with what it holds: the sender that calls it after the send is
+refused. The interface declares `requires service`, which a message that calls through it needs.
 
 ```maxon
 public typealias Integer = int(i64.min to i64.max)
 
-interface Shape
+interface Shape requires service
 	function area() returns Integer
 end 'Shape'
 
@@ -259,7 +224,7 @@ type Square implements Shape
 	end 'create'
 
 	export function area() returns Integer
-		return self.side * self.side
+		return try self.side * self.side otherwise panic("out of range")
 	end 'area'
 end 'Square'
 
@@ -270,24 +235,28 @@ service Painter
 		return Self{painted: 0}
 	end 'create'
 
-	export function paint(shape Shape)
-		self.painted = self.painted + shape.area()
+	export function paint(mutates self, shape Shape)
+		self.painted = try self.painted + shape.area() otherwise panic("out of range")
 	end 'paint'
 end 'Painter'
 
 function main() returns ExitCode
 	let painter = spawn Painter.create()
-	painter.shutdown()
+	let shape = Square.create(3) as Shape
+	try painter.paint(shape) otherwise ignore
+	print("{shape.area()}\n")
+	painter.handle.shutdown()
+	painter.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:33:16: parameter `shape` of the message `Painter.paint` is a `Shape` with no capability word, and this `spawn` makes `Painter` a service — whose messages hand their arguments to another green thread, so what crosses must be owned by one side or read-only on both. `isolated` gives the value away: the sender builds it for this one send and no other name reaches it afterwards. `immutable` shares it: the sender freezes it (`freeze x.clone()`), and both threads only read it. Write it `paint(shape isolated …)` or `paint(shape immutable …)`
+error E3102: <fragment>:36:10: use of moved value 'shape': its ownership moved to parameter 'shape'
 ```
 
-<!-- test: error.an-unmarked-factory-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`create` takes a `Point` with no capability word, and the `spawn` names `create`.
+<!-- test: error.a-record-written-after-it-is-spawned-into-a-factory-is-refused -->
+`create` takes the `Point` the service keeps, and the `spawn` names `create`: the record moves into the factory, and
+the caller that writes it after the `spawn` is refused.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -303,7 +272,7 @@ end 'Point'
 service Plotter
 	var total as Integer
 
-	static function create(origin Point) returns Self
+	static function create(consumes origin Point) returns Self
 		return Self{total: origin.x}
 	end 'create'
 
@@ -313,100 +282,18 @@ service Plotter
 end 'Plotter'
 
 function main() returns ExitCode
-	let plotter = spawn Plotter.create(Point.create(1))
-	plotter.shutdown()
+	var origin = Point.create(1)
+	let plotter = spawn Plotter.create(origin)
+	origin.x = 50
+	let read = try await plotter.read() otherwise panic("read")
+	print("{read}\n")
+	plotter.handle.shutdown()
+	plotter.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3217: <fragment>:25:16: parameter `origin` of the factory `Plotter.create` is a `Point` with no capability word, and this `spawn` moves its arguments into the state of `Plotter`, a service — whose state is run by whichever green thread takes its next message, so what crosses must be owned by one side or read-only on both. `isolated` gives the value away: the sender builds it for this one send and no other name reaches it afterwards. `immutable` shares it: the sender freezes it (`freeze x.clone()`), and both threads only read it. Write it `create(origin isolated …)` or `create(origin immutable …)`
-```
-
-<!-- test: only-the-factory-the-spawn-names-is-judged -->
-<!-- skip: language difference: a static factory of a service is called only by a spawn, which starts the service whose handle the factory names as self.handle, where maxon calls it as a function too (docs/DIFFERENCES.md: A service's factory is called by a spawn alone) -->
-`fromPoint` takes an unmarked record but nothing spawns through it, so the roster of `Plotter` is as acceptable as its `create` is.
-
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-type Point
-	export var x as Integer
-
-	static function create(x Integer) returns Self
-		return Self{x: x}
-	end 'create'
-end 'Point'
-
-service Plotter
-	var total as Integer
-
-	static function create(total Integer) returns Self
-		return Self{total: total}
-	end 'create'
-
-	static function fromPoint(origin Point) returns Self
-		return Self{total: origin.x}
-	end 'fromPoint'
-
-	export function read() returns Integer
-		return self.total
-	end 'read'
-end 'Plotter'
-
-function main() returns ExitCode
-	let local = Plotter.fromPoint(Point.create(4))
-	let plotter = spawn Plotter.create(local.read())
-	let answer = try await plotter.read() otherwise panic("main: a fresh plotter answers its first message")
-	plotter.shutdown()
-	return answer as ExitCode
-end 'main'
-```
-```exitcode
-4
-```
-
-<!-- test: error.an-unmarked-record-parameter-of-a-default-service-is-refused -->
-<!-- skip: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry) -->
-A `default` service is spawned by the declaration, and the declaration is where the refusal lands.
-
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-type Point
-	export var x as Integer
-
-	static function create(x Integer) returns Self
-		return Self{x: x}
-	end 'create'
-end 'Point'
-
-interface Greeter
-	function greet(mutates self, point Point) returns Integer
-end 'Greeter'
-
-service Polite implements Greeter
-	var calls as Integer
-
-	static function create() returns Self
-		return Self{calls: 0}
-	end 'create'
-
-	export function greet(point Point) returns Integer
-		self.calls = self.calls + 1
-		return point.x
-	end 'greet'
-end 'Polite'
-
-// TODO: language difference: maxon's program-wide registry (a top-level default declaration) is dropped: a program passes its services' handles explicitly (docs/DIFFERENCES.md: there is no program-wide registry)
-default Greeter = spawn Polite.create()
-
-function main() returns ExitCode
-	let answer = try await Greeter.current().greet(Point.create(3)) otherwise 0
-	return answer as ExitCode
-end 'main'
-```
-```maxoncstderr
-error E3217: <fragment>:29:19: parameter `point` of the message `Polite.greet` is a `Point` with no capability word, and this `spawn` makes `Polite` a service — whose messages hand their arguments to another green thread, so what crosses must be owned by one side or read-only on both. `isolated` gives the value away: the sender builds it for this one send and no other name reaches it afterwards. `immutable` shares it: the sender freezes it (`freeze x.clone()`), and both threads only read it. Write it `greet(point isolated …)` or `greet(point immutable …)`
+error E3102: <fragment>:27:2: use of moved value 'origin': its ownership moved to parameter 'origin'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: marked-parameters-replies-and-factories-run -->
@@ -545,49 +432,11 @@ end 'main'
 5 10 6 6
 ```
 
-<!-- test: error.a-payload-free-union-takes-no-word -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A union whose cases carry nothing is a number to the checker, so it has no region for `isolated` to qualify.
-
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-union Signal
-	stop
-	go
-end 'Signal'
-
-service Relay
-	var seen as Integer
-
-	static function create() returns Self
-		return Self{seen: 0}
-	end 'create'
-
-	export function tell(signal isolated Signal)
-		self.seen = self.seen + 1
-	end 'tell'
-end 'Relay'
-
-function main() returns ExitCode
-	let relay = spawn Relay.create()
-	relay.shutdown()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E2010: <fragment>:16:30: Expected 'a type' but got 'isolated'
-```
-
 <!-- test: values-and-handles-need-no-word -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-Numbers, `bool`, `String`, `Character`, an enum, a service handle and a `SharedValue` cell cross on parameter, reply and factory with no capability word.
+Numbers, `bool`, `String`, `Character`, an enum and a service handle cross on parameter, reply and factory as they are.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Counter = SharedValue with Integer
 
 enum Mode
 	fast
@@ -602,16 +451,16 @@ service Echo
 			fast gives 0 as Integer
 			slow gives 100 as Integer
 		end 'bonus'
-		return Self{calls: start + (label.byteLength() as Integer) + bonus}
+		return Self{calls: try start + (label.byteLength() as Integer) + bonus otherwise panic("out of range")}
 	end 'create'
 
-	export function name(text String) returns String
-		self.calls = self.calls + 1
+	export function name(mutates self, text String) returns String
+		self.calls = try self.calls + 1 otherwise panic("out of range")
 		return text.clone()
 	end 'name'
 
 	export function twice(n Integer) returns Integer
-		return n * 2
+		return try n * 2 otherwise panic("out of range")
 	end 'twice'
 
 	export function pick(mode Mode) returns Mode
@@ -626,10 +475,6 @@ service Echo
 		return c.clone()
 	end 'letter'
 
-	export function bump(cell Counter)
-		cell.publish(cell.current() + 1)
-	end 'bump'
-
 	export function read() returns Integer
 		return self.calls
 	end 'read'
@@ -642,8 +487,8 @@ service Relay
 		return Self{seen: 0}
 	end 'create'
 
-	export function note(other Echo.handle) returns Echo.handle
-		self.seen = self.seen + 1
+	export function note(mutates self, other Echo.handle) returns Echo.handle
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return other.clone()
 	end 'note'
 end 'Relay'
@@ -651,19 +496,19 @@ end 'Relay'
 function main() returns ExitCode
 	let echo = spawn Echo.create(1, label: "ab", mode: Mode.fast)
 	let relay = spawn Relay.create()
-	let cell = Counter.create(0 as Integer)
 	let text = try await echo.name("hello") otherwise panic("main: echo answers name")
 	let doubled = try await echo.twice(21) otherwise panic("main: echo answers twice")
 	let mode = try await echo.pick(Mode.slow) otherwise panic("main: echo answers pick")
 	let flipped = try await echo.flip(true) otherwise panic("main: echo answers flip")
 	let letter = try await echo.letter('q') otherwise panic("main: echo answers letter")
-	try echo.bump(cell.clone()) otherwise panic("main: echo takes bump")
 	let calls = try await echo.read() otherwise panic("main: echo answers read")
 	let again = try await relay.note(echo.handle) otherwise panic("main: relay answers note")
 	let doubledAgain = try await again.twice(4) otherwise panic("main: the handed-back handle still reaches echo")
-	relay.shutdown()
-	echo.shutdown()
-	print("{text} {doubled} {mode == Mode.slow} {flipped} {letter} {cell.current()} {calls} {doubledAgain}\n")
+	relay.handle.shutdown()
+	relay.wait()
+	echo.handle.shutdown()
+	echo.wait()
+	print("{text} {doubled} {mode == Mode.slow} {flipped} {letter} {calls} {doubledAgain}\n")
 	return 0
 end 'main'
 ```
@@ -671,7 +516,7 @@ end 'main'
 0
 ```
 ```stdout
-hello 42 true false q 1 4 8
+hello 42 true false q 4 8
 ```
 
 <!-- test: a-unique-record-needs-no-word -->
@@ -801,10 +646,11 @@ handle
 0
 ```
 
-<!-- test: a-record-holding-an-os-handle-needs-no-word -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- test: a-record-holding-an-os-handle-moves-into-a-message-and-is-ended-there -->
 <!-- procs: 4 -->
-A record with a field that is an OS handle is `unique` by that field, so it moves on a send and its parameter carries no capability word.
+A record with a field that is an OS handle cannot be copied or dropped, so it moves into the message (`consumes`) and the
+service ends it; a send that fails hands the record back in its error.
+
 ```maxon
 type Door
 	var listener as TcpListener
@@ -816,6 +662,10 @@ type Door
 	export function port() returns NetworkPort
 		return self.listener.port()
 	end 'port'
+
+	export function close(consumes self)
+		try self.listener.close() otherwise ignore
+	end 'close'
 end 'Door'
 
 service Gatehouse
@@ -825,8 +675,10 @@ service Gatehouse
 		return Self{visits: 0}
 	end 'create'
 
-	export function portOf(door Door) returns NetworkPort
-		return door.port()
+	export function portOf(consumes door Door) returns NetworkPort
+		let port = door.port()
+		door.close()
+		return port
 	end 'portOf'
 end 'Gatehouse'
 
@@ -834,53 +686,26 @@ function main() returns ExitCode
 	let door = Door.create(try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1)
 	let port = door.port()
 	let gatehouse = spawn Gatehouse.create()
-	let seen = try await gatehouse.portOf(door) otherwise return 2
-	gatehouse.shutdown()
+	let pending = try gatehouse.portOf(door) otherwise (e) 'stopped'
+		match consumes e 'why'
+			serviceStopped(back) then back.close()
+		end 'why'
+		gatehouse.handle.shutdown()
+		gatehouse.wait()
+		return 2
+	end 'stopped'
+	let seen = await pending
+	gatehouse.handle.shutdown()
+	gatehouse.wait()
 	print("{seen == port}\n")
 	return 0
 end 'main'
 ```
-```stdout
-true
-```
 ```exitcode
 0
 ```
-
-<!-- test: error.a-record-holding-no-handle-keeps-its-word-beside-a-handle -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `TcpListener` parameter is accepted unmarked, and the plain `Point` beside it is still refused.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-type Point
-	export var x as Integer
-
-	static function create(x Integer) returns Self
-		return Self{x: x}
-	end 'create'
-end 'Point'
-
-service Watcher
-	var total as Integer
-
-	static function create() returns Self
-		return Self{total: 0}
-	end 'create'
-
-	export function watch(listener TcpListener, point Point)
-		self.total = self.total + point.x + (listener.port() as Integer)
-	end 'watch'
-end 'Watcher'
-
-function main() returns ExitCode
-	let watcher = spawn Watcher.create()
-	watcher.shutdown()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3217: <fragment>:25:16: parameter `point` of the message `Watcher.watch` is a `Point` with no capability word, and this `spawn` makes `Watcher` a service — whose messages hand their arguments to another green thread, so what crosses must be owned by one side or read-only on both. `isolated` gives the value away: the sender builds it for this one send and no other name reaches it afterwards. `immutable` shares it: the sender freezes it (`freeze x.clone()`), and both threads only read it. Write it `watch(point isolated …)` or `watch(point immutable …)`
+```stdout
+true
 ```
 
 <!-- test: error.a-promise-parameter-keeps-e3217-after-an-unmarked-record -->
@@ -926,9 +751,9 @@ end 'main'
 error E3217: specs/service-message-capabilities/error.a-promise-parameter-keeps-e3217-after-an-unmarked-record.maxon:25:18: the parameter 'p' of the message 'hold' takes a 'Promise with Integer', which cannot cross into a service: 'Promise with Integer' is a promise, whose coroutine belongs to the strand that started it; send a value the service owns from then on, or share a 'frozen with T'
 ```
 
-<!-- test: error.a-reply-the-cell-cannot-carry-keeps-e3140-after-an-unmarked-record -->
-<!-- skip: language difference: a message may throw a union whose cases carry payloads, which the reply cell holds, where maxon's cell carries one error word and refuses it (E3140) (docs/DIFFERENCES.md: A message may throw a union that carries payloads across its reply) -->
-`wipe` throws a payload-carrying union, refused first by the rule that has always refused it, though `plot` declares an unmarked `Point` before it.
+<!-- test: a-message-may-throw-a-union-with-a-payload-beside-a-record-parameter -->
+`wipe` throws a union whose cases carry a payload: the reply holds the error and the caller reads the payload, though
+`plot` takes a `Point` beside it.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -952,8 +777,8 @@ service Store
 		return Self{n: 0}
 	end 'create'
 
-	export function plot(point Point)
-		self.n = self.n + point.x
+	export function plot(mutates self, point Point)
+		self.n = try self.n + point.x otherwise panic("out of range")
 	end 'plot'
 
 	export function wipe() returns Integer throws Trouble
@@ -963,12 +788,26 @@ end 'Store'
 
 function main() returns ExitCode
 	let store = spawn Store.create()
-	store.shutdown()
+	let pending = try store.wipe() otherwise 'ended'
+		store.handle.shutdown()
+		store.wait()
+		return 1
+	end 'ended'
+	try await pending otherwise (e) 'refused'
+		match e 'why'
+			detail(text) then print("{text}\n")
+		end 'why'
+	end 'refused'
+	store.handle.shutdown()
+	store.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3140: <fragment>:33:14: the message `Store.wipe` declares a reply that throws `Trouble`, a PAYLOAD-CARRYING union whose error flag is a heap box pointer — a reply's one error word holds an `ordinal + bias`, and a pointer is not an ordinal, and this `spawn` makes `Store` a service — whose reply-bearing messages resolve through a CELL, a green thread that never runs, carrying one value word and one error word. Return an integer, a `String`, a struct or a service handle, and throw a payload-free `enum`; or drop the `returns` and `throws` clauses, which makes the message fire-and-forget and gives it no reply to carry
+```exitcode
+0
+```
+```stdout
+no
 ```
 
 <!-- test: error.a-state-field-holding-a-promise-keeps-e3216-beside-an-unmarked-record -->
@@ -1052,15 +891,14 @@ end 'main'
 error E3217: <fragment>:30:12: parameter `x` of the message `Box.put` is an opaque type parameter, whose layout is not known at the send, and this `spawn` makes `Box` a service — whose messages hand their arguments to another green thread. Send a `.clone()`, send the scalar it is derived from, or drop the parameter from the message
 ```
 
-<!-- test: an-isolated-interface-value-is-merged-into-an-interface-field -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-`merge` of an isolated interface-typed parameter carries its witness into the field it fills, in a factory and in a
-message.
+<!-- test: an-interface-value-moved-into-an-interface-field-keeps-its-witness -->
+A `Shape` that moves into a factory and into a message carries its witness into the field it fills: the keeper counts
+the sides of whichever shape it holds.
 
 ```maxon
 typealias Side = int(0 to 99)
 
-interface Shape
+interface Shape requires service
 	function sides() returns Side
 end 'Shape'
 
@@ -1092,13 +930,11 @@ service Keeper
 	var last as Shape
 
 	static function create(consumes first Shape) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{last: merge first}
+		return Self{last: first}
 	end 'create'
 
-	export function keep(consumes shape Shape)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		self.last = merge shape
+	export function keep(mutates self, consumes shape Shape)
+		self.last = shape
 	end 'keep'
 
 	export function sides() returns Side
@@ -1111,18 +947,18 @@ function main() returns ExitCode
 	let first = try await keeper.sides() otherwise panic("main: a fresh keeper answers")
 	try keeper.keep(Triangle.create(2)) otherwise panic("main: a running keeper takes a shape")
 	let second = try await keeper.sides() otherwise panic("main: a fresh keeper answers")
-	keeper.shutdown()
-	return (first * 10 + second) as ExitCode
+	keeper.handle.shutdown()
+	keeper.wait()
+	return try (first * 10 + second) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 43
 ```
 
-<!-- test: an-isolated-parameter-is-sent-on-as-an-isolated-argument -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A function that receives an `isolated` value hands it to a message's `isolated` parameter, which moves it: the value
-is the function's to give away, and no other name reaches it afterwards.
+<!-- test: a-consumed-parameter-is-sent-on-as-a-consumed-argument -->
+A function that receives a `consumes` value hands it to a message's `consumes` parameter, which moves it: the value is
+the function's to give away, and no other name reaches it afterwards.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1144,9 +980,9 @@ service Sink
 		return Self{total: 0}
 	end 'create'
 
-	export function add(consumes chunk Chunk)
+	export function add(mutates self, consumes chunk Chunk)
 		let added = chunk.cells.count() as Integer
-		self.total = self.total + added
+		self.total = try self.total + added otherwise panic("out of range")
 	end 'add'
 
 	export function read() returns Integer
@@ -1160,17 +996,15 @@ end 'forward'
 
 function main() returns ExitCode
 	let sink = spawn Sink.create()
-	let chunk = Chunk.create() as Chunk
-	// TODO: modify blocks are not supported in minimaxon
-	modify chunk 'fill'
-		chunk.cells.push(1)
-		chunk.cells.push(2)
-		chunk.cells.push(3)
-	end 'fill'
-	forward(sink, chunk: chunk)
+	var chunk = Chunk.create()
+	chunk.cells.push(1)
+	chunk.cells.push(2)
+	chunk.cells.push(3)
+	forward(sink.handle, chunk: chunk)
 	let total = try await sink.read() otherwise panic("main: a fresh sink answers")
-	sink.shutdown()
-	return total as ExitCode
+	sink.handle.shutdown()
+	sink.wait()
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1178,7 +1012,6 @@ end 'main'
 ```
 
 <!-- test: error.an-inline-range-message-parameter-is-refused-at-its-declaration -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 A message parameter spells its number type with a typealias. The refused declaration is reported once, at the parameter, and a send of that message adds nothing.
 
 ```maxon
@@ -1204,7 +1037,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:30: Cannot use bare 'int' as a type. Define a typealias with range constraints, e.g., typealias MyInt = int(0 to 100)
+error E2010: <fragment>:11:33: Expected ')' but got '('
 ```
 
 <!-- test: an-isolated-parameters-number-is-read-in-the-statement-that-writes-self -->
@@ -1252,9 +1085,9 @@ end 'main'
 7
 ```
 
-<!-- test: error.a-record-read-from-an-isolated-parameter-keeps-self-read-only-in-its-statement -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-A record read out of an `isolated` parameter is data its region still holds, so the statement that reads through it may not write the service's own field.
+<!-- test: a-record-read-from-a-consumed-parameter-is-read-in-the-statement-that-writes-self -->
+A record that arrives in a `consumes` parameter is the service's own, so one statement reads through it and writes the
+service's own field.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1282,21 +1115,68 @@ service Plotter
 		return Self{total: 0}
 	end 'create'
 
-	export function plot(consumes point Point) returns Integer
-		self.total = self.total + point.inner.n
+	export function plot(mutates self, consumes point Point) returns Integer
+		self.total = try self.total + point.inner.n otherwise panic("out of range")
 		return self.total
 	end 'plot'
 end 'Plotter'
 
 function main() returns ExitCode
 	let plotter = spawn Plotter.create()
-	let shape = Point.create(3) as Point
+	let shape = Point.create(3)
 	let total = try await plotter.plot(shape) otherwise panic("main: a fresh plotter answers plot")
-	plotter.shutdown()
+	plotter.handle.shutdown()
+	plotter.wait()
 	print("{total}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:28:3: cannot write 'total' through 'self', which is read-only while 'the isolated value' is open
+```exitcode
+0
+```
+```stdout
+3
+```
+
+<!-- test: a-record-parameter-sent-through-an-interface-handle-moves-into-the-message -->
+A record parameter takes no word: the send through a `Greeter.handle` moves the `Point` into the message, and the service reads it.
+```maxon
+typealias Count = int(0 to 1000)
+
+type Point
+	export var x as Count
+
+	static function create(x Count) returns Self
+		return Self{x: x}
+	end 'create'
+end 'Point'
+
+interface Greeter
+	function greet(mutates self, point Point) returns Count
+end 'Greeter'
+
+service Polite implements Greeter
+	var calls as Count
+
+	static function create() returns Self
+		return Self{calls: 0}
+	end 'create'
+
+	export function greet(mutates self, point Point) returns Count
+		self.calls = try self.calls + 1 otherwise panic("out of range")
+		return point.x
+	end 'greet'
+end 'Polite'
+
+function main() returns ExitCode
+	let polite = spawn Polite.create()
+	let greeter = (polite.handle) as Greeter.handle
+	let answer = try await greeter.greet(Point.create(3)) otherwise 0
+	polite.handle.shutdown()
+	polite.wait()
+	return try answer as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+3
 ```

@@ -155,7 +155,6 @@ end 'main'
 
 
 <!-- test: missing-returns-keyword-error -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function foo() int
 	return 0
@@ -166,7 +165,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/function-declaration/missing-returns-keyword-error.maxon:2:16: unexpected token: 'int'
+error E2010: <fragment>:2:16: Expected the end of the line but got 'int'
 ```
 
 

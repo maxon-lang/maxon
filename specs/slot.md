@@ -1,18 +1,22 @@
 ---
 feature: slot
 status: experimental
-keywords: [slot, optional, holder, fill, take, held, unique, isolated, generic]
+keywords: [slot, cell, optional, holder, fill, take, held, noncopyable, generic]
 category: collections
 ---
 
-# `Slot with T` holds at most one value
+# `Cell with T` holds at most one value
 
 ## Documentation
 
-`Slot with T` is a named place that holds one `T` or none. `Slot.create(name)` makes an empty slot; `fill(item)` puts a value in,
-`held()` reads the value, `take()` moves it out, `replace(item)` fills it whether or not it was full, and `clear()` empties it.
-`isEmpty()` and `isFull()` answer which. `fill` on a full slot and `held` or `take` on an empty one stop the program with a
-panic that names the slot. `T` is any type, a `unique` one included: `fill` and `take` move it, and `held` lends it: a unique value is read through the call, and binding it is E3214.
+`Cell with T` is a named place that holds one `T` or none; this spec calls it a slot. `Cell.create(name)` makes an empty
+slot; `fill(item)` puts a value in, `held()` lends the value, `take()` moves it out, `replace(item)` fills it whether or
+not it was full, and `clear()` empties it. `replace` and `clear` need a `T` that implements `Droppable`. `isEmpty()` and
+`isFull()` answer which. `fill` on a full slot and `held` or `take` on an empty one stop the program with a panic that
+names the slot and the library file, `Cell.maxon`. `T` is any type, a noncopyable one included: `fill` and `take` move
+it, and `held` lends it, so a binding of the lent value reads it and cannot change it (E2013).
+
+## Tests
 
 ## Tests
 
@@ -77,7 +81,7 @@ true
 ```
 
 <!-- test: a-slot-holds-a-unique-value-and-moves-it-out -->
-A `unique` value is moved into the slot by `fill` and out of it by `take`.
+A noncopyable value is moved into the slot by `fill` and out of it by `take`.
 ```maxon
 typealias Tally = int(0 to 1024)
 
@@ -108,17 +112,15 @@ end 'main'
 0
 ```
 
-<!-- test: a-slot-is-a-field-of-an-isolated-record -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A slot is an ordinary record, so it lives in an `isolated` region and is filled and emptied in a `modify` block.
+<!-- test: a-slot-is-a-field-of-a-record -->
+A slot is an ordinary value, so a record can hold one in a field and fill and empty it through the record.
 ```maxon
 typealias Tally = int(0 to 1024)
 
 typealias TallySlot = Cell with Tally
 
 type Mailbox
-	export let letter as TallySlot
+	export var letter as TallySlot
 
 	static function create() returns Self
 		return Self{letter: TallySlot.create("Mailbox.letter")}
@@ -126,14 +128,9 @@ type Mailbox
 end 'Mailbox'
 
 function main() returns ExitCode
-	let box = Mailbox.create() as Mailbox
-	// TODO: modify blocks are not supported in minimaxon
-	modify box 'fill'
-		box.letter.fill(9)
-	end 'fill'
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let moved = merge box
-	print("{moved.letter.take()} {moved.letter.isEmpty()}\n")
+	var box = Mailbox.create()
+	box.letter.fill(9)
+	print("{box.letter.take()} {box.letter.isEmpty()}\n")
 	return 0
 end 'main'
 ```
@@ -145,7 +142,6 @@ end 'main'
 ```
 
 <!-- test: filling-a-full-slot-panics-naming-the-slot -->
-<!-- skip: language difference: the test expects the panic of maxon's library type Slot, which is Cell here, so the panic names Cell.maxon and Cell (docs/DIFFERENCES.md: A panic inside the library reports this library's file, line and message; maxon's Slot is Cell) -->
 `fill` does not replace: a second `fill` stops the program with a panic that names the slot.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -153,7 +149,7 @@ typealias Tally = int(0 to 1024)
 typealias TallySlot = Cell with Tally
 
 function main() returns ExitCode
-	let slot = TallySlot.create("totals")
+	var slot = TallySlot.create("totals")
 	slot.fill(1)
 	slot.fill(2)
 	return 0
@@ -163,15 +159,14 @@ end 'main'
 2
 ```
 ```stderr
-panic at Slot.maxon:28: Slot 'totals' is already full
+panic at Cell.maxon:29: Cell 'totals' is already full
 Stack trace:
-  in Slot.fill
+  in Cell.fill
   in main
   in mrt_start
 ```
 
 <!-- test: taking-from-an-empty-slot-panics-naming-the-slot -->
-<!-- skip: language difference: the test expects the panic of maxon's library type Slot, which is Cell here, so the panic names Cell.maxon and Cell (docs/DIFFERENCES.md: A panic inside the library reports this library's file, line and message; maxon's Slot is Cell) -->
 `take` on an empty slot stops the program with a panic that names the slot.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -179,7 +174,7 @@ typealias Tally = int(0 to 1024)
 typealias TallySlot = Cell with Tally
 
 function main() returns ExitCode
-	let slot = TallySlot.create("totals")
+	var slot = TallySlot.create("totals")
 	print("{slot.take()}\n")
 	return 0
 end 'main'
@@ -188,15 +183,14 @@ end 'main'
 2
 ```
 ```stderr
-panic at Slot.maxon:52: Slot 'totals' is empty
+panic at Cell.maxon:51: Cell 'totals' is empty
 Stack trace:
-  in Slot.take
+  in Cell.take
   in main
   in mrt_start
 ```
 
 <!-- test: reading-an-empty-slot-panics-naming-the-slot -->
-<!-- skip: language difference: the test expects the panic of maxon's library type Slot, which is Cell here, so the panic names Cell.maxon and Cell (docs/DIFFERENCES.md: A panic inside the library reports this library's file, line and message; maxon's Slot is Cell) -->
 `held` on an empty slot stops the program with a panic that names the slot.
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -213,16 +207,15 @@ end 'main'
 2
 ```
 ```stderr
-panic at Slot.maxon:47: Slot 'totals' is empty
+panic at Cell.maxon:46: Cell 'totals' is empty
 Stack trace:
-  in Slot.held
+  in Cell.held
   in main
   in mrt_start
 ```
 
-<!-- test: a-container-lends-a-unique-element-it-keeps-and-the-element-is-never-bound -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`Slot.held`, `List.first` and `Map.get` hand back an element the container goes on owning, so a unique one is read through the call and never bound. `take` and `removeFirst` move the element out and the caller owns it.
+<!-- test: error.a-container-lends-a-noncopyable-element-it-keeps-and-a-binding-of-it-cannot-change-it -->
+`Cell.held`, `List.first` and `Map.get` hand back an element the container goes on owning, so a noncopyable one is read through the call: a `let` reads it, and a `var` bound to it cannot change it (E2013), because the container still owns the one value and the token cannot be copied. `take` and `removeFirst` move the element out and the caller owns it.
 ```maxon
 typealias Tally = int(0 to 1024)
 
@@ -241,7 +234,8 @@ typealias TokenList = List with Token
 typealias TokenMap = Map with (Tally, Token)
 
 function fromSlot(slot TokenSlot) returns Tally
-	let held = slot.held()
+	var held = slot.held()
+	held.n = 9
 	return held.n
 end 'fromSlot'
 
@@ -256,20 +250,18 @@ function fromMap(map TokenMap) returns Tally
 end 'fromMap'
 
 function main() returns ExitCode
-	let slot = TokenSlot.create("tokens")
+	var slot = TokenSlot.create("tokens")
 	slot.fill(Token.create(5))
-	let list = TokenList.create()
+	var list = TokenList.create()
 	list.append(Token.create(6))
-	let map = TokenMap.create()
+	var map = TokenMap.create()
 	map.upsert(1, value: Token.create(7))
 	print("{slot.held().n} {fromSlot(slot)} {fromList(list)} {fromMap(map)}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3214: <fragment>:17:6: cannot bind 'held' to a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
-error E3214: <fragment>:22:6: cannot bind 'head' to a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
-error E3214: <fragment>:27:6: cannot bind 'found' to a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
+error E2013: <fragment>:20:2: 'held' borrows part of what the call it is bound to lends from and cannot be changed; 'Token' cannot be copied ('Token' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: a-unique-element-read-through-a-container-call-and-a-moved-out-one-both-run -->

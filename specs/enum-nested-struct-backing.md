@@ -279,13 +279,12 @@ end 'main'
 5
 ```
 
-### Error: a chain that stops on a nested record
+### A chain that stops on a nested record
 
-A nested field is descended THROUGH, never selected: handing back the record itself would mint an owned heap
-value inside an expression, which is the refusal bare `.rawValue` on a struct-backed enum already carries.
+A nested field is read whole as well as descended through: the chain hands back the record, and a copy of it is a value the program owns.
 
-<!-- test: error.nested-struct-backing-whole-record -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
+<!-- test: nested-struct-backing.a-nested-record-is-read-whole -->
+A nested record of the backing is a value like any other: the read hands back a copy of it (`.clone()` of the temporary), and the copy's field is the constant written, so the program returns 1.
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -303,11 +302,13 @@ end 'Task'
 
 function main() returns ExitCode
 	let t = Task.quick
-	return t.rawValue.inner
+	let inner = t.rawValue.inner.clone()
+
+	return inner.n as ExitCode
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/enum-nested-struct-backing/error.nested-struct-backing-whole-record.maxon:18:20: Unsupported: field 'inner' of the `Meta` backing read as a whole value — it is declared `Inner`, a record, and the compiler selects one SCALAR field of a struct backing at a time (`.inner.<field>`) rather than materializing one. That is the refusal `rawValue` itself carries, one level in: a materialized record is an owned heap value minted inside an expression
+```exitcode
+1
 ```
 
 ### Error: a leaf of a nested record whose declared type holds no constant
@@ -427,12 +428,10 @@ error E2015: specs/enum-nested-struct-backing/error.nested-struct-backing-scalar
 
 ### Error: a nested constant written for a scalar field, reached by a READ first
 
-The declaration door refuses this case in full — but a file that READS the enum can be parsed before the one
-that declares it, so the read's own walk must report rather than assert. Here the reading function is
-declared above the `enum`, which is what puts the read first.
+The refusal is reported once, at the constant in the declaration, wherever the function that reads the field is
+written: here it is declared above the `enum`.
 
 <!-- test: error.nested-struct-backing-record-for-scalar -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -457,7 +456,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:13:20: Unsupported: a nested `Inner` constant written for field 'count' of the `Meta` backing, which this read selects as a single word — a nested constant fills a field whose OWN declared type is that `type`, and this field's is not, so there is no number for the select to take
 error E2015: <fragment>:17:2: Unsupported: the constant written for field 'count' of the `Meta` backing, which is declared `Wide` — a backing field takes an INT literal for an integer field, a `true`/`false` for a `bool` field, an int or float literal for a float field, `<ThatEnum>.<case>` of THAT enum for a field of a declared enum, and a nested constant of THAT type (a literal or a factory call) for a field of a declared `type`
 ```
 
@@ -493,7 +491,6 @@ The count in the sentence is the group's, not the position of the first argument
 three-argument call on a one-field struct says three.
 
 <!-- test: error.nested-struct-backing-nested-arity -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -509,12 +506,12 @@ type Meta
 	export let inner as Inner
 
 	static function create(inner Inner) returns Self
-		return Self{inner: inner}
+		return Self{inner: inner.clone()}
 	end 'create'
 end 'Meta'
 
 enum Task
-	quick = Meta.create(Inner.create(1, 2, 3))
+	quick = Meta.create(Inner.create(1, a: 2, b: 3))
 end 'Task'
 
 function main() returns ExitCode
@@ -522,14 +519,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/enum-nested-struct-backing/error.nested-struct-backing-nested-arity.maxon:21:2: Unsupported: 3 argument(s) to the `Inner` constant, which declares 1 field(s) — a factory call in this position is read as the struct LITERAL its arguments fill, so an argument past the last field names nothing
+error E3036: <fragment>:21:28: 'Inner.create' expects 1 argument(s) but 3 were provided
 ```
 
 ### Error: a field typed by a TUPLE alias
 
-A tuple is a synthesized record, so it reaches the nested-record classification and is refused by the
-identity check rather than by the domain — the constant written for it can never name the tuple's own
-compiler-minted type.
+A tuple is a synthesized record, so the constant written for it can never name the tuple's own type: the field is refused
+whatever is written for it.
 
 <!-- test: error.nested-struct-backing-tuple-field -->
 ```maxon
@@ -556,13 +552,11 @@ error E2015: specs/enum-nested-struct-backing/error.nested-struct-backing-tuple-
 
 ### Error: a field typed by a LISTED STDLIB record
 
-⚠ **A LISTED STDLIB RECORD IS A DECLARED RECORD.** `stdlib/CharacterSet.maxon` is listed, so the bare
-name `CharacterSet` IS a declared record, the identity check ADMITS it, and the descent goes one level
-further before refusing — landing on exactly the sentence its `Array` sibling below gets, at the same
-line:column. A type the stdlib declares has no second rule.
+A field typed by a stdlib record takes a constant like any declared record, and the constant is written as a literal or a
+`create`-style factory over constants. `CharacterSet.from` builds its value from a set the call creates, so it is not such a
+factory and the backing is refused at the call.
 
 <!-- test: error.nested-struct-backing-characterset-field -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -572,7 +566,7 @@ type Meta
 end 'Meta'
 
 enum Task
-	quick = Meta{chars: CharacterSet.create(), n: 2}
+	quick = Meta{chars: CharacterSet.from(CharSet.create()), n: 2}
 end 'Task'
 
 function main() returns ExitCode
@@ -580,19 +574,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/enum-nested-struct-backing/error.nested-struct-backing-characterset-field.maxon:10:2: Unsupported: field 'chars' of the `CharacterSet` backing, which case 'quick' of `enum Task` writes no value for — a struct backing supplies one constant PER CASE for every field, defaults included, because reading one field selects it from every case
+error E3220: <fragment>:10:40: the initializer of 'Task.quick' calls 'Set.create': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
 ```
 
-### Error: a field typed by a BARE generic, whose name a constant can match
+### Error: a field typed by a BARE generic
 
-`Array` written without type arguments is a declared record whose name a written constant CAN match, so this
-is the one candidate that is admitted by the identity check and actually descends. The worst a wrongly
-admitted record can do is exactly this: the descent reaches a field no constant column can stand for and the
-case is refused there. Nothing is ever selected at the nested-record domain, so there is no wrong answer to
-be had.
+`Array` written without type arguments names no instance, so the field is refused where it is written, before any constant for it.
 
 <!-- test: error.nested-struct-backing-bare-generic-field -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -610,5 +599,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/enum-nested-struct-backing/error.nested-struct-backing-bare-generic-field.maxon:10:2: Unsupported: field 'managed' of the `Array` backing, which case 'quick' of `enum Task` writes no value for — a struct backing supplies one constant PER CASE for every field, defaults included, because reading one field selects it from every case
+error E2056: specs/enum-nested-struct-backing/error.nested-struct-backing-bare-generic-field.maxon:5:22: 'Array' declares 1 type parameter(s) and is given 0: write 'Array with Element'
 ```

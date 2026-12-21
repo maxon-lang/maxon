@@ -23,15 +23,11 @@ error E3006: Point.maxon:1:10: duplicate definition of 'Point' — already decla
 Directories are separate scopes, so a name two directories each declare for themselves is two names.
 Locals and parameters keep block scope: one may shadow a top-level name.
 
-A bare top-level name resolves the same way for every kind of declaration — types, enums, unions,
-interfaces, typealiases, `let` and `var` bindings and functions — in this order, and the first step that has
-a declaration decides:
-
-1. the reading file's own directory's declaration;
-2. else the project root's;
-3. else the one declaration the file may name;
-4. else it is ambiguous: E3063 for a type name and E3095 for a binding or a function, each listing the
-   qualified spellings that remove the ambiguity.
+A bare top-level name means the reading file's own directory's declaration, for every kind of declaration —
+types, enums, unions, interfaces, typealiases, `let` and `var` bindings and functions. A declaration of another
+directory is named with its module's path (`sub.Box`, and `export.Box` for the project root's), whether the
+reading directory declares the name or not, and a bare name that its own directory does not declare is refused,
+with the qualified spellings of the declarations of that name in other directories.
 
 A program's own declarations may shadow the standard library's and the runtime tier's: they are different
 scopes.
@@ -368,11 +364,11 @@ end 'main'
 42
 ```
 
-<!-- test: a-root-declaration-is-what-the-bare-name-means-beside-a-subdirectorys -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-The root declares an unmarked `type Box` and `sub/` exports another. `other/o.maxon` sees both and declares neither, so its bare
-`Box` is the root's; `sub/box.maxon` means its own directory's, which is nearer than the root's. `main.maxon`
-reaches `sub/`'s through its directory.
+<!-- test: error.a-bare-name-is-not-the-roots-declaration-beside-a-subdirectorys -->
+The root declares an unmarked `type Box` and `sub/` exports another. `other/o.maxon` declares neither, and its bare
+`Box` is refused: the root's declaration is another module's, which is named with its module, and it is the root's
+own. `sub/box.maxon` means its own directory's `Box`, and `main.maxon` reaches `other/` and `sub/` through their
+directories.
 ```maxon
 // --- file: main.maxon
 type Box
@@ -385,7 +381,7 @@ end 'Box'
 
 function main() returns ExitCode
 	let inSub = sub.Box.make()
-	return fromOther() + fromSub() + inSub.w
+	return try other.fromOther() + sub.fromSub() + inSub.w otherwise panic("out of range")
 end 'main'
 
 // --- file: sub/box.maxon
@@ -406,14 +402,13 @@ export function fromOther() returns ExitCode
 	return Box.make().v
 end 'fromOther'
 ```
-```exitcode
-42
+```maxoncstderr
+error E2004: other/specs/top-level-name-scope/error.a-bare-name-is-not-the-roots-declaration-beside-a-subdirectorys.maxon:31:9: Undefined variable 'Box': a declaration of another module is named with its module, as 'sub.Box'; 'Box' is not exported from the project root: mark it 'public' to use it from module other, which lies under the project root's directory: an 'export' that only a module there names is unused (E3092)
 ```
 
-<!-- test: error.a-bare-type-name-is-ambiguous-where-neither-the-readers-directory-nor-the-root-declares-it -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-`a/` and `b/` each export a `type Box`, and `c/` declares none. A bare `Box` in `c/` has no nearer declaration to
-mean, so it is E3063 and lists both directories' spellings.
+<!-- test: error.a-bare-type-name-is-refused-where-neither-the-readers-directory-nor-the-root-declares-it -->
+`a/` and `b/` each export a `type Box`, and `c/` declares none. A bare `Box` in `c/` has no declaration of its own
+directory to mean, so it is refused, and the message lists both directories' spellings.
 ```maxon
 // --- file: a/box.maxon
 export type Box
@@ -441,17 +436,18 @@ end 'readC'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return readC()
+	return c.readC()
 end 'main'
 ```
 ```maxoncstderr
-error E3063: c/<fragment>:22:12: Ambiguous type name 'Box': more than one visible declaration matches it. Qualify it as one of: a.Box, b.Box
+error E2004: c/<fragment>:22:12: Undefined variable 'Box': a declaration of another module is named with its module, as 'a.Box' or 'b.Box'
 ```
 
-<!-- test: error.a-diagnostic-names-a-nested-directorys-type-whose-leaf-directory-also-declares-one -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- test: error.a-missing-field-of-a-nested-directorys-type-whose-leaf-directory-also-declares-one -->
 `deep/` and `sub/deep/` each export a `type Box`, and the file in `sub/deep/` reads a field `Box` does not have. The
-diagnostic names the type as `sub.deep.Box`: the spelling of `deep/`'s type does not stand inside the longer one.
+diagnostic is at that read and names the type `Box` by its own name, with no module, so the message does not say
+which of the two `Box` types it means: the position does. `deep/`'s `Box` and its working read are not involved.
+`sub/deep/`'s function is `public`, so that `app/` can call it.
 ```maxon
 // --- file: deep/box.maxon
 export type Box
@@ -477,23 +473,58 @@ export type Box
 end 'Box'
 
 // --- file: sub/deep/use.maxon
-export function readNested() returns ExitCode
+public function readNested() returns ExitCode
 	return Box.make().zz
 end 'readNested'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return readDeep() + readNested()
+	return try deep.readDeep() + sub.deep.readNested() otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3018: sub/deep/<fragment>:27:20: type 'sub.deep.Box' has no field named 'zz'
+error E3018: sub/deep/<fragment>:27:20: type 'Box' has no field named 'zz'
 ```
 
-<!-- test: error.a-diagnostic-names-a-nested-directorys-type-declared-before-the-leaf-directorys -->
-<!-- skip: language difference: modules are Go's, so an export reaches the tree of its module's parent, where maxon's export reaches the whole project, so the export of a/deep, which app names with its module, is refused to app (E3008) (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-The same pair with the nested directory sorting first (`a/deep/` before `deep/`), so the two orders of one program say
-the same thing.
+<!-- test: error.a-diagnostic-names-a-nested-modules-type-with-the-modules-path-where-another-module-declares-one-of-its-name -->
+`deep/` declares a `type Box` and `sub/deep/` declares another, and the root reads a field that the nested one does not have.
+The diagnostic names the type with its module's path, `sub.deep.Box`, so it is told from the `Box` of `deep/` that the root
+can also name.
+```maxon
+// --- file: deep/box.maxon
+export type Box
+	export let v as ExitCode
+
+	export static function make() returns Box
+		return Box{v: 3}
+	end 'make'
+end 'Box'
+
+export function readDeep() returns ExitCode
+	return Box.make().v
+end 'readDeep'
+
+// --- file: sub/deep/box.maxon
+public type Box
+	export let v as ExitCode
+
+	public static function make() returns Box
+		return Box{v: 5}
+	end 'make'
+end 'Box'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return try deep.readDeep() + sub.deep.Box.make().zz otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E3018: specs/top-level-name-scope/error.a-diagnostic-names-a-nested-modules-type-with-the-modules-path-where-another-module-declares-one-of-its-name.maxon:26:51: type 'sub.deep.Box' has no field named 'zz'
+```
+
+<!-- test: error.a-missing-field-of-a-nested-directorys-type-declared-before-the-leaf-directorys -->
+The same pair with the nested directory sorting first (`a/deep/` before `deep/`): the diagnostic is the same, at the
+read in `a/deep/`, naming `Box` with no module.
 ```maxon
 // --- file: a/deep/box.maxon
 export type Box
@@ -505,7 +536,7 @@ export type Box
 end 'Box'
 
 // --- file: a/deep/use.maxon
-export function readNested() returns ExitCode
+public function readNested() returns ExitCode
 	return Box.make().zz
 end 'readNested'
 
@@ -525,9 +556,49 @@ end 'readDeep'
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	return readDeep() + readNested()
+	return try deep.readDeep() + a.deep.readNested() otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3018: a/deep/<fragment>:13:20: type 'a.deep.Box' has no field named 'zz'
+error E3018: a/deep/<fragment>:13:20: type 'Box' has no field named 'zz'
+```
+
+<!-- test: error.a-hint-offers-only-the-spellings-the-reader-may-name -->
+The root's `Box` is unmarked and `sub`'s is exported. Another directory that reads the bare name is offered `sub.Box`,
+which it may name; the root's `Box` is no spelling it may write, so the refusal says what that declaration needs instead.
+```maxon
+// --- file: box.maxon
+type Box
+	export let v as ExitCode
+
+	static function make() returns Box
+		return Box{v: 1}
+	end 'make'
+end 'Box'
+
+// --- file: sub/box.maxon
+export type Box
+	export let w as ExitCode
+
+	export static function make() returns Box
+		return Box{w: 2}
+	end 'make'
+end 'Box'
+
+export function fromSub() returns ExitCode
+	return Box.make().w
+end 'fromSub'
+
+// --- file: other/o.maxon
+export function fromOther() returns ExitCode
+	return Box.make().v
+end 'fromOther'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return try other.fromOther() + sub.fromSub() otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E2004: other/specs/top-level-name-scope/error.a-hint-offers-only-the-spellings-the-reader-may-name.maxon:26:9: Undefined variable 'Box': a declaration of another module is named with its module, as 'sub.Box'; 'Box' is not exported from the project root: mark it 'public' to use it from module other, which lies under the project root's directory: an 'export' that only a module there names is unused (E3092)
 ```

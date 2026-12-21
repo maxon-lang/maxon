@@ -9,14 +9,13 @@ category: diagnostics
 
 ## Documentation
 
-Tests for lexer behavior at source boundaries: empty source, tokens at EOF, unterminated strings and comments, and special characters.
+Lexer behaviour at source boundaries. A source with no tokens has no `main` (`E3001`). A string that its line or the source ends is unterminated (`E1002`), and an empty character literal is `E2016`. A name, a number or an operator where a declaration is expected, after the last declaration of a source, is the grammar's syntax error `E2010`, `Expected a declaration but got '<token>'`, at the token. Block comments, line endings, stray characters and the byte order mark have cases below.
 
 ## Tests
 
 ### Empty and minimal source
 
 <!-- test: single-char-eof -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -25,7 +24,7 @@ end 'main'
 x
 ```
 ```maxoncstderr
-error E2001: specs/lexer-edge-cases/single-char-eof.maxon:6:1: Expected function declaration, got 'x'
+error E2010: <fragment>:6:1: Expected a declaration but got 'x'
 ```
 
 <!-- test: whitespace-only -->
@@ -54,33 +53,15 @@ let x = "hello
 error E1002: specs/lexer-edge-cases/unterminated-dquote-eof.maxon:2:9: Unterminated string literal
 ```
 
-<!-- test: string-with-newline -->
-<!-- skip: language difference: a single-quoted string ends at its line, where maxon's holds the line break (docs/DIFFERENCES.md: A single-quoted string ends at its line) -->
+<!-- test: a-single-quoted-string-ends-at-its-line -->
+A string of either quote ends at its line: the line break leaves it unterminated, at its opening quote, and
+a newline in a string is written `\n`.
 ```maxon
 let x = 'hel
-
-lo '
+lo'
 ```
 ```maxoncstderr
-error E3001: No 'main' function found
-```
-
-<!-- test: string-with-newline-in-a-body -->
-<!-- skip: language difference: a single-quoted string ends at its line, where maxon's holds the line break (docs/DIFFERENCES.md: A single-quoted string ends at its line) -->
-```maxon
-function main() returns ExitCode
-	let x = 'hel
-lo '
-	print("[{x}]\n")
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-[hel
-lo]
+error E1002: <fragment>:2:9: Unterminated string literal
 ```
 
 <!-- test: unterminated-escape-eof -->
@@ -114,7 +95,6 @@ error E3001: No 'main' function found
 ### Numbers at EOF
 
 <!-- test: integer-eof -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -123,11 +103,10 @@ end 'main'
 42
 ```
 ```maxoncstderr
-error E2001: specs/lexer-edge-cases/integer-eof.maxon:6:1: Expected function declaration, got '42'
+error E2010: <fragment>:6:1: Expected a declaration but got '42'
 ```
 
 <!-- test: hex-eof -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -136,11 +115,10 @@ end 'main'
 0xFF
 ```
 ```maxoncstderr
-error E2001: specs/lexer-edge-cases/hex-eof.maxon:6:1: Expected function declaration, got '0xFF'
+error E2010: <fragment>:6:1: Expected a declaration but got '0xFF'
 ```
 
 <!-- test: binary-eof -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -149,11 +127,10 @@ end 'main'
 0b1010
 ```
 ```maxoncstderr
-error E2001: specs/lexer-edge-cases/binary-eof.maxon:6:1: Expected function declaration, got '0b1010'
+error E2010: <fragment>:6:1: Expected a declaration but got '0b1010'
 ```
 
 <!-- test: octal-eof -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -162,11 +139,10 @@ end 'main'
 0o77
 ```
 ```maxoncstderr
-error E2001: specs/lexer-edge-cases/octal-eof.maxon:6:1: Expected function declaration, got '0o77'
+error E2010: <fragment>:6:1: Expected a declaration but got '0o77'
 ```
 
 <!-- test: float-eof -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -175,24 +151,22 @@ end 'main'
 3.14
 ```
 ```maxoncstderr
-error E2001: specs/lexer-edge-cases/float-eof.maxon:6:1: Expected function declaration, got '3.14'
+error E2010: <fragment>:6:1: Expected a declaration but got '3.14'
 ```
 
 <!-- test: float-exponent-eof -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
 end 'main'
 
-1 e10
+1e10
 ```
 ```maxoncstderr
-error E2001: specs/lexer-edge-cases/float-exponent-eof.maxon:6:1: Expected function declaration, got '1'
+error E2010: <fragment>:6:1: Expected a declaration but got '1'
 ```
 
 <!-- test: number-underscore-eof -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -201,7 +175,7 @@ end 'main'
 1_000
 ```
 ```maxoncstderr
-error E2001: specs/lexer-edge-cases/number-underscore-eof.maxon:6:1: Expected function declaration, got '1_000'
+error E2010: <fragment>:6:1: Expected a declaration but got '1_000'
 ```
 
 <!-- test: bare-hex-prefix-eof -->
@@ -237,8 +211,8 @@ error E1007: specs/lexer-edge-cases/unterminated-block-comment.maxon:2:1: Unterm
 
 <!-- test: block-comment-multiline -->
 ```maxon
-// a
-// b
+/* a
+b */
 ```
 ```maxoncstderr
 error E3001: No 'main' function found
@@ -246,7 +220,7 @@ error E3001: No 'main' function found
 
 <!-- test: empty-block-comment -->
 ```maxon
-//
+/**/
 ```
 ```maxoncstderr
 error E3001: No 'main' function found
@@ -255,7 +229,6 @@ error E3001: No 'main' function found
 ### Operators at EOF
 
 <!-- test: two-char-operator-eof -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -264,11 +237,10 @@ end 'main'
 ==
 ```
 ```maxoncstderr
-error E2001: specs/lexer-edge-cases/two-char-operator-eof.maxon:6:1: Expected function declaration, got '=='
+error E2010: <fragment>:6:1: Expected a declaration but got '=='
 ```
 
 <!-- test: single-equals-eof -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -277,7 +249,7 @@ end 'main'
 =
 ```
 ```maxoncstderr
-error E2001: specs/lexer-edge-cases/single-equals-eof.maxon:6:1: Expected function declaration, got '='
+error E2010: <fragment>:6:1: Expected a declaration but got '='
 ```
 
 <!-- test: single-bang-eof -->
@@ -293,7 +265,6 @@ error E2001: specs/lexer-edge-cases/single-bang-eof.maxon:6:1: unexpected charac
 ```
 
 <!-- test: single-slash-eof -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 ```maxon
 function main() returns ExitCode
 	return 0
@@ -302,7 +273,7 @@ end 'main'
 /
 ```
 ```maxoncstderr
-error E2001: specs/lexer-edge-cases/single-slash-eof.maxon:6:1: Expected function declaration, got '/'
+error E2010: <fragment>:6:1: Expected a declaration but got '/'
 ```
 
 ### Line endings
@@ -457,7 +428,7 @@ error E1010: specs/lexer-edge-cases/stray-curly-quote.maxon:2:9: unexpected char
 <!-- test: question-mark-is-text-in-strings-and-comments -->
 ```maxon
 // is this a comment?
-// or a block comment?
+/* or a block comment? */
 function main() returns ExitCode
 	let q = "why?"
 	let c = '?'

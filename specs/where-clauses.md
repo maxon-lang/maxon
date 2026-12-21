@@ -10,28 +10,28 @@ category: type-system
 ## Documentation
 
 A `where` clause constrains a generic type parameter to require interface conformance:
-`type Box uses T where T is Digest`. Inside the shared generic body the concrete type is unknown, so a
-method call on the constrained parameter (`self.item.digest()`) dispatches through a runtime WITNESS TABLE
-(dictionary-passing) rather than a direct call. At each instantiation (`typealias PointBox = Box with Point`)
+`type Box uses T where T implements Digest`. Inside the generic body the concrete type is unknown, so a
+method call on the constrained parameter (`self.item.digest()`) goes to whichever conformer the type
+argument is. At each instantiation (`typealias PointBox = Box with Point`)
 the compiler checks that the concrete argument conforms to the constrained interface, reporting E3017 if not.
 
-Multiple interfaces on one parameter chain with `and` (`where T is Digest and Tagged`); multiple constrained
-parameters separate with `,` (`where T is Digest, U is Tagged`).
+Multiple interfaces on one parameter chain with `and` (`where T implements Digest and Tagged`); multiple constrained
+parameters separate with `,` (`where T implements Digest, U implements Tagged`).
 
-A witness dispatch's ARGUMENTS obey the same `name:` label grammar and the same label→position slotting as
+A call through a constrained parameter obeys the same `name:` label grammar and the same label-to-position matching as
 any other call (see `parameter-labels.md`), with one documented exemption: because the receiver is an
-interface / type-parameter value rather than a concrete struct, the FIRST argument's label is optional
+interface or type-parameter value rather than a concrete struct, the first argument's label is optional
 whether or not its parameter has a default (`self.item.add(1, b: 2)` and `self.item.add(a: 1, b: 2)` are both legal), while arguments 2 and later must
-still carry one. The labels bind against the INTERFACE's declared parameter names, not the conformer's:
-under dictionary-passing the shared body has no concrete callee to ask, and conformance compares arity and
-types only — several conformers may spell their parameters differently, so the interface's names are the
+still carry one. The labels bind against the interface's declared parameter names, not the conformer's:
+the body has no concrete callee to ask, and conformance compares arity and
+types only, so several conformers may spell their parameters differently and the interface's names are the
 only authoritative vocabulary.
 
 ## Tests
 
 <!-- test: where-clauses.witness-user-dispatch -->
-Dispatch a USER interface method through the witness of a constrained type parameter — the concrete type is
-unknown in `Box.itemDigest`'s shared body, so `self.item.digest()` goes through the `(Point, Digest)` witness.
+Dispatch a user interface method through a constrained type parameter: the concrete type is
+unknown in `Box.itemDigest`'s body, so `self.item.digest()` reaches the `digest` of whichever conformer the type argument is, here `Point`.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -82,8 +82,7 @@ end 'main'
 ```
 
 <!-- test: where-clauses.witness-dispatch-in-loop -->
-The same witness dispatch driven in a loop — the fused witness call and its element borrow must be leak-free
-across iterations.
+The same dispatch driven in a loop: the element borrowed in each iteration is released in each, and nothing leaks across iterations.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -140,8 +139,8 @@ end 'main'
 ```
 
 <!-- test: where-clauses.two-constraints -->
-Two constraints on one parameter (`where T is Digest and Tagged`) reserve two witness slots; a dispatch of
-each interface's method reads its own slot.
+Two constraints on one parameter (`where T implements Digest and Tagged`); a dispatch of
+each interface's method reaches that interface's own method.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -200,8 +199,7 @@ end 'main'
 ```
 
 <!-- test: where-clauses.forward-through-sibling -->
-A generic method that dispatches on `T` reached through a sibling self-call — the caller forwards its own
-witness slot to the sibling (no reload), so both drive the same witness.
+A generic method that dispatches on `T` is reached through a sibling self-call, so both methods drive the same conformer.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -256,11 +254,8 @@ end 'main'
 ```
 
 <!-- test: where-clauses.witness-temporary-arg -->
-The element passed to the container is a TEMPORARY (an rvalue constructor result, not a named binding).
-Its borrow escapes into the container's field, so it is RETAINED (co-owned) at the constructor feed — the
-box holds a real second reference that outlives the temporary's statement, the later witness dispatch reads
-a live element, and the element is freed exactly once: the box's destructor decrefs its co-owned reference,
-then the temporary's own drop releases the last one.
+The element passed to the container is a temporary (a constructor result, not a named binding).
+The box keeps it past the temporary's statement, the later dispatch reads a live element, and the element is freed exactly once, when the box is.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -310,13 +305,7 @@ end 'main'
 ```
 
 <!-- test: where-clauses.int-actual-for-float-formal -->
-An INTEGRAL actual supplied for a `float` interface FORMAL is widened at the witness dispatch, exactly as a
-direct call's argument is (`LowerMaxonToStd.widenIntArgsToFloatParams`). A witness dispatch has no callee
-signature to look the parameter up in, and unwidened, the fused `witnessCall`'s `argFloatMask` — read off
-the already-typed argument VALUES — would declare the argument a GPR/i64 against an impl declaring XMM/f64:
-**x64 would compile clean and answer WRONG** (`movRegImm32 rdx, 2` ahead of `callMem [rbx + 24]`, so
-`k * 2.0` multiplies whatever is left in xmm0) and **wasm would trap `indirect call type mismatch`**. `scale(2)` must therefore read `4.0`, and the second dispatch pins that a genuine `float`
-actual is still passed through untouched (`promoteToFloat` is idempotent).
+An integral actual supplied for a `float` interface formal is widened at the dispatch through the bound, as it is at a direct call: `scale(2)` reads `4.0`, and the second dispatch shows that an actual that is already a `float` is passed through as it is.
 ```maxon
 typealias Coord = int(0 to 1000)
 
@@ -369,11 +358,8 @@ typealias Real = float(f64.min to f64.max)
 ```
 
 <!-- test: where-clauses.float-formal-among-int-formals -->
-The formal→actual MAPPING under the widening above, which a one-off would silently break: the receiver is
-`args[0]` and interface formal `j` is `args[j+1]`, so in `combine(a int, k float, b int)` exactly the MIDDLE
-actual is widened and its two integral neighbours are passed through. Widening the wrong position puts a
-double where the impl declares an `int` (and leaves the `int` where it declares a double), which is a wrong
-answer on x64 and an `indirect call type mismatch` on wasm — neither of which a single-float-formal test can
+The mapping from actual to formal under the widening above: in `combine(a int, k float, b int)` exactly the middle
+actual is widened and its two integral neighbours are passed through as they are, which a single-float-formal test cannot
 see. `1 + 3 + 5` reads `9.0`.
 ```maxon
 typealias Coord = int(0 to 1000)
@@ -425,9 +411,9 @@ typealias Real = float(f64.min to f64.max)
 ```
 
 <!-- test: where-clauses.witness-multi-arg-labelled -->
-The headline unlock: a witness dispatch of a TWO-parameter interface method, spelled the way every other
-Maxon call is spelled — first argument positional, second labelled. The dispatch parses its argument list
-with the label grammar, so `b: 2` is a label and not an expression (which would report `E2004: Undefined
+A call of a two-parameter interface method through a bound, spelled the way every other
+Maxon call is spelled: first argument positional, second labelled. The argument list
+follows the label grammar, so `b: 2` is a label and not an expression (which would report `E2004: Undefined
 variable 'b'`). `7 + 1 + 2` reads 10.
 ```maxon
 typealias Code = int(0 to u32.max)
@@ -475,9 +461,9 @@ end 'main'
 ```
 
 <!-- test: where-clauses.witness-multi-arg-out-of-order -->
-Labels REORDER the arguments against the interface's declaration, exactly as they do at a direct call:
-`combine(1, b: 5, k: 3)` must bind `k = 3` and `b = 5` even though `b` appears first in source.
-`1*100 + 3*10 + 5` reads 135, and every wrong slotting reads something else (source order would give 153).
+Labels reorder the arguments against the interface's declaration, exactly as they do at a direct call:
+`combine(1, b: 5, k: 3)` binds `k = 3` and `b = 5` even though `b` appears first in source.
+`1*100 + 3*10 + 5` reads 135, and every wrong matching reads something else (source order would give 153).
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -524,9 +510,9 @@ end 'main'
 ```
 
 <!-- test: where-clauses.witness-multi-arg-first-arg-labelled -->
-A LABELLED FIRST ARGUMENT is accepted at an interface / type-parameter receiver — the one documented
+A labelled first argument is accepted at an interface or type-parameter receiver, the one documented
 exemption from the rule `parameter-labels.md` states, because the receiver's concrete type is unknown in the
-shared body and the label binds against the interface. A concrete-struct receiver rejects it with E2052
+body and the label binds against the interface. A concrete-struct receiver rejects it with E2052
 when the parameter has no default (`parameter-labels.md`'s `error-method-first-arg-named`). Same call, same
 answer as `witness-multi-arg-labelled`: 10.
 ```maxon
@@ -575,10 +561,7 @@ end 'main'
 ```
 
 <!-- test: where-clauses.witness-multi-arg-ranged-return -->
-Regression pin for the under-supplied garbage-read, in the shape that makes it LOUD rather than silent.
-With a NARROW ranged return (`int(0 to 1000)`), an under-supplied `self.item.add(1)` would leave its
-missing second actual in an uninitialised register, so `7 + 1 + <garbage>` would leave the alias's range
-and the program would die in the impl with `panic: Range check failed`. The labelled call is exact by construction: `7 + 1 + 2` reads 10, in range.
+With a narrow ranged return (`int(0 to 1000)`), the labelled call supplies both actuals, so `7 + 1 + 2` reads 10, in range.
 ```maxon
 typealias Small = int(0 to 1000)
 
@@ -626,25 +609,11 @@ end 'main'
 
 <!-- test: where-clauses.witness-exitcode-return-high -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-⚠ **THIS CASE RUNS ON WINDOWS ONLY, WHICH LOSES THE ONE LANE ITS DEFECT LIVES ON (wasm).**
-`return 4000000000` is E3005 on every other target — `ExitCode` is `int(0 to 255)` there — so those lanes
-cannot express this program, which is what the `unsupported-targets:` restriction says. It cannot be re-pinned on
-wasm through any other type, and the reason it cannot (plus the array-element route that looks like a
-substitute and measurably is not) is stated once, in `exit-code-range.md`'s *"What the narrowing costs
-the other lanes"*.
+This case runs on Windows alone: `return 4000000000` is E3005 on every other target, where `ExitCode` is `int(0 to 255)`, so those targets cannot express this program, which is what the `unsupported-targets:` restriction says. The reason no other type can stand in for it is stated once, in `exit-code-range.md`'s "What the narrowing costs the other lanes".
 
-⭐⭐ **AN `ExitCode` RETURNED THROUGH A WITNESS, ABOVE 2^31.** `ExitCode` is the only builtin
-type NAME whose tag carries a sub-64 width — a **u32** (`valueTagToStdType`) — and an interface stores its
-method return type as a rendered source STRING, so a witness dispatch RE-DERIVES that width from the name.
-`where-clauses.witness-multi-arg-ranged-return` above already pins that a compiler-owned name survives the
-round trip; what it cannot pin is the VALUE, because every case in this file returns a small number, and a
-small number is the same under either extension rule.
+An `ExitCode` returned through the bound, above 2^31: a result that wide must come back as the number it is, so every case in this file that returns a small number cannot show it.
 
-On wasm the recovered u32 lives in an `i32` and must be widened back to the `i64` world every Maxon value
-inhabits. Widened with `i64.extend_i32_s`, reading a u32's top bit as a sign, wasm prints **-294967296**
-where the host prints `4000000000`. That is silent on every register target, where the value never leaves
-its 64-bit GPR, which is why it needs a case that reads the number back rather than returning it as a
-process status (the OS truncates an exit code, so `exitcode` alone could never catch this).
+A narrower integer type that is widened with its sign would print a negative number on a target that holds it in 32 bits, where the host prints `4000000000`. The case reads the number back and prints it, since a process status is truncated by the OS and `exitcode` alone could never catch this.
 ```maxon
 typealias Num = int(0 to 10)
 
@@ -728,14 +697,7 @@ error E3017: specs/where-clauses/where-clauses.error.instantiate-nonconforming.m
 ```
 
 <!-- test: error.a-where-constraint-is-checked-at-an-INFERRED-instantiation -->
-⭐⭐ **AN INSTANTIATION NEED NOT BE SPELLED, AND THE ONE THAT IS NOT IS CHECKED TOO.**
-`checkWhereConstraints` walks the instantiation SITES a program records, and a `typealias` is only one of
-the provenances that mints one — a bare generic factory binding `T` from its own argument mints another.
-An instance with no recorded site would be invisible to this check, and the consequence would not be a
-missed diagnostic but a COMPILER PANIC two tiers down: *"witnessSlotImpl: no conformance selected a member
-for slot 'int.Sized.size' — this table is being built for a conformance that was never validated"*. The
-same program spelled `typealias IntBox = Box with Whole` is refused the same way, which is what makes
-this case about the PROVENANCE and not about the rule.
+An instantiation need not be spelled, and one that is not is checked too: a bare generic factory that binds `T` from its own argument is an instance as much as a `typealias` is, and a type argument that does not meet the constraint is refused where the instance is made. The same program spelled `typealias IntBox = Box with Whole` is refused the same way, so this case is about how the instance arises and not about the rule.
 ```maxon
 typealias Whole = int(i64.min to i64.max)
 
@@ -765,10 +727,7 @@ error E3017: specs/where-clauses/error.a-where-constraint-is-checked-at-an-INFER
 ```
 
 <!-- test: where-clauses.error.witness-arg-missing-label -->
-The label grammar is the SAME rule at a witness dispatch as anywhere else: arguments 2 and later must carry
-a `name:` label. `parseWitnessMethodOnValue` parses its arguments through the label rule rather than a bare
-comma loop that would silently accept this call. E2053 is raised by `consumeArgLabel` — the one copy
-of the syntactic rule — and anchored on the offending argument, exactly as a direct call's is.
+The label grammar is the same at a dispatch through a bound as anywhere else: arguments 2 and later must carry a `name:` label. E2053 is anchored on the offending argument, exactly as a direct call's is.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -815,10 +774,7 @@ error E2053: specs/where-clauses/where-clauses.error.witness-arg-missing-label.m
 ```
 
 <!-- test: where-clauses.error.witness-too-few-args -->
-An UNDER-SUPPLIED witness dispatch is E3036, from the same `slotCallArgs` a direct call is checked by.
-Without an arity check the missing actual would leave an uninitialised register in the argument slot and
-the call would return it, so the program would compile clean and exit on garbage.
-The arity error anchors on the call itself (the method name), matching `SemanticCheck.validateCall`.
+An under-supplied dispatch through a bound is E3036, as a direct call is. The program is refused where it is written, and the arity error anchors on the call itself (the method name).
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -865,9 +821,7 @@ error E3036: specs/where-clauses/where-clauses.error.witness-too-few-args.maxon:
 ```
 
 <!-- test: where-clauses.error.witness-too-many-args -->
-The other direction of the same check: one declared formal, two actuals. Arity is tested BEFORE any label is
-resolved (`slotCallArgs`'s first act), so the surplus argument is reported as an arity error and not as an
-unknown label — the same order a direct call is checked in.
+The other direction of the same check: one declared formal, two actuals. Arity is tested before any label is resolved, so the surplus argument is reported as an arity error and not as an unknown label, in the same order a direct call is checked.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -914,8 +868,8 @@ error E3036: specs/where-clauses/where-clauses.error.witness-too-many-args.maxon
 ```
 
 <!-- test: where-clauses.error.witness-unknown-label -->
-A label naming no parameter of the INTERFACE method is E3037. The vocabulary is the interface's, not the
-conformer's — under dictionary-passing the shared body has no concrete callee to ask, and conformance
+A label naming no parameter of the interface method is E3037. The vocabulary is the interface's, not the
+conformer's: the body has no concrete callee to ask, and conformance
 compares arity and types only, so several conformers may spell their parameters differently.
 ```maxon
 typealias Code = int(0 to u32.max)
@@ -1011,15 +965,7 @@ error E3038: specs/where-clauses/where-clauses.error.witness-duplicate-label.max
 ```
 
 <!-- test: where-clauses.error.operator-witness-wrong-arity -->
-A constraint whose method has the protocol's NAME and the protocol's RESULT but the wrong ARITY is not the
-protocol, and `==` may not dispatch it. An operator has exactly one operand to give, so the formal count is
-as much a part of "is this `Equatable`?" as the result type and the (absent) `throws` clause are —
-the third hole in the same wall, beside the `.method()` form's own arity check against the interface.
-⚠ **Unchecked, this program compiles CLEAN and the impl reads its unsupplied second `Self` formal out of
-an uninitialised argument register, dereferencing it** (exit 7 from `b.x == 3` on a formal that was never
-passed) — a silent wrong answer one page fault from a
-crash. It reports the same E3005 as no constraint at all, because the author's cure is the same sentence.
-Target-independent.
+A constraint whose method has the protocol's name and the protocol's result but the wrong arity is not the protocol, and `==` may not dispatch it. An operator has exactly one operand to give, so the formal count is as much a part of "is this `Equatable`?" as the result type and the absent `throws` clause are. It reports the same E3005 as no constraint at all, because the author's cure is the same sentence.
 ```maxon
 typealias Integer = int(0 to u32.max)
 
@@ -1063,17 +1009,7 @@ error E3005: specs/where-clauses/where-clauses.error.operator-witness-wrong-arit
 ```
 
 <!-- test: where-clauses.error.operator-witness-wrong-formal-type -->
-A constraint whose method has the protocol's NAME, the protocol's RESULT and the protocol's ARITY but
-declares its formal as something other than `Self` is not the protocol either — the FOURTH hole in the same
-wall, and the twin of `operator-witness-wrong-arity` above. An operator's one operand is a value of `T`, so
-what the formal is TYPED is as much a part of "is this `Equatable`?" as how many there are.
-`requireGenuineSelfArgs` cannot cover it: it validates the actuals sitting at `Self` formals, and an
-interface like this one declares none. ⚠ **Unchecked, this program compiles CLEAN and `self.a == self.b`
-hands the RECEIVER'S `T` POINTER to a formal the impl reads as an `int`, so `equals` compares a pointer
-against `7` and answers `false` for two equal values** — a silent wrong answer. The `float` twin is worse (the
-witness float-widening `cvtsi2sd`s that pointer) and a `String` formal is an outright type confusion, an
-unmanaged struct pointer read through a managed header. Same E3005, because the author's cure is the same
-sentence. Target-independent.
+A constraint whose method has the protocol's name, result and arity but declares its formal as something other than `Self` is not the protocol either, and the twin of `operator-witness-wrong-arity` above. An operator's one operand is a value of `T`, so what the formal is typed is as much a part of "is this `Equatable`?" as how many there are. It reports the same E3005, because the author's cure is the same sentence.
 ```maxon
 typealias Integer = int(0 to u32.max)
 
@@ -1117,10 +1053,9 @@ error E3005: specs/where-clauses/where-clauses.error.operator-witness-wrong-form
 ```
 
 <!-- test: where-clauses.error.operator-witness-wrong-formal-type-comparable -->
-The `Comparable` half of `operator-witness-wrong-formal-type`, so the check is pinned for BOTH protocols
-rather than only one — `<`/`>`/`<=`/`>=` read the same formals off the same
-synthesized interface, and a `compare` taking anything but `Self` is no more `Comparable` than a
-non-`Self` `equals` is `Equatable`. Target-independent.
+The `Comparable` half of `operator-witness-wrong-formal-type`, so the check is pinned for both protocols
+rather than only one: `<`/`>`/`<=`/`>=` read the same formals, and a `compare` taking anything but `Self` is no more `Comparable` than a
+non-`Self` `equals` is `Equatable`.
 ```maxon
 typealias Integer = int(0 to u32.max)
 
@@ -1164,10 +1099,8 @@ error E3005: specs/where-clauses/where-clauses.error.operator-witness-wrong-form
 ```
 
 <!-- test: witness-mutation-of-let-argument-is-written -->
-⭐⭐ **THE WRITE REACHES THE GENERIC ROUTE THROUGH THE REQUIREMENT'S DECLARATION.**
-`Box.run(dest)` forwards `dest` into `self.item.grow(dest)`, which names no callee — the body is compiled ONCE
-against the opaque `T` and the jump goes through a witness table. What it DOES name is a REQUIREMENT, and
-`Grower.grow` declares its `dest` `mutable` (every conformer spells it the same), so `Box.run` writes its
+The write reaches the array through the requirement's declaration. `Box.run(dest)` forwards `dest` into `self.item.grow(dest)`, which names no callee: the body is written once against the opaque `T`. What it does name is a requirement, and
+`Grower.grow` declares its `dest` `mutates` (every conformer spells it the same), so `Box.run` writes its
 `dest`. A `let` forbids only reassigning `a`, and an array is written in place and never rebound, so
 `b.run(a)` over a `let`-bound array pushes into the array `a` names and the read finds `9`.
 
@@ -1220,10 +1153,9 @@ end 'main'
 ```
 
 <!-- test: witness-mutation-of-var-argument-allowed -->
-⭐ **THE TWIN OF THE CASE ABOVE, AND THE ONE THAT MATTERS: THE SAME PROGRAM WITH `var a`.**
-The write reaches the array the BINDING names, whatever the route — a refusal that fired on the dispatch rather than on the
-subject would take this program with it, and nothing else in this file would notice. Answers 9: the push
-happened, through the witness table, into an array the program declared mutable.
+The twin of the case above: the same program with `var a`. The write reaches the array the binding names, whatever the route, so a refusal that fired on the call rather than on the
+write would take this program with it. Answers 9: the push
+happened, through the interface, into an array the program declared with `var`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1271,10 +1203,9 @@ end 'main'
 ```
 
 <!-- test: witness-forwarding-a-let-argument-to-a-reader-allowed -->
-⭐ **THE SECOND CONTROL: A `let` ARRAY FORWARDED THROUGH THE IDENTICAL SHAPE TO A CONFORMER THAT ONLY
-READS.** The summary is a UNION over conformers, so this is what says the union is over what the bodies
-actually do rather than over the fact that a dispatch happened at all. `Summer.total` writes nothing, so
-`Box.run` writes nothing, so the `let` is fine. Answers 0 — an empty array's count.
+The second control: a `let` array forwarded through the identical shape to a conformer that only
+reads. Whether the `let` is refused follows what every conformer's body does, not the fact that a call through the bound happened at all. `Summer.total` writes nothing, so
+`Box.run` writes nothing, so the `let` is fine. Answers 0, an empty array's count.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1321,10 +1252,9 @@ end 'main'
 ```
 
 <!-- test: where-clauses.constraint-interface-declared-below -->
-A `where` constraint's interface is resolved WHOLE-PROGRAM, so writing the `interface` BELOW the
-generic type it constrains is legal — the identical program with the interface written above compiles
-and returns the identical answer. A resolution that walked only THIS FILE's interfaces as the linear parse
-had recorded them so far would refuse it with `E2015 … not declared before its constrained use`.
+A `where` constraint's interface is resolved across the whole program, so writing the `interface` below the
+generic type it constrains is legal: the identical program with the interface written above compiles
+and returns the identical answer.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -1375,10 +1305,9 @@ end 'main'
 ```
 
 <!-- test: where-clauses.constraint-interface-in-a-later-file -->
-The same fact across FILES, which is the commoner shape: the constrained type is in the
+The same fact across files, which is the commoner shape: the constrained type is in the
 earlier-sorting file and the `interface` it names is in the later one, so no declaration order within
-a file can rescue it. It resolves because the interface index is built from EVERY file's tokens
-before ANY file is parsed.
+a file can rescue it. It resolves because the interface is found in every file of the program.
 ```maxon
 // --- file: a.maxon
 typealias Code = int(0 to u32.max)
@@ -1430,8 +1359,8 @@ end 'Digest'
 42
 ```
 
-A requirement whose RETURN type is a generic-alias instance (`IntArray = Array with Integer`), called
-through a `where T is Maker` type parameter. The requirement's return is the instance itself, so
+A requirement whose return type is a generic-alias instance (`IntArray = Array with Integer`), called
+through a `where T implements Maker` type parameter. The requirement's return is the instance itself, so
 `self.item.make()` is the array and `get(0)` reads the 42 the conformer pushed.
 
 <!-- test: where-clauses.witness-return-generic-instance -->
@@ -1482,7 +1411,7 @@ end 'main'
 ```
 
 <!-- test: where-clauses.error.witness-return-keeps-the-requirements-alias -->
-A requirement's declared return alias is the type of the call's result, through a `where T is Maker`
+A requirement's declared return alias is the type of the call's result, through a `where T implements Maker`
 type parameter exactly as through a direct call: `Other` is a second alias of the same instance, so the
 result of `self.item.make()` does not fit an `Other` parameter.
 ```maxon
@@ -1537,7 +1466,7 @@ error E3005: specs/where-clauses/where-clauses.error.witness-return-keeps-the-re
 ```
 
 <!-- test: where-clauses.witness-requirement-returning-byte-array-throws-through-two-conformers -->
-A throwing requirement returning `ByteArray`, called through a `where T is Transform` type parameter of a
+A throwing requirement returning `ByteArray`, called through a `where T implements Transform` type parameter of a
 generic function, propagated with `try` and caught with `otherwise`: each conformer's result reaches the
 caller as the array, and a refusal reaches it as the error.
 ```maxon
@@ -1628,8 +1557,8 @@ end 'main'
 ```
 
 <!-- test: where-clauses.constraint-interface-generic-alias-formal -->
-An interface requirement whose parameter type is a GENERIC-ALIAS instance (`IntArray = Array with
-Integer`), met by a conformer spelling the same alias and dispatched through a `where T is Summer`
+An interface requirement whose parameter type is a generic-alias instance (`IntArray = Array with
+Integer`), met by a conformer spelling the same alias and called through a `where T implements Summer`
 parameter with an `IntArray` argument.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1682,23 +1611,8 @@ end 'main'
 42
 ```
 
-⚠ **THE COST OF ONE BUILDER FOR AN INTERFACE, PINNED.** The interface index reads the WHOLE declaration
-through `Parser.readInterfaceDeclaration` — the one builder, which is the point — rather than keeping a
-separate header-only arity store, and that read is TOLERANT: an `interface` whose body will not parse
-records NOTHING, not even its name and `uses` arity, so its name resolves to nothing at every parse-time
-door.
-
-The consequence is a DIAGNOSTIC one and only that. Every program that lands here is a program the real
-parse refuses on its own line, so no wrong program is ever accepted — but the reject below is raised at the
-DISPATCH, in a body that parses before the broken `interface` is reached. The sentence may not claim the
-interface is undeclared (it is declared, eight lines down), so it names both causes.
-
-The program reports both errors — the dispatch's reject and the real `E2010` from the `interface`
-declaration — because the rejected body is abandoned on its own and the rest of the file is still read. The same
-shape with the broken `interface` in a LATER FILE reports the same two.
-
 <!-- test: where-clauses.error.constraint-interface-unreadable -->
-<!-- skip: language difference: the use of an interface that a syntax error abandoned is a consequence of that error, which is not reported again, where maxon adds an E2015 at the use (docs/DIFFERENCES.md: The use of an interface that a syntax error abandoned is a consequence of that error) -->
+An interface whose declaration has a syntax error is reported once, at the error; the `where` constraint that names it is a consequence and is not reported again.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -1717,7 +1631,7 @@ end 'Point'
 type Box uses T where T implements Digest
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 
@@ -1734,29 +1648,18 @@ interface Digest
 end 'Digest'
 
 function main() returns ExitCode
-	return PointBox.create(Point.create(42)).go()
+	return try PointBox.create(Point.create(42)).go() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:20:20: Unsupported: the `where` constraint interface 'Digest' does not resolve — no file in this program declares a readable `interface` of that name, so it is either misspelled or an `interface` whose own declaration fails to parse
-error E2010: <fragment>:28:17: Expected identifier but got ','
+error E2010: <fragment>:32:17: Expected ')' but got ','
 ```
 
 ### An `extends`-inherited requirement is dispatchable through the constraint that inherits it
 
-A `where` constraint names ONE interface, but the requirements it supplies are that interface's TRANSITIVE
-set — its own and its `extends` parents'. `interfaceWitnessSlots` computes that list once, and both the
-witness-table BUILDER and the dispatch RESOLVER read it, so the slot a call compiles is the slot the blob
-fills. ⚠ **The dispatch walks the chain as the CONFORMANCE CHECK does**: were only the check to walk it, a
-conformer would be required to supply `Base.label()` with no slot in any table to put it in, and calling it
-would be refused outright with `E2015 … no `where` constraint on this type parameter declares a method
-'label'` — a refusal of a legal program, on a constraint that does declare it.
+A `where` constraint names one interface, but the requirements it supplies are that interface's transitive set, its own and its `extends` parents'. A requirement a parent declares is dispatched through the constraint that inherits it, and a conformer is asked for it, so calling it is no refusal of a legal program.
 
-⚠ **THE TWO RESULTS ARE COMBINED POSITIONALLY (`* 10 +`) AND NOT SUMMED, WHICH IS THE WHOLE ASSERTION.**
-`7 + 1` is `8` whichever slot each call reads, so a summed expectation would be satisfied by a compiler that
-resolved both requirements and numbered their slots the wrong way round — the silent wrong-function-pointer
-the shared slot list exists to make unrepresentable, passing green. `71` is reached only by the correct pairing; the
-swap reads `17`. Target-independent.
+The two results are combined positionally (`* 10 +`) and not summed, which is the whole assertion: `7 + 1` is `8` whichever requirement each call reaches, so a sum would pass on a compiler that swapped them. `71` is reached only by the correct pairing; swapped, the program reads `17`.
 
 <!-- test: where-clauses.inherited-requirement-dispatch -->
 ```maxon
@@ -1814,11 +1717,11 @@ end 'main'
 71
 ```
 
-### A child interface requirement beside an inherited one: two slots, two impls
+### A child interface requirement beside an inherited one: two requirements, two impls
 
-`Base.label()` and `Derived.scaled(width)` are two requirements and take two witness slots. The two calls below
-must reach DIFFERENT impls, which is what `7` and `21` prove: a single slot serving both would return one of
-them twice. Target-independent.
+`Base.label()` and `Derived.scaled(width)` are two requirements. The two calls below
+must reach different impls, which is what `7` and `21` prove: one impl serving both would return one of
+them twice.
 
 <!-- test: where-clauses.a-child-requirement-and-an-inherited-one-reach-different-impls -->
 ```maxon
@@ -1875,19 +1778,13 @@ end 'main'
 28
 ```
 
-### A DIAMOND gives the shared ancestor ONE slot, not two
+### A diamond gives the shared ancestor one requirement, not two
 
-`Both extends Left, Right` where `Left` and `Right` each extend `Root` reaches `Root` twice. The walk's
-`visited` set — keyed by interface NAME, the same key the registry is — makes the second arrival contribute
-nothing, so `Root.base()` occupies exactly one slot and the table has four rather than five. Two slots for
-one requirement would not be a wasted word: every slot after the duplicate shifts, and the resolver and the
-builder would have to agree on the same duplication to stay in step.
+`Both extends Left, Right` where `Left` and `Right` each extend `Root` reaches `Root` twice, and `Root.base()` is one requirement: a call to it reaches one function, and the other three requirements are reached each by its own call.
 
-⚠ **THE FOUR RESULTS ARE A BASE-5 NUMERAL, NOT A SUM, AND THAT IS THE ASSERTION.** Any sum of the four is
-invariant under all 24 permutations of the slots, so it pins only that every requirement RESOLVES — never
-which slot each call reads, which is the failure the shared slot list exists to prevent. As digits `1 2 3 4` of a
-positional numeral the answer is `194` for the correct numbering and a different value for every one of the
-other 23. Target-independent.
+The four results are a base-5 numeral, not a sum, and that is the assertion. Any sum of the four is
+the same whichever requirement each call reaches, so it would pin only that every requirement resolves. As digits `1 2 3 4` of a
+positional numeral the answer is `194` when each call reaches its own requirement and a different value for every other pairing.
 
 <!-- test: where-clauses.diamond-inherited-requirement -->
 ```maxon
@@ -1960,21 +1857,11 @@ end 'main'
 
 ### The diamond split across TWO CONSTRAINTS: one requirement reached twice is still one requirement
 
-The case above closes the diamond inside ONE interface, where `interfaceWitnessSlots`' `visited` set sees
-both arrivals. `where T is Left and Right` splits the same diamond across two CONSTRAINTS, and no `visited`
-set spans them — the name search walks each constraint's own slot list and collects `Root.base()` once from
-each. ⚠ **Read as two claimants that would be E3114 on a legal program, with a message naming the
-requirement as its own rival: `'base' … is provided by both Root.base() returns Code and Root.base() returns
-Code`.** The
-two entries are two ROUTES to one requirement: `ConformanceCheck` files the accepted member under
-(conformer, DECLARING interface, method name), and both `__witness_Widget.Left` and `__witness_Widget.Right`
-stamp their `base` slot from that one filing — so either route binds the same function pointer, and the
-second entry is dropped rather than counted (`witnessCandidateAlreadyCollected`).
+The case above closes the diamond inside one interface. `where T implements Left and Right` splits the same diamond across two constraints, and `Root.base()` is still one requirement that both reach: it is not ambiguous, and the call binds the one function the conformer declares.
 
-⚠ **THE THREE RESULTS ARE POSITIONAL, NOT SUMMED.** `1 + 2 + 3` is `6` under every permutation, so a sum
-would pass on a compiler that merely stopped refusing — including one that bound `base` to `Left`'s slot 0
-and returned `left`'s answer for it. `123` is reached only when the inherited requirement AND both
-constraints' own requirements each read their own slot. Target-independent.
+The three results are positional, not summed. `1 + 2 + 3` is `6` whichever requirement each call reaches, so a sum
+would pass on a compiler that merely stopped refusing. `123` is reached only when the inherited requirement and both
+constraints' own requirements each reach their own.
 
 <!-- test: where-clauses.shared-ancestor-through-two-constraints -->
 ```maxon
@@ -2036,12 +1923,7 @@ end 'main'
 
 ### The OPERATOR path: two constraints that each `extends Equatable` supply ONE `equals`
 
-The same shape on the operator path, which reaches it through a different filter — `witnessTargetIsProtocol`
-keeps every candidate shaped like `Equatable.equals`, and both routes to the inherited requirement are.
-⚠ **Refused, this would produce the E3114 `Equatable.equals … and Equatable.equals`**, one sentence naming
-one requirement twice. It must not be confused with `where-clauses.error.ambiguous-operator-witness` below,
-which is two DISTINCT declaring interfaces (`Equatable` and `AlsoEquatable`) and stays refused: that pair
-files under two impl keys and can hold two different members. Target-independent.
+The same shape through an operator: two constraints that each extend `Equatable` supply one `equals`, so `==` binds it and is not ambiguous. It must not be confused with `where-clauses.error.ambiguous-operator-witness` below, which is two distinct declaring interfaces (`Equatable` and `AlsoEquatable`) and stays refused: that pair can hold two different members.
 
 <!-- test: where-clauses.shared-equatable-through-two-constraints -->
 ```maxon
@@ -2098,12 +1980,11 @@ end 'main'
 112
 ```
 
-### The NEGATIVE control: a name no interface in the chain declares is still refused
+### The negative control: a name no interface in the chain declares is still refused
 
-The transitive walk widens what a constraint provides; it must not make the refusal vacuous. `Derived`
-inherits `label` from `Base` and declares `extra` itself, and neither is `missing` — so the call is refused,
-and the sentence is TRUE of every interface in the chain. Without this the two cases above would be
-satisfied by a resolver that had simply stopped refusing anything. Target-independent.
+The walk through the parents widens what a constraint provides; it must not make the refusal vacuous. `Derived`
+inherits `label` from `Base` and declares `extra` itself, and neither is `missing`, so the call is refused,
+and the sentence is true of every interface in the chain.
 
 <!-- test: where-clauses.error.no-constraint-declares-method -->
 ```maxon
@@ -2157,12 +2038,10 @@ error E2015: <fragment>:36:20: Unsupported: no requirement named 'missing' is pr
 
 ### Two requirements of one name and one arity are AMBIGUOUS, not a first-wins pick
 
-`Derived extends Base` where BOTH declare `label()` leaves two requirements the call could equally mean, in
-two distinct slots. They resolve to the same member here, but the slots are still two and a dispatch
-compiles exactly one offset — so there is nothing to choose by, and choosing the first is a silent wrong
-function pointer the moment the two slots differ. E3114 names both claimants by their DECLARING interface,
-which is the interface the author has to edit, and spells each through `assembleMethodSignature` — the same
-`name(p t) returns r` the conformance diagnostics already print a requirement with. Target-independent.
+`Derived extends Base` where both declare `label()` leaves two requirements the call could equally mean.
+They resolve to the same member here, but there is nothing to choose by, and choosing the first would be a wrong
+call the moment the two differ. E3114 names both claimants by their declaring interface,
+which is the interface the author has to edit, and spells each as `name(p t) returns r`, the way the conformance diagnostics print a requirement.
 
 <!-- test: where-clauses.error.ambiguous-inherited-requirement -->
 ```maxon
@@ -2212,20 +2091,20 @@ error E3114: <fragment>:32:20: 'label' taking 0 argument(s) is provided by both 
 
 ### Several requirements of one name and NONE of the call's arity
 
-E3036 names ONE callee and ONE expected count, which cannot be written when several requirements of the name
+E3036 names one callee and one expected count, which cannot be written when several requirements of the name
 exist and the call matches none: blaming an arbitrary one prints a true sentence about the wrong
-requirement. E3115 lists them all instead. ⚠ With a SINGLE requirement of the name there is nothing to
-select between and the arity is E3036's to report — that is what `where-clauses.error.witness-too-few-args`
-above pins. Target-independent.
+requirement. E3115 lists them all instead. With a single requirement of the name there is nothing to
+select between and the arity is E3036's to report, which is what `where-clauses.error.witness-too-few-args`
+above pins.
 
 ### The OPERATOR path refuses an ambiguity too, and for the same reason
 
-`==` searches the constraints for `equals` and then requires the hit to BE `Equatable` — result, `throws`
-and formals. That test is a FILTER over every candidate rather than a verdict on the first name match,
-which is what keeps a look-alike constraint from MASKING a real one. Two constraints that are both genuinely
-protocol-shaped are the other half of the same rule: they are two distinct witness slots holding two
+`==` searches the constraints for `equals` and then requires the hit to be `Equatable`: result, `throws`
+and formals. That test filters every candidate rather than judging the first name match,
+which keeps a look-alike constraint from masking a real one. Two constraints that are both genuinely
+`Equatable`-shaped are the other half of the same rule: they are two distinct requirements met by two
 distinct conformers' impls, so "both are `Equatable`" does not make them interchangeable, and the operator
-would silently take whichever was written first. Same E3114 as the `.method()` form. Target-independent.
+would silently take whichever was written first. Same E3114 as the `.method()` form.
 
 <!-- test: where-clauses.error.ambiguous-operator-witness -->
 ```maxon
@@ -2272,17 +2151,10 @@ error E3114: specs/where-clauses/where-clauses.error.ambiguous-operator-witness.
 
 ### A `static` requirement is NOT reachable through a type parameter
 
-A `static` member has no receiver, so a value of `T` cannot dispatch one — a resolver matching a requirement
-by NAME ALONE would bind the static's slot anyway, prepending a receiver the callee has no parameter for.
-**On the program below, x64-windows would then compile clean and return 7 (the right answer, by ABI luck —
-the spurious receiver lands in an argument register the zero-parameter callee never reads), while
-`--target=wasm32-wasi` would compile clean and then trap `indirect call type mismatch` at runtime.**
-`call_indirect` checks the declared functype against the target's own, so wasm caught what x64's
-registers let slide: the slot's signature genuinely disagrees with the callee's.
+A `static` member has no receiver, so a value of `T` cannot dispatch one: the call is refused, since binding it by name alone would hand the callee a receiver it has no parameter for.
 
 Neither existing message could be reused. E3036's is about an argument COUNT (it is what the same call shape
-gets on a CONCRETE receiver — `'Widget.origin' expects 0 argument(s) but 1 were provided` — counting the
-receiver as an argument), and E2015's `no `where` constraint … declares a method 'origin'` would be FALSE:
+gets on a CONCRETE receiver, `'Widget.origin' expects 0 argument(s) but 1 were provided`), and E2015's `no `where` constraint … declares a method 'origin'` would be FALSE:
 the constraint declares it, as a static. Target-independent.
 
 <!-- test: where-clauses.error.static-requirement-through-type-param -->
@@ -2335,8 +2207,8 @@ error E3116: <fragment>:33:20: 'Origin.origin' is a `static` requirement, and a 
 ### The ESCAPE HATCH: a `static` member is reached on the CONCRETE type, and still is
 
 The refusal above is only safe because the capability has a route, so the route is pinned beside it. `Widget`
-is named outright, which is the one thing a `where` constraint does not tell you — and the same body still
-dispatches an INSTANCE requirement through the witness, so the two forms are proved to coexist. Returns
+is named outright, which is the one thing a `where` constraint does not tell you, and the same body still
+dispatches an instance requirement through the bound, so the two forms are shown to coexist. Returns
 `2 + 7`.
 
 <!-- test: where-clauses.concrete-static-beside-witness-dispatch -->
@@ -2388,14 +2260,7 @@ end 'main'
 
 ### The OPERATOR path has the SAME hole, one door over
 
-`witnessTargetIsProtocol` decides whether a constraint's `equals` IS `Equatable` by comparing the result
-type, the `throws` clause, the formals — and the RECEIVER KIND, without which a `static equals` would pass a
-shape test the protocol's own instance method defines. **On the program below with the comparison reached
-(`a.seed` 7, `b.seed` 1, so the answer is `false`), x64-windows would compile clean and return `true` — the
-static impl reads the RECEIVER as its `other`, not the right operand, a SILENT WRONG ANSWER — and wasm would
-trap `indirect call type mismatch`.** A static look-alike is no more `Equatable` than a throwing one or a
-wrong-arity one, so it takes the same E3005 those take: the author's cure is the
-same sentence. Target-independent.
+A constraint's `equals` is `Equatable` only when its result, its `throws` clause, its formals and its receiver kind match the protocol's: a `static equals` would read the receiver as its `other`, and the comparison would answer wrongly. A static look-alike is no more `Equatable` than a throwing one or a wrong-arity one, so it takes the same E3005 those take: the author's cure is the same sentence.
 
 <!-- test: where-clauses.error.static-operator-witness -->
 ```maxon
@@ -2550,7 +2415,7 @@ end 'main'
 
 ### Basic where clause with Map
 
-Map requires `Key is Hashable`. String implements Hashable, so this should work:
+Map requires `Key implements Hashable`. String implements Hashable, so this should work:
 
 <!-- test: where-clauses.map-basic -->
 
@@ -2607,9 +2472,7 @@ end 'main'
 Using a type that doesn't implement Hashable as a Map key should produce a compile error:
 
 <!-- test: where-clauses.constraint-violation -->
-⚠ **TWO LINES, BECAUSE `Map` DECLARES TWO CONSTRAINTS.** `stdlib/Map.maxon:21` spells
-`where Key is Hashable and Equatable`, and `NotHashable` meets neither — so the compiler reports both.
-Every unmet constraint is a separate thing the author has to supply.
+Two lines, because `Map` declares two constraints: its key must be `Hashable` and `Equatable`, and `NotHashable` meets neither, so both are reported. Every unmet constraint is a separate thing the author has to supply.
 
 ```maxon
 
@@ -2795,7 +2658,7 @@ error E3017: specs/where-clauses/where-clauses.and-violation.maxon:23:11: 'OnlyF
 
 ### Equality on unconstrained type parameter requires Equatable
 
-Using `==` or `!=` on a type parameter that isn't constrained with `where T is Equatable` should produce a compile error:
+Using `==` or `!=` on a type parameter that isn't constrained with `where T implements Equatable` should produce a compile error:
 
 <!-- test: where-clauses.eq-requires-equatable -->
 ```maxon
@@ -2851,10 +2714,7 @@ end 'main'
 
 ### A `Self`-returning static dispatches through the constraints on the value it builds
 
-A `static function` has no `self`. A static that returns its own type has the same witness source the
-layout descriptor uses — the concrete instance it builds — so it carries the block on the same terms and
-can call a constraint-dispatching method on the `Self{…}` it builds.
-`stdlib/Map.maxon`'s `static function init(…) returns Self` is this program.
+A `static function` has no `self`. A static that returns its own type takes the constraints' tables from the instance it builds, so it can call a constraint-dispatching method on the `Self{…}` it builds. The library's `Map` is built this way.
 
 <!-- test: where-clauses.self-returning-static-dispatches-on-its-own-value -->
 ```maxon
@@ -2891,10 +2751,10 @@ end 'main'
 41
 ```
 
-### A static that does NOT return `Self` takes its witness tables from its call site
+### A static that does not return `Self` takes its tables from its call site
 
 The other half of the rule above. `H.digestOf(41)` knows `H = Holder with Integer`, so the call hands the
-static the tables the instance method it reaches dispatches through, as it does the layout descriptor.
+static what the instance method it reaches dispatches through, as it does the type's size.
 
 <!-- test: where-clauses.static-without-self-return-dispatches-through-the-call-sites-tables -->
 ```maxon
@@ -2928,7 +2788,7 @@ end 'main'
 true
 ```
 
-### A static that does NOT return `Self` dispatches on a type-parameter value through its call site's tables
+### A static that does not return `Self` dispatches on a type-parameter value through its call site
 
 <!-- test: where-clauses.static-hashing-a-type-parameter-value-dispatches-through-the-call-sites-tables -->
 ```maxon
@@ -2957,7 +2817,7 @@ end 'main'
 true
 ```
 
-### A static that does NOT return `Self` dispatches on an array of the type parameter through its call site's tables
+### A static that does not return `Self` dispatches on an array of the type parameter through its call site
 
 <!-- test: where-clauses.static-hashing-an-array-of-the-type-parameter-dispatches-through-the-call-sites-tables -->
 ```maxon
@@ -2990,11 +2850,10 @@ end 'main'
 true
 ```
 
-### A closure has no witness tables to hand a witness-only static
+### A closure calling a static that dispatches through the type's bound
 
-<!-- test: where-clauses.error.a-closure-calling-a-witness-only-static-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-`hashOf` dispatches through `Holder`'s constraints and so takes the tables from its call site. A closure inherits a witness table only for a direct dispatch, so it has none to hand `Self.hashOf`.
+<!-- test: where-clauses.a-closure-calling-a-witness-only-static-hashes-through-the-types-bound -->
+`hashOf` dispatches through `Holder`'s constraints, and `viaClosure` calls it from a closure over `x`: the call reaches the value's own hash and prints it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3010,7 +2869,7 @@ type Holder uses T where T implements Hashable and Equatable
 		return f(x)
 	end 'viaClosure'
 
-	static function make(v T) returns Self
+	static function make(consumes v T) returns Self
 		return Self{v: v}
 	end 'make'
 end 'Holder'
@@ -3024,8 +2883,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:12:36: Unsupported: a closure that calls 'hashOf' (which dispatches through the type's `where` constraints) on a value of a generic type over a type parameter — a closure inherits a witness table through its environment only for a direct dispatch on a type-parameter value, so it has none to hand on to a callee. Make the call in the method that builds the closure and let the closure use the result, or take the operation as a function parameter
+```exitcode
+0
+```
+```stdout
+41
 ```
 
 ### Error: an array of an unconstrained type parameter is not `Hashable`
@@ -3059,10 +2921,12 @@ end 'main'
 error E4006: specs/where-clauses/where-clauses.error.an-unconstrained-type-parameter-array-is-not-hashable.maxon:13:16: Type 'Array' has no field named 'hash' ('hash' is available as a conditional extension where Element implements Hashable and Equatable, but 'T' does not implement 'Hashable')
 ```
 
-### Error: a closure in an instance method hashing a type-parameter array
+### A closure in an instance method hashing a type-parameter array
 
-<!-- test: where-clauses.error.a-closure-in-an-instance-method-hashing-a-type-parameter-array -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
+<!-- test: where-clauses.a-closure-in-an-instance-method-hashes-a-type-parameter-array -->
+<!-- env: MAXON_HASH_SEED=0123456789abcdef -->
+<!-- env: MAXON_HASH_TIER=software -->
+A closure in an instance method hashes the type's array of the type parameter, which is `Hashable` through the constraint, and the method prints the hash. The seed and tier are pinned, so the hash is the same on every lane.
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
@@ -3070,7 +2934,7 @@ type Holder uses T where T implements Hashable and Equatable
 	export typealias Items = Array with T
 	var items as Items
 
-	static function create(items Items) returns Self
+	static function create(consumes items Items) returns Self
 		return Self{items: items}
 	end 'create'
 
@@ -3092,8 +2956,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/where-clauses/where-clauses.error.a-closure-in-an-instance-method-hashing-a-type-parameter-array.maxon:14:40: Unsupported: a closure that calls 'hash' (which dispatches through the type's `where` constraints) on a value of a generic type over a type parameter — a closure inherits a witness table through its environment only for a direct dispatch on a type-parameter value, so it has none to hand on to a callee. Make the call in the method that builds the closure and let the closure use the result, or take the operation as a function parameter
+```exitcode
+0
+```
+```stdout
+2514356540
 ```
 
 ### A static calling a conditional extension method on a type-parameter instance
@@ -3239,7 +3106,7 @@ end 'main'
 true
 ```
 
-### A static that does NOT return `Self` calls a descriptor-carrying method on a run instance
+### A static that does not return `Self` calls a method that reads the type's size on a run instance
 
 <!-- test: where-clauses.a-static-calls-a-descriptor-method-on-a-run-instance -->
 ```maxon
@@ -3401,31 +3268,32 @@ end 'main'
 true true
 ```
 
-### A closure has no witness tables to hand a static that carries them
+### A closure calling a static that reaches a type whose method dispatches through its bounds
 
-<!-- test: where-clauses.error.a-closure-calling-a-witness-carrying-static-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-`run` reaches a method that dispatches through `Outer`'s constraints, so it takes `Runner`'s witness tables from its call site. A closure inherits a witness table only for a direct dispatch, so it has none to hand `Self.run`.
+<!-- test: where-clauses.a-closure-calling-a-witness-carrying-static-reaches-the-types-tables -->
+<!-- env: MAXON_HASH_SEED=0123456789abcdef -->
+<!-- env: MAXON_HASH_TIER=software -->
+`run` reaches a method that dispatches through `Outer`'s constraints, so it needs `Runner`'s constraints from its call site, and a closure that calls `Self.run` reaches them too. The seed and tier are pinned, so the hash it prints is the same on every lane.
 ```maxon
-type Outer uses E where E implements Hashable and Equatable
+type Outer uses E where E implements Hashable and Equatable and Copyable and Droppable
 	export typealias Items = Array with E
 	var e as E
 
-	static function create(e E) returns Self
+	static function create(consumes e E) returns Self
 		return Self{e: e}
 	end 'create'
 
 	function tally() returns HashValue
 		var items = Items.create(0)
-		items.push(e)
+		items.push(e.clone())
 		if items.count() == 1 'one'
-			return e.hash() + 1
+			return try e.hash() + 1 otherwise panic("out of range")
 		end 'one'
 		return 0
 	end 'tally'
 end 'Outer'
 
-type Runner uses D where D implements Hashable and Equatable
+type Runner uses D where D implements Hashable and Equatable and Copyable and Droppable
 	export typealias OuterD = Outer with D
 	var d as D
 
@@ -3438,7 +3306,7 @@ type Runner uses D where D implements Hashable and Equatable
 		return f(o)
 	end 'viaClosure'
 
-	static function make(d D) returns Self
+	static function make(consumes d D) returns Self
 		return Self{d: d}
 	end 'make'
 end 'Runner'
@@ -3454,8 +3322,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:32:41: Unsupported: a closure that calls 'run' (which dispatches through the type's `where` constraints) on a value of a generic type over a type parameter — a closure inherits a witness table through its environment only for a direct dispatch on a type-parameter value, so it has none to hand on to a callee. Make the call in the method that builds the closure and let the closure use the result, or take the operation as a function parameter
+```exitcode
+0
+```
+```stdout
+1479222137
 ```
 
 ### A static compares two type-parameter values through its call site's tables
@@ -3594,14 +3465,13 @@ false
 false true
 ```
 
-<!-- test: where-clauses.error.a-closure-calling-a-comparing-static-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-`same` compares `T` values and so takes its tables from its call site. The closure inherits a table only for a direct dispatch, so it has none to hand `Self.same`.
+<!-- test: where-clauses.a-closure-calling-a-comparing-static-compares-through-the-types-bound -->
+`same` compares `T` values and so takes its tables from its call site. A closure that calls `Self.same` reaches them, and two equal strings compare equal.
 ```maxon
 type Holder uses T where T implements Equatable
 	var v as T
 
-	static function create(v T) returns Self
+	static function create(consumes v T) returns Self
 		return Self{v: v}
 	end 'create'
 
@@ -3623,12 +3493,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:14:41: Unsupported: a closure that calls 'same' (which dispatches through the type's `where` constraints) on a value of a generic type over a type parameter — a closure inherits a witness table through its environment only for a direct dispatch on a type-parameter value, so it has none to hand on to a callee. Make the call in the method that builds the closure and let the closure use the result, or take the operation as a function parameter
+```exitcode
+0
+```
+```stdout
+true
 ```
 
 <!-- test: where-clauses.a-static-comparing-integers-in-a-constrained-type-carries-no-tables -->
-Control: the comparison is between two `Count` values, not type-parameter values, so `below` takes no witness tables and a closure may call it without a qualifier.
+Control: the comparison is between two `Count` values, not type-parameter values, so `below` needs no constraints of the type and a closure may call it without a qualifier.
 ```maxon
 type Holder uses T where T implements Equatable
 	var v as T
@@ -3796,7 +3669,7 @@ true false
 ### A static takes its tables when it dispatches
 
 <!-- test: where-clauses.a-static-takes-the-call-sites-tables-when-it-dispatches -->
-`pick(a, b)` dispatches through `Comparable` and `bump(n)` dispatches through nothing. Both ends of the hidden-argument ABI decide on the function's own name, so each call passes what its function reserved.
+`pick(a, b)` dispatches through `Comparable` and `bump(n)` dispatches through nothing. Each call is checked against what its own function needs.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3857,7 +3730,7 @@ end 'main'
 declared
 ```
 
-### A static that does NOT return `Self` calls a method that reads its layout through a blind edge
+### A static that does not return `Self` calls a method that reads the type's size through an unconstrained edge
 
 <!-- test: where-clauses.a-static-calls-a-method-that-reads-its-layout-through-a-blind-edge -->
 ```maxon
@@ -3900,7 +3773,7 @@ end 'main'
 1
 ```
 
-### A static that does NOT return `Self` calls a method that forwards to a layout reader
+### A static that does not return `Self` calls a method that forwards to one that reads the type's size
 
 <!-- test: where-clauses.a-static-calls-a-method-that-forwards-to-a-layout-reader -->
 ```maxon
@@ -3982,13 +3855,10 @@ end 'main'
 true
 ```
 
-### An INTERFACE EXTENSION's method over a constrained conformer reserves that conformer's witnesses
+### An interface extension's method over a constrained conformer
 
-An extension method is monomorphized for ONE conformer, so it carries that conformer's witness block
-exactly as the conformer's own methods do — and the supply side passes it, because
-`witnessConstraintsOfMethod` resolves a callee by its TYPE name whatever door the method came through.
-A body that reserved none would read two argument registers it never declared. `stdlib/Interfaces.maxon`'s
-`extension Iterator`'s `advanceBy` is the reaching method.
+An extension method is checked for the one conformer it is called on, so it dispatches through that conformer's constraints
+exactly as the conformer's own methods do. The library's `extension Iterator` and its `advanceBy` is the reaching method.
 
 <!-- test: where-clauses.interface-extension-over-a-constrained-conformer -->
 ```maxon
@@ -4095,10 +3965,10 @@ end 'main'
 42
 ```
 
-### A static that hands on nothing of its type's parameters carries nothing
+### A static that hands on nothing of its type's parameters needs no instance
 
 <!-- test: where-clauses.a-static-calling-a-concrete-witness-method-is-not-a-carrier -->
-`Box.probe` calls `contains` on an `Array with Integer`, whose `Equatable` table is the one for `Integer`. None of `Box`'s own tables is handed on, so `probe` carries no descriptor and no witnesses, and a call through the bare name from `main` has nothing to supply.
+`Box.probe` calls `contains` on an `Array with Integer`, whose equality is the one for `Integer`. None of `Box`'s own type parameters is handed on, so a call through the bare name from `main` has nothing to supply and nothing is asked of it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4187,31 +4057,36 @@ end 'main'
 2
 ```
 
-<!-- test: where-clauses.error.a-static-reading-its-types-parameter-is-not-spawned -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
+<!-- test: where-clauses.a-static-reading-its-types-parameter-is-spawned-through-the-instance-alias -->
+A static that reads `sizeof(T)` is spawned through the alias that names its instance, so the call knows `T` and the spawned function reads it: the result is the argument plus the size of a `String`.
 ```maxon
 type Holder uses T where T implements Hashable and Equatable
 	var v as T
 
-	static function create(v T) returns Self
+	static function create(consumes v T) returns Self
 		return Self{v: v}
 	end 'create'
 
 	static function width(n Count) returns Count
 		sleep(1)
-		return n + sizeof(T)
+		return try n + sizeof(T) otherwise panic("out of range")
 	end 'width'
 end 'Holder'
 
+typealias StrHolder = Holder with String
+
 function main() returns ExitCode
-	let p = async Holder.width(1)
+	let p = async StrHolder.width(1)
 	let v = await p
 	print("{v}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:16:23: Unsupported: `async Holder.width(…)` reads the enclosing instance's layout descriptor, which a spawn cannot hand it — the green thread's argument region carries the written arguments only. Call it directly, or spawn a function that carries none
+```exitcode
+0
+```
+```stdout
+9
 ```
 
 <!-- test: where-clauses.a-spawned-function-looks-up-a-signed-enum-key-in-a-shared-map-body -->
@@ -4264,7 +4139,6 @@ end 'main'
 ```
 
 <!-- test: where-clauses.error.a-spawned-method-reading-an-opaque-arrays-elements-has-no-receiver -->
-<!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (docs/DIFFERENCES.md: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
 A method of a generic type that reads an element of an `Array with T` takes the instance as its receiver, and a spawn
 carries no receiver: the refusal is the one every method spawn gets, and reading an opaque element makes no method
 spawnable that was not.
@@ -4275,7 +4149,7 @@ enum Signal
 	plus = 1
 end 'Signal'
 
-type Holder uses T
+type Holder uses T where T implements Copyable
 	typealias Items = Array with T
 	var items as Items
 
@@ -4283,7 +4157,7 @@ type Holder uses T
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function add(value T)
+	function add(mutates self, consumes value T)
 		items.push(value)
 	end 'add'
 
@@ -4291,7 +4165,7 @@ type Holder uses T
 		sleep(1)
 		let first = try items.get(0) otherwise panic("Holder.head: empty")
 		var copy = Items.create(0)
-		copy.push(first)
+		copy.push(first.clone())
 		return copy.count()
 	end 'head'
 end 'Holder'
@@ -4307,7 +4181,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:36:22: Unsupported: `async holder.…` spawns a method on a VALUE, and a spawn has no receiver: it starts a linked function by address on the argument words it is handed, and nothing carries a receiver or its ownership across the green-thread boundary. Spawn a free function or a `Type.staticMethod(…)` that takes the value as an argument
+error E2015: <fragment>:34:22: `async holder.…` spawns a method on a VALUE, and a spawn has no receiver: it starts a linked function by address on the argument words it is handed, and nothing carries a receiver or its ownership across the green-thread boundary. Spawn a free function or a `Type.staticMethod(…)` that takes the value as an argument
 ```
 
 <!-- test: where-clauses.a-static-with-conditional-witnesses-called-in-a-closure-passed-to-map -->
@@ -4374,10 +4248,10 @@ end 'main'
 1 0
 ```
 
-### A static at the argument-slot ceiling that carries no descriptor keeps the slots it never uses unreserved
+### A static of sixty-two parameters takes every argument, whether or not it reads its type's parameter
 
 <!-- test: where-clauses.a-static-at-the-argument-ceiling-with-conditional-witnesses-is-not-a-carrier -->
-Sixty-two parameters plus two conditional witnesses plus the layout slot would be sixty-five, one past the ceiling. The static reads nothing of `T`, so it is no carrier and takes sixty-two.
+A static of sixty-two parameters that reads nothing of `T` takes every argument, and the sum adds them.
 ```maxon
 type Holder uses T where T implements Hashable and Equatable
 	var v as T
@@ -4440,7 +4314,7 @@ true
 ```
 
 <!-- test: where-clauses.a-call-missing-its-descriptor-and-its-tables-is-refused-once -->
-`main` names the bare `Holder`, so the call has no instance to take the layout descriptor from or the `where` tables from. It is one refusal, at the call.
+`main` names the bare `Holder`, so the call has no instance to take the type's size from or the `where` constraints from. It is one refusal, at the call.
 ```maxon
 type Holder uses T where T implements Hashable and Equatable
 	var v as T
@@ -4463,15 +4337,14 @@ end 'main'
 error E3162: <fragment>:15:17: 'Holder' is named without type arguments and nothing binds its parameter 'T', so 'Holder.width' has no layout descriptor to be handed: the base has none, and neither does this function. Name the instance with a typealias, giving each of its parameters a type argument
 ```
 
-<!-- test: where-clauses.a-static-at-the-argument-ceiling-that-reads-its-types-parameter-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
-The same sixty-two parameters, but the static reads `sizeof(T)`, so it is a carrier and its layout slot makes the sixty-fifth. The refusal is at the declaration.
+<!-- test: where-clauses.a-static-at-the-argument-ceiling-that-reads-its-types-parameter-takes-every-argument -->
+The same sixty-two parameters, but the static reads `sizeof(T)` as well: every argument arrives and the sum adds the size of `T`.
 ```maxon
 type Holder uses T where T implements Hashable and Equatable
 	var v as T
 
 	static function sum(p0 Count, p1 Count, p2 Count, p3 Count, p4 Count, p5 Count, p6 Count, p7 Count, p8 Count, p9 Count, p10 Count, p11 Count, p12 Count, p13 Count, p14 Count, p15 Count, p16 Count, p17 Count, p18 Count, p19 Count, p20 Count, p21 Count, p22 Count, p23 Count, p24 Count, p25 Count, p26 Count, p27 Count, p28 Count, p29 Count, p30 Count, p31 Count, p32 Count, p33 Count, p34 Count, p35 Count, p36 Count, p37 Count, p38 Count, p39 Count, p40 Count, p41 Count, p42 Count, p43 Count, p44 Count, p45 Count, p46 Count, p47 Count, p48 Count, p49 Count, p50 Count, p51 Count, p52 Count, p53 Count, p54 Count, p55 Count, p56 Count, p57 Count, p58 Count, p59 Count, p60 Count, p61 Count) returns Count
-		return sizeof(T) + p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 + p12 + p13 + p14 + p15 + p16 + p17 + p18 + p19 + p20 + p21 + p22 + p23 + p24 + p25 + p26 + p27 + p28 + p29 + p30 + p31 + p32 + p33 + p34 + p35 + p36 + p37 + p38 + p39 + p40 + p41 + p42 + p43 + p44 + p45 + p46 + p47 + p48 + p49 + p50 + p51 + p52 + p53 + p54 + p55 + p56 + p57 + p58 + p59 + p60 + p61
+		return try sizeof(T) + p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 + p12 + p13 + p14 + p15 + p16 + p17 + p18 + p19 + p20 + p21 + p22 + p23 + p24 + p25 + p26 + p27 + p28 + p29 + p30 + p31 + p32 + p33 + p34 + p35 + p36 + p37 + p38 + p39 + p40 + p41 + p42 + p43 + p44 + p45 + p46 + p47 + p48 + p49 + p50 + p51 + p52 + p53 + p54 + p55 + p56 + p57 + p58 + p59 + p60 + p61 otherwise panic("out of range")
 	end 'sum'
 end 'Holder'
 
@@ -4484,12 +4357,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:5:18: Unsupported: a function with 65 argument slots — more than the 64 a call can carry. A signature's slots are its declared parameters plus the hidden ones the ABI adds (a witness per interface-typed parameter, a layout descriptor for a generic that reads one or calls a function that does, one witness per `where` constraint), and the limit is the width of the per-argument float mask that routes each one to its register file
+```exitcode
+0
+```
+```stdout
+1961
 ```
 
 <!-- test: where-clauses.a-closure-written-for-a-descriptor-it-never-reads-leaves-its-static-a-non-carrier -->
-The closure calls a sibling static of the generic type, so it holds a word for the layout descriptor; the sibling reads nothing, so neither the closure nor the static that builds it carries a descriptor and a call through the bare name has nothing to supply.
+The closure calls a sibling static of the generic type; the sibling reads nothing of the type's parameters, so a call through the bare name has nothing to supply.
 ```maxon
 type Box uses T where T implements Hashable and Equatable
 	var v as T

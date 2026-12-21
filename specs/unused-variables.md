@@ -9,18 +9,18 @@ category: diagnostics
 
 ## Documentation
 
-Maxon requires all local variables to be used. Declaring a variable with `var` or `let` and never referencing it causes a compilation error. Every unused variable of a function is reported, in source order.
+A local `let` or `var` that nothing reads is reported (`E3219`) by `lint`, by the spec runner and by the language server, not by `build`. Every such local of a function is reported, in source order. Parameters, loop variables, caught `(e)` bindings, match payload binders and closure parameters that go unread are accepted.
 
 ### Example Error
 
 ```maxon
 function main() returns ExitCode
-	var x = 42 // Error: 'x' is unused
+	let x = 42 // Error: 'x' is unused
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3012: specs/unused-variables/docs-example-1.maxon:3:6: unused variable: 'x'
+error E3219: specs/unused-variables/docs-example-1.maxon:2:6: unused local: 'x' is bound and nothing reads it; delete it, or discard its value with '_ = '
 ```
 
 ### Discarding Return Values
@@ -44,7 +44,6 @@ end 'main'
 ## Tests
 
 <!-- test: unused-var -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -53,11 +52,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3012: specs/unused-variables/unused-var.maxon:4:6: unused variable: 'x'
+error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or discard its value with '_ = '
 ```
 
 <!-- test: unused-let -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -66,7 +64,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3012: specs/unused-variables/unused-let.maxon:4:6: unused variable: 'x'
+error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or discard its value with '_ = '
 ```
 
 <!-- test: used-var -->
@@ -94,15 +92,15 @@ end 'main'
 ```
 
 <!-- test: underscore-discard -->
-<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (docs/DIFFERENCES.md: A discard takes a value something made) -->
 ```maxon
 
 function main() returns ExitCode
+	_ = 42
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3067: specs/unused-variables/underscore-discard.maxon:4:2: expected a function call
+error E3067: <fragment>:4:2: '_ =' of a value that already exists does nothing: it neither uses the value nor ends it, and an owned value lives on until its scope ends. Delete the line for a plain value; to end an owned one, pass it to a function that consumes it, close it if it is linear, or let its scope end
 ```
 
 <!-- test: used-in-nested-scope -->
@@ -121,7 +119,6 @@ end 'main'
 ```
 
 <!-- test: tuple-destructuring-unused -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 typealias Small = int(0 to 100)
@@ -136,11 +133,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3012: specs/unused-variables/tuple-destructuring-unused.maxon:10:10: unused variable: 'b'
+error E3219: <fragment>:10:10: unused local: 'b' is bound and nothing reads it; delete it, or discard its value with '_ = '
 ```
 
 <!-- test: multiple-unused-each-reported -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function main() returns ExitCode
@@ -150,14 +146,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3012: specs/unused-variables/multiple-unused-each-reported.maxon:4:6: unused variable: 'x'
-error E3012: specs/unused-variables/multiple-unused-each-reported.maxon:5:6: unused variable: 'y'
+error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:5:6: unused local: 'y' is bound and nothing reads it; delete it, or discard its value with '_ = '
 ```
 
-<!-- test: every-unused-kind-in-one-function-is-reported -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: only-an-unused-let-and-var-are-reported-of-the-unused-names-of-one-function -->
 An unused parameter, body `let`, body `var`, loop variable, caught `(e)` and match-arm payload binder in one
-function are each reported, in source order.
+function: the body `let` and `var` are reported, in source order, and the parameter, the loop variable, the
+caught binding and the payload binder are not.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -194,20 +190,15 @@ function tally(limit Integer) returns Integer
 end 'tally'
 
 function main() returns ExitCode
-	return tally(3)
+	return try tally(3) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3012: specs/unused-variables/every-unused-kind-in-one-function-is-reported.maxon:18:16: unused variable: 'limit'
-error E3012: specs/unused-variables/every-unused-kind-in-one-function-is-reported.maxon:19:6: unused variable: 'spare'
-error E3012: specs/unused-variables/every-unused-kind-in-one-function-is-reported.maxon:20:6: unused variable: 'idle'
-error E3012: specs/unused-variables/every-unused-kind-in-one-function-is-reported.maxon:22:6: unused variable: 'i'
-error E3012: specs/unused-variables/every-unused-kind-in-one-function-is-reported.maxon:25:27: unused variable: 'e'
-error E3012: specs/unused-variables/every-unused-kind-in-one-function-is-reported.maxon:31:9: unused variable: 'n'
+error E3219: <fragment>:19:6: unused local: 'spare' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:20:6: unused local: 'idle' is bound and nothing reads it; delete it, or discard its value with '_ = '
 ```
 
 <!-- test: two-functions-each-report-their-own-unused-locals -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 ```maxon
 
 function first() returns ExitCode
@@ -227,27 +218,27 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3012: specs/unused-variables/two-functions-each-report-their-own-unused-locals.maxon:4:6: unused variable: 'a'
-error E3012: specs/unused-variables/two-functions-each-report-their-own-unused-locals.maxon:5:6: unused variable: 'b'
-error E3012: specs/unused-variables/two-functions-each-report-their-own-unused-locals.maxon:10:6: unused variable: 'c'
-error E3012: specs/unused-variables/two-functions-each-report-their-own-unused-locals.maxon:11:6: unused variable: 'd'
+error E3219: <fragment>:4:6: unused local: 'a' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:5:6: unused local: 'b' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:10:6: unused local: 'c' is bound and nothing reads it; delete it, or discard its value with '_ = '
+error E3219: <fragment>:11:6: unused local: 'd' is bound and nothing reads it; delete it, or discard its value with '_ = '
 ```
 
-<!-- test: unused-for-in-variable -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: a-for-in-variable-the-body-never-reads-is-accepted -->
+A loop variable that is named and never read is accepted: the body runs once per element.
 ```maxon
 
 function main() returns ExitCode
 	let arr = [1, 2, 3]
 	var count = 0 as FullRangeInt
 	for s in arr 'loop'
-		count = count + 1
+		count = try count + 1 otherwise panic("out of range")
 	end 'loop'
-	return count
+	return try count as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3012: specs/unused-variables/unused-for-in-variable.maxon:6:6: unused variable: 's'
+```exitcode
+3
 ```
 
 <!-- test: used-for-in-variable -->
@@ -282,8 +273,8 @@ end 'main'
 3
 ```
 
-<!-- test: unused-for-range-variable -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: a-for-range-variable-the-body-never-reads-is-accepted -->
+A range loop's variable that is named and never read is accepted: the body runs once per value of the range.
 ```maxon
 
 function main() returns ExitCode
@@ -294,12 +285,12 @@ function main() returns ExitCode
 	return count
 end 'main'
 ```
-```maxoncstderr
-error E3012: specs/unused-variables/unused-for-range-variable.maxon:5:6: unused variable: 'i'
+```exitcode
+3
 ```
 
-<!-- test: unused-match-binding -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: a-match-binding-the-arm-never-reads-is-accepted -->
+A payload binder that the arm never reads is accepted: the arm of `value(n)` is taken and returns 0, where the `empty` arm would return 1.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -317,8 +308,8 @@ function main() returns ExitCode
 	end 'check'
 end 'main'
 ```
-```maxoncstderr
-error E3012: specs/unused-variables/unused-match-binding.maxon:14:9: unused variable: 'n'
+```exitcode
+0
 ```
 
 <!-- test: used-match-binding -->
@@ -365,8 +356,8 @@ end 'main'
 0
 ```
 
-<!-- test: unused-closure-param -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: a-closure-parameter-the-body-never-reads-is-accepted -->
+A closure parameter that the closure never reads is accepted: the closure gives 42 whatever it is called with.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -379,11 +370,11 @@ end 'apply'
 
 function main() returns ExitCode
 	let result = apply(function(n Integer) gives 42, x: 10)
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3012: specs/unused-variables/unused-closure-param.maxon:11:30: unused variable: 'n'
+```exitcode
+42
 ```
 
 <!-- test: used-closure-param -->
@@ -426,10 +417,8 @@ end 'main'
 42
 ```
 
-<!-- test: unused-otherwise-binding -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-The `(e)` binding on `try expr otherwise (e) 'h' ... end 'h'` is a local variable.
-Declaring it without referencing it inside the handler body is a compile error.
+<!-- test: an-otherwise-binding-the-handler-never-reads-is-accepted -->
+The `(e)` binding on `try expr otherwise (e) 'h' ... end 'h'` may go unread in the handler body: the handler runs and sets `x`.
 ```maxon
 
 typealias Score = int(0 to 100)
@@ -450,8 +439,8 @@ function main() returns ExitCode
 	return x
 end 'main'
 ```
-```maxoncstderr
-error E3012: specs/unused-variables/unused-otherwise-binding.maxon:15:27: unused variable: 'e'
+```exitcode
+42
 ```
 
 <!-- test: used-otherwise-binding -->

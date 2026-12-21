@@ -1,67 +1,37 @@
 ---
-feature: refcount-consumed-interface-param-slot
-status: selfhosted
-keywords: [refcount, interface, param, consumed, slot, loop, borrow, memory]
+feature: consumed-interface-param
+status: stable
+keywords: [interface, param, consumes, clone, loop, borrow, memory]
 category: memory-safety
 ---
 
-# Refcount: Consumed Interface Parameter Slot Disposal
+# A Consumed Interface Parameter Is Owned Once
 
 ## Documentation
 
-An interface-typed value is a 16-byte fat pointer `{value, witness}`. When it is
-a function PARAMETER, mem2reg leaves the value half in an unpromoted stack slot
-and re-derives it with a `memref.load` at every use — each load is a fresh SSA
-value. When the parameter is also CONSUMED (Concept C moves the caller's `+1`
-into the callee), the callee owns that single reference and must dispose it
-exactly once.
+A `consumes` parameter of interface type is a value the function owns. It reaches one consumer by a move, and a
+function that gives it away more than once clones it for every consumer but the last (`Payload extends Copyable`):
 
-Keying the disposal off any single load is wrong once the slot is loaded more
-than once:
+- **Pre-loop borrow + loop consume.** A function that lends the parameter to a callee before a loop and gives a clone
+  of it away on every trip reads the same parameter each time, and drops the one reference it owns once, at its
+  exit.
+- **Straight-line multiple consume.** A function that gives the parameter to two containers clones it for the first and
+  moves it into the last; moving it twice is a use after the move (E3102).
 
-- **Pre-loop borrow + loop consume.** A function that borrows the parameter
-  once before a loop (e.g. `collectFuncsNeedingRegalloc(regTarget)`) and then
-  CONSUMES it inside the loop (e.g. `allocateRegistersForFunc(.., regTarget)` per
-  function) would have its owned `+1` released at the *entry borrow's* last use
-  by an analysis that attributes the param's death to that one load and never
-  sees the later loop loads (separate SSA values). The premature `lastUseDecref`
-  frees the object; the loop's re-load then `incref`s freed memory
-  (`rc-sanitize: INCREF of freed object … lastUseDecref @ … → INCREF @ …`), or,
-  unsanitized, reads a dangling pointer.
-
-- **Straight-line multiple consume.** A function that consumes the parameter at
-  two separate call sites (two loads, each moved into a container) would transfer
-  the same single `+1` twice — an over-release / double-free at the second
-  destructor.
-
-- **No borrow, single loop consume.** Symmetrically, when nothing releases the
-  moved-in `+1` at all, it LEAKS once per call.
-
-The compiler treats a consumed interface parameter's value-half slot as SLOT-OWNED
-(the same discipline a local interface value gets): the entry param→slot store
-is a MOVE, every load is a borrow that `incref`s a fresh reference when it feeds
-a consuming call, and the slot's single `+1` is dropped exactly once at each
-function exit. This disposes the reference once regardless of how many times the
-unpromoted slot is re-loaded.
-
-Both cases run on every target, `wasm32-wasi` included, and return **34** and **22** there as on
-every register-frame target: the compiler is move-only and has no `mem2reg`-unpromoted-slot model, so
-there is no slot whose content must survive a call.
+Both cases run on every target, `wasm32-wasi` included, and return **34** and **22** there as everywhere else.
 
 ## Tests
 
 <!-- test: pre-loop-borrow-then-loop-consume -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A consumed interface param borrowed before a loop and consumed inside it must
-survive the borrow's last use — the owned `+1` is released once at scope exit,
-not at the pre-loop borrow (which would free it before the loop re-reads the
-slot).
+A consumed interface parameter borrowed before a loop and given away inside it: each trip of the loop hands the callee
+a clone of the parameter, so the one reference the function owns is dropped once at its exit, after the loop has
+re-read it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 typealias ItemArray = Array with Integer
 
-interface Payload
+interface Payload extends Copyable
 	function tag() returns Integer
 end 'Payload'
 
@@ -77,11 +47,10 @@ type Desc implements Payload
 	end 'tag'
 end 'Desc'
 
-// Consumes `p` by storing it; destroyed at scope end.
 type Holder
 	export var p as Payload
 
-	static function create(p Payload) returns Holder
+	static function create(consumes p Payload) returns Holder
 		return Holder{p: p}
 	end 'create'
 
@@ -90,33 +59,29 @@ type Holder
 	end 'run'
 end 'Holder'
 
-// Non-inlined BORROW of `p` (mirrors collectFuncsNeedingRegalloc(regTarget)).
 function borrowCount(p Payload, base Integer) returns Integer
 	var acc = base
 	for _ in 0 upto 2 'r'
-		acc = acc + p.tag()
+		acc = try acc + p.tag() otherwise panic("out of range")
 	end 'r'
 	return acc
 end 'borrowCount'
 
-// Consumes `p` (mirrors allocateRegistersForFunc storing into FunctionRegAllocator).
-function forFunc(item Integer, p Payload) returns Integer
+function forFunc(item Integer, consumes p Payload) returns Integer
 	let h = Holder.create(p)
-	return h.run() + item
+	return try h.run() + item otherwise panic("out of range")
 end 'forFunc'
 
-// Pre-loop borrow + early-return guard + per-item loop consume
-// (mirrors allocateRegistersWithTarget).
-function withTarget(items ItemArray, p Payload) returns Integer
+function withTarget(items ItemArray, consumes p Payload) returns Integer
 	let n = borrowCount(p, base: items.count() as Integer)
 	if n == 0 'empty'
 		return 0
 	end 'empty'
 	var total = 0 as Integer
 	for item in items 'each'
-		total = total + forFunc(item, p: p)
+		total = try total + forFunc(item, p: p.clone()) otherwise panic("out of range")
 	end 'each'
-	return total + n
+	return try total + n otherwise panic("out of range")
 end 'withTarget'
 
 function withX64(items ItemArray) returns Integer
@@ -125,11 +90,11 @@ function withX64(items ItemArray) returns Integer
 end 'withX64'
 
 function main() returns ExitCode
-	let items = ItemArray.create(0)
+	var items = ItemArray.create(0)
 	items.push(1)
 	items.push(2)
 	items.push(3)
-	return withX64(items)
+	return try withX64(items) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -137,14 +102,12 @@ end 'main'
 ```
 
 <!-- test: straight-line-multiple-consume -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A consumed interface param moved into two separate containers must copy its `+1`
-for all but the last consume, so the single owned reference is not transferred
-twice (an over-release at the second destructor).
+A consumed interface parameter moved into two separate containers is cloned for all but the last, so the one
+reference the function owns is moved once, to the last consumer.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-interface Payload
+interface Payload extends Copyable
 	function tag() returns Integer
 end 'Payload'
 
@@ -163,7 +126,7 @@ end 'Desc'
 type Holder
 	export var p as Payload
 
-	static function create(p Payload) returns Holder
+	static function create(consumes p Payload) returns Holder
 		return Holder{p: p}
 	end 'create'
 
@@ -172,12 +135,12 @@ type Holder
 	end 'run'
 end 'Holder'
 
-function twice(item Integer, p Payload) returns Integer
-	let h1 = Holder.create(p)
+function twice(item Integer, consumes p Payload) returns Integer
+	let h1 = Holder.create(p.clone())
 	let a = h1.run()
 	let h2 = Holder.create(p)
 	let b = h2.run()
-	return a + b + item
+	return try a + b + item otherwise panic("out of range")
 end 'twice'
 
 function driver() returns Integer
@@ -186,7 +149,7 @@ function driver() returns Integer
 end 'driver'
 
 function main() returns ExitCode
-	return driver()
+	return try driver() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

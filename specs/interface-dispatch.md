@@ -1,7 +1,7 @@
 ---
 feature: interface-dispatch
 status: stable
-keywords: [interface, dispatch, monomorphization, polymorphism, implements]
+keywords: [interface, dispatch, polymorphism, implements]
 category: type-system
 ---
 
@@ -9,9 +9,9 @@ category: type-system
 
 ## Documentation
 
-### Interface-Typed Parameters
+### Interface-Typed Positions
 
-Functions can declare parameters with interface types. Any concrete type that implements the interface can be passed as an argument:
+A value of an interface type holds any conforming value and calls the interface's methods on it. An interface type may stand wherever a type may: a function's or a method's parameter, a function's return, a field, a closure's or a function type's parameter or return, a tuple element, and a requirement's own parameter or return.
 
 ```text
 interface Drawable
@@ -29,21 +29,24 @@ function render(item Drawable) returns int
 end 'render'
 ```
 
-At compile time, the compiler creates specialized copies of the function for each concrete type used at call sites (monomorphization). This means `render(myCircle)` calls a version of `render` specialized for `Circle`, with direct static dispatch to `Circle.draw`.
+`render(myCircle)` runs `Circle.draw`; `render(mySquare)` runs `Square.draw`. Which implementation a call reaches is decided by the conformer the value holds, wherever the value came from: a parameter, a return, a field, a tuple element, or either arm of a branch.
 
-### Multiple Concrete Types
+### Ownership
 
-When multiple concrete types are passed to the same interface-typed parameter at different call sites, the compiler generates one specialization per concrete type:
-
-```text
-render(myCircle)   // calls renderScene$Circle
-render(mySquare)   // calls renderScene$Square
-```
+An interface value owns the value it holds, so it is dropped with it. Storing a value at an interface type moves or co-owns it by the conformer's own rule, and a field of an interface type that is assigned again releases the value it held.
 
 ### Type Safety
 
-The compiler verifies at each call site that the argument's type actually implements the required interface. Passing a type that does not implement the interface is a compile error.
+At each call site the argument's type must implement the required interface; passing a type that does not is a compile error (E3005), as is returning one from a function declared to return the interface. Arguments of a call through an interface are checked against the requirement as arguments of a direct call are.
 
+### Comparison
+
+`==` between two values held at an interface type is a compile error (E3005).
+
+
+## Tests
+
+## Tests
 
 ## Tests
 
@@ -245,14 +248,7 @@ end 'main'
 
 
 <!-- test: dispatch-error-missing-arg-label -->
-The label grammar is the SAME rule at an interface dispatch as at a direct call:
-`parameter-labels` rules that the first argument is positional unless its parameter
-has a default, and every argument after it must carry a `name:` label. Only the FIRST argument's label is optional
-here (see `dispatch-named-first-arg` for why); the rest are not, and a dispatch is
-not a hole in the grammar.
-
-The compiler refuses this with its OWN registered code and wording — `E2053`, anchored on the
-offending ARGUMENT rather than on the call.
+The label grammar is the same at an interface dispatch as at a direct call: `parameter-labels` rules that the first argument is positional unless its parameter has a default, and every argument after it must carry a `name:` label. Only the first argument's label is optional here (see `dispatch-named-first-arg`); a dispatch is not a hole in the grammar. The refusal is `E2053`, anchored on the offending argument rather than on the call.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -495,11 +491,7 @@ error E3005: specs/interface-dispatch/dispatch-nonconforming-error.maxon:23:9: a
 
 
 <!-- test: dispatch-arg-ranged-widening -->
-⭐ **THE ANTI-FALSE-REFUSAL CONTROL for the two refusals below.** A `Small`-typed binding widening into an
-`Integer` parameter is legal, and it must stay legal reached through the WITNESS as well as directly — a
-ranged alias carries the `named` tag where the resolved formal carries `integer`, so a door that started
-comparing argument types NOMINALLY would refuse this and print nothing at all. Both spellings of the same
-call are here so the pair cannot come apart.
+**The control for the two refusals below.** A `Small`-typed binding widening into an `Integer` parameter is legal, and it stays legal reached through an interface value as well as directly: an argument of a ranged alias is accepted where the formal is the wider type. Both spellings of the same call are here so the pair cannot come apart.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -543,11 +535,7 @@ witness=5 direct=5
 
 
 <!-- test: dispatch-arg-type-mismatch-error -->
-⭐ **ONE COMPILER DISAGREEING WITH ITSELF.** `dispatchWitnessMethod` checked the method NAME, the ARITY and
-the LABELS and compared no argument TYPE anywhere, so `r.run("nope")` at a `run(n Integer)` requirement
-compiled clean and printed a pointer read as an int — while the IDENTICAL call by direct dispatch was
-already refused E3005. The cure is to make the witness path ask the same helper the direct path asks, so
-the two cannot come to disagree again.
+**A call through an interface agrees with a direct call.** `r.run("nope")` at a `run(n Integer)` requirement is refused (`E3005`) exactly as the identical call by direct dispatch is: an argument of the wrong type never reaches the implementation.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -584,12 +572,7 @@ error E3005: <fragment>:22:11: argument type mismatch for 'n': expected 'Integer
 
 
 <!-- test: dispatch-arg-wrong-function-shape-error -->
-The FUNCTION-SHAPE half of the same door. Two different function types share the `function` tag exactly as
-two different structs share `structRef`, so the tag comparison the argument check ends with can never
-settle it — the shapes are compared whole-program, by the same `checkOneArgType` arm a direct call's
-function-typed parameter goes through. Unchecked, a two-parameter function reached a one-parameter formal
-and the call read a slot nobody passed on the register targets, trapping `indirect call type mismatch` on
-wasm32-wasi.
+The function-shape half of the same rule. Two different function types are two different types, so a two-parameter function handed to a one-parameter formal is refused (`E3005`) at an interface call as it is at a direct call.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -632,10 +615,7 @@ error E3005: specs/interface-dispatch/dispatch-arg-wrong-function-shape-error.ma
 
 
 <!-- test: dispatch-throwing-arg-widening -->
-The `try` half of the argument check, positive side. A `witnessDispatch` op is REWRITTEN to
-`witnessTryDispatch` when the call is written under `try`, so the arguments arrive at the check through a
-second op shape — and a check wired to only one of them would leave the throwing half unguarded while the
-suite stayed green. This is the control that says the guarded half still accepts.
+The `try` half of the argument check, positive side. A throwing requirement called under `try` through an interface value takes its argument as a plain call does, and gives the success value, 42 (control).
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -857,17 +837,7 @@ end 'main'
 
 
 <!-- test: dispatch-interface-return-type -->
-⭐⭐ **THE RETURN ABI.** An interface RETURN hands back a fat pointer, so it needs a second return
-register on a NON-throwing call — and the compiler has one. `StdOp.errorReturn`/`StdOp.tryCall` and the
-R10 / x9 / second-wasm-result plumbing behind them exist for the error flag; an interface-returning
-function writes the WITNESS there instead. **Same register convention, same op shape, no new Std op and
-no new backend arm**. The one gate is the predicate: *does this function use
-the secondary return slot* is `throws` **OR** *returns an interface*, spelled once in
-`functionUsesSecondaryReturnSlot` and asked by both return emitters and the wasm signature builder.
-
-⚠ There is exactly ONE such register and both halves want it, so a function that is BOTH is refused —
-see `error.interface-returning-function-cannot-throw` below. Skipping the return-witness path instead
-would degrade the value to a bare pointer with no diagnostic at all; silence is the one unacceptable outcome.
+**An interface return.** A function may return an interface type: the caller holds a value of it and dispatches through it, whichever conformer the function returned. A function that throws may return one as well (`a-function-that-throws-may-return-an-interface`).
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -916,10 +886,7 @@ end 'main'
 
 
 <!-- test: interface-return-forwards-an-existential-parameter -->
-The FORWARD half of the return witness. The returned value is ALREADY an existential — a parameter
-threaded onward — so the witness half is the one it arrived with (`pairedWitnessOf`), never a table
-re-resolved from its own interface, which would ask for `(Producer, Producer)` and find nothing. The same
-split an existential ARGUMENT makes, through the same one helper.
+The forwarding half of an interface return. The returned value is already an interface value, a parameter threaded onward, so the caller dispatches on the conformer it arrived as, whatever the declared interface of the function it came through.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -959,10 +926,7 @@ end 'main'
 
 
 <!-- test: interface-return-of-a-field-read -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-An interface-typed FIELD read handed back through an interface RETURN — the field and return halves meeting.
-The value half comes out of the field's first slot and the witness out of the one beside it, and the
-return then puts them in the two registers a caller reads.
+An interface-typed field read handed back through an interface return, the field and return positions meeting. The caller dispatches on the conformer the field held, and the exit code is 42.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -985,23 +949,23 @@ end 'Widget'
 type Holder
 	let inner as Producer
 
-	function get() returns Producer
+	function get(consumes self) returns Producer
 		return inner
 	end 'get'
 
-	static function create(inner Producer) returns Self
+	static function create(consumes inner Producer) returns Self
 		return Self{inner: inner}
 	end 'create'
 end 'Holder'
 
-function wrap(p Producer) returns Holder
+function wrap(consumes p Producer) returns Holder
 	return Holder.create(p)
 end 'wrap'
 
 function main() returns ExitCode
 	let h = wrap(Widget.create(42))
 	let g = h.get()
-	return g.produce() as ExitCode
+	return try g.produce() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1010,10 +974,7 @@ end 'main'
 
 
 <!-- test: interface-return-dispatches-per-conformer -->
-⭐ **THE ANSWER THE ABI IS FOR.** One interface-returning function, two conformers, two different
-`produce` bodies — so the witness that came back in the secondary register is what decides which one
-runs. 10 through `Widget` plus 16×2 through `Gizmo` is 42; a dropped witness cannot produce it, and a
-witness taken from the DECLARED type rather than from the returned value would answer 26 or 52.
+**The answer an interface return is for.** One interface-returning function, two conformers, two different `produce` bodies, so the conformer that came back decides which one runs. 10 through `Widget` plus 16×2 through `Gizmo` is 42; an answer taken from the declared type rather than from the returned value would be 26 or 52.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1172,12 +1133,8 @@ hello bob2
 ```
 
 
-<!-- test: error.interface-returning-function-cannot-throw -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-⛔ **THE ONE SECONDARY REGISTER, CONTESTED.** A throwing function already spends it on the error flag, so
-an interface return has nowhere left to put the witness. Admitted, it would emit the throwing return
-with a constant-0 flag and hand back a bare pointer with no diagnostic. This refusal is
-what keeps the E2015 sentence about the second register true.
+<!-- test: a-function-that-throws-may-return-an-interface -->
+A throwing function may return an interface value. `make` hands back a `Widget` as a `Producer` on the success edge, and the first call dispatches through it (40); the second call takes the error edge, `MakeError.broken`, and its handler adds 2, so the exit code is 42.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1202,25 +1159,26 @@ type Widget implements Producer
 end 'Widget'
 
 function make(seed Integer) returns Producer throws MakeError
+	if seed < 0 'negative'
+		throw MakeError.broken
+	end 'negative'
 	return Widget.create(seed)
 end 'make'
 
 function main() returns ExitCode
-	return 0
+	let first = try make(40) otherwise return 1
+	let second = try make(-1) otherwise return try (first.produce() + 2) as ExitCode otherwise panic("out of range")
+	print("{second.produce()}\n")
+	return 3
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/interface-dispatch/error.interface-returning-function-cannot-throw.maxon:24:10: Unsupported: a THROWING function's return type declared at the interface type 'Producer' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a return hands back one register plus a second, but on a throwing function that second register already carries the error flag — there is exactly one of it and both halves want it. Declare the function without `throws` — a non-throwing function returns the witness half in that same second register — or return a concrete type and report the error some other way
+```exitcode
+42
 ```
 
 
 <!-- test: error.interface-return-of-a-nonconformer -->
-⭐ **THE VERDICT THE PARSER CANNOT TAKE.** A `returns <Interface>` function is a WIDENING position, so the
-parse-time tag check refuses no concrete return — its verdict is the
-whole-program conformance door the call ARGUMENT already asked (`SemanticCheck.existentialWideningVerdict`),
-because an `implements` clause is recorded when its own file is parsed and the two files have no ordering.
-Without it a non-conformer reaches `ensureWitnessTable` and PANICS the compiler on a slot no conformance
-filled.
+**A return of a type that does not implement the interface is refused.** A `returns <Interface>` function widens its result into the interface only for a conformer, so a concrete return of `Gadget`, which does not implement `Producer`, is refused (`E3005`).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1284,12 +1242,8 @@ error E3005: specs/interface-dispatch/error.interface-return-of-a-nonconformer-a
 ```
 
 
-<!-- test: error.interface-return-of-a-float -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E3121: a float widened to an interface value, since the value half of its fat pointer is a general-purpose word), which this compiler does not share (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
-A `float` CONFORMS — it declares the intrinsic `Comparable`/`Equatable`/`Hashable` — and still cannot be
-widened, because the fat pointer's value half is a general-purpose machine word and a float travels in a
-floating-point register. That is the argument position's E3121 asked at the return, through the same one
-verdict, so the two widening positions cannot come to disagree about a float.
+<!-- test: error.a-float-is-not-returned-as-an-interface-it-does-not-implement -->
+A `float` is a value of `Ranked` only where an extension says it implements `Ranked`, so `pick` cannot return `2.5` where `Ranked` is declared: the return is refused (`E3005`).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1306,16 +1260,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3121: specs/interface-dispatch/error.interface-return-of-a-float.maxon:9:2: Cannot return a `float` from 'pick', which is declared to return the interface type 'Ranked': a value held at an interface type is a two-word fat pointer `(value, witness)` whose value half is a general-purpose machine word, and a float travels in a floating-point register, so it has no way through. This is the same limit `float` has as a generic type argument (E2062). Wrap the float in a type that implements 'Ranked', or declare the return type as `float`
+error E3005: <fragment>:9:2: return type mismatch: type 'float' does not implement interface 'Ranked'
 ```
 
 
-<!-- test: error.function-value-of-an-interface-returning-function -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-⛔ A DIRECT call reads the secondary return register; a call through a function VALUE does not — its whole
-signature rides on `StdOp.callIndirect`, which has room for one result. So the refusal is at the line that
-makes the VALUE, not at the call: the same ABI fact that refuses a THROWING function as a function
-value. ⚠ Without it, `witnessOfValue` panics the compiler on a `callIndirect` result nothing can pair.
+<!-- test: a-function-value-may-return-an-interface -->
+A function value may return an interface: `let f = make` names a function whose result is a `Producer`, and a call through `f` hands back a value that dispatches, so the exit code is 42.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1345,19 +1295,16 @@ end 'consume'
 
 function main() returns ExitCode
 	let f = make
-	return consume(f(42)) as ExitCode
+	return try consume(f(42)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/interface-dispatch/error.function-value-of-an-interface-returning-function.maxon:29:10: Unsupported: a function value's return type declared at the interface type 'Producer' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a call through a function value carries its whole signature on the call op (`callIndirect`), where there is room for ONE result — so the second register is never read and the witness half is dropped. Declare the return at a concrete type, or hand the interface back from a NAMED function called DIRECTLY, whose second return register carries the witness half
+```exitcode
+42
 ```
 
 
-<!-- test: error.closure-returning-an-interface -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-The other route to the same function value, and the reason the refusal is a POSITION rather than one call
-site: a closure declares no return type at all — it is INFERRED from the `gives` expression — so there was
-nothing for the function-TYPE door to refuse. Refused at the `gives`, the line that decided it.
+<!-- test: a-closure-may-return-an-interface -->
+A closure may return an interface: its return type is inferred from the `gives` expression, here a `Producer`, and the call through the closure hands back a value that dispatches, so the exit code is 42.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1387,11 +1334,11 @@ end 'consume'
 
 function main() returns ExitCode
 	let mk = function() gives make(42)
-	return consume(mk()) as ExitCode
+	return try consume(mk()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/interface-dispatch/error.closure-returning-an-interface.maxon:29:22: Unsupported: a function value's return type declared at the interface type 'Producer' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a call through a function value carries its whole signature on the call op (`callIndirect`), where there is room for ONE result — so the second register is never read and the witness half is dropped. Declare the return at a concrete type, or hand the interface back from a NAMED function called DIRECTLY, whose second return register carries the witness half
+```exitcode
+42
 ```
 
 
@@ -1518,16 +1465,7 @@ end 'main'
 
 
 <!-- test: interface-param-threaded-through-helpers -->
-An interface-typed parameter passed down through several helper functions —
-each receiving it as a parameter and forwarding it — must still dispatch its
-method at the innermost call. When the receiver value's recorded type degrades
-to a bare `named(InterfaceName)` (as happens when an interface param is threaded
-arg→param→arg across call boundaries), the resolver's dynamic-dispatch guard
-must still recognize it as an interface receiver and route the method through
-witness dispatch rather than flagging the call as unresolved. Mirrors the
-compiler's own register allocator threading a `RegAllocTarget` interface through
-`computeLiveness → scanUseDef → scanOpUseDefPacked` before calling
-`regTarget.noteOpDefs(...)`.
+An interface-typed parameter passed down through several helper functions, each receiving it as a parameter and forwarding it, still dispatches its method at the innermost call.
 ```maxon
 typealias Tick = int(0 to 100)
 
@@ -1572,17 +1510,7 @@ end 'main'
 
 
 <!-- test: interface-param-declared-after-consumer -->
-An interface used as a parameter type may be DECLARED LATER in source than the
-function that consumes it (or in a later-parsed file). A concrete conformer
-passed to such a parameter must compile AND dispatch correctly — the parameter
-is a fat-pointer/witness receiver regardless of whether the interface
-declaration has been seen yet when the annotation is interned. A pre-parse
-interface-name scan registers every interface name before any annotation is
-resolved, so `run(q OpQuery)` here — which
-precedes both `OpQuery` and its conformer `X64Query` — interns `OpQuery` as an
-interface type and `q.value()` dispatches through the witness table rather than
-crashing for a missing witness companion. Mirrors the compiler's own
-`RegisterAllocator` consuming a `TargetOpQuery` declared in a later-parsed file.
+An interface used as a parameter type may be declared later in source than the function that consumes it, or in a later file. A concrete conformer passed to such a parameter compiles and dispatches correctly: `run(q OpQuery)` here precedes both `OpQuery` and its conformer `X64Query`, and `q.value()` dispatches on the conformer.
 ```maxon
 typealias Num = int(0 to 100)
 
@@ -1738,15 +1666,7 @@ end 'main'
 ```
 
 <!-- test: fields-after-an-existential-read-at-the-right-offset -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
-⭐⭐ **AN INTERFACE-TYPED FIELD TAKES TWO SLOTS, SO EVERY FIELD AFTER IT MOVES — and a layout that counted
-FIELDS rather than SLOTS would put them all one word low, silently.** `StructLayout.offsetOfField` is a
-prefix sum over `fieldSlotCount` (`Project.maxon`), which is what this case exists to observe: `label` sits
-before the fat pointer and `extra` after it, so reading `extra` correctly is only possible if the carve-out
-was counted. `sizeof(Holder)` is **32** — four slots for three fields — where the count-only rule says 24.
-It is also the MIXED cascade: the destructor drops a `String` at `+0` through `__str_decref`, the
-existential at `+8` through `__drop_existential`, and skips the scalar at `+24`, so the leak gate is what
-proves the three offsets and the three drop kinds line up.
+**An interface-typed field is one word, and the fields after it read at the right place.** `label` sits before the interface value and `extra` after it, so reading `extra` correctly is only possible if the field between them was counted. `sizeof(Holder)` is 24, a word for each of the three fields. The destructor drops a `String`, then the interface value, then skips the scalar, so the leak gate is what proves the three kinds of field line up.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1759,7 +1679,7 @@ type Marker implements Tagged
 	let n as Integer
 
 	function tag() returns Integer
-		return n + (self.s.byteLength() as Integer)
+		return try n + (self.s.byteLength() as Integer) otherwise panic("out of range")
 	end 'tag'
 
 	static function create(n Integer) returns Self
@@ -1772,7 +1692,7 @@ type Holder
 	export let t as Tagged
 	export let extra as Integer
 
-	static function create(t Tagged) returns Self
+	static function create(consumes t Tagged) returns Self
 		return Self{label: "hi", t: t, extra: 5}
 	end 'create'
 end 'Holder'
@@ -1784,22 +1704,18 @@ end 'callTag'
 function main() returns ExitCode
 	let h = Holder.create(Marker.create(3))
 	print("size={sizeof(Holder)} label={h.label} extra={h.extra}\n")
-	return callTag(h.t)
+	return try callTag(h.t) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 6
 ```
 ```stdout
-size=32 label=hi extra=5
+size=24 label=hi extra=5
 ```
 
 <!-- test: interface-field-on-a-generic-type -->
-A GENERIC type's own interface-typed field survives substitution into the per-instance destructor cascade.
-An interface-typed generic ARGUMENT is refused at the instantiation, so it is easy to read this arm as
-unreachable — it is not: `t` here is the base struct's own field, and substitution leaves it exactly as
-declared, so `__destruct_<instance>` has to drop it through `__drop_existential` while it drops the
-substituted `T` (trivial here) through nothing at all. Two drop KINDS in one cascade, under the leak gate.
+A generic type may hold an interface-typed field of its own. `Box` carries a `Tagged` beside its `T`, and when the box is dropped both are released, the interface value through its conformer, under the leak gate.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1844,11 +1760,7 @@ end 'main'
 ```
 
 <!-- test: interface-field-reassigned -->
-A `var` interface-typed field REASSIGNED: the old fat pointer's value half is released through its OWN
-witness (the conformer it was holding, not the one replacing it) and the new pair is stored over both
-slots. The witness half has to move with the value or the next dispatch would call the OLD conformer's
-method with the NEW conformer's receiver — and under the leak gate an old value released twice, or never,
-fails as loudly as a wrong answer.
+A `var` interface-typed field may be reassigned. The value it was holding is released as the conformer it was, and the new one is stored in its place, so the next dispatch calls the new conformer's method on the new conformer's value; under the leak gate a value released twice, or never, fails as loudly as a wrong answer.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1890,21 +1802,22 @@ end 'main'
 9
 ```
 
-<!-- test: scalar-conformer-co-owned-into-a-var -->
-<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (docs/DIFFERENCES.md: An interface whose requirement names `Self`, or is static, is a bound only) -->
-⭐⭐ **AN EXISTENTIAL'S VALUE HALF IS NOT ALWAYS A POINTER, AND CO-OWNING ONE MUST ASK ITS WITNESS FIRST.**
-`int` and `bool` conform intrinsically (`isIntrinsicBuiltinConformance`) and are held at an interface as
-their RAW VALUE in a general-purpose register — that is precisely what makes them representable there
-where a `float` is not (E3121). A `var` bound to a borrowed managed aggregate becomes a SECOND OWNER of it
-(`__mm_retain`), and an existential is under that rule too — so the
-incref has to be gated on the same `destroyFunc@8` word the DROP is gated on, which is 0 for a conformer
-that owns no record. **A plain `__mm_retain` on the value half would write through `7 - 24 + 16`; the
-witness-gated retain answers 11.** `__retain_existential` is that gate, and it is the exact inverse of `__drop_existential`:
-a conformer whose drop is inert has an inert retain.
+<!-- test: error.a-borrowed-interface-value-is-no-second-owner -->
+A `var` bound to a borrowed interface value would be a second owner of what it holds, and an interface value of an `int` is under the rule too. `h` is lent to `use`, so binding it to `v`, or assigning it to `v` again, is refused (`E3900`): move the whole value instead of copying it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function use(h Comparable, replace bool) returns Integer
+interface Tagged
+	function tag() returns Integer
+end 'Tagged'
+
+extension int implements Tagged
+	function tag() returns Integer
+		return 7
+	end 'tag'
+end 'int'
+
+function use(h Tagged, replace bool) returns Integer
 	var v = h
 	if replace 'maybe'
 		v = h
@@ -1913,25 +1826,16 @@ function use(h Comparable, replace bool) returns Integer
 end 'use'
 
 function main() returns ExitCode
-	return use(7, replace: false) as ExitCode
+	return try use(7, replace: false) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-11
+```maxoncstderr
+error E3900: <fragment>:15:10: 'h' is borrowed, not owned, so it cannot be moved into variable 'v'; 'Tagged' cannot be copied (a 'Tagged' value holds a value of any type that implements 'Tagged', which need not be Copyable), so move the whole value instead of copying it
+error E3900: <fragment>:17:7: 'h' is borrowed, not owned, so it cannot be moved into variable 'v'; 'Tagged' cannot be copied (a 'Tagged' value holds a value of any type that implements 'Tagged', which need not be Copyable), so move the whole value instead of copying it
 ```
 
 <!-- test: literal-conformer-widened-to-an-owning-existential -->
-⭐⭐ **A `String` LITERAL WIDENED TO AN INTERFACE IS AN IMMORTAL `.rdata` RECORD, AND CO-OWNING ONE MUST
-COPY RATHER THAN INCREF.** The compiler has no `MmImmortalRefcount` sentinel: the invariant is that an immortal
-record NEVER reaches a refcount write. On the CONCRETE borrow→own doors that is upheld at RUN TIME —
-`Parser.promoteBorrowedToOwned` routes a byte record at a HAND-OFF to
-`retainBorrowedByteRecord`, and `__str_retain` reads the record's own `capacity@16` and takes the CLONE
-arm for an immortal one and the incref arm for a heap one, which is a question no frame holding a
-borrowed `String` can answer for itself. The EXISTENTIAL path splits the same fact one level up — per
-CONFORMER, at compile time, where the type is known — because an `__mm_incref` on an `.rdata` record is a
-read-modify-write of READ-ONLY memory. The witness table's
-`retainFunc@16` is what splits it — `__str_clone` for a byte-record conformer (an independently-droppable
-fresh heap record, which is what launders the literal), `__mm_retain` for an aggregate, 0 for a scalar.
+**A `String` literal widened to an interface value is held as an owner of its own.** `widen` takes the literal as `Hashable`, which co-owns it, and discards the result; the literal is never released as though it were a heap record, so the program prints `A` and `B` around the call and exits 0. The discard is the whole shape, so `widen` has an effect: discarding a pure result is E3064 (`discarded-results.md`).
 ```maxon
 typealias Tally = int(0 to 100)
 
@@ -1958,11 +1862,7 @@ AB
 ```
 
 <!-- test: literal-conformer-dispatched-and-dropped -->
-The literal-conformer retain above, carried all the way through: the widened existential is BOUND, so a
-scope-exit `__drop_existential` releases exactly the record the retain handed back — and it must be the
-CLONE, not the literal, or the drop decrefs `.rdata`. The clone is a real `String` record, so the dispatch
-through the witness table answers the same hash the heap spelling of the same five bytes does, and the leak
-gate (exit 101) is what proves the extra reference was released exactly once.
+The same widening carried all the way through: the widened value is bound, dropped at scope exit, and dispatched. A literal and the interpolation of the same five bytes answer the same hash, and the leak gate (exit 101) proves the extra reference was released exactly once.
 ```maxon
 function widen(consumes h Hashable) returns Hashable
 	return h
@@ -1984,11 +1884,7 @@ heap=literal: true
 ```
 
 <!-- test: literal-conformer-stored-in-a-holder-field -->
-The same laundering one call boundary out: a `String` literal widened into a CONSUMED argument reaches
-durable storage — an interface-typed field, which outlives the frame and whose destructor releases the
-value half through the witness. `coOwnBorrowedForConsume` must therefore hand the container the retain's
-RESULT rather than the borrow it was given; storing the original would put the immortal literal in a slot
-`__destruct_Holder` later drops.
+The same widening one call boundary out: a `String` literal widened into a consumed argument reaches an interface-typed field, which outlives the frame and releases its value through its conformer when the holder is dropped. The field answers the literal's hash.
 ```maxon
 type Holder
 	export var h as Hashable
@@ -2016,10 +1912,7 @@ held is the literal's hash: true
 ```
 
 <!-- test: literal-conformer-stored-directly-in-an-interface-field -->
-The same laundering with no call at all: the struct literal is the widening site, so a borrowed `String`
-literal and an owned interpolation are each moved into the field by the conformer's own protocol — a clone
-of the immortal literal, the adopted heap record — and the witness half is the table of the conformer the
-store named. Both hashes agree, and the leak gate proves each record is released once, through its witness.
+The same widening with no call at all: the struct literal is the widening site, so a borrowed `String` literal and an owned interpolation are each stored in the field by the conformer's own rule. Both hashes agree, and the leak gate proves each value is released once.
 ```maxon
 type Holder
 	export let literal as Hashable
@@ -2046,10 +1939,7 @@ literal=heap: true
 ```
 
 <!-- test: borrowed-conformer-stored-directly-in-two-interface-fields -->
-A BORROWED conformer stored directly into two interface-typed fields is co-owned by each, and a later store
-through `self` replaces one of them: the displaced value is released through its own witness before the new
-conformer is dispatched through its. Under the leak gate a reference taken or released one time too many
-fails as loudly as a wrong answer. Returns `3 + 9 = 12`.
+A borrowed conformer stored directly into two interface-typed fields is co-owned by each, and a later store through `self` replaces one of them: the displaced value is released as the conformer it was before the new one is dispatched. Under the leak gate a reference taken or released one time too many fails as loudly as a wrong answer. Returns `3 + 9 = 12`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2094,8 +1984,7 @@ end 'main'
 ```
 
 <!-- test: scalar-conformer-stored-directly-in-an-interface-field -->
-An `int` conforms intrinsically and is held at an interface as its raw value, so storing one directly moves
-nothing and its witness's release is inert — the field is widened and dropped with no reference counted.
+An `int` conforms intrinsically and is held at an interface as its own value, so storing one directly counts no reference and dropping it releases nothing.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2151,36 +2040,50 @@ end 'main'
 error E3005: specs/interface-dispatch/error.non-conformer-stored-directly-in-an-interface-field.maxon:20:10: cannot assign to field 't' of 'Holder': type 'Plain' does not implement interface 'Tagged'
 ```
 
-<!-- test: error.float-stored-directly-in-an-interface-field -->
-<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (docs/DIFFERENCES.md: An interface whose requirement names `Self`, or is static, is a bound only) -->
-A `float` conforms and still has no way into the fat pointer's value half, so a direct store is refused with
-the argument position's reason.
+<!-- test: a-float-implementing-an-interface-is-stored-directly-in-an-interface-field -->
+A `float` that an extension makes implement `Ranked` is stored straight into a field declared `Ranked`, and the call through the field reaches the extension's `rank`: it prints `5`.
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
 typealias Real = float(f64.min to f64.max)
 
+interface Ranked
+	function rank() returns Integer
+end 'Ranked'
+
+extension float implements Ranked
+	function rank() returns Integer
+		return 5
+	end 'rank'
+end 'float'
+
 type Holder
-	let c as Comparable
+	let c as Ranked
 
 	static function create(r Real) returns Self
 		return Self{c: r}
 	end 'create'
+
+	function rank() returns Integer
+		return self.c.rank()
+	end 'rank'
 end 'Holder'
 
 function main() returns ExitCode
 	let h = Holder.create(2.5)
+	print("{h.rank()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3121: <fragment>:8:10: Cannot store a `float` into the field 'Holder.c', which is declared at the interface type 'Comparable': a value held at an interface type is a two-word fat pointer `(value, witness)` whose value half is a general-purpose machine word, and a float travels in a floating-point register, so it has no way through. This is the same limit `float` has as a generic type argument (E2062). Wrap the float in a type that implements 'Comparable', or declare the field as `float`
+```exitcode
+0
+```
+```stdout
+5
 ```
 
 <!-- test: interface-param-checked-divide-survives-specialization -->
-### A possibly-zero divide in an interface-param function survives specialization
-An interface-parameter function is CLONED per concrete argument type (monomorphization's
-interface-alias specialization path). A possibly-zero integer `/` in its body is a throwing
-`__checked_div` op carrying its own mod/signedness metadata; the clone must rebuild it as
-itself, not as a plain try-call the lowering cannot emit.
+A possibly-zero integer `/` in the body of a function that takes an interface-typed parameter is guarded by `try`, and the guarded division gives the right quotient for the concrete type the function is called with.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2219,10 +2122,7 @@ end 'main'
 ```
 
 <!-- test: interface-param-checked-float-divide-survives-specialization -->
-### A possibly-zero FLOAT divide in an interface-param function survives specialization
-The float sibling of the integer case above. Float `/` is throwing too, so a possibly-zero one is
-a `__checked_div` op whose ResultKind is Float; the interface-alias specialization cloner must carry
-that kind through, or the clone strands as a plain try-call the lowering cannot emit.
+The float sibling of the integer case above: a possibly-zero float `/` in the body of a function that takes an interface-typed parameter is guarded by `try`, and the guarded division gives the right quotient for the concrete type the function is called with.
 ```maxon
 typealias Real = float(f64.min to f64.max)
 
@@ -2262,18 +2162,7 @@ end 'main'
 ```
 
 <!-- test: dispatch-discriminating-merge -->
-⭐⭐ **The ONE case that can tell a correct existential from a broken one.**
-Every merge case the corpus holds is undiscriminating in BOTH axes at once:
-`cross-block-method-receiver`'s `interface-method-statement-after-if-merge` branches on the constant
-`if 2 > 1` and hands the SAME implementor to both parameters, so an implementation that dispatches on
-the last statically-assigned type — which is what monomorphization structurally does — returns the
-right answer for the wrong reason.
-
-This case removes both coincidences: TWO different implementors, and a condition the compiler cannot
-fold (`pick` is a parameter). The branch is NOT taken, so the answer must be `A`'s. **An implementation
-that dispatches on the last statically-assigned type returns 2 — `B`'s answer — where a control with
-one implementor for both parameters returns 1.** the compiler's fat pointer
-carries the witness with the value across the merge phi, so the branch not taken cannot supply it.
+**The case that tells a correct interface value from a broken one.** Two different implementors reach a merge, and the condition cannot be folded (`pick` is a parameter). The branch is not taken, so the answer is `A`'s. An implementation that dispatched on the last conformer assigned in source order would return 2, `B`'s answer, where a control with one implementor for both parameters returns 1: the interface value carries its conformer across the merge, so the branch not taken cannot supply it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2318,20 +2207,7 @@ end 'main'
 ```
 
 <!-- test: interface-dispatch.narrow-formal-through-existential -->
-⭐⭐ **A REQUIREMENT WHOSE FORMAL IS NARROWER THAN THE MACHINE WORD, DISPATCHED THROUGH AN
-EXISTENTIAL.** `ExitCode` is a `u32`, so `Runner.take` is emitted with a wasm `i32` parameter while
-every other argument of every indirect call is an `i64`; `call_indirect` type-checks the call site's
-declared functype against the target's own EXACTLY, so the two must agree on that one argument or the
-call cannot be made at all. Returns `31`.
-**Where the two disagree, x64-windows still exits `31` while wasmtime traps with
-`wasm trap: indirect call type mismatch` — `call_indirect` declaring
-`(param i64 i64) (result i64)` against `$Runner.take (param i64 i32) (result i64)`.**
-⚠ **`ExitCode` IS THE ONLY NARROW TYPE THAT CAN REACH THIS.** `bool` is the other narrow Std type, and it is safe by an accident of SYNTAX rather than by
-the mechanism: it is a KEYWORD, so `parseTypeReference` tags it `boolean` directly and never mints a
-`named`, and `typealias Flag = bool` is refused (E2015). `ExitCode` is an IDENTIFIER, so the same
-function mints a bare `named` for it, which collapses to `i64` — while the conformer's impl declares
-its parameter from the RESOLVED signature, where `exitCode` collapses to `u32`. Deriving the call
-site's widths from the interface's own declared formals is what makes the two ends one answer.
+**A requirement whose formal is narrower than the machine word, dispatched through an interface value.** `ExitCode` is a `u32`, so `Runner.take` takes a 32-bit argument; a call through an `Exiter` hands it the same value a direct call would. Returns `31`. `ExitCode` is the one narrow type that can reach this: `bool` is a keyword, and `typealias Flag = bool` is refused (E2015).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2364,10 +2240,7 @@ end 'main'
 ```
 
 <!-- test: interface-dispatch.narrow-formal-through-type-parameter -->
-The CONSTRAINED-TYPE-PARAMETER twin of the case above — the other receiver kind the one witness
-dispatch mechanism serves. It is not a second repro: the two receivers reach `appendWitnessCall`
-by different routes (a threaded witness PARAMETER against a fat pointer's witness half), and a
-call-site width derived from anything the RECEIVER carries would have to answer for both.
+The constrained-type-parameter twin of the case above, the other way to reach a requirement: the same narrow formal, dispatched on a type parameter bounded by the interface rather than on an interface value.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2410,11 +2283,7 @@ end 'main'
 ```
 
 <!-- test: interface-dispatch.narrow-formal-through-throwing-requirement -->
-The THROWING twin, which lowers to `witnessTryCall` rather than `witnessCall` — a different Std op
-with its own argument marshalling and its own interned functype (the trailing i64 error flag makes it
-a distinct wasm type even at the same arity). The masks are built at both `appendWitnessCall` and
-`appendWitnessTryCall`, so a mask built at one and not the other leaves exactly this program broken.
-See `witness-throws.md` for the throwing witness ABI itself; this case is about the ARGUMENT width.
+The throwing twin: the same narrow formal on a requirement that throws, called under `try`. See `witness-throws.md` for the throwing requirement itself; this case is about the argument width.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2463,82 +2332,81 @@ end 'main'
 31
 ```
 
-<!-- test: error.float-cannot-be-held-at-an-interface -->
-<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (docs/DIFFERENCES.md: An interface whose requirement names `Self`, or is static, is a bound only) -->
-⭐⭐ **A `float` HAS NO WAY INTO AN EXISTENTIAL, AND IT CONFORMS — WHICH IS WHY THE REFUSAL IS ITS OWN
-RULE.** `float` declares the intrinsic `Comparable`/`Equatable`/`Hashable` conformances, so every
-type-system question about this program answers YES. What stops it is REPRESENTATION: a value held at
-an interface travels as a fat pointer whose value half is a general-purpose machine word — that word is
-what a dispatch hands the impl as its receiver, read out of an integer register by every conformer —
-and a float lives in a floating-point register. Widening one is a cross-register-file move, which no
-`TargetOp` performs: a move's two ends are colored into one file by construction, and the two converts
-and the `movqGprXmm` bitcast are each their own op.
-**Without the rule this program reaches the x64 emitter and PANICS there —
-`a register-to-register move from xmm0 to rcx crosses register files` — with no source position and
-nothing an author could act on.** It is E2062's fact one widening position over: dictionary passing
-gives a type parameter and an existential the SAME opaque slot, so it gives them the same limit.
-⚠ ONE parameter, named `_`, and a second one PROVING the check is per-argument is not expressible,
-three ways over. A `float` actual is the only thing that reaches E3121, so the parameter must be
-a builtin protocol; those declare only `Self`-typed requirements, which are undispatchable on an
-existential (`requireWitnessSelfArgs`), so the parameter can never be USED; an unused NAMED parameter is
-E3012 and a second `_` cannot be supplied, because arguments after the first must carry a label and `_`
-is not one (E2053). The check itself is written per position (`checkOneArgType` runs once per argument),
-and the day a builtin protocol declares a nullary requirement this case grows its second parameter. This case is about the ARGUMENT; consuming it through
-the two operands of `c < other` is the address-compare shape
-`error.existentials-cannot-be-compared` below refuses, which never reaches E3121 at all.
+<!-- test: a-float-implementing-an-interface-is-passed-where-the-interface-is-held -->
+A `float` that an extension makes implement `Ranked` is handed to a parameter declared `Ranked`, and the call through the parameter reaches the extension's `rank`: it prints `5`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-function use(_ Comparable) returns Integer
-	return 11
-end 'use'
+interface Ranked
+	function rank() returns Integer
+end 'Ranked'
+
+extension float implements Ranked
+	function rank() returns Integer
+		return 5
+	end 'rank'
+end 'float'
+
+function show(item Ranked) returns Integer
+	return item.rank()
+end 'show'
 
 function main() returns ExitCode
-	return use(2.5) as ExitCode
+	print("{show(2.5)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+5
+```
+
+<!-- test: error.a-float-is-not-passed-as-an-interface-it-does-not-implement -->
+A `float` is a value of `Ranked` only where an extension says it implements `Ranked`, so `show(2.5)` cannot hand it to a parameter declared `Ranked`: the argument is refused (`E3005`).
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Ranked
+	function rank() returns Integer
+end 'Ranked'
+
+function show(item Ranked) returns Integer
+	return item.rank()
+end 'show'
+
+function main() returns ExitCode
+	print("{show(2.5)}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3121: specs/interface-dispatch/error.float-cannot-be-held-at-an-interface.maxon:9:9: Cannot pass a `float` as '_', which is declared at the interface type 'Comparable': a value held at an interface type is a two-word fat pointer `(value, witness)` whose value half is a general-purpose machine word, and a float travels in a floating-point register, so it has no way through. This is the same limit `float` has as a generic type argument (E2062). Wrap the float in a type that implements 'Comparable', or take the parameter as a `float`
+error E3005: <fragment>:13:10: argument type mismatch for 'item': type 'float' does not implement interface 'Ranked'
 ```
 
-<!-- test: error.existentials-cannot-be-compared -->
-<!-- skip: language difference: an interface whose requirement names Self, or is static, is a bound and nothing else, refused where it is the type of a value (E3905, README, Which interfaces), where maxon refuses what is done with the value (docs/DIFFERENCES.md: An interface whose requirement names `Self`, or is static, is a bound only) -->
-⭐⭐ **COMPARING TWO VALUES HELD AT ONE INTERFACE WOULD ANSWER WITH THEIR HEAP ADDRESSES, SILENTLY, ON
-EVERY TARGET.** `typeClassOf` gives `interfaceRef` its own class, so a pair of existentials passes the
-agreement gate; neither is a float, so the domain test passes them too — and without the rule the
-comparison lowers to an integer compare of the two fat pointers' VALUE HALVES.
-**On two distinct `Wrapped(7)` boxes that compare answers `7 == 7` with `false`, `7 != 7` with `true` and
-`7 >= 7` with `false`, and `a(2) > b(1)` FLIPS its answer when the two allocations are reordered.** Reference identity
-answering a question the author asked about values — word for word the hazard `comparableOperands`
-refuses for two structs, one tag over.
-It is also the OPERATOR half of a rule whose METHOD half is this: dispatching a `Self`-typed
-requirement on an existential is refused by `requireWitnessSelfArgs`, because two values held at one
-interface may have different dynamic types and nothing can prove they match — which is exactly what
-`==` and `<` need. Both doors read the one sentence in `IrInterface.ExistentialPairUnprovableReason`.
-⚠ All six operators are refused, not only the two the corpus exercises. A MIXED pair (an existential
-against an `int`) is untouched and still reads as the type mismatch it is.
+<!-- test: error.two-values-held-at-an-interface-are-not-compared -->
+Two values held at one interface may have different dynamic types, and nothing proves they match, so `==` on them is refused (`E3005`) rather than answering with where they live; compare what a requirement answers instead.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Wrapped implements Comparable
+interface Tagged
+	function tag() returns Integer
+end 'Tagged'
+
+type Wrapped implements Tagged
 	let v as Integer
 
-	function compare(other Wrapped) returns Ordering
-		if self.v > other.v 'gt'
-			return Ordering.greaterThan
-		end 'gt'
-		if self.v < other.v 'lt'
-			return Ordering.lessThan
-		end 'lt'
-		return Ordering.equalTo
-	end 'compare'
+	function tag() returns Integer
+		return v
+	end 'tag'
 
 	static function create(v Integer) returns Self
 		return Self{v: v}
 	end 'create'
 end 'Wrapped'
 
-function existEq(c Comparable, other Comparable) returns bool
+function existEq(c Tagged, other Tagged) returns bool
 	return c == other
 end 'existEq'
 
@@ -2547,26 +2415,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/interface-dispatch/error.existentials-cannot-be-compared.maxon:23:11: cannot compare values held at an interface type using '==': two values held at one interface may have different dynamic types, and nothing here can prove they match, so the comparison would be answered by the two fat pointers' ADDRESSES rather than by their values. Compare concrete values, or dispatch a requirement the interface declares
+error E3005: <fragment>:21:11: type mismatch: 'cannot compare Tagged with Tagged'
 ```
 
-<!-- test: error.closure-parameter-at-an-interface-type -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-⭐⭐ **A CLOSURE PARAMETER DECLARED AT AN INTERFACE TYPE IS REFUSED; UNREFUSED, IT PANICS THE PARSER WITH NO
-POSITION.**
-```text
-panic at Parser.maxon: Parser.witnessOfValue: value v0 is typed as an interface but no witness half is
-paired with it — every producer of an existential must call `pairInterfaceWitness`
-```
-A value held at an interface is a two-word fat pointer `(value, witness)`, and the witness half travels
-as an ADJACENT HIDDEN ARGUMENT that only a named function's signature reserves. A lifted closure's
-parameters are bound by a different door than a function's, and that door pairs no witness — so the
-first use of the parameter would ask for a half that is never there.
-⚠ The closure is bound to a LOCAL rather than passed at a declared function type, and that is
-deliberate: `typealias ShapeFn = function(Shape) returns Integer` is itself refused
-(`error.interface-typed-function-type-parameter`), and it is refused EARLIER — so routing this case
-through one would test that rule instead of this one. A local binding is the shape that still reaches
-the closure's own parameter list.
+<!-- test: a-closure-parameter-may-be-an-interface -->
+A closure parameter may be declared at an interface type: `f` takes a `Shape`, and the call hands it a `Sq` that dispatches, so the exit code is 7. The closure is bound to a local rather than passed at a declared function type.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2588,27 +2441,15 @@ end 'Sq'
 
 function main() returns ExitCode
 	let f = function(t Shape) gives t.area()
-	return f(Sq.create(7)) as ExitCode
+	return try f(Sq.create(7)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/interface-dispatch/error.closure-parameter-at-an-interface-type.maxon:21:19: Unsupported: a closure parameter declared at the interface type 'Shape' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a function value is called indirectly, through a call that reserves no adjacent slot for the witness half. Declare the parameter at a concrete type, or pass the interface to a named function DIRECTLY, whose signature reserves the adjacent slot
+```exitcode
+7
 ```
 
-<!-- test: error.interface-typed-requirement-parameter -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-⭐⭐ **AN INTERFACE-TYPED PARAMETER ON A REQUIREMENT IS REFUSED, BECAUSE A WITNESS CALL HAS ROOM FOR ONE
-WORD.** Five other declared places refuse an existential for the same reason — a struct
-field, a union payload, a return type, a container element and a closure parameter — because a value
-held at an interface is a two-word fat pointer and each of those has room for one word.
-**Unrefused, it faults with a proper CONFORMER actual**, not merely with a mistyped one: exit 139
-(SEGFAULT) on x64-windows and a trap on wasm. With the parameter present but never dispatched on, x64
-answers CORRECTLY (the value half arrives, the witness half is simply dropped) while wasm still traps on
-the call itself — which is what says the formal is unrepresentable rather than unchecked.
-⚠ Refused at the DECLARATION, where the author has something to change, and not at the dispatch — the
-rule the four storage positions state. The refusal is NOTED by the shared interface reader and
-thrown only on the real-parse path, because that reader's other caller is the tolerant whole-program
-fold, which swallows a `ParseError` and would silently drop the interface from the index.
+<!-- test: an-interface-typed-requirement-parameter-dispatches -->
+A requirement may take an interface-typed parameter. `Runner.run` takes a `Shape`, `R` implements it, and a call through a `Runner` hands it a `Sq` that dispatches inside the implementation: 20 + 11, so the exit code is 31.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2636,7 +2477,7 @@ type R implements Runner
 	let base as Integer
 
 	function run(c Shape) returns Integer
-		return self.base + c.area()
+		return try self.base + c.area() otherwise panic("out of range")
 	end 'run'
 
 	static function create(base Integer) returns Self
@@ -2649,20 +2490,15 @@ function useIt(r Runner) returns Integer
 end 'useIt'
 
 function main() returns ExitCode
-	return useIt(R.create(20)) as ExitCode
+	return try useIt(R.create(20)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/interface-dispatch/error.interface-typed-requirement-parameter.maxon:21:15: Unsupported: an interface requirement's parameter declared at the interface type 'Shape' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a witness call carries one machine word per argument, so the witness half is dropped and the impl dispatches through whatever the next slot happens to hold. Declare the parameter at a concrete type, or declare the requirement over a type parameter the interface constrains
+```exitcode
+31
 ```
 
-<!-- test: error.interface-typed-requirement-parameter-through-a-type-parameter -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-The SECOND dispatch door. The requirement is refused at its declaration, so it does not matter which
-receiver reaches it — but both doors collapse the formal identically (139 on x64, a trap on wasm,
-through a `where T is` body exactly as through an existential), so a refusal placed at either dispatch
-site instead of at the declaration would close only one.
-This case is what proves the declaration is the right place.
+<!-- test: an-interface-typed-requirement-parameter-dispatches-through-a-type-parameter -->
+The same requirement reached through a type parameter bounded by the interface: `Box.go` dispatches `run` on its `T`, which is an `R`, and passes a `Sq` as the interface-typed parameter, so the exit code is 31 through this door as through an interface value.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2690,7 +2526,7 @@ type R implements Runner
 	let base as Integer
 
 	function run(c Shape) returns Integer
-		return self.base + c.area()
+		return try self.base + c.area() otherwise panic("out of range")
 	end 'run'
 
 	static function create(base Integer) returns Self
@@ -2705,7 +2541,7 @@ type Box uses T where T implements Runner
 		return self.item.run(Sq.create(11))
 	end 'go'
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Box'
@@ -2713,18 +2549,15 @@ end 'Box'
 typealias RBox = Box with R
 
 function main() returns ExitCode
-	return RBox.create(R.create(20)).go() as ExitCode
+	return try RBox.create(R.create(20)).go() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/interface-dispatch/error.interface-typed-requirement-parameter-through-a-type-parameter.maxon:21:15: Unsupported: an interface requirement's parameter declared at the interface type 'Shape' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a witness call carries one machine word per argument, so the witness half is dropped and the impl dispatches through whatever the next slot happens to hold. Declare the parameter at a concrete type, or declare the requirement over a type parameter the interface constrains
+```exitcode
+31
 ```
 
-<!-- test: error.interface-typed-parameter-on-a-throwing-requirement -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-The THIRD door: a throwing requirement lowers to `witnessTryCall`, a different Std op with its own
-argument marshalling, and it collapses the formal identically (139 on x64, a trap on wasm).
-Pinned because a refusal wired into the non-throwing dispatch alone would leave exactly this shape live.
+<!-- test: an-interface-typed-parameter-on-a-throwing-requirement-dispatches -->
+A throwing requirement may take an interface-typed parameter: `Runner.run` takes a `Shape` and throws `RunError`, `R` implements it, and a call through a `Runner` hands it a `Sq` that dispatches inside the implementation (20 + 11), so the success edge gives exit code 31; the handler is the other edge.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2759,7 +2592,7 @@ type R implements Runner
 		if self.base < 5 'small'
 			throw RunError.tooSmall
 		end 'small'
-		return self.base + c.area()
+		return try self.base + c.area() otherwise panic("out of range")
 	end 'run'
 
 	static function create(base Integer) returns Self
@@ -2772,19 +2605,15 @@ function useIt(r Runner) returns Integer
 end 'useIt'
 
 function main() returns ExitCode
-	return useIt(R.create(20)) as ExitCode
+	return try useIt(R.create(20)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/interface-dispatch/error.interface-typed-parameter-on-a-throwing-requirement.maxon:25:15: Unsupported: an interface requirement's parameter declared at the interface type 'Shape' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a witness call carries one machine word per argument, so the witness half is dropped and the impl dispatches through whatever the next slot happens to hold. Declare the parameter at a concrete type, or declare the requirement over a type parameter the interface constrains
+```exitcode
+31
 ```
 
 <!-- test: interface-dispatch.interface-parameter-on-a-plain-function-still-compiles -->
-⭐⭐ **THE FALSE-REJECT CONTROL, AND THE SHARPEST ONE IN THIS CHANGE.** A plain function's parameter is
-the position that DOES have room — its signature reserves an adjacent hidden argument for the witness
-half — so it must keep compiling and answering correctly while the requirement's parameter is refused.
-The two are one token apart in the source and one `DeclaredStoragePosition` apart in the compiler.
-`20 + 11`.
+An interface-typed parameter of a plain function, of a method and of a static function each dispatch correctly (`20 + 11`): every position that takes a parameter takes an interface value, a requirement's among them.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2834,19 +2663,8 @@ end 'main'
 42
 ```
 
-<!-- test: error.interface-typed-function-type-parameter -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-⭐⭐ **AN INTERFACE-TYPED POSITION INSIDE A FUNCTION TYPE.** (A TUPLE ELEMENT is another, reached by a route no field/parameter/return reader owns — see `error.interface-typed-tuple-element`. The count is deliberately not written down in the compiler either; `DeclaredStoragePosition` is the count.)
-Unrefused, it faults even given a proper conformer: exit 139 (SEGFAULT) on x64-windows and a PANIC in
-the wasm backend.
-The reason is the closure parameter's, exactly: a function VALUE is called through the uniform
-`(userargs, env)` indirect ABI, which carries one machine word per argument, so the fat pointer's
-witness half has nowhere to travel. The value reaching the call is a `__fnref_` thunk or a lifted
-closure and both are that shape — which is why the two positions share one clause rather than
-spelling it twice.
-⚠ It is refused at the `typealias`, not at the call, so a CLOSURE assigned to such a type is refused
-here too — earlier than the closure-parameter rule would have caught it, and pointing at the
-declaration the author would change.
+<!-- test: a-function-type-may-take-an-interface -->
+A function type may take an interface-typed parameter. `ShapeFn` is `function(Shape) returns Integer`, `apply` calls one with a `Sq`, and `measure` is passed as the function value, so the call dispatches `area` through it and the exit code is 42.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2877,32 +2695,15 @@ function apply(f ShapeFn, v Shape) returns Integer
 end 'apply'
 
 function main() returns ExitCode
-	return 0
+	return try apply(measure, v: Sq.create(42)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/interface-dispatch/error.interface-typed-function-type-parameter.maxon:20:30: Unsupported: a function type's parameter declared at the interface type 'Shape' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a function value is called indirectly, through a call that reserves no adjacent slot for the witness half. Declare the parameter at a concrete type, or pass the interface to a named function DIRECTLY, whose signature reserves the adjacent slot
+```exitcode
+42
 ```
 
-<!-- test: error.function-value-of-an-interface-taking-function -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-⭐⭐ **THE SAME ABI FACT REACHED WITHOUT A FUNCTION TYPE ANYWHERE, WHICH IS WHY THE CASE ABOVE COULD NOT
-REFUSE IT.** `let f = measure` takes a function value off the NAME, so nothing declares a function type for
-`parseTypeReference` to catch — and `measure`'s own parameter list is legal, because a DIRECT call reserves
-the adjacent witness slot and fills it. What is unrepresentable is the VALUE USE, so that is where the
-refusal sits, and the remedy is to call `measure` directly.
-⚠ **Unrefused, the program faults inside `measure`, reached through `__fnref_measure`** — the thunk
-forwards one word per user parameter and the witness companion `Parser.bindExistentialWitnessParams`
-reserves goes unwritten, so `c.area()` dispatches through whatever the register holds.
-⚠ It is E3156 rather than E2015 because the answer needs RESOLVED parameter types: the interface arm of
-`parseTypeReference` is gated on `allFilesFolded`, so a parameter type the declaration sweep recorded still
-carries a bare `named`. A function value's RETURN type has no such problem — it crosses the signature index
-through `adoptReturnType` — which is why `error.function-value-of-an-interface-returning-function` above is
-the parser's and this one is not.
-⭐ Its FALSE-REJECT CONTROL is the whole of `first-class-functions.md`: a function value whose target takes
-a concrete parameter is untouched, and so is one whose target takes a FUNCTION parameter, because a function
-value is one word — its closure record — and travels in its argument's own slot
-(`first-class-function.nested-function-type-agrees-by-alias-name`).
+<!-- test: a-function-value-may-take-an-interface -->
+A function value may be taken off the name of a function whose parameter is an interface type: `let f = measure` and `f(Sq.create(42))` dispatches `area`, so the exit code is 42.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2928,18 +2729,15 @@ end 'measure'
 
 function main() returns ExitCode
 	let f = measure
-	return f(Sq.create(42)) as ExitCode
+	return try f(Sq.create(42)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3156: <fragment>:25:10: cannot use 'measure' as a function value: its parameter 'c' is declared at the interface type 'Shape' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a function value is called indirectly, through a call that reserves no adjacent slot for the witness half. Call 'measure' DIRECTLY, whose signature reserves that slot, or declare the parameter at a concrete type
+```exitcode
+42
 ```
 
 <!-- test: interface-dispatch.function-values-over-concrete-types-still-compile -->
-The FALSE-REJECT CONTROL for the case above. A function type whose parameter is a CONCRETE type is
-untouched, and so is a function value stored in a struct FIELD and called back out of it — the two
-shapes closest to the refused one. Only an interface-typed parameter loses its second word; nothing
-else about function values is refused. `31 + 11`.
+A function type whose parameter is a concrete type, and a function value stored in a struct field and called back out of it, behave as every function value does, beside the function types that take an interface value (`a-function-type-may-take-an-interface`). `31 + 11`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2989,16 +2787,8 @@ end 'main'
 42
 ```
 
-<!-- test: error.interface-typed-tuple-element -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-⭐⭐ **AN INTERFACE-TYPED POSITION THAT REACHES THE BACKEND WITHOUT ITS OWN DOOR.** A tuple type is
-interned as a SYNTHESIZED STRUCT, so its element list is read by `parseTupleTypeReference` — a third
-route, belonging to no field, parameter or return reader — so it asks a door of its own. Without one the
-`interfaceRef` travels into `internTupleType` → `mangleTypeArg` and **PANICS** in
-`LayoutDescriptor.primitiveTypeTagName`.
-⚠ `checkGenericArgType` refuses an interface type as a generic ARGUMENT and nowhere else, and a tuple
-element is not a generic argument. So that panic's assertion states the RULE rather than one of its
-enforcers, and says that reaching it means a further way to write a type into a slot exists.
+<!-- test: a-tuple-element-may-be-an-interface -->
+A tuple element may be an interface type. `Pair` is `(Shape, Integer)`, a `Sq` is built into one and `take` reads its integer element, so the exit code is 42, and the interface value in the tuple is dropped with it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3025,18 +2815,16 @@ function take(p Pair) returns Integer
 end 'take'
 
 function main() returns ExitCode
-	return 0
+	let pair = (Sq.create(30), 42) as Pair
+	return try take(pair) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/interface-dispatch/error.interface-typed-tuple-element.maxon:20:19: Unsupported: a tuple element declared at the interface type 'Shape' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a tuple is a synthesized struct, so an element is a field slot: one machine word. Declare the element at a concrete type, or pass the interface alongside the tuple as a PARAMETER of a named function, which carries its witness as an adjacent argument
+```exitcode
+42
 ```
 
-<!-- test: error.interface-typed-tuple-element-in-a-parameter -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-The SECOND of the three spellings that reach `parseTupleTypeReference` — an inline tuple type in a
-parameter position, with no `typealias` in sight. Pinned separately because each spelling reaches the
-element loop by a different caller, and a guard placed at the `typealias` alone would close only one.
+<!-- test: a-tuple-element-may-be-an-interface-in-a-parameter -->
+The same tuple written inline in a parameter position, with no `typealias`: `take((Sq.create(30), 42))` reads the integer element, so the exit code is 42.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3061,17 +2849,15 @@ function take(p (Shape, Integer)) returns Integer
 end 'take'
 
 function main() returns ExitCode
-	return 0
+	return try take((Sq.create(30), 42)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/interface-dispatch/error.interface-typed-tuple-element-in-a-parameter.maxon:20:18: Unsupported: a tuple element declared at the interface type 'Shape' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a tuple is a synthesized struct, so an element is a field slot: one machine word. Declare the element at a concrete type, or pass the interface alongside the tuple as a PARAMETER of a named function, which carries its witness as an adjacent argument
+```exitcode
+42
 ```
 
-<!-- test: error.interface-typed-tuple-element-in-a-return -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-The THIRD spelling, pinned because the three reach the element loop by genuinely different paths rather
-than being one shape written three ways.
+<!-- test: a-tuple-element-may-be-an-interface-in-a-return -->
+The same tuple written inline in a return position: `make` returns `(Shape, Integer)` holding a `Sq` and 2, and reading the integer element gives exit code 2.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3096,16 +2882,16 @@ function make() returns (Shape, Integer)
 end 'make'
 
 function main() returns ExitCode
-	return 0
+	let pair = make()
+	return try pair.1 as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/interface-dispatch/error.interface-typed-tuple-element-in-a-return.maxon:20:26: Unsupported: a tuple element declared at the interface type 'Shape' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a tuple is a synthesized struct, so an element is a field slot: one machine word. Declare the element at a concrete type, or pass the interface alongside the tuple as a PARAMETER of a named function, which carries its witness as an adjacent argument
+```exitcode
+2
 ```
 
 <!-- test: interface-dispatch.tuples-over-concrete-types-still-compile -->
-The FALSE-REJECT CONTROL for the three above: a tuple whose elements are CONCRETE still interns,
-still holds a conformer, and still answers. Only an interface-typed element loses its second word.
+A tuple whose elements are concrete types holds a conformer and answers, beside the tuples that hold an interface value (`a-tuple-element-may-be-an-interface`).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3139,41 +2925,58 @@ end 'main'
 42
 ```
 
-<!-- test: error.interface-typed-requirement-return -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-⭐⭐ **THE RETURN HALF OF THE REQUIREMENT POSITION.** `parseInterfaceMethod` reads its return through
-`parseOptionalReturnType`, so without the door the declared type degrades silently to the machine word —
-the program COMPILES and links, and the first dispatch on the result reports the misdirecting
-`a member access 'area' on a 'int' value`.
-⚠ It has its own `returnType` arm, apart from a declared function's return: a direct call's return WRITES the second register, and a witness slot's signature
-carries the requirement's return as one machine word, with no register for the witness half. It is
-noted-then-thrown rather than thrown in place, for the reason the parameter half is — the reader is
-shared with a tolerant whole-program fold.
+<!-- test: an-interface-typed-requirement-return-dispatches -->
+A requirement may return an interface type. `Maker.make` returns a `Shape`, `SqMaker` implements it, and `build` dispatches `area` on the result of a call through a `Maker`, so the exit code is 42.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 interface Shape
 	function area() returns Integer
 end 'Shape'
+
+type Sq implements Shape
+	let s as Integer
+
+	function area() returns Integer
+		return self.s
+	end 'area'
+
+	static function create(s Integer) returns Self
+		return Self{s: s}
+	end 'create'
+end 'Sq'
 
 interface Maker
 	function make() returns Shape
 end 'Maker'
 
+type SqMaker implements Maker
+	let side as Integer
+
+	function make() returns Shape
+		return Sq.create(side)
+	end 'make'
+
+	static function create(side Integer) returns Self
+		return Self{side: side}
+	end 'create'
+end 'SqMaker'
+
+function build(m Maker) returns Integer
+	let shape = m.make()
+	return shape.area()
+end 'build'
+
 function main() returns ExitCode
-	return 0
+	return try build(SqMaker.create(42)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/interface-dispatch/error.interface-typed-requirement-return.maxon:9:18: Unsupported: an interface requirement's return type declared at the interface type 'Shape' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a requirement is dispatched through a witness-table slot that carries the return as one machine word — so the second register is never read and the witness half is dropped. Declare the return at a concrete type, or hand the interface back from a NAMED function called DIRECTLY, whose second return register carries the witness half
+```exitcode
+42
 ```
 
-<!-- test: error.interface-typed-function-type-return -->
-<!-- skip: language difference: an interface value is one word that owns its value, so it may stand where any value may (docs/DIFFERENCES.md: Interface values) -->
-The other return: a FUNCTION TYPE's. `readFunctionTypeAlias` reads it with a bare
-`parseTypeReference`, so without the door it degrades the same way. It is its own position too —
-`StdOp.callIndirect` carries its whole signature ON THE OP and has room for one result — gated on the
-same `recordSignature` flag its parameter half uses so the tolerant sweep cannot veto.
+<!-- test: a-function-type-may-return-an-interface -->
+A function type may return an interface type. `MakeFn` is `function(Integer) returns Shape`, `build` calls one and dispatches `area` on the result, and `makeSq` is passed as the function value, so the exit code is 42.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3181,14 +2984,35 @@ interface Shape
 	function area() returns Integer
 end 'Shape'
 
+type Sq implements Shape
+	let s as Integer
+
+	function area() returns Integer
+		return self.s
+	end 'area'
+
+	static function create(s Integer) returns Self
+		return Self{s: s}
+	end 'create'
+end 'Sq'
+
 typealias MakeFn = function(Integer) returns Shape
 
+function makeSq(n Integer) returns Shape
+	return Sq.create(n)
+end 'makeSq'
+
+function build(make MakeFn, n Integer) returns Integer
+	let shape = make(n)
+	return shape.area()
+end 'build'
+
 function main() returns ExitCode
-	return 0
+	return try build(makeSq, n: 42) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/interface-dispatch/error.interface-typed-function-type-return.maxon:8:38: Unsupported: a function type's return type declared at the interface type 'Shape' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a call through a function value carries its whole signature on the call op (`callIndirect`), where there is room for ONE result — so the second register is never read and the witness half is dropped. Declare the return at a concrete type, or hand the interface back from a NAMED function called DIRECTLY, whose second return register carries the witness half
+```exitcode
+42
 ```
 
 <!-- test: dispatch-arg-per-instance-alias-mismatch-error -->
@@ -3320,30 +3144,15 @@ end 'main'
 v=23
 ```
 
-### A witness impl that reaches STDLIB, through every route that builds a table
+### A conformer's implementation that reaches the library, through every route that uses a conformance
 
-A witness table's method slots are `.rdata` relocations, so the implementation each one names is named
-by no `call` anywhere in the module. The Maxon-tier reachability walk that decides which stdlib bodies
-this compile even BUILDS (`StdlibSource.reachableMaxonFunctionNames`) therefore credits them itself, at
-the conformer it reaches (`markEveryDeclaredWitnessImplOf`): dead-function elimination DOES follow the
-relocations, so a stdlib function a requirement implementation calls and the walk missed would be one
-the two derivations disagree on, which `requireUnreachableLibraryStayedDead` refuses with a panic.
+An implementation of a requirement is called by no call written in the program, only through an interface value or a constrained type parameter, so a library function it calls must be built even though no direct call reaches it. `print` is why this is pinned: a requirement implementation that prints is among the commonest shapes in the language, where one that sleeps is exotic.
 
-`print` is why this is pinned and not merely noted. It is an ordinary `stdlib/Print.maxon` call and
-reaches this route exactly as `sleep(1)` does, but *a witness impl that prints* is among the commonest shapes in the language, where *a witness impl that sleeps* is exotic.
+These are three routes, not three spellings of one: a conformance is used when a value is widened at a call argument, when a value is widened at a return, and when a constrained method is called with the conformer. A rule keyed on dispatches alone leaves the other two uncovered, and one keyed on signatures would build every conformance in the program. What decides it is the conformer: a conformance of `T` is used only where a `T` value is.
 
-⚠ **THESE ARE THREE ROUTES, NOT THREE SPELLINGS OF ONE.** `LowerMaxonToStd.ensureWitnessTable` has three
-callers and only the first involves a dispatch, so a reach keyed on the `witnessDispatch` op leaves the
-other two panicking. A reach keyed on a signature is wrong the other way: it credits every conformance
-in the program, including every LISTED STDLIB module's. What holds is the
-CONFORMER: a witness table for `T` needs a `T` VALUE, and a `T` value needs a reached function OF `T`.
+The conformer's field is an `int`, so these three cases are about the implementation alone. A conformer with a managed field is dropped through its own destructor, which needs the library's string release on a program whose implementation calls into no library at all; `witness-conformer-with-a-managed-field-reaching-no-stdlib` pins that.
 
-⚠ **THE CONFORMER'S FIELD IS AN INT, SO THESE THREE CASES ARE ABOUT THE WITNESS IMPL ALONE.** A
-conformer with a MANAGED field is released through the witness header's `destroyFunc@8`, another
-`.rdata` edge, whose destructor needs `__str_decref` on a program whose witness impl calls no stdlib at
-all; `witness-conformer-with-a-managed-field-reaching-no-stdlib` pins that route.
-
-The DISPATCHED route — the table is built, and jumped through.
+The dispatched route: the interface value is built and dispatched on.
 
 <!-- test: witness-impl-reaching-stdlib-when-dispatched -->
 ```maxon
@@ -3387,9 +3196,7 @@ end 'main'
 shown: 7
 ```
 
-The WIDENED-BUT-NEVER-DISPATCHED route. The same program with the one dispatch removed — the table is
-still built and every slot still relocated, so `Thing.show` is still live code the walk must credit.
-Whether anything ever jumps through a table is a separate question from whether one exists.
+The widened-but-never-dispatched route: the same program with the one dispatch removed. `Thing.show` is still a conformer's implementation that calls into the library. Whether anything dispatches on an interface value is a separate question from whether one exists.
 
 <!-- test: witness-impl-reaching-stdlib-when-only-boxed -->
 ```maxon
@@ -3431,9 +3238,7 @@ end 'main'
 ```stdout
 ```
 
-The RETURN route. A widening has exactly two SITES in the language — a call argument and a return — and
-this is the other one: no interface-typed parameter appears anywhere, so a rule keyed on parameters
-alone would miss it.
+The return route. A value widens to an interface in two places in the language, a call argument and a return, and this is the other one: no interface-typed parameter appears anywhere.
 
 <!-- test: witness-impl-reaching-stdlib-through-a-returned-existential -->
 ```maxon
@@ -3473,9 +3278,7 @@ end 'main'
 ```stdout
 ```
 
-The `where T is Iface` CONSTRAINT route, whose table is built at every call to a constrained method
-even when the body never touches `T` — `constantAnswer()` returns a literal and the witness for
-`Point`'s `Digest` conformance is still materialized and still relocated.
+The `where T implements Iface` constraint route: a constrained method called with a conformer works even when its body never touches `T`. `constantAnswer()` returns a literal, and `Point`'s `Digest` conformance, whose implementation calls into the library, is still used.
 
 <!-- test: witness-impl-reaching-stdlib-through-an-untouched-constraint -->
 ```maxon
@@ -3523,8 +3326,7 @@ end 'main'
 ```stdout
 ```
 
-And the same constraint DISPATCHED, so the pair brackets the constraint route exactly as the first two
-cases bracket the widening route.
+And the same constraint dispatched, so the pair brackets the constraint route as the first two cases bracket the widening route.
 
 <!-- test: witness-impl-reaching-stdlib-through-a-dispatched-constraint -->
 ```maxon
@@ -3673,7 +3475,7 @@ end 'main'
 10
 ```
 
-The GLOBAL-INITIALIZER route. A module-level `let` cannot hold an interface value (an initializer of an interface type is refused), so the global holds the concrete enum and the widening happens in `main`. The enum is named by nothing but the initializer of that `let`: no function body mentions `Color`, so no reached function is OF `Color`, yet the table for its `Named` conformance is built and its `name` slot must still name a built body.
+A module-level `let` cannot hold an interface value (an initializer of an interface type is refused), so the global holds the concrete enum and the widening happens in `main`. The enum is named by nothing but the initializer of that `let`: no function body mentions `Color`, yet its `Named` conformance is used and its `name` implementation runs.
 
 <!-- test: witness-impl-of-an-enum-named-only-by-a-global-initializer -->
 ```maxon
@@ -4318,8 +4120,8 @@ error E3005: specs/interface-dispatch/error.a-witness-argument-to-a-character-fo
 ```
 
 <!-- test: interface-returning-function-with-a-panic-path -->
-A function that returns an interface type may abort on a path of its own. The abort's dead return carries
-no conformer, so it widens through no witness table.
+A function that returns an interface type may abort on a path of its own. The abort's dead return holds no
+conformer, and the function still builds and runs.
 ```maxon
 interface Speaker
 	function speak() returns ExitCode

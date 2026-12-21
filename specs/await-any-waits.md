@@ -1,7 +1,7 @@
 ---
 feature: await-any-waits
 status: experimental
-keywords: [awaitAny, select, wait, yield, message, modify, acquire, one-call open, HttpClient, E3221, E3205]
+keywords: [awaitAny, select, wait, yield, message, HttpClient, E3221]
 category: concurrency
 ---
 
@@ -9,7 +9,7 @@ category: concurrency
 
 ## Documentation
 
-`promises.awaitAny()` parks the caller until some promise of the array has completed, so a function that calls it yields. It is judged by its promises' origins, as `await` is: a promise that is the reply of a message the function sends, or a coroutine that waits on another party, makes the function wait on another party, and a message or spawn factory that does so is refused (E3221) because it would park while holding its own service; a coroutine that waits on no other party does not, so a message may select over coroutines it started itself. Inside a `modify` block, a one-call open or an `acquire` block it is refused (E3205), directly or through a callee. `main` and a plain coroutine hold nothing and may select.
+`promises.awaitAny()` parks the caller until some promise of the array has completed, so a function that calls it yields. It is judged by its promises' origins, as `await` is: a promise that is the reply of a message the function sends, or a coroutine that waits on another party, makes the function wait on another party, and a message or spawn factory that does so is refused (E3221) because it would park while holding its own service; a coroutine that waits on no other party does not, so a message may select over coroutines it started itself. `main` and a plain coroutine hold nothing and may select.
 
 A message body may make an `HttpClient` request: the client waits on no other party, so a request over `http` and one over `https` are both accepted there.
 
@@ -60,145 +60,6 @@ end 'main'
 ```
 ```maxoncstderr
 error E3221: specs/await-any-waits/await-any-waits.error.a-message-that-selects-over-replies-is-refused.maxon:25:2: the message 'select' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-```
-
-<!-- test: await-any-waits.error.a-select-inside-a-modify-block-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-Another coroutine could run while the select parks, so `batch` may not stay open across it.
-
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias Tally = int(0 to u64.max)
-
-typealias Jobs = Array with Promise with Integer
-
-type Batch
-	export var done as Tally
-
-	static function create() returns Batch
-		return Self{done: 0}
-	end 'create'
-end 'Batch'
-
-function work(n Integer) returns Integer
-	sleep(5)
-	return n
-end 'work'
-
-function main() returns ExitCode
-	let batch = Batch.create() as Batch
-	let ps = Jobs.create(0)
-	ps.push(async work(1))
-	// TODO: modify blocks are not supported in minimaxon
-	modify batch 'edit'
-		let ready = ps.awaitAny()
-		batch.done = batch.done + (ready as Tally)
-	end 'edit'
-	let winner = try ps.remove(0) otherwise return 1
-	_ = await winner
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3205: <fragment>:24:18: cannot wait inside 'edit'; another coroutine could run while 'batch' is open. Await before or after the block
-```
-
-<!-- test: await-any-waits.error.a-one-call-open-around-a-method-that-selects-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`spin` selects over its helper coroutines, which could not run while `slot` is open for the call.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-typealias Jobs = Array with Promise with Tally
-
-type Slot
-	var count as Tally
-
-	static function create() returns Slot
-		return Self{count: 0}
-	end 'create'
-
-	function spin() returns Tally
-		let jobs = Jobs.create(0)
-		jobs.push(async delayed())
-		let ready = jobs.awaitAny()
-		let winner = try jobs.remove(ready) otherwise return 0
-		let got = await winner
-		self.count = got
-		return got
-	end 'spin'
-end 'Slot'
-
-function delayed() returns Tally
-	sleep(10)
-	return 7
-end 'delayed'
-
-function runSlot(consumes slot Slot) returns Tally
-	return slot.spin()
-end 'runSlot'
-
-function main() returns ExitCode
-	let slot = Slot.create() as Slot
-	let work = async runSlot(slot)
-	let laps = await work
-	print("laps={laps}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3205: <fragment>:31:14: cannot call 'spin' inside 'slot'; it may wait (it selects over promises whose coroutines it cannot see, at line 15). Call it before or after the block
-```
-
-<!-- test: await-any-waits.error.a-select-inside-an-acquire-block-is-refused -->
-<!-- skip: language difference: the test pins a rule of maxon's regions on the states an acquire block holds, and the regions are replaced by owned values, borrows and frozen values, so the rule does not exist (docs/DIFFERENCES.md: maxon's codes for the rules of its regions are not raised) -->
-An `acquire` block holds its services, so it may not park on a select.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-typealias Jobs = Array with Promise with Tally
-
-service Ledger
-	var total as Tally
-
-	static function create(total Tally) returns Self
-		return Self{total: total}
-	end 'create'
-
-	export function size() returns Tally
-		return self.total
-	end 'size'
-end 'Ledger'
-
-function delayed() returns Tally
-	sleep(10)
-	return 7
-end 'delayed'
-
-function work(s Ledger.handle) returns Tally
-	// TODO: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire)
-	acquire s 'held'
-		let jobs = Jobs.create(0)
-		jobs.push(async delayed())
-		let ready = jobs.awaitAny()
-		let winner = try jobs.remove(ready) otherwise return 0
-		return await winner
-	end 'held' otherwise 'stopped'
-		return 0
-	end 'stopped'
-end 'work'
-
-function main() returns ExitCode
-	let ledger = spawn Ledger.create(10)
-	print("{work(ledger)}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3205: <fragment>:26:13: cannot wait inside 'held'; an acquire block holds its services and may not wait or acquire again. Await before or after the block
 ```
 
 <!-- test: await-any-waits.a-select-over-coroutines-runs-in-main-and-in-a-plain-coroutine -->

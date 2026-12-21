@@ -1,0 +1,27 @@
+// readerOf is the module at heldPath whose code writes written, and which is staged in the library module at stagedIn where that is
+// not "".
+function readerOf(written String, stagedIn String) returns Module
+	var reader = pathModule(heldPath)
+	let text = "function {written}() returns ExitCode\n\treturn 0\nend '{written}'\n"
+	var tree = Tree.new(0 as diag.ModuleID, text: text, lineTable: LineTable.empty())
+	tree.nameUses.push(NameUse.make(9 as diag.U32, length: try written.byteLength() as diag.U32 otherwise panic("the name is too long")))
+	if not tree.writes(written) then panic("the tree of the reader writes {written}")
+	reader.tree = freeze(tree)
+	if stagedIn != "" then reader.tier.stageInLibrary(stagedIn)
+	return reader
+end 'readerOf'
+
+// keyedFor is whether the guard of the reads of the task of reader excuses its read of a declaration of the module at otherPath
+// that the surface of that module hides.
+function keyedFor(reader Module) returns bool
+	var owner = pathModule(otherPath)
+	owner.tier.isLibrary = true
+	let p = modulesView(reader, second: owner, held: moduleSlot(0 as diag.ModuleID), rule: ReadRule.shown, mixes: false)
+	return keyedOnSource(viewOfTask(p.views), module: 1 as diag.ModuleID)
+end 'keyedFor'
+
+test 'a reader that writes the name of a declaration it cannot see is stopped at a hidden read of it, and one staged in the module that hides it is not'
+	if keyedFor(readerOf("twice", stagedIn: "")) then panic("a reader that does not see the module is excused by a name its own code writes")
+	if keyedFor(readerOf("other", stagedIn: "")) then panic("a reader that does not see the module is excused")
+	if not keyedFor(readerOf("twice", stagedIn: otherPath)) then panic("a reader staged in the module is stopped at a read of its unmarked declaration")
+end 'a reader that writes the name of a declaration it cannot see is stopped at a hidden read of it, and one staged in the module that hides it is not'

@@ -9,7 +9,7 @@ category: type-system
 
 # Enum
 
-Enum define a named group of typed constant values. Unlike enums, enum support direct `==` and `!=` comparison and have no methods.
+An enum defines a named group of typed constant values. Its values compare directly with `==` and `!=`.
 
 ### Integer Enum
 
@@ -385,13 +385,11 @@ end 'main'
 ```
 
 <!-- test: keyword-as-case-name -->
-<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 Keywords can be used as enum case names.
 ```maxon
 enum TokenKind
 	function
 	return
-	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	if
 end 'TokenKind'
@@ -784,8 +782,7 @@ end 'HttpStatus'
 
 function main() returns ExitCode
 	let status = HttpStatus.notFound
-	// Binding `.rawValue` to a name and using it as data (here, printing) is
-	// fine; comparing that value with `==` is still E3097.
+	// Binding `.rawValue` to a name and using it as data (here, printing).
 	let code = status.rawValue
 	print("{code}\n")
 	return 0
@@ -808,7 +805,7 @@ end 'HttpStatus'
 
 function main() returns ExitCode
 	let status = HttpStatus.ok
-	// `.rawValue` may be observed as data but not compared (E3097); print it.
+	// `.rawValue` observed as data: print it.
 	print("{status.rawValue}\n")
 	return 0
 end 'main'
@@ -870,8 +867,7 @@ end 'Planet'
 
 function main() returns ExitCode
 	let p = Planet.mars
-	// Binding `.rawValue` and using it as data (printing) is fine; comparing
-	// that value with `==` is E3097.
+	// Binding `.rawValue` and using it as data (printing).
 	let name = p.rawValue
 	print("{name}\n")
 	return 0
@@ -920,7 +916,7 @@ end 'getName'
 function main() returns ExitCode
 	let p = Planet.mars
 	// Print the `.rawValue` and the dynamically-computed string; identical
-	// output shows they match (comparing the accessor with `==` is E3097).
+	// output shows they match.
 	let name = p.rawValue
 	let expected = getName()
 	print("{name}\n{expected}\n")
@@ -1094,7 +1090,7 @@ end 'HttpStatus'
 
 function main() returns ExitCode
 	let s = HttpStatus.notFound
-	// `.name` may be observed as data but not compared (E3097); print it.
+	// `.name` observed as data: print it.
 	print("{s.name}\n")
 	return 0
 end 'main'
@@ -1115,7 +1111,7 @@ end 'Planet'
 
 function main() returns ExitCode
 	let p = Planet.mars
-	// rawValue is "Mars", name is "mars" — print the name (comparing it is E3097).
+	// rawValue is "Mars", name is "mars" — print the name.
 	print("{p.name}\n")
 	return 0
 end 'main'
@@ -1217,17 +1213,15 @@ end 'main'
 Diamonds
 ```
 
-### Accessor Comparison Is Rejected
+### Accessor Comparison
 
-Comparing an enum/union value's `.name`, `.ordinal`, or `.rawValue` accessor
-with `==`/`!=` is a compile error (E3097). Checking which case a value is must
-be done on the value itself (`value == Type.case` for a payload-free case) or
-via `match` for a union — so adding a case forces every site to handle it
-rather than silently slipping through. The accessors remain available to
-*observe* a case's name/position/backing as data (print, serialize, etc.).
+An enum value's `.name`, `.ordinal` and `.rawValue` accessors give the case's
+name, position and backing as data, and the result compares with `==` and `!=`
+like any other value. Comparing the value itself (`value == Type.case`) says
+the same thing without the accessor.
 
-<!-- test: error.enum-accessor-comparison -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: enum-accessor-comparison-is-accepted -->
+The `.ordinal` of `Color.green` is compared with `1` and the comparison holds.
 ```maxon
 enum Color
 	red
@@ -1243,8 +1237,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3097: specs/constants/error.enum-accessor-comparison.maxon:10:15: cannot compare an enum's '.ordinal' with '==' — compare the value directly (e.g. `value == Type.case`), or use `match` for a union variant
+```exitcode
+1
 ```
 
 ### fromRawValue Tests
@@ -1493,7 +1487,7 @@ end 'HttpStatus'
 function main() returns ExitCode
 	let status = try HttpStatus.fromName("notFound") otherwise HttpStatus.ok
 	// fromName resolved to notFound (rawValue 404); the `otherwise` fallback
-	// would print 200 instead. Comparing `.rawValue` directly is E3097.
+	// would print 200 instead.
 	print("{status.rawValue}\n")
 	return 0
 end 'main'
@@ -1547,20 +1541,18 @@ error E3034: specs/constants/error.fromName-invalid-case.maxon:8:25: unknown enu
 ```
 
 <!-- test: keyword-case-rawvalue -->
-<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 Keyword-named enum cases have correct ordinal raw values.
 ```maxon
 enum TokenType
 	function
 	return
-	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	if
 end 'TokenType'
 
 function main() returns ExitCode
 	let t = TokenType.end
-	return t.rawValue
+	return try t.rawValue as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1568,20 +1560,18 @@ end 'main'
 ```
 
 <!-- test: keyword-case-with-method-rawvalue -->
-<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 Keyword-named enum cases can use rawValue.
 ```maxon
 enum TokenType
 	function
 	return
-	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	if
 end 'TokenType'
 
 function main() returns ExitCode
 	let t = TokenType.function
-	return t.rawValue
+	return try t.rawValue as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

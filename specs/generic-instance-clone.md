@@ -8,16 +8,10 @@ category: memory
 
 ## Documentation
 
-A monomorphized generic instance (`Box with String`) is a base-struct box whose SUBSTITUTED fields own
-managed heap, so it needs a per-instance deep cloner `__clone_<mangled>` exactly as it needs the
-per-instance destructor cascade `__destruct_<mangled>`. It is the clone twin of that cascade: allocate a
-fresh box, blit it, then replace each blit-copied shallow pointer with an independent copy through the
-substituted field's own clone strategy.
-
-Without it an `Array with (Box with String)` cannot be copied at all — `slice`/`clone`/`append` need a
-single `(box) -> newBox` cloner for the element to bake into the layout descriptor's `copyFunc@32`, and a
-non-`Array` instance would have none. The refusal is raised inside `stdlib/Array.maxon`'s shared body and blamed
-at the instantiation the user wrote.
+A monomorphized generic instance (`Box with String`) is a record whose substituted fields own managed heap, so copying an
+`Array with (Box with String)` with `slice`, `clone` or `append` copies each element deeply: the copy is independent of the
+source and outlives it. A generic type that holds an array of arrays of its type parameter deep-copies the rows in its
+shared body at every instantiation.
 
 ## Tests
 
@@ -238,17 +232,17 @@ path resolves for the inner array is `__managed_clone`, a word-for-word buffer c
 so the copy and the source would then cascade `__str_decref` over the same records. **Without the refusal
 the row count prints and the program dies `0xC0000005` at teardown.**
 
-<!-- test: error.a-container-of-opaque-element-containers-is-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
+<!-- test: a-container-of-element-containers-is-deep-cloned-through-a-shared-body -->
+A `Bag uses Element` holding an `Array with (Array with Element)` is instantiated with `String`, and `copyRows` deep-copies the rows inside the shared body. The copy has the one row that went in: `1`.
 ```maxon
 typealias Idx = int(0 to u64.max)
 
-type Bag uses Element
+type Bag uses Element where Element implements Copyable
 	export typealias Inner = Array with Element
 	export typealias Outer = Array with Inner
 	var rows as Outer
 
-	function addRow(r Inner)
+	function addRow(mutates self, consumes r Inner)
 		rows.push(r)
 	end 'addRow'
 
@@ -281,9 +275,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:6:19: Unsupported: `slice` COPIES each element of an `Array with <type parameter>` field, but this generic type is instantiated with a type whose managed element cannot be deep-cloned — a compiler-owned aggregate (`__ManagedFile`), a base-struct-less generic instance with no runtime copy of its own, an ELEMENT held at an interface type (an element slot is one machine word and a fat pointer is two), or a generic instance that owns one of those. String / struct / boxed-union / container (`Array with int`, `List with String`, `Array with (Array with String)`) / trivial instantiations, a record holding an interface-typed FIELD, and a declared generic's instance whose own substituted fields are all deep-cloneable (`Box with String`), ARE supported.
-note: stdlib/Array.maxon:83:32: raised inside the library, on behalf of the construct above
+```exitcode
+0
+```
+```stdout
+1
 ```
 
 ### …and a TRIVIAL instantiation of the identical shape still clones
@@ -498,24 +494,13 @@ end 'main'
 ```
 
 <!-- test: error.a-cyclic-alias-reaching-the-clone-gate-is-refused-not-overflowed -->
-<!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (docs/DIFFERENCES.md: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
-⭐⭐ **THE DEEP-CLONE GATE WALKS THE TYPE GRAPH, SO IT OWES THAT WALK A CYCLE BREAK.** `Cyc` is
-`Array with Cyc`, an infinite type, and E2012 refuses it — but only if the compile survives long enough to
-say so. A gate arm that descended without marking the name would re-enter at the same name, because a
-container's ELEMENT is the same alias again, until the stack was gone: **STATUS_STACK_OVERFLOW, exit
-0xC00000FD, and ZERO BYTES OF OUTPUT.** A crash with no diagnostic reads to a build script like a missing
-binary.
-
-⚠ **`Cyc` is DECLARED AND NEVER USED**, and the reach is not the declaration — declaring the alias,
-constructing the instance, and even reading the field are all clean. It takes the `.clone()` inside a shared
-body to enter the gate, which is why this case sits with the clone family and not with the alias ones.
-The struct arm and the generic-alias arm both mark the name; this pins that both reach the break.
+`Cyc` is `Array with Cyc`, an infinite type, and E2012 refuses it. The alias is declared and never used, and the program also clones an array of a type parameter inside a shared generic body; the answer is the one diagnostic, with no crash and no second error.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 typealias Cyc = Array with Cyc
 
-type Holder uses T
+type Holder uses T where T implements Copyable
 	export typealias TArr = Array with T
 	var items as TArr
 
@@ -533,11 +518,11 @@ typealias IntHolder = Holder with Integer
 function main() returns ExitCode
 	var h = IntHolder.create()
 	let c = h.all()
-	return c.count() as ExitCode
+	return try c.count() as ExitCode otherwise panic("a small count")
 end 'main'
 ```
 ```maxoncstderr
-error E2012: <fragment>:3:28: Circular typealias dependency: Cyc
+error E2012: <fragment>:4:28: Circular typealias dependency: Cyc
 ```
 
 <!-- test: element-payload-through-a-concretely-instantiated-box -->

@@ -1,40 +1,36 @@
 ---
 feature: store-detaches-before-it-stores
 status: experimental
-keywords: [optimizer, codegen, array, fixed array, copy-on-write, view, immortal, destructor, inline, managed-memory]
+keywords: [array, fixed array, copy-on-write, view, clone, destructor, store]
 category: codegen
 ---
-# An inlined element store gives the record a private buffer before it writes
+# A store gives the record a private buffer before it writes
 
 ## Documentation
 
-`InlineManagedPrimitives` expands every `set` into the guards that decide whether the store may land in the
-buffer as it stands: the buffer exists, it is this record's, and nobody views it. A guard that fails calls
-`__managed_cow_detach` and rejoins, and ONE store follows the join. The cases below put the store on each
-side of every guard, and an element type that owes a destructor on the arm that is not inlined at all.
+A `set` writes into the buffer as it stands only when the buffer exists, is this record's, and is not shared with a clone or
+a view. When it is shared, the store separates first, so the one store lands in a private copy and the other holder keeps
+what it read. The cases below put the store on each side of that condition: a proven store through a shared owner, a clone
+taken between two proven stores, a store into a view, a store into a literal's clone, a store refused as out of range
+before it separates, and an element type that owes a destructor, whose old value is released when it is overwritten.
 
 ## Tests
 
-<!-- test: a-proven-store-through-a-viewed-owner-detaches-first -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-The owner of a viewed buffer is written at a proven index. The view keeps what it read (11 and 22) and the
-owner sees the new words (99 and 98): the store went to a private copy.
+<!-- test: a-proven-store-through-a-shared-owner-detaches-first -->
+The owner of a shared buffer is written at a proven index. A fixed array of scalars shares its storage with its clone until the first write to either, so the clone keeps what it read (11 and 22) and the owner sees the new words (99 and 98): the store went to a private copy.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
 typealias Vec3 = FixedArray with 3 Int
 
 function main() returns ExitCode
-	let v = Vec3.create()
+	var v = Vec3.create()
 	v.set(0, value: 11)
 	v.set(1, value: 22)
-	let seen = try v.managed.slice(0, 3) otherwise panic("slice: 0..3 of a three-element fixed array")
+	let seen = v.clone()
 	v.set(0, value: 99)
 	v.set(1, value: 98)
-	let first = try seen.get(0) otherwise panic("get: index 0 of a three-element view")
-	let second = try seen.get(1) otherwise panic("get: index 1 of a three-element view")
-	if first == 11 and second == 22 and v.get(0) == 99 and v.get(1) == 98 'detached'
+	if seen.get(0) == 11 and seen.get(1) == 22 and v.get(0) == 99 and v.get(1) == 98 'detached'
 		return 0
 	end 'detached'
 	return 1
@@ -44,26 +40,20 @@ end 'main'
 0
 ```
 
-<!-- test: a-view-taken-between-two-proven-stores-forces-the-second-to-detach -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-The first store establishes that the buffer is private; the view taken after it takes that away, so the
-second store must detach again. A store that trusted the first would write through the view.
+<!-- test: a-clone-taken-between-two-proven-stores-forces-the-second-to-detach -->
+The first store establishes that the buffer is private; the clone taken after it shares it again, so the second store must separate again. A store that trusted the first would write through the clone's storage.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
 typealias Vec3 = FixedArray with 3 Int
 
 function main() returns ExitCode
-	let v = Vec3.create()
+	var v = Vec3.create()
 	v.set(0, value: 1)
-	let seen = try v.managed.slice(0, 3) otherwise panic("slice: 0..3 of a three-element fixed array")
+	let seen = v.clone()
 	v.set(1, value: 2)
 	v.set(2, value: 3)
-	let first = try seen.get(0) otherwise panic("get: index 0 of a three-element view")
-	let second = try seen.get(1) otherwise panic("get: index 1 of a three-element view")
-	let third = try seen.get(2) otherwise panic("get: index 2 of a three-element view")
-	if first == 1 and second == 0 and third == 0 and v.get(1) == 2 and v.get(2) == 3 'detached'
+	if seen.get(0) == 1 and seen.get(1) == 0 and seen.get(2) == 0 and v.get(1) == 2 and v.get(2) == 3 'detached'
 		return 0
 	end 'detached'
 	return 1
@@ -235,8 +225,7 @@ end 'main'
 ```
 
 <!-- test: a-store-over-an-element-that-owes-a-destructor-releases-it -->
-A `String` element owes a drop, so its store takes the runtime's arm, which releases the element it
-overwrites. A leak is exit 101.
+A `String` element owes a drop, so a store over it releases the element it overwrites. A leak is exit 99, the leak check's.
 ```maxon
 typealias NameArray = Array with String
 

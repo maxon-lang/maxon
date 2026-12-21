@@ -160,14 +160,19 @@ end 'fieldValueOffset'
 function checkLiteralField(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, rt ast.TypeID, literal ast.NodeID, sf ast.NodeID, mutates ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
 	let name = ast.structFieldName(ms.tree(), id: sf).clone()
 	let value = ast.structFieldValue(ms.tree(), id: sf)
-	let typeName = nameOfType(p, ms: ms, t: rt)
-	if not ast.fieldIndexOf(ms.types, reads: p.types, t: rt, name: name).isSome() 'unknown'
-		failUnknownMember(c, p: p, ms: ms, node: c.rawCase if c.inRawValue else sf, t: rt, msg: diag.unknownField(typeName, fieldName: name), errs: errs)
+	let at = c.rawCase if c.inRawValue else sf
+	let named = nameField(c, p: p, ms: ms, e: at, record: rt, name: name, errs: errs)
+	if named.isAbsent() 'unknown'
+		failUnknownMember(c, p: p, ms: ms, node: at, t: rt, field: name, errs: errs)
 		return false
 	end 'unknown'
-	let index = fieldIndexNamed(p, ms: ms, rt: rt, name: name)
+	var index as Count
+	match consumes named 'named'
+		field(i) then index = i
+		refused then return false
+		absent then panic("check: a field of '{nameOfType(p, ms: ms, t: rt)}' was named and is absent")
+	end 'named'
 	if (try ordered.get(index) otherwise panic("ordered: index out of range")) != 0 'twice'
-		let at = c.rawCase if c.inRawValue else sf
 		failAt(c, p: p, ms: ms, node: at, code: diag.errUnknownField, msg: diag.duplicateFieldInitializer(name.clone(), typeName: declaredNameOfType(p, ms: ms, t: rt)), errs: errs)
 		return false
 	end 'twice'
@@ -181,10 +186,10 @@ function checkLiteralField(mutates c Checker, p ast.Project, mutates ms ast.Modu
 			refuseBackingField(c, p: p, ms: ms, rt: rt, field: name, fieldTy: fieldTy, given: true, errs: errs)
 			return false
 		end 'mistyped'
-	end 'backing' else if not coerce(c, p: p, ms: ms, node: value, at: fieldValueOffset(c, p: p, ms: ms, literal: literal, sf: sf, fieldTy: fieldTy), src: t, target: fieldTy, wrong: Mismatch.assignment("field '{name}' of '{declaredNameOfType(p, ms: ms, t: rt)}'", bare: "field '{name}'"), errs: errs, brand: fieldBrand) 'badType'
+	end 'backing' else if not coerce(c, p: p, ms: ms, node: value, at: fieldValueOffset(c, p: p, ms: ms, literal: literal, sf: sf, fieldTy: fieldTy), src: t, target: fieldTy, wrong: storedMember(p, ms: ms, holder: rt, name: name), errs: errs, brand: fieldBrand) 'badType'
 		return false
 	end 'badType'
-	if refusesBrand(c, p: p, ms: ms, e: value, expected: fieldBrand, place: fieldTy, wrong: Mismatch.assignment("field '{name}' of '{declaredNameOfType(p, ms: ms, t: rt)}'", bare: "field '{name}'"), at: fieldValueOffset(c, p: p, ms: ms, literal: literal, sf: sf, fieldTy: fieldTy), errs: errs) 'brand'
+	if refusesBrand(c, p: p, ms: ms, e: value, expected: fieldBrand, place: fieldTy, wrong: storedMember(p, ms: ms, holder: rt, name: name), at: fieldValueOffset(c, p: p, ms: ms, literal: literal, sf: sf, fieldTy: fieldTy), errs: errs) 'brand'
 		return false
 	end 'brand'
 	try ordered.set(index, value: value) otherwise panic("check: no element {index} in ordered")
@@ -229,8 +234,7 @@ function checkTupleElement(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: wanted, noun: "tuple", errs: errs)
 	if t == ast.noType then return ast.noType
 	if wanted != ast.noType 'stated'
-		let elementPlace = "element {index} of tuple {nameOfType(p, ms: ms, t: want)}"
-		if not coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: wanted, wrong: Mismatch.assignment(elementPlace.clone(), bare: elementPlace), errs: errs) 'badType'
+		if not coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: wanted, wrong: storedMember(p, ms: ms, holder: want, name: "{index}"), errs: errs) 'badType'
 			return ast.noType
 		end 'badType'
 		return wanted
@@ -398,7 +402,6 @@ end 'refusePrimitiveMember'
 function failMethodRead(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, obj ast.NodeID, method ast.FuncID, mutates errs diag.ErrorList)
 	let member = ast.memberExprName(ms.tree(), id: e)
 	let off = offsetOf(c, p: p, ms: ms, node: e)
-	if not requireVisible(c, p: p, ms: ms, node: e, target: method, errs: errs) then return
 	let spelled = "{writtenType(c, p: p, ms: ms, obj: obj)}.{member}"
 	if c.inRawValue 'backing'
 		// A case is backed by a function that a module declares, so a dotted name names no type's method there, as maxon
@@ -467,9 +470,6 @@ function checkTypeMember(mutates c Checker, p ast.Project, mutates ms ast.Module
 	end 'cases'
 	var method as ast.FuncID
 	if not methodOf(c, p: p, ms: ms, t: named, name: member, node: e, method: method, errs: errs) then return ast.noType
-	if method != ast.noFunc and not requireVisible(c, p: p, ms: ms, node: e, target: method, errs: errs) 'hiddenMethod'
-		return ast.noType
-	end 'hiddenMethod'
 	if method != ast.noFunc 'method'
 		failMethodRead(c, p: p, ms: ms, e: e, obj: obj, method: method, errs: errs)
 		return ast.noType
@@ -524,7 +524,7 @@ end 'bodyStaticOf'
 function readTypeStatic(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, obj ast.NodeID, nt ast.TypeID, consumes ref ast.DeclRef, mutates errs diag.ErrorList) returns ast.TypeID
 	let member = ast.memberExprName(ms.tree(), id: e).clone()
 	let off = offsetOf(c, p: p, ms: ms, node: e)
-	if refusesHiddenDecl(c, p: p, ref: ref, off: off, errs: errs) then return ast.noType
+	if refusesHiddenDecl(c, p: p, ref: ref, off: off, bare: false, errs: errs) then return ast.noType
 	let origin = ast.originOf(ms.types, reads: p.types, t: nt)
 	let throughInstance = ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.count() > 0 and ast.typeEntry(ms.types, reads: p.types, t: nt).typeArgs.count() > 0
 	let instanceOf = instanceOfConstant(p, ms: ms, ref: ref)
@@ -549,7 +549,7 @@ function readTypeStatic(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		ms.ownTree.becomeName(e, head: obj)
 	end 'body'
 	ms.tables.bindMemberDecl(e, d: ref.clone())
-	return checkDeclaredName(c, p: p, ms: ms, e: e, ref: ref, name: member, errs: errs)
+	return checkDeclaredName(c, p: p, ms: ms, e: e, ref: ref, name: member, bare: false, errs: errs)
 end 'readTypeStatic'
 
 // constantType is the type of the constant ref, or noType before it is typed.
@@ -625,7 +625,7 @@ function checkCaseMember(mutates c Checker, p ast.Project, ms ast.ModuleState, e
 	var caseIndex = 0 as Count
 	let found = ast.typeEntry(ms.types, reads: p.types, t: orig).findCase(member)
 	if not found.isSome() 'unknown'
-		reportUnknownCase(c, off: exprOffset(c, p: p, ms: ms, node: e), word: caseNoun(p, ms: ms, t: nt), caseName: member, errs: errs)
+		reportUnknownCase(c, p: p, ms: ms, t: nt, off: exprOffset(c, p: p, ms: ms, node: e), caseName: member, errs: errs)
 		return ast.noType
 	end 'unknown'
 	match consumes found 'found'
@@ -644,13 +644,110 @@ function checkCaseMember(mutates c Checker, p ast.Project, ms ast.ModuleState, e
 	return nt
 end 'checkCaseMember'
 
+// NamedField is what the spelled name of a field of a record names for the module that writes it: the field, a field the
+// module cannot name (refused, and its error reported), or no field.
+union NamedField
+	field(index Count)
+	refused
+	absent
+
+	function isAbsent() returns bool
+		return match self 'named'
+			field(_) gives false
+			refused gives false
+			absent gives true
+		end 'named'
+	end 'isAbsent'
+
+	function isRefused() returns bool
+		return match self 'named'
+			field(_) gives false
+			refused gives true
+			absent gives false
+		end 'named'
+	end 'isRefused'
+end 'NamedField'
+
+// nameField is the one resolution of a field's spelled name to its index, which every door that spells a field asks: a
+// member read, the bare name of a receiver's field and the same inside a closure, a field of a record literal, `self.f =` of a
+// static factory and a field of a raw value. A field the module cannot name is E3014 at e, never skipped or read as absent.
+function nameField(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, record ast.TypeID, name String, mutates errs diag.ErrorList) returns NamedField
+	let found = ast.fieldIndexOf(ms.types, reads: p.types, t: record, name: name)
+	if not found.isSome() then return NamedField.absent
+	let index = found.unwrap()
+	if refusesHiddenField(c, p: p, ms: ms, e: e, record: record, index: index, errs: errs) then return NamedField.refused
+	return NamedField.field(index)
+end 'nameField'
+
+// ReadMember is what a read of a name off a value of a type names: a field of a record, a field that the module cannot name
+// (refused), a view of a built-in generic value (the views table of builtins_types.tsv: an array's `managed`), or nothing. The
+// member read `.x` and the bare name of a method's receiver both ask it.
+union ReadMember
+	field(index Count)
+	refused
+	view(view ast.BuiltinView)
+	nothing
+
+	function isField() returns bool
+		return match self 'read'
+			field(_) gives true
+			refused gives false
+			view(_) gives false
+			nothing gives false
+		end 'read'
+	end 'isField'
+
+	function isView() returns bool
+		return match self 'read'
+			field(_) gives false
+			refused gives false
+			view(_) gives true
+			nothing gives false
+		end 'read'
+	end 'isView'
+
+	function isRefused() returns bool
+		return match self 'read'
+			field(_) gives false
+			refused gives true
+			view(_) gives false
+			nothing gives false
+		end 'read'
+	end 'isRefused'
+end 'ReadMember'
+
+// readMemberOf is what the name member names off a value of the type t, whether or not the module may name it: the reads that
+// only ask whether a name is a field or a view use it, and every one that goes on to use the field asks checkedReadMember.
+function readMemberOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, member String) returns ReadMember
+	let content = ast.contentType(ms.types, reads: p.types, t: t)
+	if typeHasKind(p, ms: ms, t: content, kind: ast.TypeKind.record) 'record'
+		match consumes ast.fieldIndexOf(ms.types, reads: p.types, t: content, name: member) 'field'
+			some(index) then return ReadMember.field(index)
+			none then break
+		end 'field'
+	end 'record'
+	return match consumes ast.builtinView(p.builtins, owner: ast.originOf(ms.types, reads: p.types, t: content), name: member) 'view'
+		some(view) gives ReadMember.view(view)
+		none gives ReadMember.nothing
+	end 'view'
+end 'readMemberOf'
+
+// checkedReadMember is readMemberOf where a field is one the module may name: the field is asked of nameField, so a hidden one
+// is refused (E3014 at e).
+function checkedReadMember(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, member String, mutates errs diag.ErrorList) returns ReadMember
+	let read = readMemberOf(p, ms: ms, t: t, member: member)
+	if not read.isField() then return read
+	if nameField(c, p: p, ms: ms, e: e, record: ast.contentType(ms.types, reads: p.types, t: t), name: member, errs: errs).isRefused() then return ReadMember.refused
+	return read
+end 'checkedReadMember'
+
 // checkValueMember types a field of a record value, and '.name', '.ordinal' and '.rawValue' of an enum or a union value.
 function checkValueMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let member = ast.memberExprName(ms.tree(), id: e).clone()
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
-	if typeHasKind(p, ms: ms, t: content, kind: ast.TypeKind.record) and ast.fieldIndexOf(ms.types, reads: p.types, t: content, name: member).isSome() 'field'
-		return checkFieldMember(c, p: p, ms: ms, e: e, rt: content, member: member, errs: errs)
-	end 'field'
+	let read = checkedReadMember(c, p: p, ms: ms, e: e, t: content, member: member, errs: errs)
+	if read.isRefused() then return ast.noType
+	if read.isField() then return checkFieldMember(c, p: p, ms: ms, e: e, rt: content, member: member, errs: errs)
 	if member == selfHandleMember and ms.tree().kindOf(ast.memberExprObj(ms.tree(), id: e)) == ast.NodeKind.selfExpr 'selfHandle'
 		return checkSelfHandle(c, p: p, ms: ms, e: e, content: content, errs: errs)
 	end 'selfHandle'
@@ -659,16 +756,19 @@ function checkValueMember(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		c.typing.members.insert(e as Count, value: ast.MemberInfo.make(ast.MemberKind.memberOwnerHandle, ownerTy: content))
 		return instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: p.builtins.serviceOrigin, arg: ast.serviceState(ms.types, reads: p.types, t: content), errs: errs)
 	end 'ownerHandle'
-	match consumes ast.builtinView(p.builtins, owner: ast.originOf(ms.types, reads: p.types, t: content), name: member) 'view'
-		some(view) then return checkViewMember(c, p: p, ms: ms, e: e, t: content, member: member, view: view, errs: errs)
-		none then break
+	match consumes read 'view'
+		view(found) then return checkViewMember(c, p: p, ms: ms, e: e, t: content, view: found, errs: errs)
+		field(_) then break
+		refused then break
+		nothing then break
 	end 'view'
 	if rawValuesUntyped(p, ms: ms, t: t) and member != "name" and member != "ordinal" 'untyped'
 		return failRawUntyped(c, p: p, ms: ms, e: e, t: t, errs: errs)
 	end 'untyped'
-	match consumes rawBackingField(p, ms: ms, t: t, member: member) 'backing'
-		some(index) then return checkRawFieldMember(c, p: p, ms: ms, e: e, t: t, index: index, errs: errs)
-		none then break
+	match consumes rawBackingField(c, p: p, ms: ms, e: e, t: t, member: member, errs: errs) 'backing'
+		field(index) then return checkRawFieldMember(c, p: p, ms: ms, e: e, t: t, index: index, errs: errs)
+		refused then return ast.noType
+		absent then break
 	end 'backing'
 	let k = kindOfType(p, ms: ms, t: t)
 	if (k == ast.TypeKind.enumTy and (member == "name" or member == "ordinal" or member == "rawValue")) or (k == ast.TypeKind.unionTy and (member == "name" or member == "ordinal" or member == "rawValue")) 'builtinMember'
@@ -678,14 +778,12 @@ function checkValueMember(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupported, msg: "a method value is not supported by minimaxon; call the method", errs: errs)
 		return ast.noType
 	end 'method'
-	if member.byteLength() > 0 and member.byteAt(0) >= 48 and member.byteAt(0) <= 57 'numbered'
-		// A numbered member is a tuple's element alone, which maxon's parser reads only after a tuple: after anything else the
-		// number is where it expects a member's name (`1.5.3`).
-		failAt(c, p: p, ms: ms, node: e, code: diag.errExpectedToken, msg: diag.expectedToken("identifier", got: member), errs: errs)
+	if isPositional(member) 'numbered'
+		failAt(c, p: p, ms: ms, node: e, code: diag.errPositionalMember, msg: positionalMemberText(p, ms: ms, t: content, member: member), errs: errs)
 		return ast.noType
 	end 'numbered'
 	if refuseMemberOfNonRecord(c, p: p, ms: ms, e: e, t: t, member: member, errs: errs) then return ast.noType
-	failUnknownMember(c, p: p, ms: ms, node: e, t: t, msg: diag.unknownField(nameOfType(p, ms: ms, t: t), fieldName: member), errs: errs)
+	failUnknownMember(c, p: p, ms: ms, node: e, t: t, field: member, errs: errs)
 	return ast.noType
 end 'checkValueMember'
 
@@ -702,6 +800,21 @@ function isScalarType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns b
 	let k = kindOfType(p, ms: ms, t: t)
 	return k == ast.TypeKind.intRange or k == ast.TypeKind.constInt or k == ast.TypeKind.floatRange or k == ast.TypeKind.constFloat or k == ast.TypeKind.primBool or ast.isIntegerSelf(ms.types, reads: p.types, t: t)
 end 'isScalarType'
+
+// positionalMemberText says why the position `.member` names no element of a value of type t: a tuple's last place is named, and a
+// type parameter, which names no elements whatever tuple it is handed, is told to declare the tuple's type instead.
+function positionalMemberText(p ast.Project, ms ast.ModuleState, t ast.TypeID, member String) returns String
+	let name = nameOfType(p, ms: ms, t: t)
+	if ast.isTupleType(ms.types, reads: p.types, t: t) 'tuple'
+		let count = ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count()
+		let last = try count - 1 otherwise panic("a tuple has at least two elements")
+		return "'{name}' is a tuple of {count} elements, numbered from 0 to {last}, so it has no element {member}"
+	end 'tuple'
+	if kindOfType(p, ms: ms, t: t) == ast.TypeKind.typeParam 'param'
+		return "'{name}' is a type parameter, which names no elements, so '.{member}' cannot read one whatever tuple the function is handed: a tuple's element is read by its position only where the value's own type is the tuple; declare the value with that type (`x (A, B)`) instead of '{name}'"
+	end 'param'
+	return "'{name}' has no element {member}: only a tuple's elements are read by their position (`t.0`), and '{name}' is not a tuple; read a field by its name"
+end 'positionalMemberText'
 
 // refuseMemberOfNonRecord reports, in maxon's words, a member read of a value that has no fields at all: the receiver of a
 // method of an enum, a union or a primitive, a local of a number or a bool, and a function value.
@@ -731,7 +844,8 @@ end 'refuseMemberOfNonRecord'
 
 // failUnknownMember refuses a member that the type t lacks, or, where an error refused a member of t's declaration
 // (ast.TypeEntry.refused), makes the use a consequence of that error, which halts the body.
-function failUnknownMember(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID, consumes msg String, mutates errs diag.ErrorList)
+function failUnknownMember(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID, field String, mutates errs diag.ErrorList)
+	let msg = diag.unknownField(nameAmongDeclarations(p, ms: ms, t: t), fieldName: field)
 	if refusedReaching(c, p: p, ms: ms, t: t) 'refused'
 		diag.pushConsequence(errs, code: diag.errUnknownField, message: msg, module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: node))
 		return
@@ -763,10 +877,9 @@ function checkSelfHandle(mutates c Checker, p ast.Project, mutates ms ast.Module
 	return selfHandleOf(c, p: p, ms: ms, e: e, state: content, errs: errs)
 end 'checkSelfHandle'
 
-// checkFieldMember types 'record.field', which the module must be able to name.
+// checkFieldMember types 'record.field', a field that checkedReadMember found and the module may name.
 function checkFieldMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, rt ast.TypeID, member String, mutates errs diag.ErrorList) returns ast.TypeID
 	let index = fieldIndexNamed(p, ms: ms, rt: rt, name: member)
-	if refusesHiddenField(c, p: p, ms: ms, e: e, record: rt, index: index, errs: errs) then return ast.noType
 	var info = ast.MemberInfo.make(ast.MemberKind.memberField, ownerTy: rt)
 	info.fieldIndex = index
 	c.typing.members.insert(e as Count, value: info)
@@ -774,10 +887,10 @@ function checkFieldMember(mutates c Checker, p ast.Project, mutates ms ast.Modul
 end 'checkFieldMember'
 
 // refusesHiddenDecl refuses, at off, the declaration ref of another module where this module cannot name it, and is whether
-// it did.
-function refusesHiddenDecl(c Checker, p ast.Project, ref ast.DeclRef, off diag.U32, mutates errs diag.ErrorList) returns bool
+// it did. A bare member of the extended type (bare) outranks the module's own declaration of its name, which the message says.
+function refusesHiddenDecl(c Checker, p ast.Project, ref ast.DeclRef, off diag.U32, bare bool, mutates errs diag.ErrorList) returns bool
 	if ref.module == c.modID or ast.declVisibleFrom(p, ref: ref, from: c.modID) then return false
-	checkFail(c.modID, off: off, code: diag.errNotExported, msg: ast.notVisible(p, name: ast.declName(p, ref: ref), v: ast.declLevel(p, ref: ref), owner: ref.module, from: c.modID), errs: errs)
+	checkFail(c.modID, off: off, code: diag.errNotExported, msg: ast.notVisibleDecl(p, ref: ref, from: c.modID, bare: bare), errs: errs)
 	return true
 end 'refusesHiddenDecl'
 
@@ -840,7 +953,7 @@ function instantiateInferred(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let mark = errs.count()
 	var fixed = openArgs(params.count())
 	unifyExpected(c, p: p, ms: ms, params: params, result: own, args: fixed)
-	let args = inferRest(c, p: p, ms: ms, node: obj, callee: callee, params: params, args: fixed, spans: openArgs(params.count()), undecided: Undecideds.create(0), erasable: ast.TypeIDList.create(0), code: diag.errCannotInfer, cause: diag.ErrorCause.none, errs: errs)
+	let args = inferRest(c, p: p, ms: ms, node: obj, callee: callee, params: params, args: fixed, advice: openArgumentHow, spans: openArgs(params.count()), undecided: Undecideds.create(0), erasable: ast.TypeIDList.create(0), code: diag.errCannotInfer, errs: errs)
 	if failedSince(errs, mark: mark) then return ast.noType
 	return instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: obj), orig: ut, args: args, errs: errs)
 end 'instantiateInferred'

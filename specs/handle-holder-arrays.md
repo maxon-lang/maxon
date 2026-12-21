@@ -8,8 +8,7 @@ category: memory
 
 ## Documentation
 
-An array of structs that hold a compiler-owned handle drops each element through the handle's destructor.
-Every lane contains that destructor under one name, whether or not the lane can ever hold such a handle.
+An array of structs that hold a `__ManagedHandle` drops each element through the handle's destructor. An array of structs that hold a `__ManagedPin`, which has no drop, cannot be left to the end of its scope.
 
 ## Tests
 
@@ -41,16 +40,15 @@ end 'main'
 0
 ```
 
-<!-- test: an-array-of-machine-pin-holders-is-dropped-on-every-lane -->
-<!-- skip: language difference: a __ManagedPin has a destructor, release, so it has no drop: a record that holds one is no Droppable value and an array of such records left to the end of its scope is E3919, where maxon's drop releases the pins (docs/DIFFERENCES.md: MachinePin) -->
+<!-- test: an-array-of-machine-pin-holders-left-to-the-end-of-its-scope-is-refused -->
 <!-- tier: stdlib -->
-A lane with no green threads cannot take a `__ManagedPin`, so an array of structs holding one is empty there and its drop releases nothing.
+A `__ManagedPin` is ended only by calling one of its destructors, so a struct holding one is no `Droppable` value, and an array of such structs left to the end of its scope is refused (`E3919`) on every lane.
 
 ```maxon
 type Holder
 	export var p as __ManagedPin
 
-	static function create(p __ManagedPin) returns Self
+	static function create(consumes p __ManagedPin) returns Self
 		return Self{p: p}
 	end 'create'
 end 'Holder'
@@ -63,9 +61,6 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-0
+```maxoncstderr
+error E3919: specs/handle-holder-arrays/an-array-of-machine-pin-holders-left-to-the-end-of-its-scope-is-refused.maxon:15:2: 'a' still holds its value at this 'return', which drops it, but 'Array with Holder' cannot be dropped ('Array with Holder' holds 'Holder' as its elements; 'Holder' holds '__ManagedPin' in its field 'p'; '__ManagedPin' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
 ```

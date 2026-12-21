@@ -11,7 +11,7 @@ category: type-system
 
 A closure written inside a `where`-constrained generic body may dispatch through the enclosing
 declaration's constraints: `function(x Element, y Element) gives x.compare(y)` inside
-`extension Array where Element is Comparable` calls `Comparable.compare` through the same witness table
+`extension Array where Element implements Comparable` calls `Comparable.compare` through the same witness table
 the enclosing method holds.
 
 The table reaches the lifted body as an ordinary CAPTURE. It cannot reach it any other way: a closure is
@@ -36,10 +36,13 @@ so there is no table in the chain for a closure written inside one to inherit. T
 position, the same shape and for the same reason such a static may not FORWARD witnesses to a call on a
 value of its own type.
 
+An extension of an interface is checked once, generic over the conformer, so a closure written in its body reaches
+`Self`'s requirements through the witness of the interface the extension extends.
+
 ## Tests
 
 <!-- test: witness-closure-inheritance.closure-dispatches-type-parameter-witness -->
-The base case: a closure inside an instance method of `type Box uses T where T is Digest` dispatches
+The base case: a closure inside an instance method of `type Box uses T where T implements Digest` dispatches
 `Digest.digest` on its own `T`-typed parameter. Before closure-env inheritance the parser had no witness
 to name here and aborted the compiler.
 ```maxon
@@ -92,7 +95,7 @@ d=93
 
 <!-- test: witness-closure-inheritance.closure-witness-in-type-extension -->
 The constraint written on a TYPE EXTENSION rather than on the declaration — `stdlib/Array.maxon`'s
-`extension Array where Element is Comparable` shape exactly. The extension body's methods reserve the
+`extension Array where Element implements Comparable` shape exactly. The extension body's methods reserve the
 witness parameters, so the closure inherits from the extension's clause.
 ```maxon
 typealias Code = int(0 to u32.max)
@@ -144,58 +147,36 @@ d=93
 ```
 
 <!-- test: witness-closure-inheritance.closure-witness-in-interface-extension -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-An INTERFACE extension's body, which the compiler parses once per conformer with the CONFORMER's own `uses`
-parameters and `where` clause installed (`Parser.openExtensionBodyScope`). A closure there inherits the
-conformer's witness exactly as one in the type's own body does. `93` from the dispatch plus `1` from the
-ordinary method call beside it.
+An INTERFACE extension's body, which is checked once, generic over the conformer. A closure there reaches
+`Self`'s requirement `digest()` through the same witness the extension's own methods hold, as one in a type's body
+does through its constraints. `93` from the dispatch plus `1` from the ordinary method call beside it.
 ```maxon
 typealias Code = int(0 to u32.max)
-
 interface Digest
 	function digest() returns Code
-end 'Digest'
-
-interface Peek
 	function base() returns Code
-end 'Peek'
-
+end 'Digest'
 type Point implements Digest
 	export var x as Code
-
 	static function create(x Code) returns Self
 		return Self{x: x}
 	end 'create'
-
 	function digest() returns Code
-		return self.x * 31
+		return try self.x * 31 otherwise panic("out of range")
 	end 'digest'
-end 'Point'
-
-type Box uses T implements Peek where T implements Digest
-	export var item as T
-
-	static function create(item T) returns Self
-		return Self{item: item}
-	end 'create'
-
 	function base() returns Code
 		return 1
 	end 'base'
-end 'Box'
-
-extension Peek
+end 'Point'
+extension Digest
 	function viaClosure() returns Code
-		let f = function(v T) gives v.digest()
-		return f(self.item) + self.base()
+		let f = function(v Self) gives v.digest()
+		return try f(self) + self.base() otherwise panic("out of range")
 	end 'viaClosure'
-end 'Peek'
-
-typealias PointBox = Box with Point
-
+end 'Digest'
 function main() returns ExitCode
-	let b = PointBox.create(Point.create(3))
-	print("d={b.viaClosure()}")
+	let p = Point.create(3)
+	print("d={p.viaClosure()}")
 	return 0
 end 'main'
 ```

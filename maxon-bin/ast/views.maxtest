@@ -115,21 +115,30 @@ test 'a kept module stands beside the one version of a module that it names'
 	end 'hidden'
 end 'a kept module stands beside the one version of a module that it names'
 
-// projectView is the view of two modules, both compiled, that a task holding the slot held reads under rule, where mixes says whether
-// the compile may hold two versions of one.
+// projectView is the view of two modules with no source, both compiled, that a task holding the slot held reads under rule, where
+// mixes says whether the compile may hold two versions of one.
 function projectView(held Count, rule ReadRule, mixes bool) returns Project
+	return modulesView(pathModule(keptPath), second: pathModule(otherPath), held: held, rule: rule, mixes: mixes)
+end 'projectView'
+
+// modulesView is the view of the compiled modules first and second, as their records are, that a task holding the slot held reads
+// under rule.
+function modulesView(first Module, second Module, held Count, rule ReadRule, mixes bool) returns Project
 	var p = Project.new("", home: Home.none(), target: Target.host())
 	let compiled = marksOf(true, other: true)
 	var models = ModelList.create(0)
-	for path in [keptPath, otherPath] 'modules'
-		let module = addModule(p, m: pathModule(path))
+	for original in [first.clone(), second.clone()] 'modules'
+		let module = addModule(p, m: original.clone())
 		var made as TypeID
-		models.push(freeze(publish(compiledHome(module, path: path, name: "Made", made: made), segments: Phase.bodies.ordinal)))
+		var home = compiledHome(module, path: original.path, name: "Made", made: made)
+		home.record = original.clone()
+		home.record.id = module
+		models.push(freeze(publish(home, segments: Phase.bodies.ordinal)))
 	end 'modules'
 	sealProject(p, compiled: compiled)
 	let known = ProductTrie.of(freeze(ProductNode.leaf(models)), bits: productBits, slots: compiled.count())
 	return viewFrom(freeze(CompileBase.of(p, compiled: compiled, names: freeze(ProjectNames.unbuilt()), mixes: mixes)), models: known, held: held, reader: "a task", rule: rule, names: freeze(ProjectNames.unbuilt()))
-end 'projectView'
+end 'modulesView'
 
 test 'a task of the project alone may meet two versions of a module'
 	let own = moduleSlot(0 as diag.ModuleID)

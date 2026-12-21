@@ -20,6 +20,12 @@ function requireReadRefused(text String, line Count, needle String, what String,
 	if not refusal.contains(needle) then panic("{what} is refused for {refusal}, which does not name {needle}")
 end 'requireReadRefused'
 
+// requireCommentRefused is requireReadRefused of a case whose one comment line is comment, which stands at the first line a
+// comment may.
+function requireCommentRefused(comment String, needle String, what String)
+	requireReadRefused(caseOf("<!-- {comment} -->\n", blocks: readExit), line: 9, needle: needle, what: what)
+end 'requireCommentRefused'
+
 function readTests(text String) returns SpecTests
 	return match consumes parseSpec(text, grantsStaging: true) 'parsed'
 		ok(tests) gives tests
@@ -44,7 +50,7 @@ end 'a test marker above the Tests heading is refused'
 
 test 'a comment line out of its place, or two on one line, is refused'
 	requireReadRefused(caseOf("", blocks: "<!-- procs: 2 -->\n{readExit}"), line: 14, needle: "after the case's first block", what: "a directive after the first block")
-	requireReadRefused(caseOf("<!-- procs: 2 --> <!-- preempt: off -->\n", blocks: readExit), line: 9, needle: "two comments", what: "two comments on one line")
+	requireCommentRefused("procs: 2 --> <!-- preempt: off", needle: "two comments", what: "two comments on one line")
 	requireReadRefused(caseOf("<!-- procs: 2\n", blocks: readExit), line: 9, needle: "no -->", what: "an unclosed comment")
 	for crowded in ["<!-- procs: 1 -->", "<!-- test: b -->", "<!-- bogus -->"] 'crowded'
 		requireReadRefused("{readHeader}<!-- test: read.case --> {crowded}\n{readProgram}{readExit}", line: 8, needle: "two comments", what: "a marker with {crowded} on its line")
@@ -57,33 +63,42 @@ test 'the fault on the earliest line is reported, whichever kind each fault is'
 	requireReadRefused(caseOf("", blocks: "```frob\nx\n```\n<!-- procs: 1 -->\n{readExit}"), line: 14, needle: "no kind of block", what: "a block above a comment line after it")
 end 'the fault on the earliest line is reported, whichever kind each fault is'
 
-test 'a directive repeated, or with a value it does not take, is refused, and env repeats for another variable'
+test 'a directive repeated, or with a value it does not take, is refused, env repeats for another variable, and a host line of a capability is read'
 	requireReadRefused(caseOf("<!-- procs: 2 -->\n<!-- procs: 3 -->\n", blocks: readExit), line: 10, needle: "a second procs", what: "a repeated procs")
-	requireReadRefused(caseOf("<!-- procs: 0 -->\n", blocks: readExit), line: 9, needle: "from 1 to", what: "procs 0")
-	requireReadRefused(caseOf("<!-- procs: 2147483648 -->\n", blocks: readExit), line: 9, needle: "from 1 to", what: "procs past the scheduler's limit")
-	requireReadRefused(caseOf("<!-- preempt: on -->\n", blocks: readExit), line: 9, needle: "preempt is off", what: "preempt on")
-	requireReadRefused(caseOf("<!-- DebugInfo: yes -->\n", blocks: readExit), line: 9, needle: "takes no value", what: "a flag with a value")
+	requireCommentRefused("procs: 0", needle: "from 1 to", what: "procs 0")
+	requireCommentRefused("procs: 2147483648", needle: "from 1 to", what: "procs past the scheduler's limit")
+	requireCommentRefused("preempt: on", needle: "preempt is off", what: "preempt on")
+	requireCommentRefused("DebugInfo: yes", needle: "takes no value", what: "a flag with a value")
 	requireReadRefused(caseOf("<!-- env: A=1 -->\n<!-- env: A=2 -->\n", blocks: readExit), line: 10, needle: "a second env line for A", what: "a variable set twice")
-	requireReadRefused(caseOf("<!-- env: 1A=1 -->\n", blocks: readExit), line: 9, needle: "no variable's name", what: "an env name with a leading digit")
-	requireReadRefused(caseOf("<!-- env: MAXON_PREEMPT=off -->\n", blocks: readExit), line: 9, needle: "sets itself", what: "a variable the runner sets")
+	requireCommentRefused("env: 1A=1", needle: "no variable's name", what: "an env name with a leading digit")
+	requireCommentRefused("env: MAXON_PREEMPT=off", needle: "sets itself", what: "a variable the runner sets")
 	let tests = readTests(caseOf("<!-- env: A=1 -->\n<!-- env: B=2 -->\n<!-- procs: +4 -->\n", blocks: readExit))
 	if tests.get(0).directives.count() != 3 then panic("two env lines for two variables are not both read")
-end 'a directive repeated, or with a value it does not take, is refused, and env repeats for another variable'
+	requireCommentRefused("stdin: hold", needle: "stdin is after", what: "a stdin line that holds the input open")
+	requireCommentRefused("host: ipv7", needle: "host is one of", what: "an unknown host capability")
+	let hosted = readTests(caseOf("<!-- host: ipv6 -->\n", blocks: readExit))
+	if hosted.get(0).directives.count() != 1 then panic("a host line of a capability is not read")
+end 'a directive repeated, or with a value it does not take, is refused, env repeats for another variable, and a host line of a capability is read'
 
 test 'a case with no program, no result, two programs or two blocks of one kind is refused'
 	requireReadRefused("{readHeader}<!-- test: read.case -->\n{readExit}", line: 8, needle: "no ```maxon block", what: "a case with no program")
 	requireReadRefused(caseOf("", blocks: ""), line: 8, needle: "no block that says", what: "a case with no result")
-	requireReadRefused(caseOf("", blocks: "```RequiredFunctions\nmain\n```\n"), line: 8, needle: "no block that says", what: "a case that pins only emitted code")
+	requireReadRefused(caseOf("", blocks: "```RequiredFunctions\nmain\n```\n"), line: 8, needle: "no block that says", what: "a case that holds only a block of no kind")
 	requireReadRefused(caseOf("", blocks: "{readProgram}{readExit}"), line: 14, needle: "a second ```maxon", what: "two programs")
 	requireReadRefused(caseOf("", blocks: "{readExit}{readExit}"), line: 17, needle: "a second ```exitcode", what: "two exit codes")
 	let platformAndEvery = readTests(caseOf("", blocks: "{readExit}```Stdout:x64-linux\nx\n```\n```stdout\ny\n```\n"))
 	if platformAndEvery.count() != 1 then panic("a platform's stdout beside every other's is not read as one case")
 end 'a case with no program, no result, two programs or two blocks of one kind is refused'
 
-test 'a block qualified for no target, or a TargetIr block that names none, is refused'
+test 'a block qualified for no target is refused'
 	requireReadRefused(caseOf("", blocks: "{readExit}```stdout:x64-plan9\nx\n```\n"), line: 17, needle: "names no target of the compiler", what: "a block for an unknown target")
-	requireReadRefused(caseOf("", blocks: "{readExit}```TargetIr\nx\n```\n"), line: 17, needle: "names no target", what: "an unqualified TargetIr block")
-end 'a block qualified for no target, or a TargetIr block that names none, is refused'
+end 'a block qualified for no target is refused'
+
+test 'a block of emitted code or of the allocator trace is no kind of block, as any unknown fence is'
+	for fence in ["TargetIr", "TargetIr:x64-linux", "RequiredFunctions", "RequiredData", "RequiredRdata", "mm-trace"] 'fences'
+		requireReadRefused(caseOf("", blocks: "{readExit}```{fence}\nx\n```\n"), line: 17, needle: "is no kind of block a case holds", what: "a block of {fence}")
+	end 'fences'
+end 'a block of emitted code or of the allocator trace is no kind of block, as any unknown fence is'
 
 test 'a block qualified for a target that has the text of the unqualified block is refused, and one that differs is read'
 	let plain = "```maxoncstderr\nerror E3102: x\n```\n"
@@ -94,17 +109,33 @@ test 'a block qualified for a target that has the text of the unqualified block 
 end 'a block qualified for a target that has the text of the unqualified block is refused, and one that differs is read'
 
 test 'a case that captures two families of the debug stream is refused'
-	requireReadRefused(caseOf("<!-- MmTrace -->\n<!-- LogTrace -->\n", blocks: readExit), line: 10, needle: "more than one family", what: "MmTrace and LogTrace")
-	requireReadRefused(caseOf("<!-- LogTrace -->\n", blocks: "```mm-trace\nx\n```\n"), line: 15, needle: "more than one family", what: "LogTrace and an mm-trace block")
+	requireReadRefused(caseOf("<!-- AsyncTrace -->\n<!-- LogTrace -->\n", blocks: readExit), line: 10, needle: "more than one family", what: "AsyncTrace and LogTrace")
 end 'a case that captures two families of the debug stream is refused'
+
+test 'a comment line of a removed directive is a comment line no directive claims, as any unknown word is'
+	for line in ["MmTrace", "PoisonFreed", "skip-on: arm64-macos: a reason"] 'lines'
+		requireCommentRefused("{line}", needle: "no directive claims the comment line", what: "the comment line {line}")
+	end 'lines'
+end 'a comment line of a removed directive is a comment line no directive claims, as any unknown word is'
+
+test 'a skip line is read for a case that waits on a filed issue, and refused with any other reason'
+	let waiting = readTests(caseOf("<!-- skip: waits for: a fix of the scheduler (maxon-lang/maxon#801) -->\n", blocks: readExit))
+	if waiting.get(0).skips.count() != 1 then panic("the skip of a case that waits on a filed issue is not read")
+	requireCommentRefused("skip: a reason", needle: "never by a skip line", what: "a skip line with another reason")
+	requireCommentRefused("skip: runs on wasm32-wasi alone", needle: "never by a skip line", what: "a skip line of a case that only wasm32-wasi runs, which its unsupported-targets line leaves to that target")
+	requireCommentRefused("skip: waits for: a fix (#801)", needle: "never by a skip line", what: "a skip line that names an issue without its repository")
+	requireCommentRefused("skip: waits for maxon-lang/maxon#", needle: "never by a skip line", what: "a skip line that names no number")
+	requireCommentRefused("skip:", needle: "never by a skip line", what: "a skip line with the empty value")
+	requireCommentRefused("skip", needle: "skip takes a reason", what: "a skip mark without its colon")
+end 'a skip line is read for a case that waits on a filed issue, and refused with any other reason'
 
 test 'a tier of a module stages its case there, and one of a directory of the old library or of no module is refused'
 	let tests = readTests(caseOf("<!-- tier: stdlib/net/tls -->\n", blocks: readExit))
 	if not stagedInLibrary(tests.get(0)) or stagedModule(tests.get(0)) != "stdlib.net.tls" then panic("a case of a module's tier is not staged in it")
 	if skipReasonFor(tests.get(0), text: "", target: hostTarget(), honours: RunHonours.nothing()).isSome() then panic("a case of a module's tier is skipped")
-	requireReadRefused(caseOf("<!-- tier: stdlib/helpers/crypto -->\n", blocks: readExit), line: 9, needle: "stdlib/helpers/crypto", what: "a directory of maxon's library")
-	requireReadRefused(caseOf("<!-- tier: stdlib/helpers/nowhere -->\n", blocks: readExit), line: 9, needle: "stdlib/helpers/nowhere", what: "a tier the library does not have")
-	requireReadRefused(caseOf("<!-- tier: runtime -->\n", blocks: readExit), line: 9, needle: "tier is stdlib", what: "a tier that is no library tier")
+	requireCommentRefused("tier: stdlib/helpers/crypto", needle: "stdlib/helpers/crypto", what: "a directory of maxon's library")
+	requireCommentRefused("tier: stdlib/helpers/nowhere", needle: "stdlib/helpers/nowhere", what: "a tier the library does not have")
+	requireCommentRefused("tier: runtime", needle: "tier is stdlib", what: "a tier that is no library tier")
 end 'a tier of a module stages its case there, and one of a directory of the old library or of no module is refused'
 
 let stagingRefused = "only a spec below the specs of the compiler's checkout may stage a case in the library or runtime"
@@ -133,17 +164,15 @@ function sourceOf(test SpecTest, text String) returns String
 end 'sourceOf'
 
 test 'a line without its colon is no value, and a colon with nothing after it is the empty value'
-	requireReadRefused(caseOf("<!-- procs -->\n", blocks: readExit), line: 9, needle: "procs takes a value", what: "a directive that takes a value, without its colon")
-	requireReadRefused(caseOf("<!-- procs: -->\n", blocks: readExit), line: 9, needle: "from 1 to", what: "procs with the empty value")
-	requireReadRefused(caseOf("<!-- Args -->\n", blocks: readExit), line: 9, needle: "Args takes a value", what: "Args without its colon")
-	requireReadRefused(caseOf("<!-- skip -->\n", blocks: readExit), line: 9, needle: "skip takes a reason", what: "a skip mark without its colon")
-	requireReadRefused(caseOf("<!-- skip-on: arm64-macos -->\n", blocks: readExit), line: 9, needle: "skip-on is a list of targets", what: "a skip-on line without its reason")
+	requireCommentRefused("procs", needle: "procs takes a value", what: "a directive that takes a value, without its colon")
+	requireCommentRefused("procs:", needle: "from 1 to", what: "procs with the empty value")
+	requireCommentRefused("Args", needle: "Args takes a value", what: "Args without its colon")
 	requireReadRefused("{readHeader}<!-- test -->\n{readProgram}{readExit}", line: 8, needle: "names no case", what: "a marker without its colon")
-	let tests = readTests(caseOf("<!-- Args: -->\n<!-- skip: -->\n", blocks: readExit))
-	if tests.get(0).directives.count() != 1 or tests.get(0).skips.count() != 1 then panic("the empty value is not read")
+	let tests = readTests(caseOf("<!-- Args: -->\n", blocks: readExit))
+	if tests.get(0).directives.count() != 1 then panic("the empty value is not read")
 	if programArgumentsOf(tests.get(0)).count() != 0 then panic("an empty Args line gives arguments")
 end 'a line without its colon is no value, and a colon with nothing after it is the empty value'
 
 test 'a positions line is a comment line no directive claims, as any unknown word is'
-	requireReadRefused(caseOf("<!-- positions: moved -->\n", blocks: readExit), line: 9, needle: "no directive claims the comment line <!-- positions: moved -->", what: "a positions mark")
+	requireCommentRefused("positions: moved", needle: "no directive claims the comment line <!-- positions: moved -->", what: "a positions mark")
 end 'a positions line is a comment line no directive claims, as any unknown word is'

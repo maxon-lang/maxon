@@ -256,8 +256,7 @@ error E3004: specs/static-method-statement/static-method-statement.error.unknown
 ```
 
 <!-- test: static-method-statement.error.a-method-writing-a-field-of-a-static-let-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same statement over a `static let`: the receiver chain `Registry.current.items` is immutable (a module-level or `static` `let` holds immutable data), so a method that writes the field is refused as writing through immutable storage (E3207).
+The same statement over a `static let`: the receiver chain `Registry.current.items` is immutable (a module-level or `static` `let` holds immutable data), so a method that changes the field is refused, because a `mutates` receiver must be a variable, or a field or an element of one (E2013).
 ```maxon
 typealias StringArray = Array with String
 
@@ -272,5 +271,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:11:25: 'push' needs a writable receiver; 'items' is immutable
+error E2013: <fragment>:10:19: the 'mutates' parameter 'self' changes its argument, so pass a variable, or a field or an element of one
 ```

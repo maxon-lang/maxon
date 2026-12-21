@@ -411,3 +411,291 @@ end 'main'
 ```maxoncstderr
 error E2015: <fragment>:45:2: Unsupported: `for … in` over a `Countable`, whose `createIterator()` throws `BuildError` — the loop absorbs what the traversal protocol throws without binding it, which is sound only for the payload-free `IterationError`; a factory throwing anything else must be called with an explicit `try` and its result iterated
 ```
+
+<!-- test: error.a-cursor-whose-advance-takes-its-receiver-is-refused -->
+The loop calls `advance()` on its one cursor at the end of every trip, so an `advance()` that takes its receiver
+(`consumes self`) would leave the next trip's `current()` no cursor to read: it moves the cursor on in place instead.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Steps
+	var at as Integer
+	var label as String
+
+	static function create() returns Self
+		return Self{at: 0, label: "step".clone()}
+	end 'create'
+
+	function current() returns Integer
+		return self.at
+	end 'current'
+
+	function advance(consumes self) throws IterationError
+		if self.at >= 3 then throw IterationError.exhausted
+		print(self.label)
+	end 'advance'
+end 'Steps'
+
+function main() returns ExitCode
+	let s = Steps.create()
+	for i in s 'each'
+		print("{i}\n")
+	end 'each'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3996: <fragment>:24:2: this for calls 'advance()' on its one cursor at every pass, and 'advance' takes the cursor ('consumes self' or 'destructs self'), which leaves the protocol's next call no cursor; declare 'advance(mutates self)', so that it moves the cursor on in place
+```
+
+<!-- test: error.a-cursor-whose-current-takes-its-receiver-is-refused -->
+`current()` reads the cursor that the same trip's `advance()` then moves on, so a `current()` that takes its receiver
+(`consumes self`) would leave `advance()` no cursor: it reads the cursor instead.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Steps
+	var at as Integer
+	var label as String
+
+	static function create() returns Self
+		return Self{at: 0, label: "step".clone()}
+	end 'create'
+
+	function current(consumes self) returns Integer
+		print(self.label)
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 3 then throw IterationError.exhausted
+		self.at = self.at + 1
+	end 'advance'
+end 'Steps'
+
+function main() returns ExitCode
+	var s = Steps.create()
+	for i in s 'each'
+		print("{i}\n")
+	end 'each'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3996: <fragment>:25:2: this for calls 'current()' on its one cursor at every pass, and 'current' takes the cursor ('consumes self' or 'destructs self'), which leaves the protocol's next call no cursor; declare 'current()' with no receiver convention, so that it reads the cursor
+```
+
+<!-- test: error.a-factory-that-takes-its-collection-moves-it -->
+A `createIterator()` that takes its receiver (`consumes self`) is called once, before the first trip, and owns the
+collection from then on, so a read of the collection after the loop is a use of a moved value.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Cursor
+	var at as Integer
+	var label as String
+
+	static function create(consumes label String) returns Self
+		return Self{at: 0, label: label}
+	end 'create'
+
+	function current() returns Integer
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 2 then throw IterationError.exhausted
+		self.at = self.at + 1
+	end 'advance'
+end 'Cursor'
+
+type Bag
+	var label as String
+
+	static function create() returns Self
+		return Self{label: "bag".clone()}
+	end 'create'
+
+	function createIterator(consumes self) returns Cursor
+		return Cursor.create(self.label)
+	end 'createIterator'
+end 'Bag'
+
+function main() returns ExitCode
+	let b = Bag.create()
+	for i in b 'each'
+		print("{i}\n")
+	end 'each'
+	print(b.label)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: <fragment>:39:8: use of moved value 'b': its ownership moved to parameter 'self'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+```
+
+<!-- test: error.a-factory-that-mutates-its-collection-needs-a-writable-parameter -->
+A `createIterator()` that mutates its receiver (`mutates self`) is called by the loop as `b.createIterator()` written out
+would be, so the collection must be a place the function may write: a `let` parameter is refused, as the written call is.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Cursor
+	var at as Integer
+
+	static function make() returns Self
+		return Self{at: 0}
+	end 'make'
+
+	function current() returns Integer
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 1 then throw IterationError.exhausted
+		self.at = self.at + 1
+	end 'advance'
+end 'Cursor'
+
+type Bag
+	var count as Integer
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+
+	function createIterator(mutates self) returns Cursor
+		if self.count < 1000 then self.count = self.count + 100
+		return Cursor.make()
+	end 'createIterator'
+end 'Bag'
+
+function walk(b Bag)
+	for i in b 'each'
+		print("item {i}\n")
+	end 'each'
+end 'walk'
+
+function main() returns ExitCode
+	var b = Bag.create()
+	walk(b)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/for-in-iterable/error.a-factory-that-mutates-its-collection-needs-a-writable-parameter.maxon:35:11: 'b' cannot be changed because 'b' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+```
+
+<!-- test: error.a-factory-that-mutates-its-collection-needs-a-var -->
+The same holds for a `let` local: the loop would change it, so it is declared with `var`.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Cursor
+	var at as Integer
+
+	static function make() returns Self
+		return Self{at: 0}
+	end 'make'
+
+	function current() returns Integer
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 1 then throw IterationError.exhausted
+		self.at = self.at + 1
+	end 'advance'
+end 'Cursor'
+
+type Bag
+	var count as Integer
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+
+	function createIterator(mutates self) returns Cursor
+		if self.count < 1000 then self.count = self.count + 100
+		return Cursor.make()
+	end 'createIterator'
+end 'Bag'
+
+function main() returns ExitCode
+	let b = Bag.create()
+	for i in b 'each'
+		print("item {i}\n")
+	end 'each'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/for-in-iterable/error.a-factory-that-mutates-its-collection-needs-a-var.maxon:36:11: 'b' cannot be changed because 'b' is a let; declare it with 'var'
+```
+
+<!-- test: for-in-iterable.a-factory-that-mutates-its-collection-runs-over-a-var -->
+A `var` and a `mutates` parameter are places the loop may write, so the factory changes the collection once, before the
+first trip, as the written call does.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Cursor
+	var at as Integer
+
+	static function make() returns Self
+		return Self{at: 0}
+	end 'make'
+
+	function current() returns Integer
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 1 then throw IterationError.exhausted
+		self.at = self.at + 1
+	end 'advance'
+end 'Cursor'
+
+type Bag
+	var count as Integer
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+
+	function createIterator(mutates self) returns Cursor
+		if self.count < 1000 then self.count = self.count + 100
+		return Cursor.make()
+	end 'createIterator'
+end 'Bag'
+
+function walk(mutates b Bag)
+	for i in b 'each'
+		print("item {i}\n")
+	end 'each'
+end 'walk'
+
+function main() returns ExitCode
+	var b = Bag.create()
+	print("before {b.count}\n")
+	walk(b)
+	print("after walk {b.count}\n")
+	for i in b 'direct'
+		print("direct {i}\n")
+	end 'direct'
+	print("after direct {b.count}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+before 0
+item 0
+item 1
+after walk 100
+direct 0
+direct 1
+after direct 200
+```

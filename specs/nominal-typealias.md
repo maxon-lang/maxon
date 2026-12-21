@@ -24,13 +24,13 @@ takesYear(a as Year)     // the one door between two aliases
 ```
 
 `as` crosses in BOTH directions. A widening cast (the source range provably fits the target) emits no
-guard; a narrowing cast keeps its runtime range check. E3010 fires when the cast names the value's OWN
-alias, and when a numeric literal is cast to exactly the type its destination already declares (an
-argument's parameter, a `return`'s result, a struct-literal or stored field).
+guard; a narrowing cast is written under `try` and keeps its runtime range check, failing into the
+`otherwise` (E3057 where the range analysis does not prove the value fits and no `try` covers the cast). A cast
+to the type the value already has is accepted.
 
 **A `return` carries the cast.** `return x` from a function declared `returns T` is `return x as T`: the
 one door with an implicit conversion, and it performs exactly what the written cast would. A widening
-return emits no guard, a narrowing return keeps its runtime guard, and `main` may return an alias-typed
+return emits no guard, a narrowing return the range analysis cannot prove fits is E3057, and `main` may return an alias-typed
 value without spelling `ExitCode`. Nothing else converts a NAMED value implicitly — at an argument, a
 rebind, a field store, an `otherwise` value and a match-arm merge an aliased value still demands the
 cast. A literal names no alias and demands none (see Decay). Only a NOMINAL difference
@@ -48,24 +48,19 @@ is declared, with no cast. The relation is one way — an `ElementIndex` needs a
 subtype's range must fit its parent's over the same primitive and signedness (E3178), a chain that comes
 back to itself is E3091, and a parent that is not a ranged typealias is E2003.
 
-**Arithmetic.** `a + a2` over one alias yields that alias. `a + 1` yields it too — an UNNAMED operand
-adopts the named one, and so does an ancestor: `block + offset` over a `BlockId` and an `ElementIndex` is a
-`BlockId`. `block + varId` over two subtypes of one parent is a MIXED expression: it lands in a destination
-any operand's alias satisfies (a parameter, a field, a merge), computed into a range-checked temporary of
-the destination's type, and elsewhere it is the nearest alias both implement — which is what a diagnostic
-names. Two aliases with no common ancestor are an error; the same rule governs comparisons,
-`min`/`max` and unary minus. The `match` and ternary arms of two subtypes join to their nearest common
-ancestor the same way. A shift adopts its LEFT operand only, so `n shl w` is `n`'s type whatever
-`w` is. Negation, complement, `or` and `xor` adopt an alias's identity only where the alias is closed under
-the operator: a symmetric signed alias, or a full-width unsigned one that wraps modulo 2^64. Over any other
-alias the result is an unnamed signed value, because it is outside the alias's own range — `-x` for an
-`int(0 to 100)` `x` renders as a signed number.
-
-An arithmetic result carries its alias as a NAME, not as a PROOF: `a + a2` over `Score` is `Score`-typed
-but may lie outside `Score`'s range, so every range guard on it still fires.
+**Arithmetic.** `+`, `-`, `*`, `/`, `mod` and unary `-` have no alias of their own: they take the type of the
+place their result goes into (a parameter, a field, a return value, an assignment, an `otherwise` value, a
+`match` arm given there), and their operands need not be of it. `takesYear(a + a2)` over two `Age` values is
+computed as a `Year`, and `takesBlock(block + varId)` over two subtypes of one parent as a `BlockId`. The two operands
+of one operator are still two names to be compared: aliases that are unrelated are `E3005`, as in any other pair. The result is
+range-checked at the operation: a sum that may pass the range of its place is E3057, handled by a `try` or an
+`if` that rules it out. Where no place expects a type (the initialiser of a `let`, an operand of another
+operator) the result is an anonymous range, the exact interval of the operation, which goes into any alias that
+holds all of it. A `var` and a file-scope constant bound to arithmetic keep the nearest alias their operands'
+aliases share. A shift is of the type of its LEFT operand only, so `n shl w` is `n`'s type whatever `w` is.
 
 **`ExitCode` is an alias like any other.** `x as ExitCode` is legal for any alias-typed `x` and, where the
-alias provably fits, emits no guard and is not E3010; `main`'s `return` converts the same way without it.
+alias provably fits, emits no guard; `main`'s `return` converts the same way without it.
 
 **Cross-file.** A typealias is its DECLARATION: the same name over the same range in two files is two
 types, and a value crosses from one to the other only through `as` (`specs/typealias-file-scope.md`).
@@ -242,8 +237,8 @@ end 'main'
 error E3005: specs/nominal-typealias/error.array-count-into-another-alias.maxon:13:10: argument type mismatch for 'n': expected 'Narrow', got 'Count' — 'Narrow' does not hold every value of 'Count': cast it with 'as Narrow', which fails or converts a value outside 'Narrow', or give it a type that 'Narrow' holds
 ```
 
-<!-- test: error.array-count-cast-to-count-is-unneeded -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
+<!-- test: array-count-cast-to-count-is-accepted -->
+A cast to the type the value already has is accepted: `arr.count()` is a `Count`, and so is `n`.
 ```maxon
 typealias Narrow = int(0 to 1000)
 
@@ -257,8 +252,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3010: <fragment>:8:22: unneeded cast: 'Count' already fits in 'Count'
+```exitcode
+0
+```
+```stdout
+1
 ```
 
 <!-- test: array-count-cast-to-element-index-is-an-ancestor-cast -->
@@ -504,8 +502,8 @@ error E3005: <fragment>:10:10: argument type mismatch for 'b': expected 'BlockId
 ```
 
 <!-- test: a-subtype-with-its-ancestor-is-the-subtype -->
-Arithmetic over an alias and its ancestor, in either order, or with an unaliased operand, yields the
-MORE-DERIVED alias: `block + offset`, `offset + block` and `block + 1` are all `BlockId`s.
+Arithmetic over an alias and its ancestor, in either order, or with an unaliased operand, takes the type of the
+place it goes into: `block + offset`, `offset + block` and `block + 1` all reach a `BlockId` parameter.
 ```maxon
 typealias BlockId = int(0 to u64.max) implements ElementIndex
 
@@ -530,7 +528,7 @@ end 'main'
 ```
 
 <!-- test: an-expression-satisfies-any-operands-alias -->
-An arithmetic expression satisfies a target alias when ANY of its operands does: `block + varId` passes
+An arithmetic expression goes into any alias place its range allows: `block + varId` passes
 to a `BlockId` parameter, to a `VarId` parameter, and to an `ElementIndex` one.
 ```maxon
 typealias BlockId = int(0 to u64.max) implements ElementIndex
@@ -566,9 +564,8 @@ end 'main'
 ```
 
 <!-- test: a-mixed-expression-is-guarded-as-its-destination -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-`takesBlock(block + varId)` computes the sum into a temporary `BlockId`, so the sum must pass
-`BlockId`'s range check at the door.
+`takesBlock(block + varId)` takes the type of its place, `BlockId`, so the sum must stay inside
+`BlockId`'s range: two operands that reach 10 each may pass it, which is `E3057`.
 ```maxon
 typealias Small = int(0 to 10)
 
@@ -588,18 +585,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-mixed-expression-is-guarded-as-its-destination.test:13: Range check failed: value outside typealias 'BlockId'
-Stack trace:
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:15:27: the result of '+' may be above the maximum of BlockId, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: a-mixed-expression-is-guarded-as-a-struct-literal-field -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 10)
 
@@ -621,18 +611,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-mixed-expression-is-guarded-as-a-struct-literal-field.test:10: Range check failed: value outside typealias 'BlockId'
-Stack trace:
-  in Holder.create
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:12:28: the result of '+' may be above the maximum of BlockId, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 <!-- test: a-mixed-expression-is-guarded-as-an-assigned-field -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 10)
 
@@ -657,14 +639,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-mixed-expression-is-guarded-as-an-assigned-field.test:18: Range check failed: value outside typealias 'BlockId'
-Stack trace:
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:20:18: the result of '+' may be above the maximum of BlockId, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 <!-- test: a-mixed-expression-in-range-is-stored-in-a-field -->
 ```maxon
@@ -693,7 +669,6 @@ end 'main'
 7 7
 ```
 <!-- test: a-mixed-expression-is-guarded-as-its-otherwise-merge -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 10)
 
@@ -722,18 +697,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-mixed-expression-is-guarded-as-its-otherwise-merge.test:19: Range check failed: value outside typealias 'BlockId'
-Stack trace:
-  in pick
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:20:41: the result of '+' may be above the maximum of BlockId, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 <!-- test: a-mixed-expression-is-guarded-as-its-match-arm-merge -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias Small = int(0 to 10)
 
@@ -747,11 +714,10 @@ enum Pick
 end 'Pick'
 
 function choose(p Pick, block BlockId, varId VarId) returns BlockId
-	let r = match p 'p'
+	return match p 'p'
 		first gives block
 		second gives block + varId
 	end 'p'
-	return r
 end 'choose'
 
 function main() returns ExitCode
@@ -760,48 +726,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
+```maxoncstderr
+error E3057: <fragment>:16:22: the result of '+' may be above the maximum of BlockId, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
-```stderr
-panic at a-mixed-expression-is-guarded-as-its-match-arm-merge.test:16: Range check failed: value outside typealias 'BlockId'
-Stack trace:
-  in choose
-  in main
-  in mrt_start
-```
-<!-- test: a-mixed-expression-into-a-nominal-parameter-is-guarded-at-the-call -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-```maxon
-typealias Small = int(0 to 10)
-
-typealias BlockId = int(0 to 10) implements Small
-
-typealias VarId = int(0 to 10) implements Small
-
-function show(b BlockId) returns String
-	return "block {b}"
-end 'show'
-
-function main() returns ExitCode
-	let block = 8 as BlockId
-	let varId = 5 as VarId
-	print(show(block + varId))
-	return 0
-end 'main'
-```
-```exitcode
-2
-```
-```stderr
-panic at a-mixed-expression-into-a-nominal-parameter-is-guarded-at-the-call.test:13: Range check failed: value outside typealias 'BlockId'
-Stack trace:
-  in main
-  in mrt_start
-```
-
 <!-- test: error.a-mixed-expression-no-operand-of-which-fits-the-field -->
-<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
 ```maxon
 typealias Small = int(0 to 10)
 
@@ -824,7 +752,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:15: cannot assign a value of type 'VarId' to field 'block' of 'Holder', which holds 'BlockId' — cast the value with 'as BlockId'
+error E3057: <fragment>:12:24: the result of '+' may be above the maximum of BlockId, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 <!-- test: an-implements-alias-widens-to-its-parent -->
 `typealias FooId = int(0 to 1000) implements ElementIndex` keeps its own range and is a subtype of
@@ -912,7 +840,6 @@ error E3178: specs/nominal-typealias/error.an-implements-alias-must-share-its-pa
 ```
 
 <!-- test: a-value-narrowed-into-an-implements-alias-is-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
 typealias FooId = int(0 to 1000) implements ElementIndex
 
@@ -927,14 +854,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-value-narrowed-into-an-implements-alias-is-guarded.test:10: Range check failed: value outside typealias 'FooId'
-Stack trace:
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:10:21: the value may not fit FooId (0 to 1000); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: a-ternary-over-two-siblings-joins-to-their-parent -->
@@ -1150,8 +1071,9 @@ end 'main'
 4 7
 ```
 
-<!-- test: error.an-expression-no-operand-of-which-satisfies-the-target -->
-<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
+<!-- test: a-sum-of-two-subtypes-takes-the-type-of-the-parameter-it-goes-into -->
+`v + w` of two `VarId` values is not a `VarId`: it takes the type of the place it goes into, so it reaches a
+`BlockId` parameter with no cast, its result checked there.
 ```maxon
 typealias BlockId = int(0 to u64.max) implements ElementIndex
 
@@ -1169,14 +1091,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3005: <fragment>:12:10: argument type mismatch for 'b': expected 'BlockId', got 'VarId' — cast the argument with 'as BlockId'
+```exitcode
+0
+```
+```stdout
+7
 ```
 
-<!-- test: error.a-bound-mixed-expression-is-the-common-ancestor -->
-<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
-With no target where it lands, `block + varId` takes the nearest common ancestor of its operands, so
-`x` is an `ElementIndex` and no longer satisfies `BlockId`.
+<!-- test: a-let-bound-sum-holds-its-whole-range-and-goes-into-an-alias-that-holds-it -->
+With no place that expects a type, `block + varId` is an anonymous range, the exact interval of the sum, so
+`x` is no alias of its own. `BlockId` holds all of that range, so `x` reaches the `BlockId` parameter.
 ```maxon
 typealias BlockId = int(0 to u64.max) implements ElementIndex
 
@@ -1195,8 +1119,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3005: <fragment>:13:10: argument type mismatch for 'b': expected 'BlockId', got 'ElementIndex' — cast the argument with 'as BlockId'
+```exitcode
+0
+```
+```stdout
+7
 ```
 
 <!-- test: error.an-alias-of-an-alias-is-refused -->
@@ -2002,7 +1929,7 @@ error E3005: specs/nominal-typealias/error.file-scope-mixed-alias-comparison.max
 ```
 
 <!-- test: error.a-file-scope-sum-carries-its-alias -->
-A file-scope `a + a` over `Small` IS a `Small`, as it is in a body (`error.arithmetic-result-carries-the-alias`), so the constant it binds is refused at a `Tally` parameter.
+A file-scope `a + a` over `Small` is a `Small`, as a `var` bound to arithmetic is, so the constant it binds is refused at a `Tally` parameter.
 ```maxon
 typealias Small = int(0 to 100)
 
@@ -2025,9 +1952,9 @@ end 'main'
 error E3005: specs/nominal-typealias/error.a-file-scope-sum-carries-its-alias.maxon:15:10: argument type mismatch for 't': expected 'Tally', got 'Small' — cast the argument with 'as Tally'
 ```
 
-<!-- test: error.arithmetic-result-carries-the-alias -->
-<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
-`a + a2` over `Age` IS an `Age`, so it is refused at a `Year` parameter exactly as `a` alone would be.
+<!-- test: arithmetic-over-an-alias-takes-the-type-of-the-parameter-it-goes-into -->
+`a + a2` over `Age` has no alias of its own: it takes the type of the `Year` parameter it goes into, where `a`
+alone would be refused, and the sum is checked there.
 ```maxon
 typealias Age = int(0 to 150)
 
@@ -2045,14 +1972,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3005: <fragment>:12:10: argument type mismatch for 'y': expected 'Year', got 'Age' — cast the argument with 'as Year'
+```exitcode
+0
+```
+```stdout
+42
 ```
 
-<!-- test: error.an-adopted-literal-operand-carries-the-alias -->
-<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
-An unnamed operand ADOPTS the named one, so `a + 1` is an `Age` too — not a bare int that would decay
-into any slot.
+<!-- test: an-adopted-literal-operand-takes-the-type-of-the-parameter-it-goes-into -->
+`a + 1` is no alias either: the sum takes the type of the `Year` parameter it goes into.
 ```maxon
 typealias Age = int(0 to 150)
 
@@ -2069,8 +1997,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3005: <fragment>:11:10: argument type mismatch for 'y': expected 'Year', got 'Age' — cast the argument with 'as Year'
+```exitcode
+0
+```
+```stdout
+31
 ```
 
 <!-- test: error.a-shift-adopts-only-its-left-operand -->
@@ -2097,9 +2028,9 @@ end 'main'
 error E3005: specs/nominal-typealias/error.a-shift-adopts-only-its-left-operand.maxon:13:10: argument type mismatch for 'w': expected 'Wide', got 'Narrow' — cast the argument with 'as Wide'
 ```
 
-<!-- test: error.negation-carries-a-signed-alias -->
-<!-- skip: language difference: an operation takes its type from where its result goes, so arithmetic over values of an alias gives no alias of its own (docs/SUBSET.md, Integers) -->
-`-d` over a SIGNED alias is that alias.
+<!-- test: error.negation-takes-the-type-of-the-place-it-goes-into -->
+`-d` over a signed alias has no alias of its own: it takes the type of the `Wide` parameter it goes into, and a
+negative result is outside `Wide`.
 ```maxon
 typealias Delta = int(-100 to 100)
 
@@ -2117,7 +2048,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:10: argument type mismatch for 'w': expected 'Wide', got 'Delta' — cast the argument with 'as Wide'
+error E3057: <fragment>:12:20: the result of '-' may be below the minimum of Wide, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: error.a-loop-variable-carries-the-element-alias -->
@@ -2176,8 +2107,8 @@ end 'main'
 ```
 
 <!-- test: an-unnamed-operand-adopts-the-named-one -->
-A literal, a counted-loop counter and a plain `let` constant are all unnamed, and each adopts `Age` beside an `Age`
-— on either side of the operator.
+A literal, a counted-loop counter and a plain `let` constant are all unnamed, and each sums with an `Age` on either
+side of the operator, the sum going into an `Age` place.
 ```maxon
 typealias Age = int(0 to 150)
 
@@ -2447,7 +2378,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/nominal-typealias/error.same-name-and-range-across-three-files-is-three-types.maxon:18:15: argument type mismatch for 'x': expected 'MyInt (declared in the module beta)', got 'MyInt (declared in the module alpha)'
+error E3005: specs/nominal-typealias/error.same-name-and-range-across-three-files-is-three-types.maxon:18:15: argument type mismatch for 'x': expected 'beta.MyInt', got 'alpha.MyInt'
 ```
 
 ### `as` — the one door, both ways, and what it costs
@@ -2508,9 +2439,10 @@ end 'main'
 ```
 
 <!-- test: a-narrowing-cast-keeps-its-guard -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
+A narrowing cast is written under `try`, and its range check fails into the `otherwise`: 360 is outside
+`Narrow`.
 ```maxon
-typealias Wide = int(0 to u64.max)
+typealias Wide = int(0 to 1000)
 
 typealias Narrow = int(0 to 16)
 
@@ -2520,7 +2452,7 @@ end 'widen'
 
 function main() returns ExitCode
 	let w = widen(9) * 40
-	let n = w as Narrow
+	let n = try w as Narrow otherwise panic("does not fit")
 	print("{n}")
 	return 0
 end 'main'
@@ -2529,16 +2461,15 @@ end 'main'
 2
 ```
 ```stderr
-panic at a-narrowing-cast-keeps-its-guard.test:11: Range check failed: value outside typealias 'Narrow'
+panic at a-narrowing-cast-keeps-its-guard.test:12: does not fit
 Stack trace:
   in main
   in mrt_start
 ```
 
 <!-- test: an-arithmetic-result-is-unproven-and-still-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-`a + a2` is `Score`-typed, but the name is not a proof: 130 is outside `Score`, and the guard at the
-callee's entry still fires.
+`a + a2` takes the type of the `Score` parameter it goes into, and nothing proves the sum inside it: it may
+reach 210, so the range check is refused at the operation.
 ```maxon
 typealias Score = int(0 to 100)
 
@@ -2554,22 +2485,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at an-arithmetic-result-is-unproven-and-still-guarded.test:4: Range check failed: value outside typealias 'Score'
-Stack trace:
-  in takesScore
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:11:23: the result of '+' may be above the maximum of Score, 100; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
-<!-- test: an-adopted-result-in-a-packed-array-literal-is-still-guarded -->
-<!-- skip: language difference: an arithmetic result keeps the range it computes and an alias applies where the program names it, where maxon gives the result an alias, or folds it in a signed word, and range-checks it to a panic (docs/DIFFERENCES.md: A range that names no alias is a type) -->
-`[s + 1, s + 2]` is an `Array with Small`, because its first element wears `Small` — and `Small` packs at
-one byte. The element wears the name without a proof, so it is converted into the slot through the same
-door a written cast uses, and the guard fires on 256 rather than storing it as 0.
+<!-- test: an-array-literal-of-sums-holds-each-sum-whole -->
+`[s + 1, s + 2]` is an array of the range its elements compute, not an `Array with Small`: the elements 256 and 257 are
+held whole, where a byte would store them as 0 and 1.
 ```maxon
 typealias Small = int(0 to 255)
 
@@ -2577,18 +2499,16 @@ function main() returns ExitCode
 	let s = 255 as Small
 	let xs = [s + 1, s + 2]
 	let first = try xs.get(0) otherwise 99
-	print("{first}")
+	let second = try xs.get(1) otherwise 99
+	print("{first} {second}")
 	return 0
 end 'main'
 ```
 ```exitcode
-2
+0
 ```
-```stderr
-panic at an-adopted-result-in-a-packed-array-literal-is-still-guarded.test:6: Range check failed: value outside typealias 'Small'
-Stack trace:
-  in main
-  in mrt_start
+```stdout
+256 257
 ```
 
 <!-- test: a-widening-return-emits-no-guard -->
@@ -2613,9 +2533,8 @@ end 'main'
 ```
 
 <!-- test: a-narrowing-return-keeps-its-guard -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-`return w` from a `returns Narrow` function is `return w as Narrow`, and a narrowing cast keeps its guard:
-360 is outside `Narrow`, and the `return` panics.
+`return w` from a `returns Narrow` function converts `w` as `w as Narrow` does where the range analysis proves it
+fits, and nothing proves a `Wide` inside `Narrow`, so the `return` is refused as `E3057`.
 ```maxon
 typealias Wide = int(0 to u64.max)
 
@@ -2631,15 +2550,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-narrowing-return-keeps-its-guard.test:6: Range check failed: value outside typealias 'Narrow'
-Stack trace:
-  in shrink
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:7:9: the value may not fit Narrow (0 to 16); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: an-int-alias-converts-at-a-float-alias-return -->
@@ -2666,7 +2578,7 @@ end 'main'
 ```
 
 <!-- test: as-exitcode-is-legal-and-guard-free-where-it-fits -->
-A `Byte` fits `ExitCode` on every target, so the cast `main` owes is not E3010 and emits no guard.
+A `Byte` fits `ExitCode` on every target, so the cast `main` owes emits no guard.
 ```maxon
 typealias Byte = int(0 to u8.max)
 
@@ -2708,10 +2620,9 @@ end 'main'
 error E3008: specs/nominal-typealias/error.an-implements-parent-another-file-keeps-private-is-refused.maxon:11:41: 'Base' is not exported from module base: mark it 'export' to use it from the project root
 ```
 
-<!-- test: error.an-implements-parent-two-directories-export-is-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-Two directories export `Base`, so a bare `implements Base` from a third file could mean either and must be
-qualified.
+<!-- test: error.a-bare-implements-parent-two-modules-declare-names-both -->
+Two modules declare `Base`, and another module's names are written with their module: a bare `implements Base`
+from a third file is refused, naming both spellings.
 ```maxon
 // --- file: api/base.maxon
 export typealias Base = int(0 to 100)
@@ -2728,13 +2639,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3063: <fragment>:9:41: Ambiguous type name 'Base': more than one visible declaration matches it. Qualify it as one of: api.Base, legacy.Base
+error E3011: <fragment>:9:41: Unknown type 'Base': a declaration of another module is named with its module, as 'api.Base' or 'legacy.Base'
 ```
 
 <!-- test: error.a-qualified-implements-parent-the-reader-cannot-see-is-refused -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 A qualified parent is held to the declaration's tier like every other qualified type name: an unmarked alias is
-not nameable from outside its directory.
+not nameable from outside its module.
 ```maxon
 // --- file: feature/types.maxon
 typealias Base = int(0 to 100)
@@ -2748,6 +2658,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3062: feature/<fragment>:3:11: unused typealias: 'Base'
-error E3008: other/<fragment>:6:41: typealias 'feature.Base' is not exported
+error E3008: other/<fragment>:6:41: 'Base' is not exported from module feature: mark it 'export' to use it from module other
 ```

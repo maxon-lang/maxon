@@ -109,8 +109,8 @@ The converter (`tools/convert/`, a Maxon program of its own) turns maxon code in
   `// expect-error: CODE at L:C` and a behaviour test goes in `tests/run/`.
 - Test files named after the old syntax (`generic-mutates-argument-is-a-let.maxon`) are renamed with `git mv`.
 - The spec tests (`specs/*.md`) are edited directly, as any test is: a spec test that the change makes wrong is
-  rewritten in its file to the new form (a tool for many files), or skipped there with a `<!-- skip: reason -->` line
-  after its marker when the language no longer has what it tests. Never edit `specs/passed.txt` for it: `gate specs
+  rewritten in its file to the new form (a tool for many files), or deleted from it when the language no longer has what it
+  tests (the commit message names the test and says why); no skip line leaves it out. Never edit `specs/passed.txt` for it: `gate specs
   --record` writes the list again. No conversion writes `specs/`.
 
 ## 7. Docs

@@ -477,7 +477,7 @@ function checkCasePattern(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	var caseIdx = 0 as Count
 	let found = ast.typeEntry(ms.types, reads: p.types, t: orig).findCase(caseName)
 	if not found.isSome() 'unknown'
-		reportUnknownCase(c, off: off, word: caseNoun(p, ms: ms, t: st), caseName: caseName, errs: errs)
+		reportUnknownCase(c, p: p, ms: ms, t: st, off: off, caseName: caseName, errs: errs)
 		return
 	end 'unknown'
 	match consumes found 'index'
@@ -498,8 +498,8 @@ function checkCasePattern(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	c.typing.patterns.insert(pattern as Count, value: ast.PatternInfo.makeCase(caseIdx, bindings: locals))
 end 'checkCasePattern'
 
-function reportUnknownCase(c Checker, off diag.U32, word String, caseName String, mutates errs diag.ErrorList)
-	checkFail(c.modID, off: off, code: diag.errEnumUnknownCase, msg: diag.enumUnknownCase(word, caseName: caseName), errs: errs)
+function reportUnknownCase(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, off diag.U32, caseName String, mutates errs diag.ErrorList)
+	failUnlessRefused(c, p: p, ms: ms, t: t, off: off, code: diag.errEnumUnknownCase, msg: diag.enumUnknownCase(caseNoun(p, ms: ms, t: t), caseName: caseName), fix: diag.Fix.none(), errs: errs)
 end 'reportUnknownCase'
 
 // bindCase declares the locals that a pattern binds to the payload of a case of a union, and refuses bindings for an
@@ -515,11 +515,7 @@ function bindCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		payloadCount = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIdx).payload.count()
 	end 'union'
 	if bindingCount != payloadCount 'count'
-		var cause = diag.ErrorCause.none
-		if orig == p.builtins.sendErrorTy or orig == p.builtins.sendBusyErrorTy or orig == p.builtins.subprocessErrorTy 'builtin'
-			cause = diag.ErrorCause.payloadOfBuiltinError
-		end 'builtin'
-		checkFailCaused(c.modID, off: off, code: diag.errEnumWrongBindingCount, msg: diag.enumWrongBindingCount(caseName, expected: "{payloadCount}", got: "{bindingCount}"), cause: cause, errs: errs)
+		checkFail(c.modID, off: off, code: diag.errEnumWrongBindingCount, msg: diag.enumWrongBindingCount(caseName, expected: "{payloadCount}", got: "{bindingCount}"), errs: errs)
 		return false
 	end 'count'
 	if altCount > 1 'alternatives'
@@ -584,7 +580,7 @@ function checkPatternOperand(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		if ast.isIntegerSelf(ms.types, reads: p.types, t: st) and not literalIsSigned(c, p: p, ms: ms, e: node, t: t, errs: errs) then return ast.noType
 		return t
 	end 'fits'
-	let names = clashNames(p, ms: ms, a: t, b: st, aBrand: operandBrand(c, p: p, ms: ms, e: node, t: t), bBrand: state.subject, targetReads: c.reads)
+	let names = clashNames(c, p: p, ms: ms, a: t, b: st, aBrand: operandBrand(c, p: p, ms: ms, e: node, t: t), bBrand: state.subject)
 	checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: node), code: diag.errMatchTypeMismatch, msg: diag.patternTypeMismatch(names.first, scrutinee: names.second), errs: errs)
 	return ast.noType
 end 'checkPatternOperand'
@@ -604,13 +600,18 @@ function operandFitsDomain(tree ast.Tree, node ast.NodeID, domain Option with as
 	end 'domain'
 end 'operandFitsDomain'
 
+// trueWord and falseWord are the literals of a bool as the source writes them, which a message names a pattern by.
+let trueWord = "true"
+
+let falseWord = "false"
+
 function recordBoolPattern(mutates c Checker, p ast.Project, ms ast.ModuleState, pattern ast.NodeID, value ast.NodeID, mutates state MatchState, mutates errs diag.ErrorList)
 	let isTrue = ast.boolLitValue(ms.tree(), id: value)
 	var seenAlready = state.sawFalse
-	var word = "False"
+	var word = falseWord
 	if isTrue 'truth'
 		seenAlready = state.sawTrue
-		word = "True"
+		word = trueWord
 	end 'truth'
 	if seenAlready 'twice'
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: pattern), code: diag.errDuplicateDefinition, msg: "'{word}' is matched twice", errs: errs)

@@ -391,17 +391,22 @@ Every total counts the program's own boxes alone, those it allocates and those t
 own: the runtime's scratch for a call (a system call's buffers, a float's formatting, a hash's words) is
 not counted.
 
+The counts are an executable's: the optimizer decides which values are boxes at all and the runtime how
+large each is and how an array grows, so a reading of any of them under `maxon interp`, which runs neither,
+halts the run with the reason `heapCounts` (exit 6). Run a program that reads them as an executable
+(`maxon execute`).
+
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `HeapStats.allocationsMade()` | `HeapCount` | Tracked (managed-box) allocations since the process started. |
 | `HeapStats.allocationsLive()` | `HeapCount` | Tracked allocations live now. |
 | `HeapStats.bytesAllocated()` | `HeapBytes` | Bytes those tracked allocations handed out, cumulative. |
-| `HeapStats.threadAllocations()`, `HeapStats.threadFrees()` | `HeapCount` | The calling green thread's allocations and frees, both layers together. |
-| `HeapStats.threadBytes()` | `HeapBytes` | The bytes the calling green thread's allocations asked for, both layers together. |
-| `HeapStats.processAllocations()`, `HeapStats.processFrees()` | `HeapCount` | Every thread's allocations and frees, both layers together. |
-| `HeapStats.processBytes()` | `HeapBytes` | The bytes every thread's allocations asked for, both layers together, a box's header included. |
-| `HeapStats.thread()` | `HeapActivity` | The calling green thread's allocations, frees and bytes, both layers together. |
-| `HeapStats.process()` | `HeapActivity` | Every thread's allocations, frees and bytes, both layers together, a box's header included. Each figure only rises, so two readings bracket a phase while other threads allocate. |
+| `HeapStats.threadAllocations()`, `HeapStats.threadFrees()` | `HeapCount` | The calling green thread's allocations and frees since it started: what each thread's heap counted while the green thread ran on it, so another green thread that runs on the same thread is never in them. |
+| `HeapStats.threadBytes()` | `HeapBytes` | The bytes the calling green thread's allocations asked for, counted as its allocations are. |
+| `HeapStats.processAllocations()`, `HeapStats.processFrees()` | `HeapCount` | Every thread's allocations and frees: the sum of the heaps' counts. |
+| `HeapStats.processBytes()` | `HeapBytes` | The bytes every thread's allocations asked for: the sum of the heaps' counts. |
+| `HeapStats.thread()` | `HeapActivity` | The calling green thread's allocations, frees and bytes, as `threadAllocations()`, `threadFrees()` and `threadBytes()` read them. |
+| `HeapStats.process()` | `HeapActivity` | Every thread's allocations, frees and bytes, the sum of the heaps' counts. Each figure only rises, so two readings bracket a phase while other threads allocate. |
 | `HeapStats.scavenge()` | `HeapBytes` | Return idle memory to the operating system, and answer the bytes handed back by this call. |
 
 `scavenge()` gives the running thread's kept runs of large values back to the page heap, then hands the

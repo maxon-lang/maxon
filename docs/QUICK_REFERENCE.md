@@ -456,8 +456,8 @@ end 'Grows'
 
 An unmarked declaration is visible to its directory. Maxon has three visibility tiers:
 
-- **default** (no keyword) — visible to every file in the declaring directory and any subdirectory of it. That holds for top-level declarations, methods, static members, nested typealiases and fields.
-- **`export`** — visible everywhere in the compilation.
+- **default** (no keyword) — visible to every file in the declaring directory and to no other, a subdirectory's included. That holds for top-level declarations, methods, static members, nested typealiases and fields.
+- **`export`** — visible to the tree rooted at the declaring directory's parent (the whole project for a declaration of the root or of a directory directly under it).
 - **`public`** — visible everywhere, and declared API surface.
 
 At most one modifier may be written.
@@ -465,38 +465,38 @@ At most one modifier may be written.
 No surface a declaration exposes — a signature, a `let` or `var`'s type, a marked field, a union payload, a typealias's target, an `implements`, `where` or `extends` clause, an enum's backing record — may name a type less visible than the declaration; the tiers order default < `export` < `public`, and naming a narrower type is **E3167**. An `export` that nothing outside its module's directory names is **E3092**, and where there is none, an unexported declaration that nothing live names is **E3219**.
 
 ```maxon
-export typealias Score = int(0 to 100) // visible everywhere
+export typealias Score = int(0 to 100) // visible to the tree rooted at this directory's parent
 
 export function publicFunc() returns Score // visible to other directories
 	return 1
 end 'publicFunc'
 
-function packageFunc() returns Score // visible to this directory subtree
+function packageFunc() returns Score // visible to this directory
 	return 2
 end 'packageFunc'
 
-export type Point // visible everywhere
+export type Point // visible to the tree rooted at this directory's parent
 	export var x as Score
 end 'Point'
 
-type FeatureState // visible to this directory subtree
+type FeatureState // visible to this directory
 	var n as Score
 end 'FeatureState'
 
-export enum Color // visible everywhere
+export enum Color // visible to the tree rooted at this directory's parent
 	red
 end 'Color'
 
-export union Result // visible everywhere
+export union Result // visible to the tree rooted at this directory's parent
 	ok
 	failed
 end 'Result'
 
-typealias FeatureScore = int(0 to 100) // visible to this directory subtree
+typealias FeatureScore = int(0 to 100) // visible to this directory
 
-export let sharedLimit = 0 // visible everywhere
+export let sharedLimit = 0 // visible to the tree rooted at this directory's parent
 
-let featureLimit = 0 // visible to this directory subtree
+let featureLimit = 0 // visible to this directory
 ```
 
 **Another module's names are always qualified**, by the module's path from the root: `geometry.area()`,
@@ -737,7 +737,7 @@ type Point implements Hashable, Equatable, Describable // interface conformance
 	export var x as Coord // public mutable field
 	export var y as Coord
 	export let name = "point" // public immutable with default
-	var internal = 0 as Coord // visible to this directory subtree
+	var internal = 0 as Coord // visible to this directory
 	static let MAX = 100 as Coord // static immutable constant
 
 	function hash() returns HashValue // interface method

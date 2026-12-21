@@ -596,15 +596,14 @@ timedOut
 0
 ```
 
-<!-- test: netpoll-socket.drop-a-parked-reader -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
+<!-- test: netpoll-socket.cancel-a-parked-reader -->
 <!-- procs: 1 -->
-**A PROMISE DROPPED WHILE ITS COROUTINE IS PARKED IN `readSome` DOES NOT HANG THE EXIT.** `main` spawns a reader
+**A PROMISE CANCELLED WHILE ITS COROUTINE IS PARKED IN `readSome` DOES NOT HANG THE EXIT.** `main` starts a reader
 that connects and then reads from a peer that never writes, waits until that reader is observably parked on
-the poller INSIDE the read, and lets the promise drop at scope exit without ever awaiting it. The drop must
-unregister the reader from the poller and RENOUNCE it: a reader still registered when its stack is gone is a
-use-after-free the next readiness event walks into, and a reader the drop cannot reach at all leaves the
-exit's join waiting forever — the case TIMES OUT rather than failing.
+the poller INSIDE the read, and cancels the promise without ever awaiting it. The cancel must unregister the reader
+from the poller and end its wait: a reader still registered when its stack is gone is a use-after-free the next
+readiness event walks into, and a reader the cancel cannot reach at all leaves the exit's join waiting forever — the
+case TIMES OUT rather than failing.
 
 ⭐ **THE READER NAMES THE COUNT ITS OWN PARK WILL REACH, SO NO SLEEP HAS TO BE LONG ENOUGH.** `stall`
 publishes `parkedFrom` in the one statement before its `readSome`: the count as it stood with the connect already
@@ -615,75 +614,74 @@ The count steps where the thread goes onto the direction word and before the sus
 that has arrived says PUBLISHED and not merely about to be.
 
 ⭐ **ONE WORD, PUBLISHED ONCE.** A mark and a separate flag would be two stores, and a reader that saw the
-flag before the mark would answer about a count that had not been written yet. `parkedFrom` carries both
-facts — `0` says the read was never announced, anything else is the count to wait for — so there is no order
-between them to get right.
+flag before the mark would answer about a count that had not been written yet. `parkedFrom` is the one word of a
+shared section that both sides map, and it carries both facts — `0` says the read was never announced, anything else
+is the count to wait for — so there is no order between them to get right. `main` reads it without parking, as a
+reader must that waits for the count to move.
 
 ⚠ **THE COUNT MUST BE TAKEN FROM THE READ, BECAUSE THE CONNECT PARKS TOO.** A delta measured from before the
-spawn is satisfied by the dial alone, which says a coroutine parked SOMEWHERE and not that this one is in its
+start is satisfied by the dial alone, which says a coroutine parked SOMEWHERE and not that this one is in its
 read. Nor is the difference cosmetic: a connect park carries no aimed operation and is deregistered and
-renounced, where a read park on the overlapped lane holds a transfer the kernel is still serving and is
-renounced in place behind a cancel. Pinning the reader into its read is what fixes which of the two roads
-this case drops.
+ended, where a read park on the overlapped lane holds a transfer the kernel is still serving and is
+ended in place behind a cancel. Pinning the reader into its read is what fixes which of the two roads
+this case takes.
 
 ⚠ **THE WAIT HAS NO BOUND, SO A PARK THAT NEVER ARRIVES IS A TIMEOUT.** A bound in turns or in milliseconds
 would be a margin against how long the dial takes to wake, and a slow host would read it as a lost park. The
 count only moves when the reader's read commits, so a park that is lost leaves `main` waiting and the runner
 reports the case TIMED OUT, which no pass can hide.
 
-⚠ **`procs: 1` IS LOAD-BEARING HERE, AND NOT ONLY FOR DETERMINISM.** `parkedFrom` is written by the
-coroutine and read by `main`, and one processor is what makes those two never run at once: every handoff
-between them is a switch on the one machine's OS thread, so the write is published before the read can see
-the thread that made it. At
-more than one processor the same two lines would be an unsynchronised word shared by two machines.
-
 ⚠ **THE LISTENER IS THE PEER, AND IT NEVER ACCEPTS.** The kernel completes the handshake into the backlog, so
 the connection is ESTABLISHED and the reader's `readSome` genuinely parks — while nothing on the other side can
-ever write to it, or close it out from under the drop this case is about.
+ever write to it, or close it out from under the cancel this case is about.
 
-⚠ **THE STACK IS FREED BY THE THREAD'S OWN COMPLETION, NOT BY THE DROP.** Nothing can unwind a SUSPENDED
-frame from outside, so a drop that freed the stack would strand every heap value the reader's locals own — the
-socket, the receive buffer, the client. The drop therefore EXPIRES the wait and readies the thread: it resumes,
-answers `timedOut`, unwinds its own frame, and its runner reclaims it. The exit code is the witness — a leaked
-box reports 101.
+⚠ **THE COROUTINE ENDS ITS OWN FRAME.** Nothing can unwind a SUSPENDED frame from outside, so the cancel
+ENDS the wait and readies the thread: it resumes, the read answers as a cancelled transfer, and the reader closes its
+client and returns. The exit code is the witness — a leaked box reports 99.
 
 ⚠ **THE WAIT FOR THE COUNT IS WHAT MAKES THIS A POLLER CASE.** A reader that merely yielded at the I/O point
-ahead of its kernel call is also "not complete" and is also reachable by the drop, so the `isComplete()` peek
+ahead of its kernel call is also "not complete" and is also reachable by the cancel, so the `isComplete()` peek
 alone reads GREEN against a runtime with no poller at all. Only the counter
-separates a promise dropped off the POLLER from one dropped at a plain I/O yield.
+separates a promise cancelled off the POLLER from one cancelled at a plain I/O yield.
 
-⚠ **`reader` MUST BE BOUND.** `_ = async stall()` discards the promise at its own statement: `stall` never
-runs, never opens a socket, `parkedFrom` stays `0` for ever, and the drop takes the never-ran arm. The peek pins that the reader really was still parked when it was dropped — a completed thread
-reads `1`.
+⚠ **`reader` MUST BE BOUND.** `_ = async stall()` discards the promise at its own statement and is refused. The peek
+pins that the reader really was still parked when it was cancelled — a completed thread reads `1`.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ParkMark = SharedValue with SchedulerEventCount
+let ParkSection = "maxon-spec-netpoll-parked"
 
-function parkedInRecv(parkedFrom ParkMark) returns bool
-	let mark = parkedFrom.current()
+function parkedInRecv(parkedFrom SharedSegment) returns bool
+	let mark = try parkedFrom.readWord(0) otherwise panic("the section has its word")
 	if mark == 0 'notYet'
 		return false
 	end 'notYet'
-	return Scheduler.counters().netpollBlocks >= mark
+	let parks = try Scheduler.counters().netpollBlocks as SegmentWord otherwise panic("out of range")
+	return parks >= mark
 end 'parkedInRecv'
 
-function stall(listener TcpListener, parkedFrom ParkMark) returns ExitCode throws NetworkError
-	let client = try TcpClient.connect("127.0.0.1", port: listener.port())
-	parkedFrom.publish(Scheduler.counters().netpollBlocks + 1)
-	_ = try client.readSome(1024) otherwise return 1
+function stall(listener TcpListener, parkedFrom SharedSegment) returns ExitCode throws NetworkError
+	var client = try TcpClient.connect("127.0.0.1", port: listener.port())
+	let announced = try (Scheduler.counters().netpollBlocks + 1) as SegmentWord otherwise panic("out of range")
+	try parkedFrom.writeWord(0, value: announced) otherwise panic("the section has its word")
+	_ = try client.readSome(1024) otherwise 'unread'
+		try client.close() otherwise ignore
+		return 1
+	end 'unread'
+	try client.close() otherwise ignore
 	return 0
 end 'stall'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	let parkedFrom = ParkMark.create(0 as SchedulerEventCount)
-	let reader = async stall(listener, parkedFrom: parkedFrom.clone())
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let parkedFrom = try SharedSegment.create(ParkSection, bytes: 4096) otherwise panic("a section of its own name is published")
+	let mapped = try SharedSegment.create(ParkSection, bytes: 4096) otherwise panic("a published section is adopted")
+	let reader = async stall(listener, parkedFrom: mapped)
 	while not parkedInRecv(parkedFrom) 'untilParkedInRecv'
 		sleep(1)
 	end 'untilParkedInRecv'
 	let stillWaiting = not reader.isComplete()
 	print("dropped={stillWaiting}\n")
 	reader.cancel()
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -694,56 +692,59 @@ dropped=true
 0
 ```
 
-<!-- test: netpoll-socket.a-renounced-reader-does-not-start-a-read-nothing-can-end -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
+<!-- test: netpoll-socket.a-cancelled-reader-does-not-start-a-read-nothing-can-end -->
 <!-- procs: 1 -->
-**A RENOUNCED COROUTINE MAY NOT OPEN A READ NOTHING CAN END.** The drop is one-shot: it reaches the thread in
-whatever state it is in and is then spent. A coroutine dropped while it is on a TIMER — a `sleep`, or the I/O
-yield every blocking operation takes, which is a timer park with a deadline of `now` — is renounced and simply
-carries on, which is the ruling a dropped `sleep` already has. Here it carries on into a `readSome` on a peer that
-never writes, and the wait it then opens has no ender left: the dropper has already spent itself.
+**A CANCELLED COROUTINE MAY NOT OPEN A READ NOTHING CAN END.** The cancel is one-shot: it reaches the thread in
+whatever state it is in and is then spent. A coroutine cancelled while it is on a TIMER — a `sleep`, or the I/O
+yield every blocking operation takes, which is a timer park with a deadline of `now` — has its sleep end at once and
+carries on, which is the ruling a cancelled `sleep` has. Here it carries on into a `readSome` on a peer that
+never writes, and the wait it then opens has no ender left: the canceller has already spent itself.
 
 ⚠ **THE HANG IS SILENT, WHICH IS WHY THE VERDICT IS A TIMEOUT.** The read publishes a waiter, so
-`__np_waiters` stands at one for good; the exit's drain reads that count and never meets, and
-`__sched_checkdead` short-circuits on the same term, so nothing reports it. The process sits in the poller
+the poller's count of waiters stands at one for good; the exit's drain reads that count and never meets, and
+the dead-lock check short-circuits on the same term, so nothing reports it. The process sits in the poller
 until the harness kills it.
 
 ⭐ **THE READER SAYS WHEN IT IS ON THE TIMER, SO NO SLEEP OF `main`'S HAS TO OUTLAST THE DIAL.** `stall` sets
-`dialled` in the statement before its `sleep(1000)`, and `main` yields until it reads it. The drop then lands
+`dialled` in the statement before its `sleep(1000)`, and `main` yields until it reads it. The cancel then lands
 with the reader on the timer arm, which is the one road that reaches this defect on every lane and every run,
 and nothing times `main`'s wake against the reader's. `main` yields rather than sleeping because a sleep is a
 timer of its own to be woken late.
 
 ⚠ **THE FLAG IS ALSO THE PROOF THAT THE READER REACHED THE NETWORK.** It is set only after the connect has
-returned. What this case turns on is the TIMEOUT above: the read it must not open is opened after the drop, and
-a program that opens it never prints at all. `drop-a-parked-reader` is the case that pins a reader INTO its
+returned. What this case turns on is the TIMEOUT above: the read it must not open is opened after the cancel, and
+a program that opens it never prints at all. `cancel-a-parked-reader` is the case that pins a reader INTO its
 read, and it has to wait for the count to move to do it.
 
-⚠ **`procs: 1` IS WHAT MAKES `dialled` SAFE TO SHARE**, for the reason `drop-a-parked-reader` gives `parkedFrom`.
+⚠ **`dialled` IS A WORD OF A SECTION BOTH SIDES MAP**, so `main` reads it without parking and the coroutine writes it at
+one processor or at several.
 ```maxon
-typealias Dialled = int(0 to 1)
+let DialledSection = "maxon-spec-netpoll-dialled"
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias DialledFlag = SharedValue with Dialled
-
-function stall(listener TcpListener, dialled DialledFlag) returns ExitCode throws NetworkError
-	let client = try TcpClient.connect("127.0.0.1", port: listener.port())
-	dialled.publish(1 as Dialled)
+function stall(listener TcpListener, dialled SharedSegment) returns ExitCode throws NetworkError
+	var client = try TcpClient.connect("127.0.0.1", port: listener.port())
+	try dialled.writeWord(0, value: 1) otherwise panic("the section has its word")
 	sleep(1000)
-	_ = try client.readSome(1024) otherwise return 1
+	_ = try client.readSome(1024) otherwise 'unread'
+		try client.close() otherwise ignore
+		return 1
+	end 'unread'
+	try client.close() otherwise ignore
 	return 0
 end 'stall'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	let dialled = DialledFlag.create(0 as Dialled)
-	let reader = async stall(listener, dialled: dialled.clone())
-	while dialled.current() == 0 'untilDialled'
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let dialled = try SharedSegment.create(DialledSection, bytes: 4096) otherwise panic("a section of its own name is published")
+	let mapped = try SharedSegment.create(DialledSection, bytes: 4096) otherwise panic("a published section is adopted")
+	let reader = async stall(listener, dialled: mapped)
+	while (try dialled.readWord(0) otherwise panic("the section has its word")) == 0 'untilDialled'
 		Scheduler.yield()
 	end 'untilDialled'
 	let stillWaiting = not reader.isComplete()
 	print("dropped={stillWaiting}\n")
 	reader.cancel()
+	try listener.close() otherwise ignore
 	return 0
 end 'main'
 ```
@@ -789,7 +790,6 @@ error E3102: specs/netpoll-socket/netpoll-socket.a-socket-lent-to-a-parked-reade
 ```
 
 <!-- test: netpoll-socket.a-cancelled-reader-leaves-its-descriptor-clean-for-the-next-socket -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- unsupported-targets: x64-windows -->
 **A SOCKET WHOSE PARKED READER WAS CANCELLED IS CLOSED WITH NOTHING STILL WAITING ON IT, SO THE NEXT SOCKET ON
@@ -822,7 +822,7 @@ peer's. `echoUntilAnswered` publishes `peerFrom` in the statement before that `r
 netpoll count has reached it; only then does the owner start the reader, whose `readNothing` publishes
 `parkedFrom` before its own `readSome`, and the owner waits for that count too. Nothing else is alive to commit between
 the two waits. Neither wait has a bound, so a park that never arrives is a TIMEOUT and no sleep has to outlast the
-host.
+host. Each mark is a word of a section that the owner and the coroutine map, so the owner reads it without parking.
 
 ⚠ **x64-windows IS MARKED BECAUSE A SOCKET HANDLE THERE CARRIES NO LOWEST-FREE PROMISE.** The reuse this
 case rests on is POSIX's rule that `socket()` returns the lowest-numbered free descriptor; Winsock says
@@ -834,21 +834,26 @@ typealias ReadOutcome = int(0 to 3)
 
 typealias Answered = int(0 to 1)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ParkMark = SharedValue with SchedulerEventCount
+let MarkSection = "maxon-spec-netpoll-descriptor"
 
-function parkedAt(from ParkMark) returns bool
-	let mark = from.current()
+function parkedAt(marks SharedSegment) returns bool
+	let mark = try marks.readWord(0) otherwise panic("the section has its word")
 	if mark == 0 'notYet'
 		return false
 	end 'notYet'
-	return Scheduler.counters().netpollBlocks >= mark
+	let parks = try Scheduler.counters().netpollBlocks as SegmentWord otherwise panic("out of range")
+	return parks >= mark
 end 'parkedAt'
 
+function announce(marks SharedSegment)
+	let announced = try (Scheduler.counters().netpollBlocks + 1) as SegmentWord otherwise panic("out of range")
+	try marks.writeWord(0, value: announced) otherwise panic("the section has its word")
+end 'announce'
+
 // Nothing is ever sent on this connection, so this read parks and is still parked when the owner cancels.
-function readNothing(mutates client TcpClient, parkedFrom ParkMark) returns ReadOutcome
+function readNothing(mutates client TcpClient, parkedFrom SharedSegment) returns ReadOutcome
 	var code = 0 as ReadOutcome
-	parkedFrom.publish(Scheduler.counters().netpollBlocks + 1)
+	announce(parkedFrom)
 	try client.readSome(1024) otherwise (e) 'readErr'
 		match e 'which'
 			failed then code = 1
@@ -861,16 +866,23 @@ function readNothing(mutates client TcpClient, parkedFrom ParkMark) returns Read
 	return code
 end 'readNothing'
 
-function echoUntilAnswered(mutates listener TcpListener, peerFrom ParkMark) returns Answered
+function echoUntilAnswered(mutates listener TcpListener, peerFrom SharedSegment) returns Answered
 	var answered = 0 as Answered
 	while answered == 0 'serving'
-		let conn = try listener.accept() otherwise return 0
-		peerFrom.publish(Scheduler.counters().netpollBlocks + 1)
-		let heard = try conn.readSome(1024) otherwise continue
+		var conn = try listener.accept() otherwise return 0
+		announce(peerFrom)
+		let heard = try conn.readSome(1024) otherwise 'unheard'
+			try conn.close() otherwise ignore
+			continue 'serving'
+		end 'unheard'
 		if heard.isEmpty() 'silent'
-			continue
+			try conn.close() otherwise ignore
+			continue 'serving'
 		end 'silent'
-		_ = try conn.send(String.from(heard)) otherwise return 0
+		_ = try conn.send(String.from(heard)) otherwise 'unsent'
+			try conn.close() otherwise ignore
+			return 0
+		end 'unsent'
 		answered = 1
 		try conn.close() otherwise ignore
 	end 'serving'
@@ -878,19 +890,22 @@ function echoUntilAnswered(mutates listener TcpListener, peerFrom ParkMark) retu
 end 'echoUntilAnswered'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	return reuseOver(listener)
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let outcome = reuseOver(listener)
+	try listener.close() otherwise ignore
+	return outcome
 end 'main'
 
 function reuseOver(mutates listener TcpListener) returns ExitCode
-	let peerFrom = ParkMark.create(0 as SchedulerEventCount)
+	let peerMarks = try SharedSegment.create(MarkSection, bytes: 4096) otherwise panic("a section of its own name is published")
+	let peerView = try SharedSegment.create(MarkSection, bytes: 4096) otherwise panic("a published section is adopted")
 	let boundPort = listener.port()
-	let peer = async echoUntilAnswered(listener, peerFrom: peerFrom.clone())
-	let first = try TcpClient.connect("127.0.0.1", port: boundPort) otherwise 'firstConnectFailed'
+	let peer = async echoUntilAnswered(listener, peerFrom: peerView)
+	var first = try TcpClient.connect("127.0.0.1", port: boundPort) otherwise 'firstConnectFailed'
 		peer.cancel()
 		return 1
 	end 'firstConnectFailed'
-	let reused = reuseItsDescriptor(first, port: boundPort, peerFrom: peerFrom)
+	let reused = reuseItsDescriptor(first, port: boundPort, peerMarks: peerMarks)
 	let answered = await peer
 	if answered != 1 'peer'
 		panic("unreachable: the read that returned was answered by this peer")
@@ -899,22 +914,30 @@ function reuseOver(mutates listener TcpListener) returns ExitCode
 	return 0
 end 'reuseOver'
 
-function reuseItsDescriptor(consumes first TcpClient, port NetworkPort, peerFrom ParkMark) returns String
+function reuseItsDescriptor(consumes first TcpClient, port NetworkPort, peerMarks SharedSegment) returns String
 	var first = first
-	while not parkedAt(peerFrom) 'untilPeerParked'
+	while not parkedAt(peerMarks) 'untilPeerParked'
 		sleep(1)
 	end 'untilPeerParked'
-	let parkedFrom = ParkMark.create(0 as SchedulerEventCount)
-	let stale = async readNothing(first, parkedFrom: parkedFrom.clone())
-	while not parkedAt(parkedFrom) 'untilReaderParked'
+	let readerMarks = try SharedSegment.create(MarkSection, bytes: 4096) otherwise panic("a published section is adopted")
+	let readerView = try SharedSegment.create(MarkSection, bytes: 4096) otherwise panic("a published section is adopted")
+	let stale = async readNothing(first, parkedFrom: readerView)
+	while not parkedAt(readerMarks) 'untilReaderParked'
 		sleep(1)
 	end 'untilReaderParked'
 	stale.cancel()
 	try first.close() otherwise ignore
 	// The lowest free descriptor is the one just closed, so this connection inherits the released record.
-	let second = try TcpClient.connect("127.0.0.1", port: port) otherwise return "the second connect failed\n"
-	_ = try second.send("reuse\n") otherwise return "the send failed\n"
-	let socketValue1 = try second.readSome(1024) otherwise return "the echo never arrived\n"
+	var second = try TcpClient.connect("127.0.0.1", port: port) otherwise return "the second connect failed\n"
+	_ = try second.send("reuse\n") otherwise 'unsent'
+		try second.close() otherwise ignore
+		return "the send failed\n"
+	end 'unsent'
+	let socketValue1 = try second.readSome(1024) otherwise 'unechoed'
+		try second.close() otherwise ignore
+		return "the echo never arrived\n"
+	end 'unechoed'
+	try second.close() otherwise ignore
 	let echo = String.from(socketValue1)
 	return "echoed={echo == "reuse\n"}\n"
 end 'reuseItsDescriptor'
@@ -1091,7 +1114,6 @@ echoed=true served=1
 ```
 
 <!-- test: netpoll-socket.a-parked-accept-is-on-the-poller -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 **THE PARKS ARE COUNTED ON THE ACCEPTING SIDE TOO.** A listener that answers is not yet a listener that PARKS:
 an `accept` spun on in a loop, or one left inside a blocking kernel call while sysmon rescues the machine,
@@ -1101,44 +1123,55 @@ poller from either of those, and the count reaching the mark the accept names is
 ⚠ **THE DIAL WAITS FIRST, SO THE ACCEPT IS MEASURED WHILE IT IS PARKED AND NOT MERELY ABOUT TO BE.** A
 connection already sitting in the backlog is answered without the poller ever being involved, and the count
 would then say nothing. `acceptOne` publishes `parkedFrom` in the statement before its `accept`, and the dialer
-dials only once the netpoll count has reached it, as `drop-a-parked-reader` does for a read. Nothing else can
+dials only once the netpoll count has reached it, as `cancel-a-parked-reader` does for a read. Nothing else can
 commit to the poller until the dial, so the count moves only if the accept itself parked. The wait has no
-bound, so an accept that held its machine is a TIMEOUT and no sleep has to outlast the host.
+bound, so an accept that held its machine is a TIMEOUT and no sleep has to outlast the host. The mark is a word
+of a section that both coroutines map.
 ```maxon
 typealias Served = int(0 to 1)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ParkMark = SharedValue with SchedulerEventCount
+let ParkSection = "maxon-spec-netpoll-accept"
 
-function parkedInAccept(parkedFrom ParkMark) returns bool
-	let mark = parkedFrom.current()
+function parkedInAccept(parkedFrom SharedSegment) returns bool
+	let mark = try parkedFrom.readWord(0) otherwise panic("the section has its word")
 	if mark == 0 'notYet'
 		return false
 	end 'notYet'
-	return Scheduler.counters().netpollBlocks >= mark
+	let parks = try Scheduler.counters().netpollBlocks as SegmentWord otherwise panic("out of range")
+	return parks >= mark
 end 'parkedInAccept'
 
-function acceptOne(mutates listener TcpListener, parkedFrom ParkMark) returns Served
-	parkedFrom.publish(Scheduler.counters().netpollBlocks + 1)
-	let conn = try listener.accept() otherwise return 0
-	_ = try conn.readSome(1024) otherwise return 0
+function acceptOne(mutates listener TcpListener, parkedFrom SharedSegment) returns Served
+	let announced = try (Scheduler.counters().netpollBlocks + 1) as SegmentWord otherwise panic("out of range")
+	try parkedFrom.writeWord(0, value: announced) otherwise panic("the section has its word")
+	var conn = try listener.accept() otherwise return 0
+	_ = try conn.readSome(1024) otherwise 'unheard'
+		try conn.close() otherwise ignore
+		return 0
+	end 'unheard'
+	try conn.close() otherwise ignore
 	return 1
 end 'acceptOne'
 
-function dialOnceParked(port NetworkPort, parkedFrom ParkMark) returns bool
+function dialOnceParked(port NetworkPort, parkedFrom SharedSegment) returns bool
 	while not parkedInAccept(parkedFrom) 'untilParkedInAccept'
 		sleep(1)
 	end 'untilParkedInAccept'
-	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return false
-	_ = try client.send("knock\n") otherwise return false
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise return false
+	_ = try client.send("knock\n") otherwise 'unsent'
+		try client.close() otherwise ignore
+		return false
+	end 'unsent'
+	try client.close() otherwise ignore
 	return true
 end 'dialOnceParked'
 
 function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let port = listener.port()
-	let parkedFrom = ParkMark.create(0 as SchedulerEventCount)
-	let acceptor = async acceptOne(listener, parkedFrom: parkedFrom.clone())
-	let dialer = async dialOnceParked(port, parkedFrom: parkedFrom.clone())
+	let acceptorView = try SharedSegment.create(ParkSection, bytes: 4096) otherwise panic("a section of its own name is published")
+	let dialerView = try SharedSegment.create(ParkSection, bytes: 4096) otherwise panic("a published section is adopted")
+	let acceptor = async acceptOne(listener, parkedFrom: acceptorView)
+	let dialer = async dialOnceParked(port, parkedFrom: dialerView)
 	let served = await acceptor
 	let dialled = await dialer
 	print("served={served} dialled={dialled}\n")
@@ -1146,8 +1179,10 @@ function exchangeOver(mutates listener TcpListener) returns ExitCode
 end 'exchangeOver'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	return exchangeOver(listener)
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let outcome = exchangeOver(listener)
+	try listener.close() otherwise ignore
+	return outcome
 end 'main'
 ```
 ```stdout
@@ -1246,43 +1281,43 @@ earlier=true later=true served=2
 0
 ```
 
-<!-- test: netpoll-socket.drop-a-parked-accept -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
+<!-- test: netpoll-socket.cancel-a-parked-accept -->
 <!-- procs: 1 -->
-**AN ACCEPT IS DROPPED FROM THE POLLER THE SAME WAY A READ IS.** A listener registers on the poller for
+**AN ACCEPT IS ENDED ON THE POLLER THE SAME WAY A READ IS.** A listener registers on the poller for
 readability just as a socket does, so a coroutine suspended in `accept` is reachable by exactly the machinery
-its reading sibling is — and a drop that knows about sockets but not about listeners strands a thread nothing
+its reading sibling is — and a cancel that knows about sockets but not about listeners strands a thread nothing
 can ever wake, which the exit's join then waits on forever.
 
-⚠ **THE LISTENER MUST SURVIVE ITS DROPPED ACCEPT.** `listener` is lent to the coroutine until the cancel, and a
-drop that took the box down with the wait would close a listener its owner gets back — `bound` asks the listener
+⚠ **THE LISTENER MUST SURVIVE ITS CANCELLED ACCEPT.** `listener` is lent to the coroutine until the cancel, and a
+cancel that took the box down with the wait would close a listener its owner gets back — `bound` asks the listener
 for its port after the cancel and gets the same answer it gave before.
 
 ⚠ **THE EXIT CODE IS DISTINCTIVE ON PURPOSE.** It is produced at exactly one place, the end of `main`, so a
-leaked box (101), a named abort, or a hang cannot be mistaken for the clean exit this case is about.
+leaked box (99), a named abort, or a hang cannot be mistaken for the clean exit this case is about.
 
 ⚠ **THE WAIT FOR THE COUNT IS WHAT MAKES THIS A POLLER CASE.** An accept that merely yielded ahead of its
-kernel call is also "not complete" and is also reachable by the drop, so the `isComplete()` peek alone reads
+kernel call is also "not complete" and is also reachable by the cancel, so the `isComplete()` peek alone reads
 green against a runtime whose listener never reached the poller at all. `stall` publishes `parkedFrom` in the
 statement before its `accept` and `exchangeOver` waits until the netpoll count has reached it, as
-`drop-a-parked-reader` does; the wait has no bound, so an accept that never parks is a TIMEOUT and no sleep has
-to outlast the host.
+`cancel-a-parked-reader` does; the wait has no bound, so an accept that never parks is a TIMEOUT and no sleep has
+to outlast the host. The mark is a word of a section that both map.
 ```maxon
 let cleanExit = 42
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ParkMark = SharedValue with SchedulerEventCount
+let ParkSection = "maxon-spec-netpoll-stall"
 
-function parkedInAccept(parkedFrom ParkMark) returns bool
-	let mark = parkedFrom.current()
+function parkedInAccept(parkedFrom SharedSegment) returns bool
+	let mark = try parkedFrom.readWord(0) otherwise panic("the section has its word")
 	if mark == 0 'notYet'
 		return false
 	end 'notYet'
-	return Scheduler.counters().netpollBlocks >= mark
+	let parks = try Scheduler.counters().netpollBlocks as SegmentWord otherwise panic("out of range")
+	return parks >= mark
 end 'parkedInAccept'
 
-function stall(mutates listener TcpListener, parkedFrom ParkMark) returns ExitCode throws NetworkError
-	parkedFrom.publish(Scheduler.counters().netpollBlocks + 1)
+function stall(mutates listener TcpListener, parkedFrom SharedSegment) returns ExitCode throws NetworkError
+	let announced = try (Scheduler.counters().netpollBlocks + 1) as SegmentWord otherwise panic("out of range")
+	try parkedFrom.writeWord(0, value: announced) otherwise panic("the section has its word")
 	var discardedSocket = try listener.accept()
 	try discardedSocket.close() otherwise ignore
 	return 0
@@ -1290,8 +1325,9 @@ end 'stall'
 
 function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let port = listener.port()
-	let parkedFrom = ParkMark.create(0 as SchedulerEventCount)
-	let acceptor = async stall(listener, parkedFrom: parkedFrom.clone())
+	let parkedFrom = try SharedSegment.create(ParkSection, bytes: 4096) otherwise panic("a section of its own name is published")
+	let mapped = try SharedSegment.create(ParkSection, bytes: 4096) otherwise panic("a published section is adopted")
+	let acceptor = async stall(listener, parkedFrom: mapped)
 	while not parkedInAccept(parkedFrom) 'untilParkedInAccept'
 		sleep(1)
 	end 'untilParkedInAccept'
@@ -1303,8 +1339,10 @@ function exchangeOver(mutates listener TcpListener) returns ExitCode
 end 'exchangeOver'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	return exchangeOver(listener)
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let outcome = exchangeOver(listener)
+	try listener.close() otherwise ignore
+	return outcome
 end 'main'
 ```
 ```stdout
@@ -1344,33 +1382,29 @@ end 'main'
 error E3102: specs/netpoll-socket/netpoll-socket.a-listener-lent-to-a-parked-accept-cannot-be-closed-under-it.maxon:12:6: use of moved value 'listener': it is lent to the coroutine of the `async` call at 10:17 until that promise is awaited or cancelled
 ```
 
-<!-- test: netpoll-socket.a-renounced-acceptor-does-not-start-an-accept-nothing-can-end -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
+<!-- test: netpoll-socket.a-cancelled-acceptor-does-not-start-an-accept-nothing-can-end -->
 <!-- procs: 1 -->
-**AN ACCEPT A RENOUNCED COROUTINE OPENS IS THE SAME UNENDABLE WAIT A READ IS.** A listener registers on the
-poller for readability exactly as a socket does, so a coroutine renounced on a timer and left free to carry on
+**AN ACCEPT A CANCELLED COROUTINE OPENS IS THE SAME UNENDABLE WAIT A READ IS.** A listener registers on the
+poller for readability exactly as a socket does, so a coroutine cancelled on a timer and left free to carry on
 into `accept` publishes a waiter nothing will ever end — and the exit's join then waits on it forever.
 
-⚠ **THE COROUTINE TOUCHES THE POLLER ONLY AFTER IT IS RENOUNCED.** It sleeps and then accepts, so there is no
-park before the drop to read a count from: the peek is what says the acceptor was still alive when the drop
+⚠ **THE COROUTINE TOUCHES THE POLLER ONLY AFTER IT IS CANCELLED.** It sleeps and then accepts, so there is no
+park before the cancel to read a count from: the peek is what says the acceptor was still alive when the cancel
 landed, and the exit code is what says the program ended at all.
 
 ⭐ **THE ACCEPTOR SAYS WHEN IT IS ON THE TIMER, SO NO SLEEP OF `exchangeOver`'S HAS TO BE TIMED AGAINST IT.**
 `stall` sets `sleeping` in the statement before its `sleep(1000)`, and `exchangeOver` yields until it reads it,
-so the drop lands with the acceptor on the timer arm. `procs: 1` is what makes `sleeping` safe to share.
+so the cancel lands with the acceptor on the timer arm. `sleeping` is a word of a section that both map.
 
 ⚠ **THE EXIT CODE IS DISTINCTIVE ON PURPOSE.** It is produced at exactly one place, the end of `main`, so a
-leaked box (101), a named abort, or a hang cannot be mistaken for the clean exit this case is about.
+leaked box (99), a named abort, or a hang cannot be mistaken for the clean exit this case is about.
 ```maxon
-typealias Sleeping = int(0 to 1)
-
 let cleanExit = 42
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias SleepingFlag = SharedValue with Sleeping
+let SleepingSection = "maxon-spec-netpoll-sleeping"
 
-function stall(mutates listener TcpListener, sleeping SleepingFlag) returns ExitCode throws NetworkError
-	sleeping.publish(1 as Sleeping)
+function stall(mutates listener TcpListener, sleeping SharedSegment) returns ExitCode throws NetworkError
+	try sleeping.writeWord(0, value: 1) otherwise panic("the section has its word")
 	sleep(1000)
 	var discardedSocket = try listener.accept()
 	try discardedSocket.close() otherwise ignore
@@ -1379,9 +1413,10 @@ end 'stall'
 
 function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let port = listener.port()
-	let sleeping = SleepingFlag.create(0 as Sleeping)
-	let acceptor = async stall(listener, sleeping: sleeping.clone())
-	while sleeping.current() == 0 'untilSleeping'
+	let sleeping = try SharedSegment.create(SleepingSection, bytes: 4096) otherwise panic("a section of its own name is published")
+	let mapped = try SharedSegment.create(SleepingSection, bytes: 4096) otherwise panic("a published section is adopted")
+	let acceptor = async stall(listener, sleeping: mapped)
+	while (try sleeping.readWord(0) otherwise panic("the section has its word")) == 0 'untilSleeping'
 		Scheduler.yield()
 	end 'untilSleeping'
 	let stillWaiting = not acceptor.isComplete()
@@ -1392,8 +1427,10 @@ function exchangeOver(mutates listener TcpListener) returns ExitCode
 end 'exchangeOver'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	return exchangeOver(listener)
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let outcome = exchangeOver(listener)
+	try listener.close() otherwise ignore
+	return outcome
 end 'main'
 ```
 ```stdout
@@ -1525,33 +1562,28 @@ timedOut=true notEarly=true servedAfterClearing=true
 ```
 
 <!-- test: netpoll-socket.shutting-down-the-write-side-ends-the-peers-reads-and-leaves-its-own -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- procs: 1 -->
 **`shutdownWrite` ENDS ONE DIRECTION AND ONLY ONE.** The peer's next read sees the end of the stream, the peer can
 still send, and the side that shut its writes still reads what arrives. The server's lingering close stands on all
-three and reports none of them, so a wrong call or a missing import on a lane is invisible anywhere else. Once the
-socket is closed there is nothing left to shut, and saying so is the call's to do.
+three and reports none of them, so a wrong call or a missing import on a lane is invisible anywhere else.
 ```maxon
 function halfClosed(mutates listener TcpListener) returns String
-	let conn = try listener.accept() otherwise return "accept-failed"
-	_ = try conn.send("before") otherwise return "send-failed"
+	var conn = try listener.accept() otherwise return "accept-failed"
+	_ = try conn.send("before") otherwise 'unsent'
+		try conn.close() otherwise ignore
+		return "send-failed"
+	end 'unsent'
 	try conn.shutdownWrite() otherwise (e) 'unshut'
+		try conn.close() otherwise ignore
 		return "shutdown threw {e.name}"
 	end 'unshut'
 	let heard = try conn.readSome(1024) otherwise (e) 'unheard'
+		try conn.close() otherwise ignore
 		return "recv threw {e.name}"
 	end 'unheard'
 	try conn.close() otherwise ignore
-	let again = "shutdown after close {shutdownOutcome(conn)}"
-	return "heard={String.from(heard)} {again}"
+	return "heard={String.from(heard)}"
 end 'halfClosed'
-
-function shutdownOutcome(mutates conn TcpClient) returns String
-	try conn.shutdownWrite() otherwise (e) 'refused'
-		return "threw {e.name}"
-	end 'refused'
-	return "returned"
-end 'shutdownOutcome'
 
 function nextRead(mutates client TcpClient) returns String
 	let read = try client.readSome(1024) otherwise (e) 'unread'
@@ -1566,7 +1598,7 @@ end 'nextRead'
 function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let boundPort = listener.port()
 	let peer = async halfClosed(listener)
-	let client = try TcpClient.connect("127.0.0.1", port: boundPort) otherwise 'cancelled36'
+	var client = try TcpClient.connect("127.0.0.1", port: boundPort) otherwise 'cancelled36'
 		peer.cancel()
 		return 2
 	end 'cancelled36'
@@ -1574,6 +1606,7 @@ function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let ended = nextRead(client)
 	_ = try client.send("after") otherwise 'cancelled40'
 		peer.cancel()
+		try client.close() otherwise ignore
 		return 4
 	end 'cancelled40'
 	let served = await peer
@@ -1584,20 +1617,47 @@ function exchangeOver(mutates listener TcpListener) returns ExitCode
 end 'exchangeOver'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	return exchangeOver(listener)
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let outcome = exchangeOver(listener)
+	try listener.close() otherwise ignore
+	return outcome
 end 'main'
 ```
 ```stdout
 first=before then=ended
-heard=after shutdown after close threw connectionClosed
+heard=after
 ```
 ```exitcode
 0
 ```
 
+<!-- test: netpoll-socket.error.a-socket-passed-on-after-its-close-is-refused -->
+Once a socket is closed there is nothing left to shut: `close` consumes it, so passing it to a function that shuts its writes afterwards reads a moved value.
+```maxon
+function shutdownOutcome(mutates conn TcpClient) returns String
+	try conn.shutdownWrite() otherwise (e) 'refused'
+		return "threw {e.name}"
+	end 'refused'
+	return "returned"
+end 'shutdownOutcome'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise 'refused'
+		try listener.close() otherwise ignore
+		return 2
+	end 'refused'
+	try client.close() otherwise ignore
+	print("shutdown after close {shutdownOutcome(client)}\n")
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: <fragment>:16:47: use of moved value 'client': its ownership moved to a destructor
+```
+
 <!-- test: netpoll-socket.a-connection-reset-before-it-is-accepted-leaves-the-listener-serving -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- procs: 1 -->
 ```maxon
 let childRunDeadlineMs = 60000 as WaitDeadlineMs

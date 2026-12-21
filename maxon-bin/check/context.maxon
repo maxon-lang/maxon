@@ -47,6 +47,8 @@ export type PendingBound
 	export var inFn as ast.FuncID
 	export var hasMethod as bool
 	export var methodFn as ast.FuncID
+	// callee is the function whose call gave the bound, whether as its type parameter's bound or as its own 'where', and none for the bound of a type's instance.
+	export var callee as ast.FuncID
 	// receiverTy is, for a bound that the 'where' of a conditional extension gives, the type of the value the method is
 	// called on; none for any other bound.
 	export var receiverTy as ast.TypeID
@@ -60,18 +62,18 @@ export type PendingBound
 	// empty for any other bound.
 	export var memberArgs as ast.TypeIDList
 
-	export static function make(modID diag.ModuleID, off diag.U32, paramTy ast.TypeID, argTy ast.TypeID, ifaceTy ast.TypeID, withinFn ast.FuncID, inFn ast.FuncID, hasMethod bool, methodFn ast.FuncID) returns PendingBound
-		return PendingBound{modID: modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: withinFn, inFn: inFn, hasMethod: hasMethod, methodFn: methodFn, receiverTy: ast.noType, regionWord: Option.none, carried: false, memberArgs: ast.TypeIDList.create(0)}
+	export static function make(modID diag.ModuleID, off diag.U32, paramTy ast.TypeID, argTy ast.TypeID, ifaceTy ast.TypeID, withinFn ast.FuncID, inFn ast.FuncID, hasMethod bool, methodFn ast.FuncID, callee ast.FuncID) returns PendingBound
+		return PendingBound{modID: modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: withinFn, inFn: inFn, hasMethod: hasMethod, methodFn: methodFn, callee: callee, receiverTy: ast.noType, regionWord: Option.none, carried: false, memberArgs: ast.TypeIDList.create(0)}
 	end 'make'
 
 	export static function carriedBy(modID diag.ModuleID, off diag.U32, instance ast.TypeID, withinFn ast.FuncID, inFn ast.FuncID) returns PendingBound
-		var held = PendingBound.make(modID, off: off, paramTy: ast.noType, argTy: instance, ifaceTy: ast.noType, withinFn: withinFn, inFn: inFn, hasMethod: false, methodFn: ast.noFunc)
+		var held = PendingBound.make(modID, off: off, paramTy: ast.noType, argTy: instance, ifaceTy: ast.noType, withinFn: withinFn, inFn: inFn, hasMethod: false, methodFn: ast.noFunc, callee: ast.noFunc)
 		held.carried = true
 		return held
 	end 'carriedBy'
 
 	export static function memberCalled(modID diag.ModuleID, off diag.U32, method ast.FuncID, consumes args ast.TypeIDList, withinFn ast.FuncID, inFn ast.FuncID) returns PendingBound
-		var held = PendingBound.make(modID, off: off, paramTy: ast.noType, argTy: ast.noType, ifaceTy: ast.noType, withinFn: withinFn, inFn: inFn, hasMethod: true, methodFn: method)
+		var held = PendingBound.make(modID, off: off, paramTy: ast.noType, argTy: ast.noType, ifaceTy: ast.noType, withinFn: withinFn, inFn: inFn, hasMethod: true, methodFn: method, callee: method)
 		held.memberArgs = args
 		return held
 	end 'memberCalled'
@@ -173,9 +175,11 @@ end 'ClosureFrame'
 export type Caught
 	export var errors as ast.TypeIDList
 	export var sources as ast.NodeIDList
+	// unknown is whether code the try covers has no type, so that what it can fail with is unknown.
+	export var unknown as bool
 
 	export static function make() returns Caught
-		return Caught{errors: ast.TypeIDList.create(0), sources: ast.NodeIDList.create(0)}
+		return Caught{errors: ast.TypeIDList.create(0), sources: ast.NodeIDList.create(0), unknown: false}
 	end 'make'
 
 	export function add(mutates self, e ast.TypeID, source ast.NodeID)
@@ -298,6 +302,7 @@ end 'markPending'
 // noteReachesRefused marks the body being checked as one that reaches what an error refused without an error of its own: the
 // passes that follow values do not run on it (ast.Typing.unsoundBodies).
 function noteReachesRefused(mutates c Checker)
+	if c.tries.count() > 0 then c.tries.get(c.tries.count() - 1).errors.unknown = true
 	if c.rootFn != ast.noFunc then c.typing.unsoundBodies.insert(c.rootFn as Count, value: true)
 end 'noteReachesRefused'
 
@@ -357,6 +362,10 @@ export type Checker
 	export var pendingKeys as PendingKeyList
 	export var callers as ast.FuncIDList
 	export var callersSeen as BoolIntMap
+	// receiverWritten are the calls written `Type.method(value, ...)`, whose receiver the author writes between the brackets as
+	// their first argument (callStaticSpelling), which a count of their arguments counts (failArity). The verify binds such a
+	// call into another module later, by its node.
+	export var receiverWritten as BoolIntMap
 	// lookups are the functions lookupFunction made, by their name, type and argument type.
 	export var lookups as ast.FuncIDMap
 	// errorSites are where the errors of the module's stages of the check stand, which the verify attributes to the functions
@@ -365,6 +374,9 @@ export type Checker
 	export var fn as ast.FuncID
 	export var rootFn as ast.FuncID
 	export var boundedFn as ast.FuncID
+	// boundCallee is, while verifyBounds judges a bound that a call of a function gave, that function: its type parameters name what the
+	// author wrote only where the author could write them.
+	export var boundCallee as ast.FuncID
 	export var owner as ast.TypeID
 	export var allowCalls as bool
 	// constName is the module-level constant whose initializer is being typed, for the message that refuses a call in it.
@@ -559,7 +571,7 @@ export type Checker
 	export static function make(modID diag.ModuleID, consumes typing ast.Typing) returns Checker
 		let mIdx = ast.modIndex(modID)
 		let csMap = BoolIntMap.new()
-		return Checker{modID: modID, reads: ast.TargetReads.none(), modIdx: mIdx, failedBefore: false, halted: false, reportsAll: false, reportsOwners: false, lints: false, bodyMarks: PendingMarks.new(), typing: typing, pendingCalls: PendingCallList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, pendingBorrowFree: PendingBorrowFreeList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.noFunc, rootFn: ast.noFunc, boundedFn: ast.noFunc, owner: ast.noType, allowCalls: false, constName: "", constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), inRawValue: false, rawCase: 0 as ast.NodeID, rawOwner: ast.noType, dead: false, expect: ast.noType, expectBrand: ast.noBrand, literalWide: false, wideLets: WideLetList.create(0), scopes: ScopeList.create(0), blocks: BlockFrameList.create(0), nextSlot: 0 as Count, firstStmtLocal: 0 as Count, bodiesMade: 0 as Count, valueSite: Option.none, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: ast.noType, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, chainCall: 0 as ast.NodeID, capKnown: LackMap.new(), capVisiting: VisitMap.new(), tries: Array.create(0), bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameIds: ast.NameIds.none(), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNow: false, waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramsCalled: ast.FuncParamsMap.new(), tooDeep: Option.none, waits: WaitFacts.new(), storedNow: Option.none, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: UnpolicedSends.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, partyWaitNow: false, blindNow: false, blindViaNow: ast.noType, partyWhy: PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), services: ast.TypeIDList.create(0), discardedSend: 0 as ast.NodeID, acts: 0 as Count, functionBody: 0 as diag.U32, soleStatement: false, armAction: 0 as ast.NodeID, hasLevels: false, guardFn: ast.noFunc, cycled: BoolIntMap.new(), constructibles: BoolIntMap.new(), divergeCandidates: DivergeCandidates.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: BoolIntMap.new(), refusedCasts: BoolIntMap.new(), madeInstances: BoolIntMap.new(), declMembers: ast.DeclMembersByDecl.new(), extensionMethods: ExtensionMethods.none()}
+		return Checker{modID: modID, reads: ast.TargetReads.none(), modIdx: mIdx, failedBefore: false, halted: false, reportsAll: false, reportsOwners: false, lints: false, bodyMarks: PendingMarks.new(), typing: typing, pendingCalls: PendingCallList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, pendingBorrowFree: PendingBorrowFreeList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.noFunc, rootFn: ast.noFunc, boundedFn: ast.noFunc, boundCallee: ast.noFunc, owner: ast.noType, allowCalls: false, constName: "", constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), inRawValue: false, rawCase: 0 as ast.NodeID, rawOwner: ast.noType, dead: false, expect: ast.noType, expectBrand: ast.noBrand, literalWide: false, wideLets: WideLetList.create(0), scopes: ScopeList.create(0), blocks: BlockFrameList.create(0), nextSlot: 0 as Count, firstStmtLocal: 0 as Count, bodiesMade: 0 as Count, valueSite: Option.none, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: ast.noType, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, chainCall: 0 as ast.NodeID, capKnown: LackMap.new(), capVisiting: VisitMap.new(), tries: Array.create(0), bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameIds: ast.NameIds.none(), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNow: false, waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramsCalled: ast.FuncParamsMap.new(), tooDeep: Option.none, waits: WaitFacts.new(), storedNow: Option.none, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: UnpolicedSends.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, partyWaitNow: false, blindNow: false, blindViaNow: ast.noType, partyWhy: PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), services: ast.TypeIDList.create(0), discardedSend: 0 as ast.NodeID, acts: 0 as Count, functionBody: 0 as diag.U32, soleStatement: false, armAction: 0 as ast.NodeID, hasLevels: false, guardFn: ast.noFunc, cycled: BoolIntMap.new(), constructibles: BoolIntMap.new(), divergeCandidates: DivergeCandidates.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: BoolIntMap.new(), refusedCasts: BoolIntMap.new(), madeInstances: BoolIntMap.new(), declMembers: ast.DeclMembersByDecl.new(), extensionMethods: ExtensionMethods.none()}
 	end 'make'
 
 	function blockAt(at Count) returns borrowed BlockFrame
@@ -828,6 +840,16 @@ union Mismatch
 	end 'shapeWords'
 end 'Mismatch'
 
+// storedMember is the place that a store into the member name of a value of the type holder names: an element of a tuple, or
+// a field of any other type.
+function storedMember(p ast.Project, ms ast.ModuleState, holder ast.TypeID, name String) returns Mismatch
+	if ast.isTupleType(ms.types, reads: p.types, t: holder) 'tuple'
+		let element = "element {name} of tuple {nameOfType(p, ms: ms, t: holder)}"
+		return Mismatch.assignment(element.clone(), bare: element)
+	end 'tuple'
+	return Mismatch.assignment("field '{name}' of '{declaredNameOfType(p, ms: ms, t: holder)}'", bare: "field '{name}'")
+end 'storedMember'
+
 // fieldPrefix and ownerInfix are the words of the place of a field, "field 'name' of 'Type'", whose bare place is "field 'name'".
 let fieldPrefix = "field '"
 
@@ -976,7 +998,7 @@ function coerce(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, no
 		var msg = valueOutOfRange(p, ms: ms, value: offendingBound(p, ms: ms, src: src, target: target, targetReads: c.reads), target: target, site: RangeSite.value, targetReads: c.reads)
 		if sk != ast.TypeKind.constInt and castNameable(p, ms: ms, target: target) 'anonymous'
 			let repair = castRepair(p, ms: ms, node: node, src: src, target: target, castTarget: castTarget, targetReads: c.reads)
-			if not repair.keepsValue then msg = "{msg} — {diag.castChoice(castTarget, got: clashName(p, ms: ms, t: src, other: target, targetReads: c.reads))}"
+			if not repair.keepsValue then msg = "{msg} — {diag.castChoice(castTarget, got: clashNames(c, p: p, ms: ms, a: target, b: src).second)}"
 			fit = repair.fix
 		end 'anonymous'
 		checkFailFixed(c.modID, off: at, code: diag.errTypeMismatch, msg: msg, fix: fit, errs: errs)
@@ -989,8 +1011,9 @@ function coerce(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, no
 		return false
 	end 'opaque'
 	if sk == ast.TypeKind.funcTy 'function'
-		let shapes = clashNames(p, ms: ms, a: target, b: src, targetReads: c.reads)
-		let words = wrong.shapeWords(shapes.first, got: shapes.second) if dk == ast.TypeKind.funcTy else wrong.functionWords(tName)
+		let functions = dk == ast.TypeKind.funcTy
+		let names = clashNames(c, p: p, ms: ms, a: target, b: src, aBrand: ast.noBrand if functions else brand)
+		let words = wrong.shapeWords(names.first, got: names.second) if functions else wrong.functionWords(names.first)
 		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: words, errs: errs)
 		return false
 	end 'function'
@@ -999,7 +1022,7 @@ function coerce(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, no
 		return false
 	end 'promise'
 	var fix = diag.Fix.none()
-	var advice = MismatchAdvice.claimsEveryInstance if dk == ast.TypeKind.typeParam and sk != ast.TypeKind.typeParam else MismatchAdvice.none
+	var advice = MismatchAdvice.claimsEveryInstance if dk == ast.TypeKind.typeParam and sk != ast.TypeKind.typeParam and inGenericBody(c, p: p, ms: ms) else MismatchAdvice.none
 	let integers = sk == ast.TypeKind.intRange and dk == ast.TypeKind.intRange and castNameable(p, ms: ms, target: target) and not spelledAlike(p, ms: ms, a: target, b: src)
 	if integers 'cast'
 		let repair = castRepair(p, ms: ms, node: node, src: src, target: target, castTarget: castTarget, targetReads: c.reads)
@@ -1012,7 +1035,6 @@ function coerce(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, no
 	end 'frozen'
 	failMismatch(c, p: p, ms: ms, at: at, node: node, src: src, target: target, brand: brand, wrong: wrong, advice: advice, fix: fix, errs: errs)
 	let reported = table.predecessor(errs.count())
-	(try errs.get(reported) otherwise panic("check: no element {reported} in errs")).cause = rawSurfaceCauseOfTypes(p, ms: ms, a: target, b: src)
 	// maxon throws at an assignment of a value of another type, so the body is abandoned there.
 	(try errs.get(reported) otherwise panic("check: no element {reported} in errs")).halts = wrong.isAssignment()
 	return false
@@ -1033,9 +1055,18 @@ end 'coerceRawValue'
 // failMismatch refuses the value of node, of src, where target, of the brand brand, is needed, naming the two types as wrong
 // words them.
 function failMismatch(mutates c Checker, p ast.Project, ms ast.ModuleState, at diag.U32, node ast.NodeID, src ast.TypeID, target ast.TypeID, brand ast.Brand, wrong Mismatch, advice MismatchAdvice, consumes fix diag.Fix, mutates errs diag.ErrorList)
-	let names = clashNames(p, ms: ms, a: target, b: src, aBrand: brand, bBrand: operandBrand(c, p: p, ms: ms, e: node, t: src), targetReads: c.reads)
+	let names = clashNames(c, p: p, ms: ms, a: target, b: src, aBrand: brand, bBrand: operandBrand(c, p: p, ms: ms, e: node, t: src))
 	checkFailFixed(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.words(names.first, got: names.second, advice: advice), fix: fix, errs: errs)
 end 'failMismatch'
+
+// inGenericBody is whether the body being checked is one that serves several instantiations: a function with type parameters, a method
+// of a generic type or of an interface, or a method that an extension of an interface adds.
+function inGenericBody(c Checker, p ast.Project, ms ast.ModuleState) returns bool
+	if c.owner != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: c.owner).typeParams.count() > 0 then return true
+	if c.fn == ast.noFunc then return false
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn)
+	return entry.generics.count() > 0 or entry.extendedIface != ast.noType
+end 'inGenericBody'
 
 // MismatchAdvice is what a refusal's message adds: nothing, the cast to the type the place needs, which keeps every value
 // on the target compiled for (castKeepsValue), the cast beside a type that the place holds, where a value outside it fails or converts,
@@ -1180,12 +1211,14 @@ function offendingBound(p ast.Project, ms ast.ModuleState, src ast.TypeID, targe
 end 'offendingBound'
 
 // nameOfType is how every message names a type, as the author wrote it: a value or a place of the brand b by the typealias
-// it carries (brandedTypeName), a bare number as an 'int' or a 'float', whatever its value, and any other type by its name.
-function nameOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Brand = ast.noBrand) returns String
-	if b != ast.noBrand then return brandedTypeName(p, ms: ms, t: t, b: b)
+// it carries (brandedTypeName), a view of an array always as the view, a bare number as an 'int' or a 'float', whatever its
+// value, and any other type by its name. q says how a part of the name is told from the same name of another declaration
+// (clashNames).
+function nameOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Brand = ast.noBrand, q ast.Qualifiers = ast.Qualifiers.none()) returns String
+	if b != ast.noBrand and ast.originOf(ms.types, reads: p.types, t: t) != p.builtins.arrayViewOrigin then return brandedTypeName(p, ms: ms, t: t, b: b, q: q)
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.constInt then return ast.Primitive.integer.word()
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.constFloat then return ast.Primitive.floating.word()
-	return ast.typeName(ms.types, reads: p.types, t: t)
+	return ast.typeName(ms.types, reads: p.types, t: t, q: q)
 end 'nameOfType'
 
 // A Clash is how the place that joins two types words the refusal of types that do not agree.
@@ -1207,7 +1240,7 @@ end 'failArms'
 
 // failAlias reports two different integer or float aliases where one type is needed.
 function failAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, clash Clash, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList)
-	let names = clashNames(p, ms: ms, a: l, b: r, targetReads: c.reads)
+	let names = clashNames(c, p: p, ms: ms, a: l, b: r)
 	match clash 'k'
 		operator(op) then checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.operandAliasMismatch(op, left: names.first, right: names.second), errs: errs)
 		arms then failArms(c, off: off, got: names.second, expected: names.first, errs: errs)
@@ -1219,7 +1252,7 @@ end 'failAlias'
 
 // failJoin reports two types that no one type holds, of which the first came before the second.
 function failJoin(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, clash Clash, a ast.TypeID, b ast.TypeID, mutates errs diag.ErrorList)
-	let names = clashNames(p, ms: ms, a: a, b: b, targetReads: c.reads)
+	let names = clashNames(c, p: p, ms: ms, a: a, b: b)
 	failJoined(c, off: off, clash: clash, first: names.first, second: names.second, errs: errs)
 end 'failJoin'
 
@@ -1741,14 +1774,19 @@ end 'copyAdviceText'
 
 // queueInstanceChecks queues what the verify stage holds the arguments args of the generic with the parameters params to: that
 // the borrow-free parameters take no borrow, and the bounds.
-function queueInstanceChecks(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, params ast.TypeIDList, args ast.TypeIDList)
+function queueInstanceChecks(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, callee ast.FuncID, params ast.TypeIDList, args ast.TypeIDList)
 	queueBorrowFree(c, p: p, ms: ms, off: off, params: params, args: args)
-	queueBounds(c, p: p, ms: ms, off: off, params: params, args: args)
+	queueBounds(c, p: p, ms: ms, off: off, callee: callee, params: params, args: args)
 end 'queueInstanceChecks'
+
+// typeParamBound is the bound that a call of callee gives a type argument at off, against ifaceTy, none for a region bound.
+function typeParamBound(c Checker, off diag.U32, paramTy ast.TypeID, argTy ast.TypeID, ifaceTy ast.TypeID, callee ast.FuncID) returns PendingBound
+	return PendingBound.make(c.modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: c.boundedFn, inFn: c.rootFn, hasMethod: false, methodFn: ast.noFunc, callee: callee)
+end 'typeParamBound'
 
 // queueBounds queues the check of each type argument against its parameter's bounds, which are read at the arguments: a
 // bound may bind an interface's associated type to another of the parameters.
-function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, params ast.TypeIDList, args ast.TypeIDList)
+function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, callee ast.FuncID, params ast.TypeIDList, args ast.TypeIDList)
 	let at = c.aliasAt if c.declaringAlias else off
 	for i in 0 upto params.count() 'each'
 		// An erased argument meets no bound: the code it is erased in never reads it (inferRest).
@@ -1765,10 +1803,11 @@ function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 				let declared = ast.typeEntry(ms.types, reads: p.types, t: pid).boundAt(bi - 1).ifaceTy
 				iface = ast.substituteType(ms.types, reads: p.types, t: declared, params: params, args: args)
 			end 'declared'
-			c.pendingBounds.push(PendingBound.make(c.modID, off: at, paramTy: pid, argTy: arg, ifaceTy: iface, withinFn: c.boundedFn, inFn: c.rootFn, hasMethod: false, methodFn: ast.noFunc))
+			var bound = typeParamBound(c, off: at, paramTy: pid, argTy: arg, ifaceTy: iface, callee: callee)
+			c.pendingBounds.push(bound)
 		end 'eachB'
 		for word in ast.typeEntry(ms.types, reads: p.types, t: pid).regionBounds 'regions'
-			var region = PendingBound.make(c.modID, off: at, paramTy: pid, argTy: arg, ifaceTy: ast.noType, withinFn: c.boundedFn, inFn: c.rootFn, hasMethod: false, methodFn: ast.noFunc)
+			var region = typeParamBound(c, off: at, paramTy: pid, argTy: arg, ifaceTy: ast.noType, callee: callee)
 			region.regionWord = Option.some(word)
 			c.pendingBounds.push(region)
 		end 'regions'
@@ -1821,7 +1860,7 @@ function queueMethodBounds(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		let iface = ast.substituteType(ms.types, reads: p.types, t: declared, params: generics, args: args)
 		for gi in 0 upto generics.count() 'findG'
 			if generics.get(gi) == pTy and gi < args.count() and args.get(gi) != p.builtins.erasedTy 'hit'
-				var bound = PendingBound.make(c.modID, off: off, paramTy: pTy, argTy: args.get(gi), ifaceTy: iface, withinFn: c.boundedFn, inFn: c.rootFn, hasMethod: true, methodFn: method)
+				var bound = PendingBound.make(c.modID, off: off, paramTy: pTy, argTy: args.get(gi), ifaceTy: iface, withinFn: c.boundedFn, inFn: c.rootFn, hasMethod: true, methodFn: method, callee: method)
 				if bi < ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).conditionalBounds 'conditional'
 					bound.receiverTy = receiverOf(p, ms: ms, method: method, args: args)
 				end 'conditional'
@@ -1880,7 +1919,7 @@ function refusesArity(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32
 	if supplied == params.count() then return false
 	if params.count() == 0 then return refusesArguments(c, off: off, name: name, supplied: supplied, errs: errs)
 	let message = "'{name}' declares {params.count()} type parameter(s) and is given {supplied}: write '{parameterSpelling(p, ms: ms, name: name, params: params)}'"
-	checkFailCaused(c.modID, off: off, code: diag.errTypeArgumentCount, msg: message, cause: diag.rawSurfaceCause(name), errs: errs)
+	checkFail(c.modID, off: off, code: diag.errTypeArgumentCount, msg: message, errs: errs)
 	return true
 end 'refusesArity'
 
@@ -1917,7 +1956,7 @@ end 'instantiateTable'
 // boundInstance is the instance of base at args, whose borrow-free parameters and bounds the verify stage holds args to.
 function boundInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, base ast.TypeID, args ast.TypeIDList) returns ast.TypeID
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: base).typeParams)
-	queueInstanceChecks(c, p: p, ms: ms, off: off, params: params, args: args)
+	queueInstanceChecks(c, p: p, ms: ms, off: off, callee: ast.noFunc, params: params, args: args)
 	let instance = ast.instantiateType(ms.types, reads: p.types, origin: base, args: args)
 	c.madeInstances.insert(instance as Count, value: true)
 	return instance
@@ -1961,7 +2000,7 @@ function failUnknownType(c Checker, p ast.Project, ms ast.ModuleState, tr ast.No
 		return
 	end 'refused'
 	if namesMemberTypealias(p, ms: ms, tr: tr) then ast.readBeforeDeclared(ms, what: "typealias", name: tName, declaring: "aliases")
-	checkFailCaused(c.modID, off: off, code: diag.errUnknownType, msg: message, cause: diag.rawSurfaceCause(tName), errs: errs)
+	checkFail(c.modID, off: off, code: diag.errUnknownType, msg: message, errs: errs)
 end 'failUnknownType'
 
 // namesMemberTypealias is whether tr is a type written Owner.member that names a typealias, which the aliases stage binds or
@@ -2002,24 +2041,13 @@ function verifyInterfaceTarget(mutates c Checker, p ast.Project, mutates ms ast.
 	if argCount == 0 then return tid
 	var args = ast.TypeIDList.create(0)
 	for i in 0 upto argCount 'args'
-		let at = resolveBindingArg(c, p: p, ms: ms, tr: ms.tree().listAt(argsRef, index: i) as ast.NodeID, selfTy: selfTy, errs: errs)
+		let at = resolveTypeArg(c, p: p, ms: ms, tr: ms.tree().listAt(argsRef, index: i) as ast.NodeID, selfTy: selfTy, buffer: false, errs: errs)
 		if at == ast.noType then return ast.noType
 		args.push(at)
 	end 'args'
 	queueBorrowFree(c, p: p, ms: ms, off: off, params: params, args: args)
 	return ast.instantiateType(ms.types, reads: p.types, origin: tid, args: args)
 end 'verifyInterfaceTarget'
-
-// resolveBindingArg resolves a type that a conformance or a bound binds an associated type to. A bare 'int' or 'float' is the
-// full range of its kind there, as in maxon, where an argument of a type argument list may be neither: the unnamed range,
-// which no alias names, so a method that spells an alias of its kind meets a requirement written over it (unnamedSlotMet).
-function resolveBindingArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	match consumes bareNumber(ms, tr: tr) 'bare'
-		some(number) then return number.familyIn(p.builtins)
-		none then break
-	end 'bare'
-	return resolveTypeArg(c, p: p, ms: ms, tr: tr, selfTy: selfTy, buffer: false, errs: errs)
-end 'resolveBindingArg'
 
 function resolveTypeRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if ast.typeRefIsTuple(ms.tree(), id: tr) 'tuple'
@@ -2058,9 +2086,10 @@ function resolveTupleTypeRef(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	return ast.tupleType(ms.types, reads: p.types, elems: elems)
 end 'resolveTupleTypeRef'
 
-// resolveTypeArg resolves a type argument. A bare 'int' or 'float' names no range, and a type argument is no place where it
-// means the full range of its kind, not even on the right side of a typealias. maxon gives a bare 'float' a code of its own,
-// but for the argument of a buffer, an Array's or a FixedArray's, whose element a ranged float alias is.
+// resolveTypeArg resolves a type argument, a binding of an associated type among them. A bare 'int' or 'float' names no
+// range, and a type argument is no place where it means the full range of its kind, not even on the right side of a
+// typealias; the whole kind is spelled FullRangeInt or FullRangeFloat. A bare 'int' is E2061, and so is a bare 'float' as
+// the argument of a buffer, an Array's or a FixedArray's, whose element a ranged float alias is; any other bare 'float' is E2062.
 // An instance written in the arguments is one of its own, whose bounds are refused where it is written, not at the alias.
 function resolveTypeArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy ast.TypeID, buffer bool, mutates errs diag.ErrorList) returns ast.TypeID
 	let bareWord = bareNumber(ms, tr: tr)
@@ -2069,7 +2098,7 @@ function resolveTypeArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		if bare == ast.Primitive.floating and not buffer 'float'
 			checkFail(c.modID, off: ms.tree().startOf(tr), code: diag.errFloatTypeArgument, msg: diag.bareFloatTypeArgument(), errs: errs)
 		end 'float' else 'int'
-			checkFail(c.modID, off: ms.tree().startOf(tr), code: diag.errBareTypeArgument, msg: diag.bareTypeArgument(bare.word()), errs: errs)
+			checkFail(c.modID, off: ms.tree().startOf(tr), code: diag.errBareTypeArgument, msg: diag.bareTypeArgument(bare.word(), fullRange: bare.fullRangeWord()), errs: errs)
 		end 'int'
 		return ast.noType
 	end 'bare'
@@ -2191,6 +2220,7 @@ function boundByName(p ast.Project, ms ast.ModuleState, target ast.TypeID, selfT
 end 'boundByName'
 
 function applyTypeArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, off diag.U32, tName String, ref ast.DeclRef, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if refusesHiddenDecl(c, p: p, ref: ref, off: off, bare: ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: tr)) == 0, errs: errs) then return ast.noType
 	var target = ast.noType
 	match ast.declType(p, ms: ms, ref: ref) 'dt'
 		some(tid) then target = tid

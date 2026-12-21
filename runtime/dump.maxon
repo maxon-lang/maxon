@@ -26,10 +26,10 @@
 //     run next none | 0x<address>, live N, earliest timer none | in N ns | N ns ago
 //   thread N at 0x<address>: processor none | N | illegal 0x<address>, green thread <green>, idle <flag>, spinning <flag>,
 //     blocking call <flag>, locked to <green>
-//   entry 0x<address>: <kind>, read <state>, write <state>, closing N, waiting N
+//   entry 0x<address>: <kind>, read <state>, write <state>, closing N, waiting N[, child | process <end>]
 //     <mode> armed on socket 0x<address>: armed word 0x<word>, agrees | disagrees
 //       service 0x<address>: gate <gate>, tail idle | 0x<slot> of record 0x<address> | illegal 0x<word>
-//   green thread <green>, id N:
+//   green thread <green>, id N[, parked N ns ago or less]:
 //     at 0x<address> | running on another thread, its stack unavailable | not started
 //   maxon: SIGQUIT: end of runtime state
 // with a line of each made processor, of each thread that runs green threads, newest first, and of each event entry in use,
@@ -38,7 +38,10 @@
 // of each frame of its stack, innermost first, at most tracebackMostFrames. A processor that no thread has taken yet is not made and counts as idle (idleProcPop). A state is a
 // name, a green thread, an armed record or an illegal word (entryStateOf); a green thread is none or its address and status
 // (greenStateOf); a flag is no, yes or an illegal word; a gate is its counts and the names of its flags, or an illegal word
-// (dumpGate).
+// (dumpGate). An entry that waits for a process to end, a child's or an open process's exit's, says what a look at the process finds
+// (WatchedState): running | ended N ns ago (Windows) | ended, its age unknown on this system | ended, its end taken | no end unread |
+// unknown, the system refused the look. A green thread that waits says how long since it parked, read against the scheduler's clock
+// as the park copied it (greenParkedAtOffset, Go's waitsince), which is at most the monitor's longest sleep behind the park.
 
 // dumpExitCode is what the process ends with once the dump is written, Go's exit(2) at the end of sighandler.
 let dumpExitCode = 2 as Count
@@ -115,7 +118,7 @@ function fatalTraceback(registers Count) returns Count
 		end 'fault'
 	end 'own'
 	freezeWorld(scheduler, writer: context)
-	dumpStacks(__Raw.frameBuffer(dumpLineBytes), scheduler: scheduler, here: g, pc: pc, fp: fp)
+	dumpStacks(__Raw.frameBuffer(dumpLineBytes), scheduler: scheduler, here: g, pc: pc, fp: fp, now: monotonicNanos())
 	return 0
 end 'fatalTraceback'
 
@@ -370,7 +373,7 @@ function dumpAndExit(scheduler Count, writer Count, signalContext Count)
 		pc = faultPc(signalContext)
 		fp = faultFp(signalContext)
 	end 'interrupted'
-	dumpStacks(line, scheduler: scheduler, here: here, pc: pc, fp: fp)
+	dumpStacks(line, scheduler: scheduler, here: here, pc: pc, fp: fp, now: now)
 	dumpLine(line, length: dumpText(line, at: 0, text: dumpFooter))
 	// Without the exit claim, which a thread that ends the program may hold for good while it is stuck, as the dump then says. ExitProcess
 	// meets no suspended thread: the writer on Windows is the monitor, which alone suspends threads.
@@ -382,20 +385,24 @@ end 'dumpAndExit'
 // while the world is frozen): first here, the green thread of the writer's thread, from pc and fp, where it has one, then each other
 // one from the list of every record carved, newest first, one that runs on another thread as running, as Go's does, and one that does
 // not run from its switch record.
-function dumpStacks(line Count, scheduler Count, here Count, pc Count, fp Count)
-	if here != noGreen then dumpGreenStack(line, g: here, here: true, pc: pc, fp: fp)
+function dumpStacks(line Count, scheduler Count, here Count, pc Count, fp Count, now Count)
+	if here != noGreen then dumpGreenStack(line, g: here, here: true, pc: pc, fp: fp, now: now)
 	var g = __Raw.loadAcquire(scheduler, offset: schedAllGreensOffset)
 	while g != noGreen 'greens'
 		let status = __Raw.loadAcquire(g, offset: greenStatusOffset)
-		if g != here and status != greenIdle and status != greenDead then dumpGreenStack(line, g: g, here: false, pc: 0, fp: 0)
+		if g != here and status != greenIdle and status != greenDead then dumpGreenStack(line, g: g, here: false, pc: 0, fp: 0, now: now)
 		g = __Raw.loadWord(g, offset: greenAllNextOffset)
 	end 'greens'
 end 'dumpStacks'
 
 // dumpGreenStack writes a green thread's line and the frames of its stack: from pc and fp where it is the writer's own (here).
-function dumpGreenStack(line Count, g Count, here bool, pc Count, fp Count)
+function dumpGreenStack(line Count, g Count, here bool, pc Count, fp Count, now Count)
 	let named = dumpGreen(line, at: dumpText(line, at: 0, text: "green thread "), g: g)
-	dumpLine(line, length: dumpText(line, at: dumpDecimal(line, at: dumpText(line, at: named, text: ", id "), n: __Raw.loadWord(g, offset: greenIdOffset)), text: ":"))
+	var at = dumpDecimal(line, at: dumpText(line, at: named, text: ", id "), n: __Raw.loadWord(g, offset: greenIdOffset))
+	if __Raw.loadAcquire(g, offset: greenStatusOffset) == greenWaiting 'parked'
+		at = dumpText(line, at: dumpWhen(line, at: dumpText(line, at: at, text: ", parked "), when: __Raw.loadWord(g, offset: greenParkedAtOffset), now: now), text: " or less")
+	end 'parked'
+	dumpLine(line, length: dumpText(line, at: at, text: ":"))
 	let stack = __Raw.loadAcquire(g, offset: greenStackOffset)
 	if stack == 0 'unstarted'
 		dumpLine(line, length: dumpText(line, at: 0, text: "  not started"))
@@ -714,6 +721,7 @@ function dumpEntry(line Count, entry Count, kind Count)
 	at = dumpState(line, at: dumpText(line, at: at, text: ", write "), word: write)
 	at = dumpDecimal(line, at: dumpText(line, at: at, text: ", closing "), n: __Raw.loadAcquire(entry, offset: entryClosingOffset))
 	at = dumpDecimal(line, at: dumpText(line, at: at, text: ", waiting "), n: __Raw.loadAcquire(entry, offset: entryWaitingOffset))
+	at = dumpWatched(line, at: at, entry: entry, kind: kind)
 	#if os(Windows)
 		at = dumpHex(line, at: dumpText(line, at: at, text: ", poll state "), n: __Raw.loadAcquire(entry, offset: pollStateOffset))
 	#endif
@@ -730,11 +738,111 @@ function dumpKind(line Count, at Count, kind Count) returns Count
 	#if os(Windows)
 		if kind == entryKindSocket then return dumpText(line, at: at, text: "socket")
 	#endif
-	#if os(Windows) or os(macOS)
-		if kind == entryKindExit then return dumpText(line, at: at, text: "exit")
-	#endif
+	if kind == entryKindExit then return dumpText(line, at: at, text: "exit")
 	return dumpHex(line, at: dumpText(line, at: at, text: "illegal kind "), n: kind)
 end 'dumpKind'
+
+// What a look that waits for nothing and takes nothing finds of the process whose end an entry waits for (dumpWatched): running;
+// ended; ended, with its end taken by a look of its owner's already (on Windows the run's status taken, which unties the entry's
+// packet; on macOS a child reaped, whose pid no process has); no end unread, where the look is a poll of the entry's fd, which
+// says only whether an end is there to read (Linux, and an open process's exit on macOS); or a look the system refused.
+enum WatchedState
+	running
+	ended
+	endTaken
+	noEndUnread
+	refused
+end 'WatchedState'
+
+// dumpWatched writes, of an entry that waits for the end of a process, a child's (entryKindProcess) or an open process's
+// (entryKindExit), what a look at the process finds now: an end that a green thread still waits on the entry for is one the take of
+// events has not delivered.
+function dumpWatched(line Count, at Count, entry Count, kind Count) returns Count
+	#if os(Windows) or os(Linux) or os(macOS)
+		if kind != entryKindProcess and kind != entryKindExit then return at
+		var named = dumpText(line, at: at, text: ", process ")
+		if kind == entryKindProcess then named = dumpText(line, at: at, text: ", child ")
+		return match watchedStateOf(entry, kind: kind) 'state'
+			running gives dumpText(line, at: named, text: "running")
+			ended gives dumpEndedAge(line, at: dumpText(line, at: named, text: "ended"), entry: entry)
+			endTaken gives dumpText(line, at: named, text: "ended, its end taken")
+			noEndUnread gives dumpText(line, at: named, text: "no end unread")
+			refused gives dumpText(line, at: named, text: "unknown, the system refused the look")
+		end 'state'
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
+end 'dumpWatched'
+
+#if os(Windows)
+	// watchedStateOf asks the handle that the entry's wait packet is tied to (entryWaitObjectOffset), which stays open while the packet
+	// does: a packet untied is a status taken (statusTaken), whose look closed the handle after it untied the packet.
+	function watchedStateOf(entry Count, kind Count) returns WatchedState
+		if __Raw.loadAcquire(entry, offset: entryPacketOffset) == noPacket then return WatchedState.endTaken
+		let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: __Raw.loadWord(entry, offset: entryWaitObjectOffset), arg2: 0))
+		if waited == waitObjectSignalled then return WatchedState.ended
+		if waited == waitTimeout then return WatchedState.running
+		return WatchedState.refused
+	end 'watchedStateOf'
+
+	// dumpEndedAge writes how long ago the process of an entry ended: its exit time, which GetProcessTimes gives, against the system's
+	// time now, both FILETIMEs, counts of windowsFiletimeNanos. The monitor writes the dump on Windows, so it may call the system.
+	function dumpEndedAge(line Count, at Count, entry Count) returns Count
+		let times = __Raw.frameBuffer(processTimesBytes)
+		if not readProcessTimes(__Raw.loadWord(entry, offset: entryWaitObjectOffset), times: times) then return dumpText(line, at: at, text: ", its age unknown")
+		var now = 0 as Count
+		_ = __Raw.callImport1("GetSystemTimePreciseAsFileTime", arg1: __Raw.addressOf(now))
+		let ticks = __Raw.wrappingSub(now, right: __Raw.loadWord(times, offset: wordBytes))
+		// The system's time is the calendar, which may step back past the exit.
+		if ticks < 0 or ticks > usageTicksMost then return dumpText(line, at: at, text: ", its age unknown")
+		return dumpText(line, at: dumpDecimal(line, at: dumpText(line, at: at, text: " "), n: ticks * windowsFiletimeNanos), text: " ns ago")
+	end 'dumpEndedAge'
+#endif
+
+#if os(Linux)
+	// watchedStateOf polls the entry's fd, a pidfd or the relay of a run's reaper, which is readable once the process has ended, the
+	// relay until a look reads the child's status from it: ppoll with a timeout of 0, which is safe in a signal's handler.
+	function watchedStateOf(entry Count, kind Count) returns WatchedState
+		let block = __Raw.frameBuffer(pollProbeBytes)
+		for word in 0 upto pollProbeBytes / wordBytes 'zero'
+			__Raw.storeWord(block, offset: word * wordBytes, value: 0)
+		end 'zero'
+		let ready = pollNow(__Raw.loadWord(entry, offset: entryHandleOffset), block: block)
+		if failed(ready) then return WatchedState.refused
+		if ready > 0 and __Raw.loadWord16(block, offset: linuxPollFdReventsOffset) != 0 then return WatchedState.ended
+		return WatchedState.noEndUnread
+	end 'watchedStateOf'
+#endif
+
+#if os(macOS)
+	// watchedStateOf asks proc_pidinfo, a system call that takes no lock, for the state of a child's pid, which is a zombie once the
+	// child has ended and no process once it is reaped; and polls an open process's exit's kqueue, which is readable while it holds
+	// the exit's event unread (exitWatchSeen takes it). Both are safe in a signal's handler.
+	function watchedStateOf(entry Count, kind Count) returns WatchedState
+		let handle = __Raw.loadWord(entry, offset: entryHandleOffset)
+		if kind == entryKindProcess 'child'
+			let state = stateIn(handle, info: __Raw.frameBuffer(shortInfoBytes))
+			if state == 0 then return WatchedState.endTaken
+			if state == stateZombie then return WatchedState.ended
+			return WatchedState.running
+		end 'child'
+		// A struct pollfd: the fd in its first 32 bits, the events wanted in the next 16, those that came in the last 16.
+		var pollfd = __Raw.wrappingAdd(handle and lowHalfMask, right: macosPollIn shl 32)
+		let ready = checkedInt(__Raw.callImport3("poll", arg1: __Raw.addressOf(pollfd), arg2: 1, arg3: 0))
+		if failed(ready) then return WatchedState.refused
+		if ready > 0 and (pollfd shr pollReventsShift) != 0 then return WatchedState.ended
+		return WatchedState.noEndUnread
+	end 'watchedStateOf'
+#endif
+
+#if os(Linux) or os(macOS)
+	// dumpEndedAge writes that the dump cannot say how long ago the process ended: neither a pidfd, a relay, a zombie's state nor a
+	// kqueue's event holds the time of the end, and a signal's handler may call nothing that would find it.
+	function dumpEndedAge(line Count, at Count, entry Count) returns Count
+		return dumpText(line, at: at, text: ", its age unknown on this system")
+	end 'dumpEndedAge'
+#endif
 
 // dumpState writes what a state word holds, by its name where it has one.
 function dumpState(line Count, at Count, word Count) returns Count

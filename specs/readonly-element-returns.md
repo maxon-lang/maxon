@@ -1,27 +1,25 @@
 ---
-feature: immutable-element-returns
+feature: element-returns
 status: experimental
-keywords: [immutable, element, return, method, read-only, generic]
+keywords: [frozen, element, return, method, borrow, clone, thaw, generic]
 category: type-system
 ---
 
-# A function that returns an `immutable` element declares an `immutable` result
+# A function that returns an element returns a copy of it
 
 ## Documentation
 
-An element read out of an `Array with immutable T`, a `List with immutable T` or the value side of a
-`Map with K, immutable V` is `immutable`, and so is the value a function returns when the element is what it
-returns. The function declares that result `immutable T`; a plain `T` result is E3209, whether the function is
-generic, whether it throws, and whether it returns the element on every path or on only some of them. The caller
-cannot write through the returned value (E3197). A copy made with `clone()` is a new value and is writable.
+An element read out of an `Array`, a `List` or a `Map` is borrowed from the container that holds it, so a function
+that returns it hands back a value it does not own: returning `try self.items.get(i)` is E3900, and the element is
+returned as a copy, `.clone()`. A function that returns a frozen value declares the result `frozen with T`, built with
+`freeze(...)`; the caller cannot write through it (E3197) and makes a writable copy with `thaw(...)`, since `clone()`
+of a frozen value is another owner of the same contents.
 
 ## Tests
 
-<!-- test: error.a-method-returning-an-immutable-element-declares-its-result-immutable -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`at` returns `try self.items.get(i)`, an element of the `immutable` array `items`. A plain `Counter` result would hand
-the caller a writable name for the record the shelf holds.
-
+<!-- test: error.a-method-returning-an-element-it-borrows-is-refused -->
+`at` returns `try self.items.get(i)`, an element the shelf holds. A plain `Counter` result would hand the caller a
+writable name for the record the shelf holds, so the element is returned as a copy (`clone()`).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -35,13 +33,13 @@ end 'Counter'
 
 type Shelf
 	typealias Items = Array with Counter
-	let items as Items
+	var items as Items
 
 	static function create() returns Self
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function add(item frozen with Counter)
+	function add(mutates self, consumes item Counter)
 		self.items.push(item)
 	end 'add'
 
@@ -51,21 +49,20 @@ type Shelf
 end 'Shelf'
 
 function main() returns ExitCode
-	let shared = freeze(Counter.create(4))
-	let shelf = Shelf.create()
-	shelf.add(shared)
+	var shelf = Shelf.create()
+	shelf.add(Counter.create(4))
 	let first = try shelf.at(0) otherwise return 1
-	return first.n as ExitCode
+	return try first.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3209: <fragment>:26:10: a return does not fit the declared result: 'self.items.get(i)' is immutable, the result is not `immutable`; declare the result `immutable`
+error E3900: <fragment>:25:25: 'get' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 
 <!-- test: a-generic-method-returning-its-item-type-over-an-immutable-instance-runs -->
-The same through a generic shelf: `Shelf with immutable Counter` stores and returns frozen counters, and the item
-type it returns is `immutable` by the instance.
+The same through a generic shelf: `Shelf with Counter` stores a clone of each item it is given and returns a clone of
+the element it holds, so the shelf's record and the caller's stay apart.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -111,8 +108,8 @@ end 'main'
 
 
 <!-- test: error.a-method-returning-an-immutable-element-or-a-fresh-record-hands-back-a-read-only-value -->
-`at` returns the element on one path and a fresh record on the other. The caller cannot tell which, so the result
-is read-only and a write through the caller's `var` is E3197.
+`add` hands a frozen item to the `consumes` parameter of `push`, which would keep the shared contents of a frozen
+value in an array the shelf holds: E3197, whose fix is a `thaw(...)` copy.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -156,10 +153,8 @@ error E3197: specs/readonly-element-returns/error.a-method-returning-an-immutabl
 ```
 
 
-<!-- test: error.a-method-returning-an-immutable-map-value-declares-its-result-immutable -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The value side of `Map with String, immutable Counter` is `immutable` when a method returns it.
-
+<!-- test: error.a-method-returning-a-map-value-it-borrows-is-refused -->
+The value side of a `Map with String, Counter` is borrowed when a method returns it, so it is returned as a copy.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -173,13 +168,13 @@ end 'Counter'
 
 type Index
 	typealias Entries = Map with String, Counter
-	let entries as Entries
+	var entries as Entries
 
 	static function create() returns Self
 		return Self{entries: Entries.create()}
 	end 'create'
 
-	function add(name String, counter frozen with Counter)
+	function add(mutates self, consumes name String, consumes counter Counter)
 		self.entries.upsert(name, value: counter)
 	end 'add'
 
@@ -189,21 +184,20 @@ type Index
 end 'Index'
 
 function main() returns ExitCode
-	let shared = freeze(Counter.create(4))
-	let index = Index.create()
-	index.add("one", counter: shared)
+	var index = Index.create()
+	index.add("one", counter: Counter.create(4))
 	let found = try index.find("one") otherwise return 1
-	return found.n as ExitCode
+	return try found.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3209: <fragment>:26:10: a return does not fit the declared result: 'self.entries.get(name)' is immutable, the result is not `immutable`; declare the result `immutable`
+error E3900: <fragment>:25:27: 'get' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 
 <!-- test: a-method-returning-an-immutable-element-is-read-through-a-let -->
-The accepted twin: the result is declared `immutable` and the caller binds the returned element with `let` and
-reads it.
+The accepted form: the result is declared `frozen with Counter` and built from a copy of the element, and the caller
+binds it with `let` and reads it.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -246,10 +240,8 @@ end 'main'
 ```
 
 
-<!-- test: error.an-immutable-result-is-not-written-by-its-caller -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-The result is declared `immutable`, so a write through the caller's binding is E3197.
-
+<!-- test: error.a-frozen-result-is-not-written-by-its-caller -->
+The result is declared `frozen with Counter`, so a write through the caller's binding is E3197.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -263,40 +255,38 @@ end 'Counter'
 
 type Shelf
 	typealias Items = Array with Counter
-	let items as Items
+	var items as Items
 
 	static function create() returns Self
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function add(item frozen with Counter)
-		self.items.push(item)
+	function add(mutates self, item frozen with Counter)
+		self.items.push(thaw(item))
 	end 'add'
 
 	function at(i ElementIndex) returns frozen with Counter throws ArrayError
-		return try self.items.get(i)
+		return freeze(try self.items.get(i).clone())
 	end 'at'
 end 'Shelf'
 
 function main() returns ExitCode
 	let shared = freeze(Counter.create(4))
-	let shelf = Shelf.create()
+	var shelf = Shelf.create()
 	shelf.add(shared)
 	var first = try shelf.at(0) otherwise return 1
 	first.n = 99
-	return shared.n as ExitCode
+	return try shared.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:35:2: cannot write 'n' through 'first', which is immutable
+error E3197: <fragment>:34:2: 'first.n' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
 ```
 
 
-<!-- test: a-method-returning-an-immutable-element-is-copied-with-clone -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The accepted twin: a `clone()` of the returned element is a new record, so the caller's `var` writes the copy and
+<!-- test: a-method-returning-a-frozen-element-is-copied-with-thaw -->
+The accepted twin: a `thaw` of the returned element is a new record, so the caller's `var` writes the copy and
 the shelf's record keeps its value.
-
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -310,28 +300,29 @@ end 'Counter'
 
 type Shelf
 	typealias Items = Array with Counter
-	let items as Items
+	var items as Items
 
 	static function create() returns Self
 		return Self{items: Items.create(0)}
 	end 'create'
 
-	function add(item frozen with Counter)
-		self.items.push(item)
+	function add(mutates self, item frozen with Counter)
+		self.items.push(thaw(item))
 	end 'add'
 
 	function at(i ElementIndex) returns frozen with Counter throws ArrayError
-		return try self.items.get(i)
+		return freeze(try self.items.get(i).clone())
 	end 'at'
 end 'Shelf'
 
 function main() returns ExitCode
 	let shared = freeze(Counter.create(4))
-	let shelf = Shelf.create()
+	var shelf = Shelf.create()
 	shelf.add(shared)
-	let mine = (try shelf.at(0) otherwise return 1).clone()
+	var mine = thaw(try shelf.at(0) otherwise return 1)
 	mine.n = 99
-	return shared.n as ExitCode
+	let again = try shelf.at(0) otherwise return 2
+	return try again.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

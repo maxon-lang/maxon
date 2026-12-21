@@ -1,18 +1,18 @@
 ---
 feature: pass-by-reference
 status: experimental
-keywords: [reference, pass-by-reference, mutable, mutation, closure, capture]
+keywords: [mutates, parameter, mutation, closure, capture, function value]
 category: core
 ---
 
-# Pass by Reference — the `mutable` parameter
+# Passing a Variable to a `mutates` Parameter
 
 ## Documentation
 
-A parameter is passed by value and is a `let`: reassigning it is **E2013**. A parameter of a value type — a number, `bool`, an enum or `String` — that the function reassigns is declared `mutable` before its type, and a `mutable` parameter is passed by reference: the function receives the caller's variable, not a copy. Nothing is inferred; only the marker makes a parameter by-reference.
+A parameter is passed by value and is a `let`: reassigning it is **E2013**. A parameter the function reassigns or writes is declared `mutates` before its type, and the caller hands it a `var`, or a field or element of one: the function writes the caller's variable, not a copy. Nothing is inferred; only the marker lets a function write what it was handed.
 
 ```text
-function increment(x mutable Integer)
+function increment(mutates x Integer)
   x = x + 1
 end 'increment'
 
@@ -34,21 +34,21 @@ let n = 21 as Integer
 let result = double(n)  // result is 42
 ```
 
-### What a `mutable` Parameter Takes
+### What a `mutates` Parameter Takes
 
-The caller passes a `var`, or a field or element that is writable. A `let`, a literal or an expression result is refused, because no variable exists for the write to reach: a `let` that is handed to a `mutable` parameter is **E2013**, which also covers a loop variable; a captured name is **E2013** too. A record-type parameter is never rebound: reassigning one is E2013 even where it is marked, and writing a field of it or growing an array it holds (`p.x = 99`, `p.items.push(x)`) is an ordinary write through the parameter.
+The caller passes a `var`, or a field or element that is writable. A `let`, a literal or an expression result, a call result included, is refused, because no variable exists for the write to reach: a `let` that is handed to a `mutates` parameter is **E2013**, which also covers a loop variable. A captured name handed to a `mutates` parameter in a closure is refused too: it is **E2013** for a captured `let` and **E3210** for a captured `var` or parameter, because a closure writes what it captured only where its function type declares `mutates captures`. A `mutates` record parameter may be reassigned and written through (`p.x = 99`, `p.items.push(x)`) as any other. One place handed to two `mutates` parameters of one call is **E3186**.
 
 ### Closure Capture
 
-A closure does not capture by reference. A captured scalar is copied when the closure is created, so a later change to the original variable is not visible inside the closure, and an assignment inside the closure does not reach the outer scope. A captured managed local moves into the closure; a captured parameter, `self` or field is retained (`closure-capture.md`). Because the closure holds its own copy, passing a captured name to a `mutable` parameter is E2013: the write could not reach the variable.
+A closure does not capture by reference. A captured scalar is copied when the closure is created, so a later change to the original variable is not visible inside the closure, and an assignment inside the closure does not reach the outer scope. A captured managed local moves into the closure; a captured parameter, `self` or field is retained (`closure-capture.md`).
 
-### Reassigning a `mutable` Parameter
+### Reassigning a `mutates` Parameter
 
-The reassignment is visible to the caller: the function reassigns a `String`, a number, an enum, a float, `bool` or a byte exactly as it would a local, and the caller always observes the reassigned value. A `mutable` `String` releases the caller's previous value exactly once and takes ownership of the new one, whether the new value is a literal, a freshly built string or another local.
+The reassignment is visible to the caller: the function reassigns a `String`, a number, an enum, a float, `bool` or a byte exactly as it would a local, and the caller always observes the reassigned value. A `mutates` `String` releases the caller's previous value exactly once and takes ownership of the new one, whether the new value is a literal, a freshly built string or another local.
 
 ### A call through a function value
 
-A function type spells the marker too: `typealias Step = function(mutable Count)`. A function, closure or interface conformer fits a function type or requirement only when every parameter's marker is the same as the type's, so a function that reassigns its parameter does not convert to `function(Count)`, and one that declares `mutable` but only reads does not either. A call through a function value passes the argument's storage at each `mutable` position, and a `let` handed to such a position is refused as it is at a direct call (**E2013**).
+A function type spells the marker too: `typealias Step = function(mutates Count)`. A function, closure or interface conformer fits a function type or requirement only when every parameter's marker is the same as the type's, so a function that reassigns its parameter does not convert to `function(Count)`, and one that declares `mutates` but only reads does not either. A call through a function value hands the argument's variable over at each `mutates` position, and a `let` handed to such a position is refused as it is at a direct call (**E2013**).
 
 ## Tests
 
@@ -94,9 +94,9 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.mutate-self-field-ref -->
-### A self field at a by-reference position is written
-A field is storage the receiver owns, reached as an offset from its base. Handing one to a
-by-reference parameter must write the field, not a copy of it.
+### A self field at a `mutates` position is written
+A field is storage the receiver owns. Handing one to a `mutates` parameter writes the field itself, not a copy of
+it.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -136,9 +136,9 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.mutate-struct-binding-field-ref -->
-### A field of an ordinary struct binding at a by-reference position is written
-`self.n` is not the only field that reaches a by-reference parameter. A field of any mutable struct
-binding is storage with an address, and the write has to reach the field itself.
+### A field of an ordinary struct binding at a `mutates` position is written
+`self.n` is not the only field that reaches a `mutates` parameter. A field of any `var` struct
+binding may be handed over, and the write reaches the field itself.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -172,10 +172,9 @@ end 'main'
 
 <!-- test: pass-by-reference.mutate-nested-field-ref -->
 ### A field reached through a CHAIN is written, from either kind of base
-One hop is not a special case. A chain names storage exactly as a single field does, and the address
-handed over is the one the matching assignment would store through — so the rule is the store door's:
-the last field decides, and an intermediate `let` fixes only which record is reached, never whether
-its own fields may be written.
+One hop is not a special case. A chain names storage exactly as a single field does, and the place handed
+over is the one the matching assignment would store through, so the rule is the store's: the last field decides,
+and an intermediate `let` fixes only which record is reached, never whether its own fields may be written.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -227,11 +226,9 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.mutate-ranged-float-alias-ref -->
-### A RANGED FLOAT ALIAS field and local are written, and the address is not converted
-A ranged float alias is spelled `named`, not `float`, so a door that retypes the handed-over address
-without resolving the alias hands the callee a value whose machine class disagrees with the parameter's
-— and an argument that crosses the float domain has a conversion inserted on it. The address is an
-address in either case, so the alias is resolved where the slot is retyped.
+### A RANGED FLOAT ALIAS field and local are written
+A ranged float alias is a float to the callee that takes it at a `mutates` position, so the write reaches the
+field and the local as written and the value is not converted on the way.
 ```maxon
 
 typealias Weight = float(0.0 to 1000.0)
@@ -265,10 +262,8 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.mutate-tuple-member-ref -->
-### A POSITIONAL tuple member at a by-reference position is written
-`t.0` and `t._0` name one field, so they cannot have opposite semantics at a by-reference position. The
-token walk that predicts the hand-over asks the same member-name predicate the real chain walk does,
-which is what admits the positional spelling.
+### A POSITIONAL tuple member at a `mutates` position is written
+`t.0` and `t._0` name one field, so they mean the same at a `mutates` position, and the write reaches the member.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -442,7 +437,6 @@ error E2013: specs/pass-by-reference/pass-by-reference.captured-let-to-mutating-
 ```
 
 <!-- test: pass-by-reference.captured-var-to-mutating-param-error -->
-<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures, so a capture handed to a mutates parameter in any other closure is E3210, where maxon's closure copies the capture and refuses the write as E2013 (docs/DIFFERENCES.md: Function values) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -461,11 +455,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:13:27: cannot pass 'x' to a function that writes parameter 'dest' (in the closure at <fragment>:13:10): the closure holds its own copy of 'x', so a write through 'dest' cannot reach the original; pass a clone()
+error E3210: <fragment>:13:33: function value for 'fn() returns Integer' writes data it captured, but 'fn() returns Integer' does not declare `mutates captures`
 ```
 
 <!-- test: pass-by-reference.captured-parameter-to-mutating-param-error -->
-<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures, so a capture handed to a mutates parameter in any other closure is E3210, where maxon's closure copies the capture and refuses the write as E2013 (docs/DIFFERENCES.md: Function values) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -487,7 +480,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:11:27: cannot pass 'p' to a function that writes parameter 'dest' (in the closure at <fragment>:11:10): the closure holds its own copy of 'p', so a write through 'dest' cannot reach the original; pass a clone()
+error E3210: <fragment>:11:33: function value for 'fn() returns Integer' writes data it captured, but 'fn() returns Integer' does not declare `mutates captures`
 ```
 
 <!-- test: pass-by-reference.nested-calls -->
@@ -610,6 +603,7 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.closure-capture-after-mutation -->
+A closure copies a captured `var` when it is created, so the later write to `x` is not seen by the call.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -707,7 +701,7 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.an-async-call-whose-promise-outlives-the-frame-of-a-by-reference-argument-is-refused -->
-The coroutine holds the caller's `s` by reference, so its promise is tied to the frame: it is awaited or cancelled there and cannot be stored for a later await.
+The coroutine holds the caller's `s`, which is lent to it for the call, so its promise is tied to the frame: it is awaited or cancelled there and cannot be stored for a later await.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -825,7 +819,7 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.function-value-call-updates-the-variable -->
-A call through a function value is a call like any other: `bump` assigns its parameter, so the function value passes the variable's cell and the write reaches `v`.
+A call through a function value is a call like any other: `bump` assigns its `mutates` parameter, so the function value's `mutates` position takes the variable and the write reaches `v`.
 ```maxon
 typealias Small = int(1 to 100)
 
@@ -845,7 +839,7 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.closure-literal-callee-is-read-through-the-cell -->
-A closure literal of a `mutable` function type declares its parameter `mutable` too; one that only reads it leaves the variable alone.
+A closure literal of a function type with a `mutates` position declares its parameter `mutates` too; one that only reads it leaves the variable alone.
 ```maxon
 typealias Small = int(1 to 100)
 
@@ -879,7 +873,7 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.function-value-call-updates-a-float-variable -->
-A by-reference `float` position is an address through a function value too, not a value in a float register.
+A `mutates` `float` position through a function value writes the caller's float variable, as at a direct call.
 ```maxon
 typealias Float = float(f64.min to f64.max)
 
@@ -903,7 +897,7 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.function-value-forwarded-through-a-caller-updates-the-variable -->
-`apply` marks its own parameter `mutable` to hand it to the function it is given, so that parameter is passed by reference as it is for a direct `bump(n)`, and the caller's variable is updated.
+`apply` marks its own parameter `mutates` to hand it to the function it is given, as for a direct `bump(n)`, and the caller's variable is updated.
 ```maxon
 typealias Small = int(1 to 100)
 
@@ -928,7 +922,7 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.function-value-call-with-an-r-value-at-a-by-value-position-leaves-no-scratch-cell -->
-A function-value call takes an argument as a place only at a position its function type marks `mutable`, and a literal or an expression at such a position is refused (E2013). In a program that declares a `mutable` parameter, a literal and a freshly built `String` handed to a by-value position of a function-value call are read as values and bound to no cell, so the `String` is released once and the run ends without a leak.
+A function-value call takes an argument as a place only at a position its function type marks `mutates`, and a literal or an expression at such a position is refused (E2013). In a program that declares a `mutates` parameter, a literal and a freshly built `String` handed to a plain position of a function-value call are read as values, so the `String` is released once and the run ends without a leak.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -984,7 +978,7 @@ error E2013: specs/pass-by-reference/pass-by-reference.error.an-unmarked-paramet
 ```
 
 <!-- test: pass-by-reference.error.a-function-value-names-no-parameter-so-the-refusal-counts-the-argument -->
-A function type declares no parameter names, so the refusal for an unmarked parameter handed to a by-reference function value names the argument's position, not a parameter spelled like the caller's variable or like the function the value happens to be.
+A function type declares no parameter names, so the refusal for an unmarked parameter handed to a function value's `mutates` position names the argument's position, not a parameter spelled like the caller's variable or like the function the value happens to be.
 ```maxon
 typealias Small = int(1 to 100)
 
@@ -1048,7 +1042,7 @@ error E2013: specs/pass-by-reference/pass-by-reference.error.a-literal-handed-to
 ```
 
 <!-- test: pass-by-reference.error.an-expression-handed-to-a-by-reference-function-value-is-refused -->
-An expression is not storage either, so the write through a function value would land in a scratch cell and be lost.
+An expression is not a place either, so a write through a function value would reach no variable and is refused.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -1068,7 +1062,7 @@ error E2013: specs/pass-by-reference/pass-by-reference.error.an-expression-hande
 ```
 
 <!-- test: pass-by-reference.error.a-literal-handed-to-a-by-reference-parameter-of-a-function-type-is-refused -->
-A function-type alias that marks a position `mutable` fixes the convention at every call through a value of that type, whichever function the value holds.
+A function-type alias that marks a position `mutates` fixes the convention at every call through a value of that type, whichever function the value holds.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -1092,7 +1086,7 @@ error E2013: specs/pass-by-reference/pass-by-reference.error.a-literal-handed-to
 ```
 
 <!-- test: pass-by-reference.error.a-literal-handed-to-a-by-reference-interface-requirement-is-refused -->
-A requirement that marks a parameter `mutable` is called by reference through the interface too.
+A requirement that marks a parameter `mutates` is called the same way through the interface.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -1129,7 +1123,7 @@ error E2013: specs/pass-by-reference/pass-by-reference.error.a-literal-handed-to
 
 
 <!-- test: pass-by-reference.function-value-closure-and-named-share-one-convention -->
-A closure literal and a named function of one function type are called alike: the named one writes through the cell, the closure declares the parameter `mutable` and reads it, leaving the variable alone.
+A closure literal and a named function of one function type are called alike: the named one writes the variable, the closure declares the parameter `mutates` and reads it, leaving the variable alone.
 ```maxon
 typealias Small = int(1 to 100)
 
@@ -1157,7 +1151,7 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.function-value-held-in-a-field-updates-the-variable -->
-A function value read out of a field passes the variable's storage as a local one does.
+A function value read out of a field takes the variable at its `mutates` position as a local one does.
 ```maxon
 typealias Small = int(1 to 100)
 
@@ -1212,8 +1206,7 @@ error E2013: specs/pass-by-reference/pass-by-reference.error.a-let-handed-throug
 ```
 
 <!-- test: pass-by-reference.a-ranged-var-handed-to-a-function-value-keeps-its-range-guard -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-A `var` handed to a function value that takes the position by reference lives in a cell; the guard its sum owes is still run, before the cell is ever handed over.
+A `var` handed to a function value at a `mutates` position keeps its range: the sum it starts from is cast with a `try`, and the guard fails before the call is made.
 ```maxon
 typealias Wide = int(0 to 5000)
 
@@ -1229,7 +1222,7 @@ end 'keep'
 
 function f(a Num, b Num) returns Num
 	let g = keep
-	var t = a + b
+	var t = try (a + b) as Num otherwise panic("out of range")
 	g(t)
 	return t
 end 'f'
@@ -1245,7 +1238,7 @@ end 'main'
 2
 ```
 ```stderr
-panic at pass-by-reference.a-ranged-var-handed-to-a-function-value-keeps-its-range-guard.test:15: Range check failed: value outside typealias 'Num'
+panic at pass-by-reference.a-ranged-var-handed-to-a-function-value-keeps-its-range-guard.test:16: out of range
 Stack trace:
   in f
   in main
@@ -1313,7 +1306,7 @@ error E2013: specs/pass-by-reference/pass-by-reference.error.a-loop-variable-han
 ```
 
 <!-- test: pass-by-reference.a-field-typed-with-a-directory-qualified-function-alias-passes-by-reference -->
-A field whose type is a function alias named through its directory is a function value, so a call through it passes its argument by reference.
+A field whose type is a function alias named through its directory is a function value, so a call through it takes its `mutates` argument as any function value does.
 ```maxon
 // --- file: alpha/ops.maxon
 export typealias Count = int(0 to 1000)
@@ -1349,7 +1342,7 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.a-narrow-var-at-a-wider-mutable-parameter-is-refused-at-the-call -->
-A callee that takes the position at a wider alias may write any wider value through the cell, which the variable naming the narrower alias cannot hold, so the call is refused.
+A callee that takes the position at a wider alias may write any wider value, which the variable naming the narrower alias cannot hold, so the call is refused.
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -1418,7 +1411,7 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.a-narrow-var-at-a-wider-mutable-position-of-a-function-typed-parameter-is-refused -->
-A function-typed parameter declares the position it is called through, so a narrow variable handed to its wider `mutable` position is refused in the function that calls it.
+A function-typed parameter declares the position it is called through, so a narrow variable handed to its wider `mutates` position is refused in the function that calls it.
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -1475,7 +1468,7 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.a-narrow-var-at-a-wider-mutable-parameter-of-a-generic-function-is-refused -->
-A generic function's `mutable` parameter that names an alias is the alias whatever the type argument is, so a narrow variable handed to it is refused at the call.
+A generic function's `mutates` parameter that names an alias is the alias whatever the type argument is, so a narrow variable handed to it is refused at the call.
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -1522,7 +1515,7 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.a-narrow-parameter-relayed-to-a-wider-callee-is-refused -->
-A by-reference parameter of a narrow alias handed on to a callee that takes the wider alias is refused in the frame that hands it on.
+A `mutates` parameter of a narrow alias handed on to a callee that takes the wider alias is refused in the frame that hands it on.
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -1602,7 +1595,7 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.a-narrow-field-at-a-wider-mutable-parameter-is-refused -->
-A field handed by reference to a callee that takes the wider alias is refused: the field cell has the field's declared type.
+A field handed to a callee that takes the wider alias at a `mutates` parameter is refused: the field has the field's declared type.
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -1632,7 +1625,7 @@ error E3005: specs/pass-by-reference/pass-by-reference.a-narrow-field-at-a-wider
 ```
 
 <!-- test: pass-by-reference.a-narrow-local-var-at-a-wider-mutable-parameter-is-refused -->
-A local `var` handed by reference to a callee that takes the wider alias is refused.
+A local `var` handed to a callee that takes the wider alias at a `mutates` parameter is refused.
 ```maxon
 typealias Wide = int(0 to 100)
 
@@ -1779,7 +1772,7 @@ error E3005: specs/pass-by-reference/pass-by-reference.a-narrow-var-at-a-wider-p
 ```
 
 <!-- test: pass-by-reference.error.a-float-var-handed-to-an-integer-parameter-is-refused-before-any-cell-is-shared -->
-A variable and a parameter of different register classes never share a cell: the argument is refused where it is written.
+A variable and a `mutates` parameter of different number types are never handed over: the argument is refused where it is written.
 ```maxon
 typealias Count = int(0 to 100)
 
@@ -1821,10 +1814,8 @@ end 'main'
 error E3005: specs/pass-by-reference/pass-by-reference.error.an-integer-var-handed-to-a-float-parameter-is-refused-before-any-cell-is-shared.maxon:12:2: argument type mismatch for 'k': expected 'Real', got 'Count'
 ```
 
-<!-- test: pass-by-reference.an-expression-handed-to-a-mutable-record-parameter-reaches-the-shared-record -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
-### `mutable` on a record parameter is the write-through capability, not a reference to the caller's variable
-The record is shared, not copied, so the callee's field store reaches the caller's object and no variable is needed for the write to land: a call's result is accepted where a `var` is required for a value-type `mutable` parameter.
+<!-- test: pass-by-reference.error.a-call-result-handed-to-a-mutates-record-parameter-is-refused -->
+A call result is a value of its own, not a place in the shelf, so a call result handed to a `mutates` record parameter has no variable for the write to reach and is refused.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -1844,7 +1835,7 @@ type Shelf
 	end 'create'
 
 	function first() returns Row
-		return self.row
+		return self.row.clone()
 	end 'first'
 
 	function total() returns Count
@@ -1863,16 +1854,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-9
+```maxoncstderr
+error E2013: <fragment>:34:13: the 'mutates' parameter 'row' changes its argument, so pass a variable, or a field or an element of one
 ```
 
-<!-- test: pass-by-reference.one-record-handed-to-two-mutable-record-parameters-is-not-an-overlap -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-Records alias freely inside a region, so two record parameters naming one object overlap no storage: only the object is shared.
+<!-- test: pass-by-reference.error.one-record-handed-to-two-mutates-record-parameters-is-an-overlap -->
+Two `mutates` parameters of one call reach one place when both name the same record, so the call is refused: the callee would change the record through two names.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -1885,26 +1872,23 @@ type Row
 end 'Row'
 
 function both(mutates a Row, mutates b Row)
-	a.n = a.n + 1
-	b.n = b.n + 10
+	a.n = try a.n + 1 otherwise panic("out of range")
+	b.n = try b.n + 10 otherwise panic("out of range")
 end 'both'
 
 function main() returns ExitCode
-	let row = Row.create(1)
+	var row = Row.create(1)
 	both(row, b: row)
 	print("{row.n}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-12
+```maxoncstderr
+error E3186: <fragment>:19:15: 'row' and 'row' overlap, and 'row' is passed mutates, so the callee would reach one place through two names; pass separate values
 ```
 
 <!-- test: pass-by-reference.a-record-handed-through-a-mutable-record-function-value-is-written-through -->
-A function type spells `mutable Row` the same way, and a call through a function value hands the object over like a direct call, including a record the caller received as an ordinary parameter.
+A function type spells `mutates Row` the same way, and a call through a function value writes the record like a direct call, including a record the caller received as a `mutates` parameter.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -1942,7 +1926,7 @@ end 'main'
 ```
 
 <!-- test: pass-by-reference.a-let-record-handed-to-a-mutable-record-function-value-is-written -->
-A `mutable` position of a function type declares a write. A record is written in place through its parameter and is never rebound, so a `let` record handed to it is accepted: `let` forbids reassigning `row`, not writing the record it names.
+A `mutates` position of a function type declares a write, and the caller's `var` record is written in place.
 ```maxon
 typealias Count = int(0 to 1000)
 

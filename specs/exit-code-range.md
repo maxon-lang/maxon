@@ -10,26 +10,15 @@ category: runtime
 ## Documentation
 
 `ExitCode` is a **narrow declared type**, and its range is **the compile TARGET's**: `int(0 to u32.max)`
-on Windows, `int(0 to 255)` on Linux, macOS and WASI — the platform's own exit-status domain, which is
-what `stdlib/Process.maxon` says and what `docs/LANGUAGE_REFERENCE.md` states at the entry
+on Windows, `int(0 to 255)` on Linux and macOS — the platform's own exit-status domain, which is
+what `docs/LANGUAGE_REFERENCE.md` states at the entry
 point. It is a builtin rather than a `typealias` the program writes, and that is the only thing that
 distinguishes it from `typealias Percent = int(0 to 100)`. **It is not a distinction the range rule may
 see.**
 
-⭐⭐ **THE RANGE IS NOT THE WIDTH, AND NEITHER IS DERIVED FROM THE OTHER.** The two are separate facts and
-only one of them is platform-shaped:
-
-- the **WIDTH is `u32` on every target** (`valueTagToStdType`), and deliberately stays there;
-- the **RANGE is the platform's**, and on three of four targets it is far narrower than the width.
-
-⛔ **THE RANGE BEING NARROWER THAN THE SLOT IS WHAT MAKES THE ENTRY GUARD WORK, so the width may not
-follow the range down.** The runtime half of the call-argument door is a guard at the CALLEE'S ENTRY,
-which reads the value out of the parameter slot *after* the ABI has narrowed it. A guard can
-only see a truncation while the slot is WIDER than the range: give `ExitCode` a `u8` slot on a POSIX
-lane and `takes(opaque(0) - 5)` arrives as `251`, which is inside `int(0 to 255)`, and the guard passes
-a value the program never wrote. `Project.maxon`'s `ExitCode` seed and
-`Targets/Wasm/StdToWasm.maxon`'s `coerceOnStack` both carry that argument at the two places someone
-would reach for the narrower slot.
+⭐⭐ **THE RANGE IS THE PLATFORM'S, NOT THE SPAN OF A MACHINE WIDTH.** Answering *"what range?"* with *"whatever a 32-bit
+unsigned value spans"* gives `int(0 to u32.max)` on every target — the representation's number, not the language's. It would
+disagree with `docs/LANGUAGE_REFERENCE.md`, which keys the exit-status domain by the OS, because the OS is what defines it.
 
 So every obligation `range-check-panic.md` states for a ranged typealias is `ExitCode`'s too, at every
 position a value meets one — a `return`, an explicit `as`, a call argument, a struct field, an array
@@ -43,86 +32,33 @@ element:
   program builds for every target; and a value OF `ExitCode` is taken to lie anywhere in `0` to `u32.max`
   on every target, so narrowing one takes a `try` or a guard on Linux and macOS too.
 
-### ⚠ Why this needs saying at all
-
-A builtin with no recorded range — its range a *sentence in a comment*, its width a `StdType` chosen at
-the Maxon→Std boundary, nothing connecting the two and nothing checking either — lets a `returns ExitCode`
-function returning `-1` compile clean and **give a different answer on each target** — `-1` on x64,
-`4294967295` on wasm — because the two disagree about how wide a register holding a `u32` is, and neither
-is asked to hold a value the type admits.
-
-**The disagreement is the symptom; the missing check is the defect.** Widening the wasm
-representation until the two agreed would make the declared type a lie about representation and
-leave every out-of-range value silently accepted on both. The range is the type's promise, so the range
-is what is enforced.
-
-⚠ **AND THE RANGE IS NOT THE SPAN OF THE WIDTH.** Answering *"what range?"* with *"whatever the `u32` slot
-spans"* gives `int(0 to u32.max)` on every target — the representation's number, read off the slot the
-lowering picks, not the language's. It disagrees with `stdlib/Process.maxon` and with
-`docs/LANGUAGE_REFERENCE.md` — both of which key the exit-status domain by the OS,
-because the OS is what defines it.
-
 **A range derived from the width would make two doors unable to refuse anything.** At `u32` width
-`int(0 to u32.max)` **is** the full span of the slot, so *every bit pattern is in range*: there is no
+`int(0 to u32.max)` **is** the full span, so *every bit pattern is in range*: there is no
 predicate that separates a wrapped `-5` from an honest `4294967291`, and no check standing anywhere on that
-value can fire. What closes the call-argument door (see below) is not a Std-IR argument position; it is a
-range that says something.
+value can fire. What closes the call-argument door (see below) is a range that says something.
 
-## ⭐⭐ WHAT THE NARROWING COSTS THE OTHER LANES, AND WHY NOTHING BUYS IT BACK
+## ⭐⭐ WHAT THE NARROWING COSTS THE OTHER LANES
 
-`ExitCode` carries a second job that has nothing to do with exit codes. **`valueTagToStdType` maps
-exactly ONE tag — `exitCode` — to `StdType.u32`; every other tag it can return is `i1`, `f64` or `i64`.**
-So `ExitCode` is the only INTEGER type in the language whose *values* are narrower than a machine word —
-`bool`'s `i1` is the other narrow one and can hold nothing above 1 — and it is the vehicle for six
-cases that pin the behaviour of a narrow value slot on `wasm32-wasi`, where such a value lives in an
-`i32` local and has to be widened back:
+`ExitCode` carries a second job that has nothing to do with exit codes: it is the one INTEGER type in the language
+whose values may be wider than their declared range on some target, so it is the vehicle for six cases that pin
+the behaviour of a value above the POSIX range:
 
 | case | property |
 |---|---|
-| `first-class-functions/first-class-function.exitcode-return-through-alias-high` | the widen at a DIRECT call result and at a FUNCTION-TYPEALIAS call result |
-| `where-clauses/where-clauses.witness-exitcode-return-high` | the widen at a WITNESS dispatch result |
+| `first-class-functions/first-class-function.exitcode-return-through-alias-high` | the value at a DIRECT call result and at a FUNCTION-TYPEALIAS call result |
+| `where-clauses/where-clauses.witness-exitcode-return-high` | the value at a WITNESS dispatch result |
 | `first-class-functions/first-class-function.exitcode-through-alias-computes-at-machine-width` | `*`, `not`, `shl` and `>` on an alias-tagged narrow value, immediate and register forms |
-| `comparison-operators/compare-against-a-literal-keeps-the-operand-width` | a folded immediate compare taking its width from the left operand |
-| `division/divide-a-value-whose-declared-type-is-narrower-than-a-machine-word` | `div`/`mod`, which carry no operand type |
-| `closure-capture/closure-capture.capture-exitcode-wide-value` | the closure ENV slot's width |
+| `comparison-operators/compare-against-a-literal-keeps-the-operand-width` | a compare against a literal reading an `ExitCode` as unsigned |
+| `division/divide-a-value-whose-declared-type-is-narrower-than-a-machine-word` | `/` and `mod` of a narrow operand at the machine word |
+| `closure-capture/closure-capture.capture-exitcode-wide-value` | the closure's captured slot |
 
-All six carry a value the POSIX range does not admit (`4000000000`, or `100000` for the env slot),
+All six carry a value the POSIX range does not admit (`4000000000`, or `100000` for the captured slot),
 so all six exclude every lane but x64-windows — the honest marker, because those programs are
-*illegal* on POSIX rather than untested there.
+*illegal* on POSIX rather than untested there: no legal program on those lanes can put a value above `255` in an `ExitCode`.
 
-⛔⛔ **AND THE READING THEY CARRY IS NOT MERELY UNTESTED ON WASM — IT IS UNREACHABLE, WHICH IS A
-STRONGER THING AND A MORE FRAGILE ONE. IT IS WRITTEN DOWN HERE BECAUSE A CHANGE TO EITHER PREMISE
-BREAKS IT.** The argument is two lines and both are premises, not observations:
-
-1. **`exitCode` is the sole producer of a narrow VALUE type.** `StdType.u32` has two construction sites:
-   `valueTagToStdType`'s `exitCode` arm, and `stdTypeOfAbiClass`, which re-derives it from the narrow BIT
-   that arm put there. A user `typealias U32 = int(0 to u32.max)` is a `named` tag and lowers to
-   `StdType.i64`.
-2. **On Linux, macOS and WASI `ExitCode` admits `[0, 255]`**, and a signed widen first disagrees with an
-   unsigned one at `2^31`. The band is empty.
-
-⇒ **no legal program on those lanes can put a value in the disagreeing band.** The defect class is closed
-by construction there rather than by a case, and it stays closed only while BOTH premises hold: if some
-other value gets a sub-64 Std type, or the POSIX range widens past `2^31`, these six
-readings need a new vehicle and the wasm lane has no guard until they get one.
-
-⚠ **AN ARRAY ELEMENT LOOKS LIKE THAT VEHICLE AND IS NOT.** A
-`u32`-ranged element genuinely gets a **4-byte STORAGE slot** (`rangedAliasStorageBytes` = 4, visible as
-the `i64.const 4` handed to `__managed_create`), and a `4000000000` pushed through one reads back identically
-on the host and on wasm. That is a true statement of a *different* property. **The STORAGE width is not
-the VALUE width:** `__managed_get` is `(param i64 i64) (result i64 i64)`, the loaded element never occupies an
-`i32` local, and the emitted `main` for such a program contains **zero** `extend_i32` instructions of
-either signedness — `coerceOnStack` is never asked. A case built on that route would pass with the
-sign-extension defect fully present, which makes it a positive control and not a guard. It is not added,
-and this paragraph is here so the next reader does not re-derive the attractive wrong answer.
-
-✅ **`Targets/Wasm/StdToWasm.maxon`'s `coerceOnStack` header AGREES WITH THE PARAGRAPH ABOVE**, and carries
-the same two premises this section does. The reading both refute is the attractive one: that the widen
-stays reachable on wasm through a `u32`-RANGED ARRAY ELEMENT. Its evidence — the 4-byte slot, and the value
-agreeing across targets — is real; its conclusion does not follow from it, for the reason above, and the
-disassembly is the arbiter. ⚠ **The refutation is written down rather than left implicit, because the
-wrong reading is reached independently by anyone who measures the 4-byte slot** — so a reader arriving at
-either file finds it rather than re-deriving the appeal.
+⚠ **AN ARRAY ELEMENT IS NOT A SUBSTITUTE VEHICLE.** A `u32`-ranged array element holds a `4000000000` and reads it back
+identically on every lane, but that is a property of the element's storage; it does not exercise a narrow VALUE of the kind
+the six cases pin, so a case built on it would pass with the defect they catch fully present.
 
 ## Tests
 
@@ -236,7 +172,7 @@ end 'main'
 
 <!-- test: both-bounds-are-reachable-values -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-On wasm32-wasi the wide exit value this case computes is outside ExitCode (int(0 to 255)): refused at compile time (E3005) or a range-check panic at run time.
+On Linux and macOS the wide exit value this case computes is outside ExitCode (int(0 to 255)): refused at compile time (E3005).
 
 ⭐ **THE CLAIM IS "BOTH ENDS ARE ORDINARY VALUES", AND THE TOP END IS A DIFFERENT NUMBER PER
 PLATFORM — so this is a TWIN PAIR, not one case with a marker.** A single case would have to pick one
@@ -451,12 +387,11 @@ end 'main'
 7
 ```
 
-<!-- test: computed-negative-return-panics -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-⭐ **THE RUNTIME HALF, AND THE CASE THIS SPEC IS ABOUT.** The value is computed, so no literal
-check can see it; the `return` is where it meets `ExitCode` and where the guard stands. Unguarded, it
-would print `-1` on x64 and `4294967295` on wasm, with no diagnostic on either — a wrong answer that is
-not even the SAME wrong answer.
+<!-- test: error.a-computed-negative-return-is-refused -->
+⭐ **THE COMPUTED HALF.** The value is computed, so no literal check can see it, and it is `ExitCode`'s range that it
+has to be proven inside at the `return`: `opaque(0) - 1` may be negative, so the `return` is refused (`E3057`), with
+no run on any target to give `-1` on one and `4294967295` on another. The author writes
+`try opaque(0) - 1 otherwise panic("out of range")`, which checks it where it lands.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -474,15 +409,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-2
+```maxoncstderr
+error E3057: <fragment>:9:19: the result of '-' may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
-```stderr
-panic at computed-negative-return-panics.test:9: Range check failed: value outside typealias 'ExitCode'
-Stack trace:
-  in negOne
-  in main
-  in mrt_start
+```Maxoncstderr:x64-windows
+error E3057: <fragment>:9:19: the result of '-' may not fit ExitCode (0 to 4294967295); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: computed-in-range-return-is-unchanged -->
@@ -507,43 +438,23 @@ end 'main'
 7
 ```
 
-### ⭐⭐ THE DOOR WHERE THE ABI NARROWS BEFORE THE GUARD RUNS — CLOSED BY THE RANGE, NOT BY MOVING THE GUARD
+### ⭐⭐ A COMPUTED ARGUMENT IS REFUSED AT THE CALL, BEFORE ANY SLOT HOLDS IT
 
-Every door here guards the value while it is still a full machine word: a `return`'s guard runs before
-the `ret` narrows to the u32 return slot, a cast's before the value is used, a struct field's before the
-store (a field declared `ExitCode` takes `alias.underlying`, an 8-byte slot, and an env slot is widened
-outright by `wordSlotStorageType`). **The call ARGUMENT is the one door whose guard reads the value AFTER
-a narrowing** — the runtime half stands at the **callee's entry**, one guard per narrowed parameter,
-standing in front of every caller including the indirect ones — and that rests on a premise a narrowing
-ABI falsifies: *the value the callee sees is the value the caller passed.*
-`takes(opaque(0) - 5)` arrives inside `takes` as `4294967291` on wasm, byte-for-byte the *legitimate*
-`takes(opaque(4294967291))`. x64 refuses `-5` only because its registers never narrowed it.
-
-⛔⛔ **THE GUARD DOES NOT HAVE TO MOVE TO THE CALLER.** Moving it would need an argument position in the
-Std IR for every argument (the side table records only CONSTANT ones, `recordConstantArgRangeChecks`) plus
-an answer to the indirect-call question the entry position solves. **None of that is needed.**
+Every door here refuses the value where it is written: a `return`, a cast, a struct field and a call argument. A call argument whose
+value the compiler cannot prove inside the parameter's range is E3057 at the call, so `takes(opaque(0) - 5)` never builds, whatever width
+the value would have been held in, and there is no check at the callee for a narrowing to defeat.
 
 *"At `u32` width `int(0 to u32.max)` **is** the FULL range, so every bit pattern is in range and there is
-no predicate that separates the two"* is true — and it is a statement about **the range**, not about where
-the guard stands. The identity holds only for a RANGE derived from the WIDTH. With `ExitCode`'s true
+no predicate that separates the two"* is true — and it is a statement about **the range**. With `ExitCode`'s true
 platform range the two values are not the same value: `4294967291` is outside `int(0 to 255)`, and the
-entry guard separates them at the entry. **The range closes this door, with the guard where it stands.**
-
-⚠ **AND HERE IS WHAT WOULD BREAK IT, because the cure is a RELATION between two numbers rather than a
-number.** A guard at the callee's entry can only see a truncation while the **slot is WIDER than the
-range**. `ExitCode`'s slot is deliberately `u32` on every target: put a `u8` slot under it on a
-POSIX lane — the width that "obviously" matches an `int(0 to 255)` — and `-5` arrives as `251`, which is
-*inside* the range, and the guard passes it. The wrong answer would come back wearing a check.
-`Targets/Wasm/StdToWasm.maxon`'s `coerceOnStack` carries the same warning at the place someone would
-reach for that `u8`.
+refusal separates them at the call.
 
 ⚠ The compile-time half of this door is closed on every target — `takes(-3)` above never builds.
 
-<!-- test: computed-argument-is-guarded-at-the-callee-entry -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-The half that holds whatever the range: where the ABI passes the argument at full width,
-the entry guard refuses it, and the panic names the parameter's own declaration line rather than the
-caller's — one guard serves every call site, so the caller's line is not a fact it holds.
+<!-- test: error.a-computed-argument-that-may-not-fit-is-refused-at-the-call -->
+A computed argument is checked where the call stands: `base - 5` may be below `ExitCode`'s minimum, so the call is
+refused (`E3057`) and no value outside the range reaches the callee. The cast that builds `base` is itself a value that
+may not fit, so it carries its `try`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -556,99 +467,48 @@ function takes(code ExitCode) returns ExitCode
 end 'takes'
 
 function main() returns ExitCode
-	let base = opaque(0) as ExitCode
+	let base = try opaque(0) as ExitCode otherwise panic("out of range")
 	return takes(base - 5)
 end 'main'
 ```
-```exitcode
-2
+```maxoncstderr
+error E3057: <fragment>:14:20: the result of '-' may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
-```stderr
-panic at computed-argument-is-guarded-at-the-callee-entry.test:8: Range check failed: value outside typealias 'ExitCode'
-Stack trace:
-  in takes
-  in main
-  in mrt_start
+```Maxoncstderr:x64-windows
+error E3057: <fragment>:14:20: the result of '-' may be below the minimum of ExitCode, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
-<!-- test: computed-argument-is-guarded-on-a-narrowing-abi -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
-⭐⭐ **THE wasm TWIN OF THE CASE ABOVE, AND IT NEEDS NO MECHANISM OF ITS OWN.** The identical program;
-only the lane differs, and on this lane the ABI narrows the argument to `i32` before the callee's guard
-ever sees it. An unguarded answer here is exit **251** — `-5` truncated to `u32` and then masked to a byte
-by WASI — with no diagnostic.
+### Joins, and the return sites a proof must reach
 
-It is kept as a SEPARATE case from its x64 sibling rather than merged into one portable case because the
-two pin different facts: the sibling says the guard catches a value the ABI *did not* touch, this one
-says it still catches a value the ABI *did* narrow. A single portable case would assert the weaker of the
-two on every lane and the stronger one nowhere.
+⭐⭐ **A VALUE WIDER THAN THE DECLARED TYPE IS REFUSED WHERE IT IS MADE, AND AT EVERY RETURN.** The proof that a value
+lies inside the declared type is owed wherever the value meets it: a `return`, an arm a `match` gives, the fallback of a
+`try`. A join does not widen it, because every value that meets the join has been proven first. A `return` in a
+`throws` function owes its proof exactly as any other `return` does.
 
-⚠ **WHAT MAKES IT PASS IS THE RANGE, NOT THE GUARD'S POSITION** — see the section above. The truncated
-`-5` arrives as `4294967291`, which is not a value `ExitCode` admits on this lane, so the guard standing
-at the entry has something to refuse.
-```maxon
-typealias Integer = int(i64.min to i64.max)
+⚠⚠ **TWO READINGS MAKE THE RULE LOOK SMALLER THAN IT IS, AND BOTH ARE WRONG:**
 
-function opaque(n Integer) returns Integer
-	return n
-end 'opaque'
+  * *"a `return` inside a `throws` function's **`match` arm**"* — the `match` is not the trigger. Every ranged `return`
+    in every `throws` function owes the proof, `match` or no `match`, which
+    `error.a-wide-return-in-a-throwing-function-is-refused` below pins in its general form.
+  * *"**`try/otherwise` proves its result**"* — true only with a LITERAL fallback, which is the one shape that is
+    checked where it is written (an out-of-range literal is refused). A variable fallback is proven as any other
+    value is — `error.a-nonliteral-fallback-past-the-range-is-refused` below.
 
-function takes(code ExitCode) returns ExitCode
-	return code
-end 'takes'
-
-function main() returns ExitCode
-	let base = opaque(0) as ExitCode
-	return takes(base - 5)
-end 'main'
-```
-```exitcode
-2
-```
-```stderr
-panic at computed-argument-is-guarded-on-a-narrowing-abi.test:8: Range check failed: value outside typealias 'ExitCode'
-Stack trace:
-  in takes
-  in main
-  in mrt_start
-```
-
-### Joins, and the return sites a guard must reach
-
-⭐⭐ **THESE ARE REGRESSION CASES FOR A WRONG ANSWER, NOT NEW SURFACE.** The guard's elision is correct
-wherever the value's own range is already inside the declared one. **It is NOT correct at a JOIN whose
-incoming value is wider than the declared type** — the premise the guard stands on is lost at the phi —
-and a `return` in a `throws` function owes its guard exactly as any other `return` does.
-
-⚠⚠ **TWO READINGS MAKE THE DEFECT LOOK SMALLER THAN IT IS, AND BOTH ARE WRONG:**
-
-  * *"a `return` inside a `throws` function's **`match` arm**"* — the `match` is not the trigger. The
-    terminator is: a throwing function leaves through `errorReturn` rather than `ret`, so the pass
-    resolving a return site must recognise both. **Every ranged `return` in every `throws` function**
-    needs the guard, `match` or no `match`, which
-    `throws-plain-return-is-guarded` below pins in its general form.
-  * *"**`try/otherwise` does NOT lose it**"* — true only with a LITERAL fallback, which is the one shape
-    that is separately checked at compile time (`requireOtherwiseInRangedReturn` refuses an out-of-range
-    literal and checks nothing else). With a variable the merge loses the premise exactly as the other
-    joins do — `try-otherwise-nonliteral-fallback-is-guarded` below. `otherwise <literal>` elides, and
-    that is a fact about the LITERAL rather than about `try`.
-
-<!-- test: join-in-a-gives-arm-is-guarded -->
-<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
+<!-- test: error.a-sum-in-a-gives-arm-that-may-not-fit-is-refused -->
+A `gives` arm that is a sum of two `Num`s is a value of `0 to 2000`, which the `Num` the match returns does not
+hold, so the arm is refused (`E3057`) where the sum is written, and no merge is left to carry a value wider than
+its type.
 ```maxon
 typealias Num = int(0 to 1000)
 
 union Kw
 	alpha(n Num)
-	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end(a Num, b Num)
 end 'Kw'
 
 function tagOf(k Kw) returns Num
 	return match k 'm'
 		alpha(n) gives n
-		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end(a, b) gives a + b
 	end 'm'
 end 'tagOf'
@@ -659,19 +519,13 @@ function main() returns ExitCode
 	return 7
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at join-in-a-gives-arm-is-guarded.test:10: Range check failed: value outside typealias 'Num'
-Stack trace:
-  in tagOf
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:12:21: the result of '+' may be above the maximum of Num, 1000; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
-<!-- test: throws-match-arm-return-is-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- test: error.a-wide-return-in-a-throwing-match-arm-is-refused -->
+A `return` in a `match` arm of a function that `throws` owes the same proof as any other `return`: `v` is an
+`Integer`, which may be negative, so the return into `ExitCode` is refused (`E3057`).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -698,60 +552,43 @@ function main() returns ExitCode
 	return 7
 end 'main'
 ```
-```exitcode
-2
+```maxoncstderr
+error E3057: <fragment>:15:26: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
-```stderr
-panic at throws-match-arm-return-is-guarded.test:15: Range check failed: value outside typealias 'ExitCode'
-Stack trace:
-  in getValue
-  in main
-  in mrt_start
+```Maxoncstderr:x64-windows
+error E3057: <fragment>:15:26: the value may not fit ExitCode (0 to 4294967295); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
-<!-- test: in-range-join-is-guarded-and-passes -->
-<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
-⛔ **THIS CASE DOES NOT ELIDE.**
-Its own emitted code (`--emit-ir`) carries the `__rc_panic` block, and the emitted `matchcont` runs the full
-`0 ≤ x ≤ 1000` cascade — because `a + b` denotes no alias, so the arm proves nothing and the merge keeps
-its withheld claim. That is CORRECT and is exactly why the sibling above panics on `900 + 900`. **A runtime
-case cannot see an elision at all** — an emitted guard and an elided one are the same PASS on an in-range
-value — so what it pins is the other half, and the honest half: the withheld claim does not turn a
-program the range admits into a panic. The elision itself shows only in emitted code (`--emit-ir`), and
-nothing in the suite pins it.
+<!-- test: a-checked-sum-in-a-gives-arm-joins-in-range -->
+A sum that the `try` has checked is a `Num` the arm gives, and a program the range admits runs to its value:
+`20 + 22` is 42. The check stands on the sum, where it can fail; the merge of the arms holds only `Num`s.
 ```maxon
 typealias Num = int(0 to 1000)
 
 union Kw
 	alpha(n Num)
-	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end(a Num, b Num)
 end 'Kw'
 
 function tagOf(k Kw) returns Num
 	return match k 'm'
 		alpha(n) gives n
-		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
-		end(a, b) gives a + b
+		end(a, b) gives try a + b otherwise panic("out of range")
 	end 'm'
 end 'tagOf'
 
 function main() returns ExitCode
-	return tagOf(Kw.end(20, b: 22))
+	return try tagOf(Kw.end(20, b: 22)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 42
 ```
 
-<!-- test: throws-plain-return-is-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-⭐ **THE GENERAL FORM OF THE CASE ABOVE, AND THE ONE THAT NAMES THE REAL TRIGGER.** No `match`, no
-join — one `return v`, past a guard the program never trips, in a function whose only distinguishing
-feature is a `throws` clause.
-It is worth more than its `match` sibling because the sibling could be read as a statement about match
-arms, and this cannot be read as anything but a statement about the terminator: `errorReturn` is what a
-throwing function returns through, and a site resolver that knows only `ret` finds nothing to guard.
+<!-- test: error.a-wide-return-in-a-throwing-function-is-refused -->
+⭐ **THE GENERAL FORM OF THE CASE ABOVE.** No `match`, no join — one `return v`, past a check the program never trips,
+in a function whose only distinguishing feature is a `throws` clause. The return is refused (`E3057`) exactly as it is
+in a function that does not throw: `v` may be negative.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -772,31 +609,17 @@ function main() returns ExitCode
 	return 7
 end 'main'
 ```
-```exitcode
-2
+```maxoncstderr
+error E3057: <fragment>:8:9: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
-```stderr
-panic at throws-plain-return-is-guarded.test:9: Range check failed: value outside typealias 'ExitCode'
-Stack trace:
-  in getValue
-  in main
-  in mrt_start
+```Maxoncstderr:x64-windows
+error E3057: <fragment>:8:9: the value may not fit ExitCode (0 to 4294967295); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
-<!-- test: try-otherwise-nonliteral-fallback-is-guarded -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-⭐ **THE `try` MERGE IS A MERGE LIKE THE OTHERS.** The continuation phi is named off the callee's return
-type, so it claims `Num`; the ok edge earns that claim (the callee guards its own `return`), but a VARIABLE
-fallback earns nothing — only a LITERAL fallback is checked, and only at compile time. Without the claim
-withheld, `5000` would reach a `returns Num` caller's `return` wearing `Num`, and the guard would be elided
-on it.
-
-⚠ Its other half shows in the emitted code (`--emit-ir`) of the whole `otherwise 0` corpus, and nothing
-in the suite pins it: the claim is withheld
-per EDGE, not per construct, so a literal fallback still proves and still elides. Both halves are needed
-— guarding every `trycont` would pass this case and be wrong. ⛔ `in-range-join-is-guarded-and-passes`
-is NOT the elision half; a runtime case cannot distinguish an emitted
-guard from an elided one on a value the range admits (see its own header). Only the emitted code can.
+<!-- test: error.a-nonliteral-fallback-past-the-range-is-refused -->
+**ONLY A LITERAL FALLBACK IS CHECKED WHERE IT IS WRITTEN.** `otherwise 0` is a literal, which the compiler holds to
+the range. A variable fallback must be proven inside it as any other value is: `w * 5` is a product that may be
+past `Num`, so it is refused (`E3057`) at the fallback.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -818,7 +641,7 @@ function wide(n Integer) returns Integer
 end 'wide'
 
 function pick(b bool) returns Num
-	let w = wide(1000) as Num
+	let w = try wide(1000) as Num otherwise panic("out of range")
 	return try mk(b) otherwise w * 5
 end 'pick'
 
@@ -828,15 +651,8 @@ function main() returns ExitCode
 	return 7
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at try-otherwise-nonliteral-fallback-is-guarded.test:22: Range check failed: value outside typealias 'Num'
-Stack trace:
-  in pick
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:23:31: the result of '*' may be above the maximum of Num, 1000; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: error.main-returning-an-authors-exit-code-wider-than-the-builtin-is-refused -->

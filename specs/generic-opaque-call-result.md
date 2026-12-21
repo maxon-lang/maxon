@@ -1,7 +1,7 @@
 ---
 feature: generic-opaque-call-result
 status: stable
-keywords: [generics, type-parameter, ownership, layout-descriptor, drop, substitution, dictionary]
+keywords: [generics, type-parameter, ownership, drop, substitution]
 category: type-system
 ---
 
@@ -9,21 +9,16 @@ category: type-system
 
 ## Documentation
 
-A `returns T` hand-off is the callee's `+1` and the caller adopts it
-(`specs/generic-opaque-owned-return.md`). Both halves of that sentence are about the CALLER when
-the caller is itself a shared generic body, and each has its own obligation:
+A `returns T` hand-off gives the caller an owned value, which it adopts and drops at scope exit. When the caller is itself
+a shared generic body:
 
-- **what the result IS.** A call whose receiver is a generic INSTANCE has its opaque return substituted
-  through that instance — `c.get()` on a `Cell with Num` gives a `Num`. When the instance's argument at
-  that position is the CALLER'S OWN type parameter, the substitution fixes nothing and the result must
-  stay the type parameter it was. An instance over its own parameters is the identity substitution, and
-  a substitution that loses that identity leaves a value the body cannot prove is a `T` — so a
-  `where Element is Equatable` comparison against a genuine `Element` would be refused on a program in which
-  both operands are `Element`.
+- **what the result IS.** A call whose receiver is a generic INSTANCE has its opaque return substituted through that
+  instance: `c.get()` on a `Cell with Num` gives a `Num`. When the instance's argument at that position is the CALLER'S OWN
+  type parameter, the substitution fixes nothing and the result stays the type parameter it was, so a comparison under
+  `where T implements Equatable` against a genuine `T` is accepted, both operands being `T`.
 
-- **what the result OWES.** The adopted `+1` is released at scope exit through the descriptor-gated
-  `__drop_type_param`, so a body that adopts one needs a layout descriptor — the same reservation a
-  move-out (`pop`/`remove`) and a borrowed-`T` return already carry.
+- **what the result OWES.** The adopted value is dropped once at scope exit, for an instantiation that owns heap and for a
+  trivial one alike.
 
 ## Tests
 
@@ -136,73 +131,4 @@ end 'main'
 ```
 ```exitcode
 0
-```
-
-### A record whose `Self` IS its own instance keeps its type parameter opaque
-
-A declared `type Array` is its `__ManagedMemory`, so `Self` inside its body is the INSTANCE over the
-declaration's own parameters rather than the base
-(`specs/array-declared-record.md`). A sibling call declared `returns Element` therefore has its
-result substituted through `Array with Element` — the identity — and must come back as `Element`.
-Substituted to anything else, `mine == element` under `where Element is Equatable` is refused with
-*"requires an argument of type 'Element' … not a concrete value"* on a program whose operands are both
-`Element`.
-
-The program's own answer comes through the compiler's `Array` surface, which is what a user-declared
-`Array` member still falls through to; what this case pins is that the declared body COMPILES and the
-record it describes is destroyed exactly once.
-
-<!-- test: a-self-is-its-own-instance-record-keeps-its-parameter-opaque -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-```maxon
-enum BagError implements Error
-	oob
-end 'BagError'
-
-type Array uses Element implements BuiltinArrayLiteral
-	export typealias ElementMemory = __ManagedMemory with Element
-	export var managed as ElementMemory
-
-	static function init(mutates managed ElementMemory) returns Self
-		return Self{managed: managed}
-	end 'init'
-
-	static function create() returns Self
-		return Self{}
-	end 'create'
-
-	function count() returns ElementIndex
-		return managed.length()
-	end 'count'
-
-	function at(i ElementIndex) returns Element throws BagError
-		return try managed.get(i) otherwise throw BagError.oob
-	end 'at'
-end 'Array'
-
-extension Array where Element implements Equatable
-	function contains(element Element) returns bool
-		let mine = try at(0) otherwise return false
-		return mine == element
-	end 'contains'
-end 'Array'
-
-typealias StrArray = Array with String
-
-function main() returns ExitCode
-	let b = StrArray.create(0)
-	b.push("a stored string long enough to force a heap allocation")
-	if not b.contains("a stored string long enough to force a heap allocation") 'missing'
-		return 1
-	end 'missing'
-	print("found\n")
-	return b.count() as ExitCode
-end 'main'
-```
-```exitcode
-1
-```
-```stdout
-found
 ```

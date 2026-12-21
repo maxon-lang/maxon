@@ -9,34 +9,43 @@ category: organization
 
 ## Documentation
 
-Namespaces are derived from the file's location in the directory structure. Functions can be exported to make them available to other files.
+A namespace is a module: the directory a file sits in. The files of one directory declare their top-level names into one namespace, and another module's names are always written qualified by its path.
 
 ### File-Based Namespaces
 
-The namespace of a file is determined by its path:
-- `math.maxon` in root → the root namespace, qualified as `export` (`export.add`, `export.Score`)
-- `utils/helpers.maxon` → namespace `utils`
-- `stdlib/fmt/integer.maxon` → namespace `stdlib.fmt`
+The module of a file is determined by its directory:
+- `math.maxon` in the project root → the root module, whose names another module writes `export.name` (`export.add`, `export.Score`)
+- `utils/helpers.maxon` → module `utils`, whose names another module writes `utils.name`
+- `net/http/parse.maxon` → module `net.http`, written `net.http.parse()`
 
 A namespace declares each top-level name once, whatever the name's kind or visibility, and a bare name
 resolves to the reading file's own namespace before any other (`top-level-name-scope.md`).
 
-### Export Keyword
+### Visibility
 
-Use `export` to make functions visible outside the file:
+A declaration with no mark belongs to its module alone. `export` makes it visible to the tree rooted at the module's parent,
+and `public` to every module:
 
 ```maxon
-typealias Score = int(i64.min to i64.max)
+export typealias Score = int(i64.min to i64.max)
 
 export function public_add(a Score, b Score) returns Score
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'public_add'
 
 function private_helper(x Score) returns Score
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'private_helper'
+
+function main() returns ExitCode
+	return try public_add(1, b: private_helper(3)) as ExitCode otherwise panic("out of range")
+end 'main'
 ```
-Only `public_add` can be called from other directories. `private_helper` is unmarked.
+```exitcode
+7
+```
+`public_add` can be called from the other directories of the tree its module's parent roots. `private_helper` is unmarked,
+and no other module calls it.
 
 ### Example
 
@@ -46,15 +55,15 @@ File: `math/operations.maxon`
 typealias Score = int(i64.min to i64.max)
 
 function add(a Score, b Score) returns Score
-	return a + b
+	return try a + b otherwise panic("out of range")
 end 'add'
 
 function multiply(x Score, y Score) returns Score
-	return x * y
+	return try x * y otherwise panic("out of range")
 end 'multiply'
 
 function main() returns ExitCode
-	return add(3, b: 4) // Called from within same file
+	return try add(3, b: 4) as ExitCode otherwise panic("out of range") // Called from within same file
 end 'main'
 ```
 ```exitcode
@@ -192,13 +201,12 @@ end 'main'
 
 
 <!-- test: multi-segment-namespace-resolves -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-A function declared in a nested user directory `lib/inner/leaf.maxon` is reachable via its full multi-segment qualified name `lib.inner.deepHelper`. The parser walks the dotted chain greedily and resolves against the registered function name; if the qualified callee matches `funcReturnTypes` it routes through the qualified-call path without first looking for a struct or local variable.
+A `public` function declared in a nested user directory `lib/inner/leaf.maxon` is reachable from a module outside its tree via its full multi-segment qualified name `lib.inner.deepHelper`: the chain of directory names, then the function.
 ```maxon
 // --- file: lib/inner/leaf.maxon
-export typealias Integer = int(i64.min to i64.max)
+public typealias Code = int(0 to 125)
 
-export function deepHelper() returns Integer
+public function deepHelper() returns Code
 	return 42
 end 'deepHelper'
 
@@ -212,9 +220,8 @@ end 'main'
 ```
 
 
-<!-- test: error.cross-file-bare-name-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-When two different directories both export a function with the same bare name, a third file's unqualified call is ambiguous. E3095 instructs the user to qualify the call with the appropriate directory namespace. The compiler emits exactly the message pinned below.
+<!-- test: error.cross-file-bare-name-of-two-modules-names-both -->
+When two different directories both export a function with the same bare name, a third file's unqualified call finds neither: another module's names are always qualified by its path. E3004 names both candidates, so the user qualifies the call with the directory namespace of the one meant.
 ```maxon
 // --- file: alpha/dup.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -224,6 +231,8 @@ export function duplicate() returns Integer
 end 'duplicate'
 
 // --- file: beta/dup.maxon
+export typealias Integer = int(i64.min to i64.max)
+
 export function duplicate() returns Integer
 	return 2
 end 'duplicate'
@@ -234,7 +243,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3095: app/specs/namespaces/error.cross-file-bare-name-ambiguous.maxon:16:9: Ambiguous bare-name call to 'duplicate': more than one visible declaration matches it. Qualify it as one of: alpha.duplicate, beta.duplicate
+error E3004: app/<fragment>:18:9: call to undefined function 'duplicate': a declaration of another module is named with its module, as 'alpha.duplicate' or 'beta.duplicate'
 ```
 
 <!-- test: bare-sibling-instance-method-call-injects-self -->

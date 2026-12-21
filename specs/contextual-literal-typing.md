@@ -47,19 +47,20 @@ end 'main'
 1
 ```
 
-### No Int/Float Mixing
+### An Integer Beside a Float
 
-Comparisons between int and float types require explicit casts:
+An integer beside a float in a comparison, or in `+ - * /`, is converted to the float, and an integer constant where a float
+is expected is its double. A float never becomes an integer implicitly:
 
 ```text
 let x = 5
 let y = 5.0
-if x == y 'check'    // Error: type mismatch
+if x == y 'check'    // compares 5.0 with 5.0
   return 1
 end 'check'
 ```
 
-To compare, cast explicitly:
+A cast is still accepted, and says it:
 
 ```maxon
 typealias Decimal = float(f64.min to f64.max)
@@ -110,8 +111,8 @@ end 'main'
 1
 ```
 
-<!-- test: int-vs-float-error -->
-<!-- skip: language difference: an integer beside a float in `+ - * /` or a comparison converts to the float (docs/SUBSET.md, Floats) -->
+<!-- test: an-int-compared-with-a-float-variable-converts-to-the-float -->
+An integer beside a float in a comparison is its double, so `5 == 5.0` holds and the check returns 1.
 ```maxon
 function main() returns ExitCode
 	let x = 5
@@ -122,12 +123,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3005: specs/contextual-literal-typing/int-vs-float-error.maxon:5:7: type mismatch: 'cannot compare int with float'
+```exitcode
+1
 ```
 
-<!-- test: float-vs-int-error -->
-<!-- skip: language difference: an integer beside a float in `+ - * /` or a comparison converts to the float (docs/SUBSET.md, Floats) -->
+<!-- test: a-float-compared-with-an-int-variable-converts-the-int -->
+The same comparison with the float on the left: the integer on the right is its double.
 ```maxon
 function main() returns ExitCode
 	let x = 5.0
@@ -138,12 +139,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3005: specs/contextual-literal-typing/float-vs-int-error.maxon:5:7: type mismatch: 'cannot compare float with int'
+```exitcode
+1
 ```
 
-<!-- test: int-literal-vs-float-error -->
-<!-- skip: language difference: an integer beside a float in `+ - * /` or a comparison converts to the float (docs/SUBSET.md, Floats) -->
+<!-- test: a-float-compared-with-an-int-literal-converts-the-literal -->
+An integer literal beside a float is the double of its value.
 ```maxon
 function main() returns ExitCode
 	let x = 5.0
@@ -153,12 +154,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3005: specs/contextual-literal-typing/int-literal-vs-float-error.maxon:4:7: type mismatch: 'cannot compare float with int'
+```exitcode
+1
 ```
 
-<!-- test: float-literal-vs-int-error -->
-<!-- skip: language difference: an integer beside a float in `+ - * /` or a comparison converts to the float (docs/SUBSET.md, Floats) -->
+<!-- test: an-int-compared-with-a-float-literal-converts-to-the-float -->
+An integer beside a float literal is its double.
 ```maxon
 function main() returns ExitCode
 	let x = 5
@@ -168,8 +169,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3005: specs/contextual-literal-typing/float-literal-vs-int-error.maxon:4:7: type mismatch: 'cannot compare int with float'
+```exitcode
+1
 ```
 
 <!-- test: explicit-cast-int-to-float -->

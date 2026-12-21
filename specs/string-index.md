@@ -364,17 +364,15 @@ end 'main'
 ```
 
 <!-- test: an-inverted-slice-range-aborts -->
-<!-- skip: language difference: the String's slice is bounded by this compiler's own check, whose panic is the runtime's, where maxon's names the precondition of its library's sliceBytes (docs/DIFFERENCES.md: A panic inside the library reports this library's file, line and message) -->
 ### An inverted range ends the process
-`end` before `start` would ask for a negative number of bytes.
-
-⚠ **THE GUARD THAT ANSWERS IS THE CORPUS'S OWN.** `slice` is `stdlib/String.maxon`'s, so the guard
-that answers is the corpus's own `sliceBytes` precondition.
+`end` before `start` would ask for a negative number of bytes, and the slice's own bound check ends the process. The
+two indices are bound before the slice, since a slice lends from the values it is given.
 ```maxon
 function main() returns ExitCode
 	let s = "hello world"
 	let a = try s.findFirst("world") otherwise s.endIndex()
-	let bad = s.slice(a, endIndex: s.startIndex())
+	let first = s.startIndex()
+	let bad = s.slice(a, endIndex: first)
 	print("{bad}\n")
 	return 0
 end 'main'
@@ -383,26 +381,24 @@ end 'main'
 2
 ```
 ```stderr
-panic at String.maxon:350: String.sliceBytes: caller guarantees 0 <= start <= end <= byteLength()
+panic: string slice out of bounds
 Stack trace:
-  in String.sliceBytes
-  in String.slice
   in main
   in mrt_start
 ```
 
 <!-- test: an-index-from-a-longer-string-aborts -->
-<!-- skip: language difference: the String's slice is bounded by this compiler's own check, whose panic is the runtime's, where maxon's names the precondition of its library's sliceBytes (docs/DIFFERENCES.md: A panic inside the library reports this library's file, line and message) -->
 ### An index of ANOTHER string is out of range here
 An index is an ordinary value and nothing ties it to the string it came from, so this is reachable from
 source rather than hypothetical: byte 20 of a 24-byte string is past the end of a 2-byte one, and slicing
-to it would read out of the buffer. As in its twin above, the guard that answers is the corpus's.
+to it would read out of the buffer. As in its twin above, the slice's own bound check ends the process.
 ```maxon
 function main() returns ExitCode
 	let long = "hello world that is long"
 	let short = "hi"
 	let far = try long.findFirst("long") otherwise long.endIndex()
-	let oob = short.slice(short.startIndex(), endIndex: far)
+	let first = short.startIndex()
+	let oob = short.slice(first, endIndex: far)
 	print("{oob}\n")
 	return 0
 end 'main'
@@ -411,10 +407,8 @@ end 'main'
 2
 ```
 ```stderr
-panic at String.maxon:350: String.sliceBytes: caller guarantees 0 <= start <= end <= byteLength()
+panic: string slice out of bounds
 Stack trace:
-  in String.sliceBytes
-  in String.slice
   in main
   in mrt_start
 ```
@@ -530,28 +524,36 @@ end 'main'
 3,4
 ```
 
-<!-- test: error.a-user-may-not-declare-the-string-index-type -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-### `StringIndex` is a name the compiler owns
-⭐ **THE RESERVATION IS WHAT KEEPS A USER'S LAYOUT OUT OF `slice`.** A user's `type StringIndex` in the
-same bucket would have `slice` read a box through the user's field offsets. The corpus's declaration is
-the only one, under the BARE name — so the reservation is the ordinary one every other corpus-declared
-builtin name carries (`String`, `Character`, `Ordering`): admitted from `stdlib/`, refused from a user
-file.
+<!-- test: a-programs-own-string-index-type-leaves-the-librarys-untouched -->
+### A program's `type StringIndex` is its own
+A program's module is its own namespace, so a `type StringIndex` of the program is a different type from the library's:
+the program's value is built from the program's own static, and `slice` still takes the library's indices.
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
 type StringIndex
-	var a as Integer
+	export var a as Integer
+
+	static function create(a Integer) returns Self
+		return Self{a: a}
+	end 'create'
 end 'StringIndex'
 
 function main() returns ExitCode
-	print("{"hi".byteLength()}\n")
+	let mine = StringIndex.create(3)
+	let s = "hello world"
+	let first = s.startIndex()
+	let last = s.endIndex()
+	let sub = s.slice(first, endIndex: last)
+	print("{mine.a} {sub}\n")
 	return 0
 end 'main'
-
-typealias Integer = int(i64.min to i64.max)
 ```
-```maxoncstderr
-error E2015: <fragment>:2:6: Unsupported: a declaration of the type name 'StringIndex', which the compiler owns — its one meaning comes from the compiler itself or from the stdlib module that declares it, and the compiler has no namespace to tell a user declaration of the name apart from that one
+```exitcode
+0
+```
+```stdout
+3 hello world
 ```
 
 <!-- test: error.slice-needs-an-index-not-an-integer -->
@@ -596,7 +598,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:5:12: Unsupported: `StringIndex` member 'offset' — the compiler provides charIndex/bytePos; that list IS the surface, so nothing else is served here
+error E2015: <fragment>:5:12: Unsupported: `StringIndex` member 'offset' — the compiler provides bytePos/charIndex/clone/compare/equals; that list IS the surface, so nothing else is served here
 ```
 
 ### A throwing search written without `try` names the search

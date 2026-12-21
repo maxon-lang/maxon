@@ -42,6 +42,8 @@ type Wire
 	var client as net.TcpClient
 	var link as WireLink
 	var outcome as Outcome
+	// alerted is whether the last readInto ended a secure link that failed, and sent the alert that failure queued.
+	var alerted as bool
 	// The answer being sent: its head, and its body where that is at most MostCopiedBodyBytes. It is kept from one answer
 	// to the next, so writing an answer allocates nothing, and given back with the connection's read buffer once the
 	// connection has been idle IdleBufferGraceMs (conn.maxon).
@@ -52,7 +54,7 @@ type Wire
 	var sealed as ByteArray
 
 	static function over(consumes client net.TcpClient, consumes link WireLink) returns Wire
-		return Wire{client: client, link: link, outcome: Outcome.kept, out: ByteArray.create(0), raw: ByteArray.create(0), sealed: ByteArray.create(0)}
+		return Wire{client: client, link: link, outcome: Outcome.kept, alerted: false, out: ByteArray.create(0), raw: ByteArray.create(0), sealed: ByteArray.create(0)}
 	end 'over'
 
 	// giveBack gives back the buffers an idle connection holds no use for until its next request.
@@ -65,9 +67,11 @@ type Wire
 	// readInto reads what has come on the socket into arrived: the bytes themselves, or, on a secure link, the plaintext of the
 	// records among them, after the records they call for (a handshake's flight) are sent under writeDeadlineMs. A read that
 	// takes count bytes of the socket is read(count) whatever it gave. A secure link whose peer sent its close_notify, or that
-	// failed, is ended: a failure's alert is sent first and the outcome is broken. Where opens is false, as for a connection that
-	// lingers before its close, the bytes go into arrived as they came, unopened.
+	// failed, is ended: a failure's alert, where it queued one, is sent first, and alerted says it went out whole, so the
+	// connection lingers before its close as after a refusal; a send that failed breaks the outcome. Where opens is false, as
+	// for a connection that lingers before its close, the bytes go into arrived as they came, unopened.
 	function readInto(mutates self, mutates arrived ByteArray, most stream.ReadCapacity, opens bool, writeDeadlineMs net.SocketDeadlineMs) returns net.ReadInto
+		self.alerted = false
 		match consumes exchange(self.link, value: WireLink.plain) 'link'
 			plain then return try self.client.readAvailableInto(arrived, most: most) otherwise net.ReadInto.ended
 			secure(connection) then return self.readSecure(connection, arrived: arrived, most: most, opens: opens, writeDeadlineMs: writeDeadlineMs)
@@ -89,13 +93,12 @@ type Wire
 		end 'got'
 		if count > 0 'came'
 			try tls.feed(self.raw) otherwise 'failed'
-				self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
-				self.outcome = Outcome.broken
+				self.alerted = self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
 				self.link = WireLink.secure(tls)
 				return net.ReadInto.ended
 			end 'failed'
 			arrived.append(tls.takePlaintext())
-			self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
+			_ = self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
 		end 'came'
 		let peerClosed = tls.hasPeerClosed()
 		self.link = WireLink.secure(tls)
@@ -103,19 +106,21 @@ type Wire
 		return got
 	end 'readSecure'
 
-	// sendRecords sends the records the connection queued, under writeDeadlineMs; a send that fails breaks the outcome.
-	function sendRecords(mutates self, mutates connection tls.TlsConnection, writeDeadlineMs net.SocketDeadlineMs)
+	// sendRecords sends the records the connection queued, under writeDeadlineMs; a send that fails breaks the outcome. It
+	// gives whether records were queued and went out whole.
+	function sendRecords(mutates self, mutates connection tls.TlsConnection, writeDeadlineMs net.SocketDeadlineMs) returns bool
 		self.sealed.truncate(0)
 		connection.takeRecords(self.sealed)
-		if self.sealed.isEmpty() then return
+		if self.sealed.isEmpty() then return false
 		try self.client.setWriteDeadline(writeDeadlineMs) otherwise 'gone'
 			self.outcome = Outcome.broken
-			return
+			return false
 		end 'gone'
 		_ = try self.client.sendAll(self.sealed) otherwise 'unsent'
 			self.outcome = Outcome.broken
-			return
+			return false
 		end 'unsent'
+		return true
 	end 'sendRecords'
 
 	// send sends the answer written in out, and then `body`, in one vectored send where there is a body, under the write
@@ -164,7 +169,7 @@ type Wire
 				return
 			end 'bodyUnsealed'
 		end 'bodied'
-		self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
+		_ = self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
 		self.link = WireLink.secure(tls)
 	end 'sendSecure'
 
@@ -212,11 +217,11 @@ type Wire
 			end 'unsealed'
 			chunks = try chunks + 1 otherwise 0
 			if chunks == SealedFileChunksASend 'batch'
-				self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
+				_ = self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
 				chunks = 0
 			end 'batch'
 		end 'chunks'
-		if self.outcome != Outcome.broken then self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
+		if self.outcome != Outcome.broken then _ = self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
 		closeFile(reading)
 		self.link = WireLink.secure(tls)
 	end 'sendFileSecure'
@@ -233,7 +238,7 @@ type Wire
 	function shutdownSecure(mutates self, consumes connection tls.TlsConnection, writeDeadlineMs net.SocketDeadlineMs) returns bool
 		var tls = connection
 		try tls.sealNotify() otherwise ignore
-		self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
+		_ = self.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
 		self.link = WireLink.secure(tls)
 		return self.shutdownSocket()
 	end 'shutdownSecure'
@@ -275,7 +280,7 @@ function notifyClose(mutates wire Wire, consumes connection tls.TlsConnection, w
 	var tls = connection
 	if not tls.isEstablished() or wire.outcome == Outcome.broken then return
 	try tls.sealNotify() otherwise return
-	wire.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
+	_ = wire.sendRecords(tls, writeDeadlineMs: writeDeadlineMs)
 end 'notifyClose'
 
 // closeFile closes an open file a server does not send, or no more of.

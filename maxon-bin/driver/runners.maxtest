@@ -403,6 +403,79 @@ test 'a program parked at its deadline is reported with the dump of its runtime 
 	requireDump(report, route: "by the runner")
 end 'a program parked at its deadline is reported with the dump of its runtime state'
 
+// childWaitSource starts itself as a child that sleeps far past table.toolDeadlineMs and waits for it, and says its point is reached
+// as acceptSource does: main's first wait after it starts the coroutine is the park on the child's end, which nothing ends.
+function childWaitSource() returns String
+	return "function markParked()\n\t{reachedToken}\nend 'markParked'\n\nfunction main() returns ExitCode\n\tif CommandLine.args().count() > 1 'child'\n\t\tsleep(60000)\n\t\treturn 0\n\tend 'child'\n\tlet own = try Process.executablePath() otherwise return 1\n\tvar arguments = StringArray.create(0)\n\targuments.push(\"child\")\n\tvar child = try StreamingSubprocess.spawn(Executable.path(own), arguments: arguments) otherwise return 1\n\tlet marking = async markParked()\n\t_ = try child.wait() otherwise 0\n\tawait marking\n\treturn 0\nend 'main'\n"
+end 'childWaitSource'
+
+// childWaitWords is what the dump of a program of a target says of the entry of a child that runs, which on Linux is the relay of its
+// reaper: a poll of it says only that no end is there unread.
+function childWaitWords(target ast.Target) returns String
+	return match target.system 'system'
+		windows gives ", child running"
+		macos gives ", child running"
+		linux gives ", child no end unread"
+		wasi gives panic("runners: a program for wasm32-wasi starts no child")
+	end 'system'
+end 'childWaitWords'
+
+// requireChildDump holds the report of a program of a target that the deadline ended while it was parked on its child's end to the
+// dump of its runtime state: the line of the child's entry with what a look at the child found, and the line of the green thread
+// parked on it with how long it has waited.
+function requireChildDump(report String, target ast.Target, route String)
+	for wanted in ["maxon: SIGQUIT: runtime state\n", ": process, read green thread 0x", childWaitWords(target), " waiting, id ", ", parked ", " ns ago or less:", "maxon: SIGQUIT: end of runtime state"] 'wanted'
+		if not findText(report, needle: wanted).isSome() then panic("runners: the report of a program parked on its child at its deadline, run {route}, holds no `{wanted}`: {report}")
+	end 'wanted'
+end 'requireChildDump'
+
+test 'a program parked on its child at its deadline is reported with the child running and how long it parked'
+	let made = TestDirectory.make(runnerUse, of: "child-parked")
+	let report = timedOutOf(heldRun("childparked", source: childWaitSource(), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the program parked on its child", target: hostTarget(), runner: TargetRunner.native), what: "the program parked on its child")
+	requireChildDump(report, target: hostTarget(), route: "by the runner")
+end 'a program parked on its child at its deadline is reported with the child running and how long it parked'
+
+test 'a Linux program parked on its child at its deadline is reported through WSL with the child and how long it parked'
+	let host = wslHost()
+	if not host.isSome() then return
+	let linux = host.unwrap()
+	let made = TestDirectory.make(runnerUse, of: "wsl-child-parked")
+	let report = timedOutOf(heldRun("wsl-child-parked", source: childWaitSource(), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the Linux program parked on its child", target: linux.target, runner: linux.runner), what: "the Linux program parked on its child")
+	requireChildDump(report, target: linux.target, route: "through WSL")
+end 'a Linux program parked on its child at its deadline is reported through WSL with the child and how long it parked'
+
+// runSubprocessSource runs a child through a collected run, which starts no coroutine and parks on nothing.
+function runSubprocessSource() returns String
+	return "function main() returns ExitCode\n\tlet own = try Process.executablePath() otherwise return 1\n\t_ = try Subprocess.run(Executable.path(own), arguments: StringArray.create(0), deadline: 1000) otherwise return 2\n\treturn 0\nend 'main'\n"
+end 'runSubprocessSource'
+
+// A deadline a caller states, which runDeadlineMs gives whatever the link calls for.
+let statedDeadlineMs = 2500 as Count
+
+// requireRunDeadline compiles source as name and holds the deadline that the runners give its executable to what its link calls for,
+// and to what a caller states where one does.
+function requireRunDeadline(shared SharedRuntime, made TestDirectory, name String, source String, startsHostProcess bool)
+	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
+	try File.writeText(try FilePath.from(file) otherwise panic("runners: {file} is not a path"), content: source.replace(reachedToken, with: "")) otherwise panic("runners: cannot write {file}")
+	var errs = diag.ErrorList.create(0)
+	let compiled = compileForTest(shared, file: file, output: stagedExecutable(made.path, name: name, target: hostTarget()), verifies: false, keepsIr: false, errs: errs)
+	if errs.count() > 0 then panic("runners: {name} does not compile: {joinErrors(errs)}")
+	if compiled.generated.startsHostProcess != startsHostProcess then panic("runners: the link of {name} says it starts a process of the host: {compiled.generated.startsHostProcess}")
+	let wanted = hostProcessDeadlineMs if startsHostProcess else testRunDeadlineMs
+	let given = runDeadlineMs(Option.none, startsHostProcess: compiled.generated.startsHostProcess)
+	if given != wanted then panic("runners: {name} runs under {given} ms, not {wanted}")
+	if runDeadlineMs(Option.some(statedDeadlineMs), startsHostProcess: compiled.generated.startsHostProcess) != statedDeadlineMs then panic("runners: a stated deadline does not win over the link of {name}")
+end 'requireRunDeadline'
+
+test 'a program whose link starts a process of the host has the long deadline, and one that starts none the short'
+	var made = TestDirectory.make(runnerUse, of: "run-deadline")
+	let shared = prepareSharedRuntime(hostTarget(), given: made.process.options(project.findHome()))
+	requireRunDeadline(shared, made: made, name: "streams", source: childWaitSource(), startsHostProcess: true)
+	requireRunDeadline(shared, made: made, name: "collects", source: runSubprocessSource(), startsHostProcess: true)
+	requireRunDeadline(shared, made: made, name: "listens", source: acceptSource(), startsHostProcess: false)
+	made.ended()
+end 'a program whose link starts a process of the host has the long deadline, and one that starts none the short'
+
 test 'a fed program parked at its deadline is reported with the dump of its runtime state'
 	let made = TestDirectory.make(runnerUse, of: "fed-parked")
 	var environment = StringArray.create(0)

@@ -1,57 +1,30 @@
 ---
-feature: refcount-param-field-borrow-forward
-status: selfhosted
-keywords: [refcount, borrow, param, self, field, iterator, forward, memory, leak]
+feature: forward-param-field-borrow
+status: stable
+keywords: [clone, forward, try, self, field, memory, leak]
 category: memory-safety
 ---
 
-# Refcount: Forwarding a Param/Self-Field-Owned Borrow Through a Try-Wrapper
+# Forwarding an Element Read From a Field Through a Try-Wrapper
 
 ## Documentation
 
-A method that returns an interior view of one of its receiver's fields —
-`return cursor.current()`, where `cursor` is a field of the borrowed `self` — hands
-back a *borrow*: the field's container owns the occupant, and the container OUTLIVES
-the call (the caller passed `self` in and holds it). Such a method is itself
-borrow-returning, so its callers borrow the result and never release it.
+A method that returns an element of a container its receiver holds returns a clone (`return t.clone()`): the container
+keeps its element and the caller owns the copy, so a method that returns the result of such a call forwards an owned
+value and nothing is shared. A wrapper written `return try consume()` hands its caller exactly what `consume` returned, once
+per call, and the program neither drops a forwarded value twice nor leaves one behind.
 
-The gap this test guards is the **forward across a call boundary**. When a wrapper
-returns the *result* of a param-field-owned borrow function —
-
-```text
-function consumeExpecting() returns Token throws E
-	return try consume()   // consume: `return cursor.current()`, a self-field borrow
-end
-```
-
-— `consumeExpecting` is itself borrow-returning (its callers borrow), yet the
-returned-borrow retain that a **torn-down-local** element forward needs
-(`CommandLine.optionValue`'s `return parts.get(1)`, whose local `parts` dies at
-return) fires here too. That retain is a stranded `+1`: the caller borrows the
-param-owned container and never releases it, so every forwarded element leaks at
-`rc>0`.
-
-The compiler classifies such wrappers (`funcReturnsParamBorrow`, a strict subset of the
-borrow set whose every return roots in a PARAMETER's interior — a param-rooted load,
-or a forward of a borrow call whose receiver roots in a param) and suppresses the
-forward's retain, so the whole chain stays a clean borrow. A torn-down-local element
-forward keeps its retain (its source really does die at return, and its receiver
-roots in a local allocation, not a param), so this is scoped to genuinely-outliving
-param/self-field sources.
-
-This test builds a lexer-like type over an `Array` field iterated by an
-`ArrayIterator` field, forwards the iterator's `current()` borrow through a
-non-inlined `consumeExpecting` try-wrapper called in a loop, and borrows each
-result. Under the leak gate the forward must not leak: the program exits with the sum
-of the borrowed tokens' fields mod 256 (`903 mod 256 = 135`) — a stranded retain would
-leak a token per call and the leak gate would exit 101 instead.
+This test builds a lexer-like type over an `Array` field read through an index field, forwards the clone `consume()`
+returns through a `consumeExpecting` try-wrapper called in a loop, and sums the tokens' fields: the program exits with the
+sum mod 256 (`903 mod 256 = 135`).
 
 ## Tests
 
 <!-- test: forward-param-field-borrow -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-Forwarding a self-field-owned iterator borrow through a try-wrapper must not retain.
+A result a method reads out of a field of its receiver is a clone, an owned value, so a try-wrapper that forwards it hands the caller that value: `consumeExpecting` returns what `consume` returns, once per call, and no token is dropped twice or left behind.
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
 enum IterErr implements Error
 	stop
 end 'IterErr'
@@ -66,79 +39,66 @@ end 'Tok'
 
 typealias TokBuf = Array with Tok
 
-typealias TokCur = ArrayIterator with Tok
-
 type Lex
 	var toks as TokBuf
-	var cur as TokCur
+	var pos as ElementIndex
 	var counter as Integer
 
-	static function create() returns Self throws IterErr
-		let toks = TokBuf.create(0)
+	static function create() returns Self
+		var toks = TokBuf.create(0)
 		for i in 0 upto 200 'fill'
 			toks.push(Tok.make(i))
 		end 'fill'
-		let cur = try toks.cursor() otherwise throw IterErr.stop
-		return Self{toks: toks, cur: cur, counter: 0}
+		return Self{toks: toks, pos: 0, counter: 0}
 	end 'create'
 
-	// Returns cur.current() (a borrow of the self-field-owned token array). The
-	// counter arithmetic keeps this over the inline budget so it stays a standalone
-	// borrow-returning function, mirroring the large real Parser.consume.
-	function consume() returns Tok throws IterErr
-		counter = counter + 1
-		counter = counter + 2
-		counter = counter + 3
-		counter = counter + 4
-		counter = counter + 5
-		counter = counter + 6
-		counter = counter + 7
-		counter = counter + 8
-		counter = counter + 9
-		counter = counter + 10
-		let t = cur.current()
-		try cur.advance() otherwise throw IterErr.stop
-		return t
+	function consume(mutates self) returns Tok throws IterErr
+		counter = try counter + 1 otherwise panic("out of range")
+		counter = try counter + 2 otherwise panic("out of range")
+		counter = try counter + 3 otherwise panic("out of range")
+		counter = try counter + 4 otherwise panic("out of range")
+		counter = try counter + 5 otherwise panic("out of range")
+		counter = try counter + 6 otherwise panic("out of range")
+		counter = try counter + 7 otherwise panic("out of range")
+		counter = try counter + 8 otherwise panic("out of range")
+		counter = try counter + 9 otherwise panic("out of range")
+		counter = try counter + 10 otherwise panic("out of range")
+		let t = try toks.get(pos) otherwise throw IterErr.stop
+		pos = try pos + 1 otherwise panic("out of range")
+		return t.clone()
 	end 'consume'
 
-	// Mirrors Parser.consumeExpecting: `return try consume()`. Bloated so it stays
-	// standalone and the returned-borrow retain would land in its own body.
-	function consumeExpecting(tag Integer) returns Tok throws IterErr
-		counter = counter + tag
-		counter = counter + tag
-		counter = counter + tag
-		counter = counter + tag
-		counter = counter + tag
-		counter = counter + tag
-		counter = counter + tag
-		counter = counter + tag
+	function consumeExpecting(mutates self, tag Integer) returns Tok throws IterErr
+		counter = try counter + tag otherwise panic("out of range")
+		counter = try counter + tag otherwise panic("out of range")
+		counter = try counter + tag otherwise panic("out of range")
+		counter = try counter + tag otherwise panic("out of range")
+		counter = try counter + tag otherwise panic("out of range")
+		counter = try counter + tag otherwise panic("out of range")
+		counter = try counter + tag otherwise panic("out of range")
+		counter = try counter + tag otherwise panic("out of range")
 		return try consume()
 	end 'consumeExpecting'
 end 'Lex'
 
 function run() returns Integer throws IterErr
-	let lex = try Lex.create()
+	var lex = Lex.create()
 	var sum = 0 as Integer
 	for _ in 0 upto 40 'loop'
 		let a = try lex.consumeExpecting(1)
-		sum = sum + a.line
+		sum = try sum + a.line otherwise panic("out of range")
 	end 'loop'
 	let b = try lex.consumeExpecting(2)
 	let c = try lex.consumeExpecting(3)
 	let d = try lex.consumeExpecting(4)
-	sum = sum + b.line + c.line + d.line
+	sum = try sum + b.line + c.line + d.line otherwise panic("out of range")
 	return sum
 end 'run'
 
 function main() returns ExitCode
-	// The borrowed token fields sum to 903; the exit code checks the value
-	// AND, via the leak gate, that no forwarded token leaked (a leak would
-	// exit 101 instead of 903 mod 256 = 135).
 	let s = try run() otherwise 0
-	return s mod 256
+	return try (s mod 256) as ExitCode otherwise panic("out of range")
 end 'main'
-
-typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
 135

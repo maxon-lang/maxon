@@ -1,179 +1,27 @@
 ---
 feature: regions-soundness
 status: experimental
-keywords: [region, soundness, result, settled, join, immutable, viewpoint, async, tied, modify, unique]
+keywords: [borrowed, moved, E3900, E3901, E3925, E3926, clone, consumes, mutates, async, frozen, returns borrowed]
 category: semantics
 ---
 
-# Soundness of the inferred capability checker
+# Soundness of ownership at the doors a borrowed value could leave by
 
 ## Documentation
 
-A call result sourced from an unmarked parameter is judged by what the callee's masks settle, at every consumer: a
-store, a constructor field, a send, a capture and a `returns` clause, as well as a call argument. The value the parser
-holds before the masks are known is never more permissive than the settled one. Data of an `immutable` slot stays
-immutable whatever the receiver. An `async` call whose argument carries the caller's mutable data is tied whatever the
-argument's spelling. A nested `modify` over another field demotes every enclosing window's root.
-
-A runtime function is a clean input only once it is audited as handing back memory nothing else reaches:
-`__ManagedMemory.create` and the intrinsics that answer an owned buffer are, so `ByteArray.init` over one is
-returned as `isolated` without a copy; `slice`, which may view the buffer it is given, is not, and a buffer
-bound by a plain `let` is ordinary mutable data. These cases compile in the library tier
-(`<!-- tier: stdlib -->`); `specs/subprocess-builtins.md` pins the same for `subprocessReadAvailable`.
+A value that is only borrowed (a plain parameter, a field of a lent record, a payload a `match` binds over a lent field, an
+element a `for` loop hands out, a captured variable) is never moved out of its owner: giving it to a parameter that consumes it,
+a field, a variable, a tuple, a union payload, a return value or the result of a conditional, a `match` expression or a `try`
+is E3900, and `.clone()` is the copy. A function that returns `borrowed` hands back a place, which is refused at the same doors
+(E3900, E3901) and, when the function made the value itself, at the `return` (E3926); a function value that borrows what it
+captured cannot be returned, stored or given to a coroutine (E3925). A payload moves out of an owned union with `match consumes`. A binding of a
+`borrowed` result lends what it holds and is not written through (E2013). An `async` call lends what it is given, so data the caller still changes is tied to the coroutine unless it is a `.clone()`; a frozen field takes only a frozen
+value, and a type cannot declare a `clone()` of its own (E3006).
 
 ## Tests
 
-<!-- test: a-field-store-of-a-call-result-sourced-from-a-parameter-pins-the-parameter -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`pick` may hand back `p`, so storing its result into a mutable field makes `p` mutable only and the frozen argument is refused.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Holder
-	export var row as Box
-
-	static function create() returns Self
-		return Self{row: Box.create(0)}
-	end 'create'
-end 'Holder'
-
-function pick(p Box, fresh bool) returns Box
-	if fresh 'makeOne'
-		return Box.create(0)
-	end 'makeOne'
-	return p
-end 'pick'
-
-function keep(h Holder, p Box)
-	h.row = pick(p, fresh: false)
-end 'keep'
-
-function main() returns ExitCode
-	var frozen = freeze(Box.create(4))
-	var h = Holder.create()
-	keep(h, p: frozen)
-	h.row.n = 9
-	print("{frozen.n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:35:10: 'keep' writes 'p' (line 29: a result read from it is stored in a writable slot (row)); 'frozen' is immutable
-```
-
-<!-- test: a-returns-mutable-clause-refuses-a-call-result-sourced-from-a-parameter -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-`relay` declares a mutable result but returns what `pick` may hand back from its parameter, so the return is refused.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function pick(p Box, fresh bool) returns Box
-	if fresh 'makeOne'
-		return Box.create(0)
-	end 'makeOne'
-	return p
-end 'pick'
-
-function relay(p Box) returns mutable Box
-	return pick(p, fresh: false)
-end 'relay'
-
-function viaParam(q Box)
-	var r = relay(q)
-	r.n = 5
-end 'viaParam'
-
-function main() returns ExitCode
-	var frozen = freeze(Box.create(7))
-	viaParam(frozen)
-	print("{frozen.n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3209: <fragment>:21:2: a return does not fit the declared result: the returned value is a parameter's data, the result is mutable
-error E3207: <fragment>:31:11: 'viaParam' writes 'q'; 'frozen' is immutable
-```
-
-<!-- test: a-mixed-result-given-a-frozen-argument-is-not-immutable-for-an-immutable-field -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`choose` hands back `p` or a box it also pushed into `spare`, so given a frozen `p` its result is read-only, not immutable, and cannot enter an `immutable` field.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-typealias BoxArray = Array with Box
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function choose(p Box, spare BoxArray, useP bool) returns Box
-	if useP 'direct'
-		return p
-	end 'direct'
-	var extra = Box.create(0)
-	extra.n = 2
-	spare.push(extra)
-	return extra
-end 'choose'
-
-type Pinned
-	var box as frozen with Box
-
-	static function build(first frozen with Box) returns Self
-		return Self{box: first}
-	end 'build'
-
-	function adopt(frozen frozen with Box, spare BoxArray)
-		self.box = choose(frozen, spare: spare, useP: false)
-	end 'adopt'
-
-	function value() returns Tally
-		return self.box.n
-	end 'value'
-end 'Pinned'
-
-function main() returns ExitCode
-	var frozen = freeze(Box.create(1))
-	var spare = BoxArray.create(0)
-	var pinned = Pinned.build(frozen)
-	pinned.adopt(frozen, spare: spare)
-	var alias = try spare.get(0) otherwise panic("main: choose pushed one box")
-	alias.n = 7
-	print("{pinned.value()}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:32:14: cannot store a mutable 'Box' into 'box', which holds an immutable 'Box'; freeze it
-```
-
-<!-- test: a-mixed-join-stored-into-an-immutable-field-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A join of a parameter with fresh data is mutable data, so it cannot enter an `immutable` field, and the caller's mutable box stays unaliased by the field.
+<!-- test: a-join-of-a-parameter-and-fresh-data-is-not-stored-in-a-frozen-field -->
+A conditional that may give a borrowed parameter or fresh data is a plain `Box`, so assigning it to a field that holds `frozen with Box` is a type mismatch and the field never aliases the caller's mutable box.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -189,11 +37,11 @@ end 'Box'
 type Shelf
 	var held as frozen with Box
 
-	static function build(item frozen with Box) returns Self
+	static function build(consumes item frozen with Box) returns Self
 		return Self{held: item}
 	end 'build'
 
-	function put(p Box, flag bool)
+	function put(mutates self, p Box, flag bool)
 		self.held = p if flag else Box.create(1)
 	end 'put'
 
@@ -213,12 +61,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3196: <fragment>:20:15: cannot store a mutable 'Box' into 'held', which holds an immutable 'Box'; freeze it
+error E3005: <fragment>:20:8: cannot assign a value of type 'Box' to field 'held' of 'Shelf', which holds 'frozen with Box'
 ```
 
-<!-- test: data-of-an-immutable-slot-returned-by-a-plain-result-stays-immutable -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`part` returns data of an `immutable` slot; the result stays immutable whatever the receiver, so writing through it is refused.
+<!-- test: a-frozen-field-is-not-returned-as-a-plain-value -->
+`part` returns the `frozen with Box` its record holds from a function declared to return a plain `Box`, which is refused, so frozen data is never handed out as writable.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -234,7 +81,7 @@ end 'Box'
 type Shelf
 	var held as frozen with Box
 
-	static function build(item frozen with Box) returns Self
+	static function build(consumes item frozen with Box) returns Self
 		return Self{held: item}
 	end 'build'
 
@@ -245,7 +92,7 @@ end 'Shelf'
 
 function main() returns ExitCode
 	var pinned = freeze(Box.create(1))
-	var s = Shelf.build(pinned)
+	var s = Shelf.build(pinned.clone())
 	var p = s.part()
 	p.n = 9
 	print("{pinned.n}\n")
@@ -253,7 +100,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3209: <fragment>:20:10: a return does not fit the declared result: 'self.held' is immutable, the result is not `immutable`; declare the result `immutable`
+error E3005: <fragment>:20:3: Cannot return 'frozen with Box' from function declared to return 'Box'
 ```
 
 <!-- test: an-async-over-an-expression-carrying-mutable-data-is-tied -->
@@ -299,54 +146,8 @@ end 'main'
 error E3212: specs/regions-soundness/an-async-over-an-expression-carrying-mutable-data-is-tied.maxon:26:9: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
-<!-- test: a-nested-modify-over-another-field-demotes-the-enclosing-field-window -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-Inside `'inner'` the enclosing `self.left` is read-only.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Pair
-	var left as Box
-	var right as Box
-
-	static function create() returns Self
-		return Self{left: Box.create(0), right: Box.create(0)}
-	end 'create'
-
-	function both()
-		// TODO: modify blocks are not supported in minimaxon
-		modify self.left 'outer'
-			let spare = Box.create(0) as Box
-			// TODO: modify blocks are not supported in minimaxon
-			modify spare 'inner'
-				self.left.n = 5
-			end 'inner'
-		end 'outer'
-	end 'both'
-end 'Pair'
-
-function main() returns ExitCode
-	var pair = Pair.create()
-	pair.both()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:24:5: cannot write 'n' through 'self.left', which is read-only while 'inner' is open
-```
-
-<!-- test: a-unique-method-that-keeps-its-receiver-moves-the-receiver -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`stash` stores `self`, so the call moves `ticket` and the read after it is refused.
+<!-- test: a-noncopyable-method-that-keeps-its-receiver-moves-the-receiver -->
+`stash` takes `consumes self` and stores it, so the call moves `ticket` and the read after it is refused.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -358,7 +159,7 @@ type Token is noncopyable
 		return Self{n: n}
 	end 'create'
 
-	function stash(into TokenArray)
+	function stash(consumes self, mutates into TokenArray)
 		into.push(self)
 	end 'stash'
 end 'Token'
@@ -367,52 +168,14 @@ typealias TokenArray = Array with Token
 
 function main() returns ExitCode
 	let ticket = Token.create(1)
-	let box = TokenArray.create(0)
+	var box = TokenArray.create(0)
 	ticket.stash(box)
 	print("{ticket.n}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:22:10: use of moved value 'ticket': its ownership moved to the parameter 'self' of 'Token.stash', which keeps it
-```
-
-<!-- test: starting-an-async-call-inside-a-modify-window-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-An `async` start inside `'window'` is refused where it is written, whatever the callee does: a coroutine started there could run while `box` is open.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-typealias TallyPromise = Promise with Tally
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function spin() returns Tally
-	Scheduler.yield()
-	return 1
-end 'spin'
-
-function main() returns ExitCode
-	var box = Box.create(0) as Box
-	// TODO: modify blocks are not supported in minimaxon
-	modify box 'window'
-		let later = async spin()
-		box.n = 2
-		_ = await later
-	end 'window'
-	print("{box.n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3205: <fragment>:22:15: cannot wait inside 'window'; another coroutine could run while 'box' is open. Await before or after the block
+error E3102: <fragment>:22:10: use of moved value 'ticket': its ownership moved to parameter 'self'
 ```
 
 <!-- test: a-constructor-field-fed-a-call-result-holds-the-parameter-it-may-hand-back -->
@@ -462,55 +225,8 @@ end 'main'
 1
 ```
 
-<!-- test: error.a-write-through-a-wrapper-built-over-a-call-result-of-a-frozen-argument-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The `Wrapper` holds what `pick` may hand back from the frozen `p`, so writing through it writes frozen data.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Wrapper
-	export var row as Box
-
-	static function create(row Box) returns Self
-		return Self{row: row}
-	end 'create'
-end 'Wrapper'
-
-function pick(p Box, fresh bool) returns Box
-	if fresh 'makeOne'
-		return Box.create(0)
-	end 'makeOne'
-	return p
-end 'pick'
-
-function wrap(p Box) returns Wrapper
-	return Wrapper.create(pick(p, fresh: false))
-end 'wrap'
-
-function main() returns ExitCode
-	var frozen = freeze(Box.create(1))
-	let wrapper = wrap(frozen)
-	wrapper.row.n = 5
-	print("{wrapper.row.n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:35:2: cannot write 'n' through 'wrapper.row', which is read-only
-```
-
-<!-- test: an-immutable-parameter-fed-a-call-result-pins-the-parameter-it-may-hand-back -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`take` declares `immutable`, and `pick` may hand back `p`, a parameter `relay` has not decided is frozen, so the result is read-only and `take` refuses it.
+<!-- test: a-plain-call-result-is-refused-by-a-frozen-parameter -->
+`pick` returns its borrowed parameter, which is refused, and `pick(p)` is a plain `Box`, which a `frozen with Box` parameter does not take.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -542,93 +258,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:21:14: 'take' takes `immutable` 'item'; 'pick(p)' is read-only
-error E3207: <fragment>:26:16: 'relay' needs 'p' frozen (it calls 'take', which takes `immutable` 'item'); 'box' is mutable. Freeze it first
+error E3900: <fragment>:13:9: 'p' is borrowed, not owned, so it cannot be moved into the return value; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3005: <fragment>:21:9: argument type mismatch for 'item': expected 'frozen with Box', got 'Box'
 ```
 
-<!-- test: an-immutable-parameter-fed-a-call-result-is-read-only-even-for-a-frozen-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`pick` may hand back `p`, which `relay` has not decided is frozen, so its result is read-only to `take`'s `immutable` parameter whatever `main` passes.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function pick(p Box) returns Box
-	return p
-end 'pick'
-
-function take(item frozen with Box) returns Tally
-	return item.n
-end 'take'
-
-function relay(p Box) returns Tally
-	return take(pick(p))
-end 'relay'
-
-function main() returns ExitCode
-	let box = freeze(Box.create(1))
-	print("{relay(box)}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:21:14: 'take' takes `immutable` 'item'; 'pick(p)' is read-only
-```
-
-<!-- test: a-closure-that-writes-a-captured-call-result-pins-the-parameter-it-may-hand-back -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`step` writes `r`, which `pick` may take from `p`, so `relay` needs `p` writable and the frozen argument is refused.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-
-	function bump() returns Tally
-		self.n = self.n + 1
-		return self.n
-	end 'bump'
-end 'Box'
-
-function pick(p Box, fresh bool) returns Box
-	if fresh 'makeOne'
-		return Box.create(0)
-	end 'makeOne'
-	return p
-end 'pick'
-
-function relay(p Box) returns Tally
-	var r = pick(p, fresh: false)
-	let step = function() gives r.bump()
-	return step()
-end 'relay'
-
-function main() returns ExitCode
-	var frozen = freeze(Box.create(1))
-	print("{relay(frozen)}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:33:16: 'relay' writes 'p' (line 27: a result read from it is stored in a writable slot (r)); 'frozen' is immutable
-```
-
-<!-- test: a-mixed-join-pushed-into-an-array-of-immutable-elements-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`FrozenBoxes` holds `immutable Box`, and `p if flag else Box.create(1)` may be the caller's mutable `p`, so the push is refused.
+<!-- test: a-conditional-naming-a-borrowed-parameter-is-not-pushed-into-an-array -->
+`p if flag else Box.create(1)` moves `p` into the result of the conditional, and `p` is borrowed, so the push is refused.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -643,7 +278,7 @@ type Box
 	end 'create'
 end 'Box'
 
-function stash(frozens FrozenBoxes, p Box, flag bool)
+function stash(mutates frozens FrozenBoxes, p Box, flag bool)
 	frozens.push(p if flag else Box.create(1))
 end 'stash'
 
@@ -657,12 +292,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3196: <fragment>:14:15: cannot store a mutable 'Box' into 'an element of the container push writes', which holds an immutable 'Box'; freeze it
+error E3900: <fragment>:15:15: 'p' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-function-value-result-stored-into-an-immutable-field-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`getPart()` may hand back a record a mutable closure holds, so it cannot enter `Pinned`'s `immutable` field, and the closure over mutable `held` is refused.
+<!-- test: a-function-value-result-is-not-stored-in-a-frozen-field -->
+`getPart()` is a plain `Part`, which a field that holds `frozen with Part` does not take; the closure `function() gives held` also returns the variable it captures, which is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -680,11 +314,11 @@ end 'Part'
 type Pinned
 	var part as frozen with Part
 
-	static function create(part frozen with Part) returns Self
+	static function create(consumes part frozen with Part) returns Self
 		return Self{part: part}
 	end 'create'
 
-	function adopt(getPart PartGetter)
+	function adopt(mutates self, getPart PartGetter)
 		self.part = getPart()
 	end 'adopt'
 
@@ -703,11 +337,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:33:15: 'adopt' needs 'getPart' frozen (line 21: `self.part = getPart()`); the closure at <fragment>:33:15 is mutable. Freeze it first
+error E3005: <fragment>:22:8: cannot assign a value of type 'Part' to field 'part' of 'Pinned', which holds 'frozen with Part'
+error E3900: <fragment>:34:32: 'held' is borrowed, not owned, so it cannot be moved into the return value; use 'held.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: an-async-over-a-clone-of-mutable-data-is-not-tied -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 `items.clone()` is a deep copy that shares nothing with `items`, so the promise keeps no hold on the caller's data and may be stored in an array while the caller goes on writing `items`.
 
 ```maxon
@@ -721,11 +355,11 @@ typealias TallyPromiseArray = Array with TallyPromise
 
 function countAfterYield(items TallyArray) returns Tally
 	sleep(1)
-	return items.count() as Tally
+	return try items.count() as Tally otherwise panic("out of range")
 end 'countAfterYield'
 
 function main() returns ExitCode
-	let items = TallyArray.create(0)
+	var items = TallyArray.create(0)
 	items.push(1)
 	var promises = TallyPromiseArray.create(0)
 	promises.push(async countAfterYield(items.clone()))
@@ -746,46 +380,8 @@ end 'main'
 0
 ```
 
-<!-- test: an-async-over-a-shared-value-clone-is-not-tied -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-A `SharedValue` is a handle every thread reads without a lock, so the coroutine holds no mutable data of the caller and its promise may be stored.
-
-```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Flag = SharedValue with bool
-
-typealias FlagPromise = Promise with bool
-
-typealias FlagPromiseArray = Array with FlagPromise
-
-function waitForFlag(flag Flag) returns bool
-	while not flag.current() 'polling'
-		sleep(1)
-	end 'polling'
-	return true
-end 'waitForFlag'
-
-function main() returns ExitCode
-	let flag = Flag.create(false)
-	var promises = FlagPromiseArray.create(0)
-	promises.push(async waitForFlag(flag.clone()))
-	flag.publish(true)
-	for promise in promises.drain() 'each'
-		print("{await promise}\n")
-	end 'each'
-	return 0
-end 'main'
-```
-```stdout
-true
-```
-```exitcode
-0
-```
-
-<!-- test: a-declared-clone-that-shares-data-is-not-a-fresh-copy -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`Ledger.clone` is the author's own and hands back the same array, so its result is not a deep copy: freezing it would freeze data `live` still writes.
+<!-- test: a-type-cannot-declare-a-clone-of-its-own -->
+The compiler supplies `clone` to every type, so a record that declares its own `clone` is refused at the method's name, and no declared clone can hand back shared data.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -813,12 +409,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:19:22: 'live.clone()' is used as mutable; freeze a copy: `freeze live.clone().clone()`
+error E3006: <fragment>:13:11: 'clone' is built in for every type; name the method something else
 ```
 
-<!-- test: a-function-value-clone-of-a-capturing-closure-is-not-a-fresh-copy -->
-<!-- skip: language difference: a function value that borrows does not stand for a type parameter, so a clone of a closure that borrows what it captures, given to a coroutine, is refused for the borrow it holds before the promise it ties (docs/DIFFERENCES.md: A function value that borrows does not stand for a type parameter) -->
-`measure.clone()` holds the same closure, which captured the caller's `counter`, so the coroutine started over it still holds the caller's data and its promise is tied.
+<!-- test: a-function-value-that-borrows-is-not-cloned -->
+`measure` borrows `counter`, which it captured, so `measure.clone()` is refused: the copy could outlive the borrow.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -855,12 +450,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:23:2: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+error E3925: <fragment>:23:21: this function value borrows 'counter', which it captured, so it cannot be copied with 'clone()': it could outlive the borrow; pass the value to the function value's call as an argument instead, or clone the value into a local first ('let copy = counter.clone()') and capture that when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-closure-over-the-callers-data-handed-to-a-coroutine-ties-its-promise -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-The closure reads the caller's `counter`, which is not a clean input, so the promise of the `async` call is tied and may not be returned.
+<!-- test: a-function-value-that-borrows-is-not-given-to-a-coroutine -->
+The closure borrows `counter`, which it captured, so it is not moved into the parameter of a coroutine: it could outlive the borrow.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -896,11 +490,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:21:2: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+error E3925: <fragment>:22:21: this function value borrows 'counter', which it captured, so it cannot be moved into parameter 'measure': it could outlive the borrow; pass the value to the function value's call as an argument instead, or clone the value into a local first ('let copy = counter.clone()') and capture that when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-closure-over-a-value-handed-to-a-coroutine-stays-untied -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 The closure captures only a value, so nothing the caller can write reaches the coroutine, and the promise may be returned.
 
 ```maxon
@@ -916,7 +509,7 @@ function later(measure Measure) returns Tally
 end 'later'
 
 function start(base Tally) returns TallyPromise
-	return async later(function() gives base + 1)
+	return async later(function() gives try base + 1 otherwise panic("out of range"))
 end 'start'
 
 function main() returns ExitCode
@@ -931,294 +524,6 @@ end 'main'
 ```
 ```exitcode
 0
-```
-
-<!-- test: an-isolated-sibling-of-an-open-field-window-is-read-only-inside-it -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`modify self.left` opens one isolated field; `self.right` is another region the window does not hold, so writing it inside the window is refused.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Pair
-	var left as Box
-	var right as Box
-
-	static function create() returns Self
-		return Self{left: Box.create(0), right: Box.create(0)}
-	end 'create'
-
-	function both()
-		// TODO: modify blocks are not supported in minimaxon
-		modify self.left 'window'
-			self.right.n = 5
-		end 'window'
-	end 'both'
-end 'Pair'
-
-function main() returns ExitCode
-	var pair = Pair.create()
-	pair.both()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3199: <fragment>:22:4: 'right' cannot be opened: the value that holds it is read-only while 'window' is open
-```
-
-<!-- test: a-call-open-of-a-sibling-isolated-field-inside-a-window-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`modify self.left` opens one isolated field; calling a mutating method on `self.right` would open a second region the window does not hold, so it is refused.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-
-	function bump()
-		self.n = self.n + 1
-	end 'bump'
-end 'Box'
-
-type Pair
-	var left as Box
-	var right as Box
-
-	static function create() returns Self
-		return Self{left: Box.create(0), right: Box.create(0)}
-	end 'create'
-
-	function both()
-		// TODO: modify blocks are not supported in minimaxon
-		modify self.left 'window'
-			self.right.bump()
-		end 'window'
-	end 'both'
-end 'Pair'
-
-function main() returns ExitCode
-	var pair = Pair.create()
-	pair.both()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:26:14: 'bump' needs a writable receiver at line 12; the argument is read-only while 'window' is open
-```
-
-<!-- test: a-field-path-window-of-two-levels-is-written-through-its-own-path -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`modify self.holder.part` opens a path two fields deep; the write inside names the same path again, so it is the opened region and is accepted.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-type Part
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Part'
-
-type Holder
-	export var part as Part
-
-	static function create() returns Self
-		return Self{part: Part.create(0)}
-	end 'create'
-end 'Holder'
-
-type Outer
-	var holder as Holder
-
-	static function create() returns Self
-		return Self{holder: Holder.create()}
-	end 'create'
-
-	function bump() returns Tally
-		// TODO: modify blocks are not supported in minimaxon
-		modify self.holder.part 'window'
-			self.holder.part.n = 5
-		end 'window'
-		return self.holder.part.n
-	end 'bump'
-end 'Outer'
-
-function main() returns ExitCode
-	let outer = Outer.create()
-	print("{outer.bump()}\n")
-	return 0
-end 'main'
-```
-```stdout
-5
-```
-```exitcode
-0
-```
-
-<!-- test: a-call-result-of-an-undecided-source-pushed-into-a-plain-array-is-judged -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`same(box)` hands `box` back, and `items.push` stores it into an array whose elements are plain, so `keep` needs `box` mutable and the frozen argument is refused.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-typealias BoxArray = Array with Box
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function same(box Box) returns Box
-	return box
-end 'same'
-
-function keep(box Box, items BoxArray)
-	items.push(same(box))
-end 'keep'
-
-function main() returns ExitCode
-	var items = BoxArray.create(0)
-	keep(freeze(Box.create(1)), items: items)
-	var first = try items.pop() otherwise panic("one pushed")
-	first.n = 9
-	print("{first.n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:23:7: 'keep' writes 'box' (line 18: a result read from it is stored in a writable slot (an element of the container push writes)); 'freeze Box.create(1)' is immutable
-```
-
-<!-- test: an-immutable-only-parameter-as-the-sole-source-gives-a-read-only-result -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`same(p)` returns only `p`, and `relay` needs `p` frozen for `take`, but the result of a call is read-only while its source is the caller's own undecided parameter, so `take`'s `immutable` parameter refuses it inside `relay`.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function same(box Box) returns Box
-	return box
-end 'same'
-
-function take(item frozen with Box) returns Tally
-	return item.n
-end 'take'
-
-function viaParam(p Box) returns Tally
-	return take(same(p))
-end 'viaParam'
-
-function main() returns ExitCode
-	let box = freeze(Box.create(1))
-	print("{viaParam(box)}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:21:14: 'take' takes `immutable` 'item'; 'same(p)' is read-only
-```
-
-<!-- test: a-fresh-argument-and-a-frozen-argument-mixed-in-a-return-are-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`pick` may hand back either argument, `Box.create(0)` is mutable data and `frozen` is not, so the two sources disagree.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function pick(a Box, b Box, first bool) returns Box
-	return a if first else b
-end 'pick'
-
-function main() returns ExitCode
-	let frozen = freeze(Box.create(2))
-	let chosen = pick(Box.create(0), b: frozen, first: false)
-	print("{chosen.n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3208: <fragment>:18:15: 'pick' returns 'a' or 'b'; they must both be mutable or both immutable here
-```
-
-<!-- test: a-declared-clone-result-given-to-a-coroutine-ties-its-promise -->
-<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (docs/DIFFERENCES.md: maxon's Cloneable) -->
-`Ledger.clone` is declared by the author and shares `items`, so a coroutine started over its result still holds the data `live` writes: the promise is tied and may not be stored.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-typealias TallyArray = Array with Tally
-
-typealias TallyPromise = Promise with Tally
-
-typealias TallyPromiseArray = Array with TallyPromise
-
-type Ledger
-	export var items as TallyArray
-
-	static function create() returns Self
-		return Self{items: TallyArray.create(0)}
-	end 'create'
-
-	function clone() returns Self
-		return Self{items: self.items}
-	end 'clone'
-end 'Ledger'
-
-function countAfterYield(ledger Ledger) returns Tally
-	sleep(1)
-	return ledger.items.count() as Tally
-end 'countAfterYield'
-
-function main() returns ExitCode
-	var live = Ledger.create()
-	var promises = TallyPromiseArray.create(0)
-	promises.push(async countAfterYield(live.clone()))
-	live.items.push(1)
-	for promise in promises.drain() 'each'
-		print("{await promise}\n")
-	end 'each'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3212: <fragment>:28:11: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
 <!-- test: a-function-parameter-forwarded-to-a-coroutine-ties-its-promise -->
@@ -1261,7 +566,6 @@ error E3212: specs/regions-soundness/a-function-parameter-forwarded-to-a-corouti
 ```
 
 <!-- test: a-named-function-handed-to-a-coroutine-stays-untied -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 `seven` captures nothing, so the coroutine holds nothing the caller can write and the promise may be returned.
 
 ```maxon
@@ -1298,115 +602,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-write-two-fields-deep-below-a-sibling-isolated-field-is-refused-inside-a-window -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`self.right.inner.n` reaches through the isolated `right`, which the window on `left` does not hold, so the write is refused although `inner` is a plain record.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-type Inner
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-
-	function bump()
-		self.n = self.n + 1
-	end 'bump'
-end 'Inner'
-
-type Box
-	export var inner as Inner
-
-	static function create() returns Self
-		return Self{inner: Inner.create(0)}
-	end 'create'
-end 'Box'
-
-type Pair
-	var left as Box
-	var right as Box
-
-	static function create() returns Self
-		return Self{left: Box.create(), right: Box.create()}
-	end 'create'
-
-	function both()
-		// TODO: modify blocks are not supported in minimaxon
-		modify self.left 'window'
-			self.right.inner.n = 5
-		end 'window'
-	end 'both'
-end 'Pair'
-
-function main() returns ExitCode
-	var pair = Pair.create()
-	pair.both()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3199: <fragment>:34:4: 'right' cannot be opened: the value that holds it is read-only while 'right' is open
-```
-
-<!-- test: a-call-two-fields-deep-below-a-sibling-isolated-field-is-refused-inside-a-window -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`self.right.inner.bump()` writes through the isolated `right`, which the window on `left` does not hold, so the call is refused.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-type Inner
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-
-	function bump()
-		self.n = self.n + 1
-	end 'bump'
-end 'Inner'
-
-type Box
-	export var inner as Inner
-
-	static function create() returns Self
-		return Self{inner: Inner.create(0)}
-	end 'create'
-end 'Box'
-
-type Pair
-	var left as Box
-	var right as Box
-
-	static function create() returns Self
-		return Self{left: Box.create(), right: Box.create()}
-	end 'create'
-
-	function both()
-		// TODO: modify blocks are not supported in minimaxon
-		modify self.left 'window'
-			self.right.inner.bump()
-		end 'window'
-	end 'both'
-end 'Pair'
-
-function main() returns ExitCode
-	var pair = Pair.create()
-	pair.both()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:34:20: 'bump' needs a writable receiver at line 12; the argument is read-only while 'right' is open
-```
-
-<!-- test: the-clone-of-a-type-parameter-value-is-not-a-clean-input -->
-<!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (docs/DIFFERENCES.md: maxon's Cloneable) -->
-`relay` is checked once for every `T`, and what the `clone` of a `T` hands back is not known to be a copy, so the promise of the `async` call over it is tied.
+<!-- test: a-type-implementing-cloneable-cannot-declare-a-clone -->
+`Cloneable` is met by the `clone` every type has, so a type that implements it and declares its own `clone` is refused at the method's name.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1446,7 +643,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:25:2: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+error E3006: <fragment>:15:11: 'clone' is built in for every type; name the method something else
 ```
 
 <!-- test: a-method-that-notes-its-receiver-leaves-the-local-readable -->
@@ -1490,126 +687,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-swap-two-fields-deep-below-a-sibling-isolated-field-is-refused-inside-a-window -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`swap` takes `self.right.inner.slot` out of a record reached through the isolated `right`, which the window on `left` does not hold, so the swap is refused.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Inner
-	export var slot as Box
-
-	static function create() returns Self
-		return Self{slot: Box.create(0)}
-	end 'create'
-end 'Inner'
-
-type Mid
-	export var inner as Inner
-
-	static function create() returns Self
-		return Self{inner: Inner.create()}
-	end 'create'
-end 'Mid'
-
-type Pair
-	var left as Box
-	var right as Mid
-
-	static function create() returns Self
-		return Self{left: Box.create(0), right: Mid.create()}
-	end 'create'
-
-	function both()
-		// TODO: modify blocks are not supported in minimaxon
-		modify self.left 'window'
-			let old = exchange(self.right.inner.slot, value: Box.create(1))
-			print("{old.n}\n")
-		end 'window'
-	end 'both'
-end 'Pair'
-
-function main() returns ExitCode
-	var pair = Pair.create()
-	pair.both()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3199: <fragment>:38:14: 'right' cannot be opened: the value that holds it is read-only while 'right' is open
-```
-
-<!-- test: a-modify-two-fields-deep-below-a-sibling-isolated-field-is-refused-inside-a-window -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`modify self.right.inner.slot` opens a region through the isolated `right`, which the window on `left` does not hold, so the inner window is refused.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Inner
-	export var slot as Box
-
-	static function create() returns Self
-		return Self{slot: Box.create(0)}
-	end 'create'
-end 'Inner'
-
-type Mid
-	export var inner as Inner
-
-	static function create() returns Self
-		return Self{inner: Inner.create()}
-	end 'create'
-end 'Mid'
-
-type Pair
-	var left as Box
-	var right as Mid
-
-	static function create() returns Self
-		return Self{left: Box.create(0), right: Mid.create()}
-	end 'create'
-
-	function both()
-		// TODO: modify blocks are not supported in minimaxon
-		modify self.left 'window'
-			// TODO: modify blocks are not supported in minimaxon
-			modify self.right.inner.slot 'inner'
-				print("opened\n")
-			end 'inner'
-		end 'window'
-	end 'both'
-end 'Pair'
-
-function main() returns ExitCode
-	var pair = Pair.create()
-	pair.both()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3199: <fragment>:38:11: 'right' cannot be opened: the value that holds it is read-only while 'right' is open
-```
-
 <!-- test: a-parameter-that-must-be-frozen-and-a-fresh-argument-give-a-read-only-result -->
-`relay` must have `p` frozen because `reads` takes it `immutable`, so `pick(p, b: Box.create(0))` joins read-only data with a fresh value and answers read-only data, which is read and not refused.
+`relay` freezes a copy of `p` for `reads`, which takes `frozen with Box`, and `pick(p, b: Box.create(0))` answers a copy of one of its arguments, so the sum is read and not refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1649,48 +728,8 @@ end 'main'
 0
 ```
 
-<!-- test: paused-data-and-a-fresh-argument-give-a-read-only-result -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-Inside the window `other` is read-only, so `pick(other, b: Box.create(0))` joins read-only data with a fresh value and answers read-only data, which the block reads.
-
-```maxon
-typealias LineArray = Array with String
-
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function pick(a Box, b Box) returns Box
-	return a if a.n > b.n else b
-end 'pick'
-
-function main() returns ExitCode
-	let batch = LineArray.create(0) as LineArray
-	let other = Box.create(1)
-	// TODO: modify blocks are not supported in minimaxon
-	modify batch 'fill'
-		let chosen = pick(other, b: Box.create(0))
-		batch.push("{chosen.n}")
-	end 'fill'
-	print("{batch.count()}\n")
-	return 0
-end 'main'
-```
-```stdout
-1
-```
-```exitcode
-0
-```
-
 <!-- test: a-capture-less-closure-is-a-clean-input-to-an-isolated-result -->
-`function() gives 1` captures nothing, so it is a clean input and a record built around it may be returned as `isolated`.
+`function() gives 1` captures nothing, so a record built around it is returned as a value of its own.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1719,9 +758,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-result-joining-a-merged-isolated-parameter-with-a-frozen-one-is-read-only -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-`pick` may hand back the merged region of `a` or the frozen `b`, so its result is read-only and reading it is accepted.
+<!-- test: a-conditional-joining-a-consumed-parameter-with-a-borrowed-one-is-refused -->
+`pick` returns `a`, which it owns, or `b`, which it only borrows, so the conditional cannot move `b` into its result (E3900) and a frozen argument for `b` changes nothing.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1735,8 +773,7 @@ type Box
 end 'Box'
 
 function pick(consumes a Box, b Box, flag bool) returns Box
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	return merge a if flag else b
+	return a if flag else b
 end 'pick'
 
 function main() returns ExitCode
@@ -1747,49 +784,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-1
-```
-```exitcode
-0
-```
-
-<!-- test: a-result-joining-a-merged-isolated-parameter-with-a-frozen-one-refuses-a-write -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The same result is not written through: the frozen `b` may be what came back.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function pick(consumes a Box, b Box, flag bool) returns Box
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	return merge a if flag else b
-end 'pick'
-
-function main() returns ExitCode
-	let iso = Box.create(1) as Box
-	let frozen = freeze(Box.create(2))
-	var r = pick(iso, b: frozen, flag: true)
-	r.n = 9
-	print("{r.n}\n")
-	return 0
-end 'main'
-```
 ```maxoncstderr
-error E3197: <fragment>:20:2: cannot write 'n' through 'r', which is read-only
+error E3900: <fragment>:13:24: 'b' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.a-refused-constructor-body-does-not-refuse-its-callers-writes -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The literal in `Tracer.create` stores a mutable `Cols` into an `immutable` slot, which refuses the body. `build` writes through the record it gets back; that write is judged against a body that never finished, so it is not refused as well. Only the store is reported.
+The literal in `Tracer.create` stores a plain `Cols` into a field that holds `frozen with Cols`, which is refused. `build` changes `tracer.deps` through `settle`, and that change is not reported as a second error.
 
 ```maxon
 type Cols
@@ -1807,8 +807,8 @@ type Deps
 		return Self{rows: 0}
 	end 'create'
 
-	function record()
-		self.rows = self.rows + 1
+	function record(mutates self)
+		self.rows = try self.rows + 1 otherwise panic("out of range")
 	end 'record'
 end 'Deps'
 
@@ -1821,7 +821,7 @@ type Tracer
 	end 'create'
 end 'Tracer'
 
-function settle(deps Deps)
+function settle(mutates deps Deps)
 	deps.record()
 end 'settle'
 
@@ -1833,495 +833,15 @@ end 'build'
 
 function main() returns ExitCode
 	let tracer = build()
-	return tracer.deps.rows as ExitCode
+	return try tracer.deps.rows as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3196: <fragment>:27:33: cannot store a mutable 'Cols' into 'Tracer.cols', which holds an immutable 'Cols'; freeze it
+error E3005: <fragment>:27:27: cannot assign a value of type 'Cols' to field 'cols' of 'Tracer', which holds 'frozen with Cols'
 ```
 
-<!-- test: a-fresh-runtime-buffer-recovers-as-isolated -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-<!-- tier: stdlib -->
-`__ManagedMemory.create` hands back a buffer nothing else reaches, so `ByteArray.init` over it is built from clean inputs and is returned as `isolated`: it fills an `isolated` field and is passed to an `isolated` parameter.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-type Shelf
-	export var bytes as ByteArray
-
-	static function holding(consumes bytes ByteArray) returns Self
-		return Self{bytes: bytes}
-	end 'holding'
-end 'Shelf'
-
-function reserved(n Count) returns ByteArray
-	return ByteArray.init(try __ManagedMemory.create(n, 1) otherwise panic("reserved: create"))
-end 'reserved'
-
-function weigh(consumes bytes ByteArray) returns Count
-	return bytes.count()
-end 'weigh'
-
-function main() returns ExitCode
-	let shelf = Shelf.holding(reserved(4))
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'fill'
-		shelf.bytes.push(7)
-		shelf.bytes.push(9)
-	end 'fill'
-	let weighed = weigh(reserved(3))
-	let first = try shelf.bytes.get(0) otherwise panic("main: get")
-	print("{first} {weighed}\n")
-	return 0
-end 'main'
-```
-```stdout
-7 0
-```
-```exitcode
-0
-```
-
-<!-- test: a-runtime-buffer-bound-as-isolated-moves-into-a-fresh-array -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-A fresh buffer bound `as isolated` is written through one-call opens and then moved into `ByteArray.init`, so the array is returned as `isolated` without a copy.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-function stamped(n Count) returns ByteArray
-	let raw = (try __ManagedMemory.create(n, 1) otherwise panic("stamped: create"))
-	try raw.setLength(n) otherwise panic("stamped: setLength")
-	try raw.setByte(0, value: 5) otherwise panic("stamped: setByte")
-	return ByteArray.init(raw)
-end 'stamped'
-
-function main() returns ExitCode
-	let bytes = stamped(3)
-	let first = try bytes.get(0) otherwise panic("main: get")
-	print("{bytes.count()} {first}\n")
-	return 0
-end 'main'
-```
-```stdout
-3 5
-```
-```exitcode
-0
-```
-
-<!-- test: error.a-managed-slice-is-not-fresh -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- tier: stdlib -->
-`slice` may view the buffer it is given rather than copy it, so an array over a slice is not a fresh region even when the sliced buffer is an `isolated` parameter, and it is refused as an `isolated` result.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-function sliced(consumes raw __ManagedMemory, n Count) returns ByteArray
-	return ByteArray.init(try raw.slice(0, n) otherwise panic("sliced: slice"))
-end 'sliced'
-
-function main() returns ExitCode
-	print("0\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:6:9: 'ByteArray.init(try raw.slice(0, n) otherwise panic("sliced: slice"))' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; use a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: error.a-named-mutable-runtime-buffer-is-not-isolated -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- tier: stdlib -->
-A fresh buffer bound by a plain `let` is ordinary mutable data of the function's region, so `ByteArray.init` over it is refused as an `isolated` result; binding it `as isolated __ManagedMemory` keeps it fresh.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-function reserved(n Count) returns ByteArray
-	let managed = try __ManagedMemory.create(n, 1) otherwise panic("reserved: create")
-	return ByteArray.init(managed)
-end 'reserved'
-
-function main() returns ExitCode
-	let bytes = reserved(4)
-	print("{bytes.count()}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:7:9: 'ByteArray.init(managed)' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; use a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: error.array-init-over-an-isolated-local-moves-it -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`ByteArray.init(src)` builds the array over `src`'s storage, so `src` is moved into the clean call and the array it answers fills the `isolated` field. A later use of `src` is refused exactly as after `Shelf.holding(src)`: otherwise `src.push` would write into the shelf's isolated region from outside it.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-type Shelf
-	export var bytes as ByteArray
-
-	static function holding(consumes bytes ByteArray) returns Self
-		return Self{bytes: bytes}
-	end 'holding'
-end 'Shelf'
-
-function main() returns ExitCode
-	let src = ByteArray.create(0) as ByteArray
-	src.push(1)
-	let shelf = Shelf.holding(ByteArray.init(src))
-	src.push(2)
-	src.push(3)
-	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'weigh'
-		total = shelf.bytes.count()
-	end 'weigh'
-	print("{total}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3102: <fragment>:17:2: use of moved value 'src': its ownership moved to another binding at an earlier bind or assignment
-```
-
-<!-- test: array-init-over-an-isolated-local-is-then-pushed -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-The move leaves the array `ByteArray.init(src)` answers as the one owner of the storage, so the new name is an ordinary array that takes its own `push` and counts the bytes that were in `src`.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-function main() returns ExitCode
-	let src = ByteArray.create(0) as ByteArray
-	src.push(7)
-	src.push(8)
-	let grown = ByteArray.init(src)
-	grown.push(9)
-	let first = try grown.get(0) otherwise panic("main: get")
-	print("{grown.count()} {first}\n")
-	return 0
-end 'main'
-```
-```stdout
-3 7
-```
-```exitcode
-0
-```
-
-<!-- test: array-init-over-an-isolated-local-then-pushed-inside-modify -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-The same array handed to an `isolated` field is pushed from inside `modify`, the one place the shelf's region may be written, and the bytes that were in `src` are still there.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-type Shelf
-	export var bytes as ByteArray
-
-	static function holding(consumes bytes ByteArray) returns Self
-		return Self{bytes: bytes}
-	end 'holding'
-end 'Shelf'
-
-function main() returns ExitCode
-	let src = ByteArray.create(0) as ByteArray
-	src.push(7)
-	src.push(8)
-	let shelf = Shelf.holding(ByteArray.init(src))
-	var total = 0 as Count
-	var first = 0 as Byte
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'grow'
-		shelf.bytes.push(9)
-		total = shelf.bytes.count()
-		first = try shelf.bytes.get(0) otherwise panic("main: get")
-	end 'grow'
-	print("{total} {first}\n")
-	return 0
-end 'main'
-```
-```stdout
-3 7
-```
-```exitcode
-0
-```
-
-<!-- test: error.array-init-over-an-isolated-parameter-moves-it -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A parameter declared `isolated` is moved by `ByteArray.init` exactly as an `isolated` local is, so the function's own later `push` through the parameter is refused: otherwise it would write into the shelf's region from outside it.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-type Shelf
-	export var bytes as ByteArray
-
-	static function holding(consumes bytes ByteArray) returns Self
-		return Self{bytes: bytes}
-	end 'holding'
-end 'Shelf'
-
-function shelve(consumes src ByteArray) returns Count
-	let shelf = Shelf.holding(ByteArray.init(src))
-	src.push(2)
-	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'weigh'
-		total = shelf.bytes.count()
-	end 'weigh'
-	return total
-end 'shelve'
-
-function main() returns ExitCode
-	print("{shelve(ByteArray.create(0))}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3102: <fragment>:15:2: use of moved value 'src': its ownership moved to another binding at an earlier bind or assignment
-```
-
-<!-- test: error.array-init-over-an-isolated-local-sent-to-a-service-moves-it -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-The same array sent as an `isolated` message argument crosses to the service's thread, so `src` is moved by the send and a later push from the sender is refused rather than racing the handler.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-service Keeper
-	var held as Count
-
-	static function create() returns Self
-		return Self{held: 0}
-	end 'create'
-
-	export function keep(consumes bytes ByteArray) returns Count
-		self.held = self.held + bytes.count()
-		return self.held
-	end 'keep'
-end 'Keeper'
-
-function main() returns ExitCode
-	let keeper = spawn Keeper.create()
-	let src = ByteArray.create(0) as ByteArray
-	src.push(1)
-	let kept = try await keeper.keep(ByteArray.init(src)) otherwise 0
-	src.push(2)
-	print("{kept} {src.count()}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3102: <fragment>:23:2: use of moved value 'src': its ownership moved to another binding at an earlier bind or assignment
-```
-
-<!-- test: error.array-init-over-an-isolated-runtime-buffer-moves-it -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-<!-- tier: stdlib -->
-A fresh buffer bound `as isolated` is moved into `ByteArray.init`, so after the array fills the shelf's `isolated` field the buffer cannot be written again: `raw.setByte` would reach the shelf's region from outside it.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-type Shelf
-	export var bytes as ByteArray
-
-	static function holding(consumes bytes ByteArray) returns Self
-		return Self{bytes: bytes}
-	end 'holding'
-end 'Shelf'
-
-function main() returns ExitCode
-	let raw = (try __ManagedMemory.create(4, 1) otherwise panic("main: create"))
-	try raw.setLength(4) otherwise panic("main: setLength")
-	try raw.setByte(0, value: 5) otherwise panic("main: setByte")
-	let shelf = Shelf.holding(ByteArray.init(raw))
-	try raw.setByte(0, value: 99) otherwise panic("main: setByte again")
-	var first = 0 as Byte
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'peek'
-		first = try shelf.bytes.get(0) otherwise panic("main: get")
-	end 'peek'
-	print("{first}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3102: <fragment>:18:6: use of moved value 'raw': its ownership moved to another binding at an earlier bind or assignment
-```
-
-<!-- test: error.array-init-cannot-read-an-isolated-field-outside-a-block -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An argument to `ByteArray.init` is a read like any other, so an `isolated` field handed to it outside a `modify` or `swap` is refused as the bare read `shelf.bytes` is, inside a method as well as from the field's owner.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-type Shelf
-	export var bytes as ByteArray
-
-	static function holding(consumes bytes ByteArray) returns Self
-		return Self{bytes: bytes}
-	end 'holding'
-
-	function copied() returns ByteArray
-		return ByteArray.init(self.bytes)
-	end 'copied'
-end 'Shelf'
-
-function main() returns ExitCode
-	let shelf = Shelf.holding(ByteArray.create(0))
-	let outside = ByteArray.init(shelf.bytes)
-	outside.push(4)
-	print("{outside.count()} {shelf.copied().count()}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:13:25: 'self.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:19:31: 'shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-```
-
-<!-- test: error.array-init-over-a-string-view-is-not-fresh -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-<!-- tier: stdlib -->
-`addressableBytes` hands back the string's own buffer, not a copy, so an array over it is not a fresh region and is refused as an `isolated` argument: otherwise a write through `shelf.bytes` would change the immutable `text`.
-
-```maxon
-type Shelf
-	export var bytes as ByteArray
-
-	static function holding(consumes bytes ByteArray) returns Self
-		return Self{bytes: bytes}
-	end 'holding'
-end 'Shelf'
-
-function main() returns ExitCode
-	let seven = 7 as Count
-	let text = "{seven}bcd"
-	let shelf = Shelf.holding(ByteArray.init(text.addressableBytes()))
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'scribble'
-		try shelf.bytes.set(0, value: 90) otherwise panic("main: set")
-	end 'scribble'
-	print("{text}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:13:28: 'ByteArray.init(text.addressableBytes())' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: error.a-string-view-is-not-fresh -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- tier: stdlib -->
-The buffer `addressableBytes` answers is the string's own, so it is not a clean call's fresh result even though its receiver is a value, and it is refused where an `isolated` value is wanted.
-
-```maxon
-function weigh(consumes raw __ManagedMemory) returns Count
-	return raw.length()
-end 'weigh'
-
-function main() returns ExitCode
-	let seven = 7 as Count
-	let text = "{seven}bcd"
-	let weighed = weigh(text.addressableBytes())
-	print("{weighed}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:9:22: 'text.addressableBytes()' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: error.array-init-cannot-read-an-isolated-payload-through-a-field -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A match over `holder.slot` does not move the union out of the field, so its `bytes` binding is a read of the field's `isolated` payload and `ByteArray.init(bytes)` is refused as the bare read is: otherwise the shelf and the holder would own one region, and the push through the second match would grow the shelf's array.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-union Slot
-	full(bytes ByteArray)
-	empty
-end 'Slot'
-
-type Holder
-	export var slot as Slot
-
-	static function create() returns Self
-		return Self{slot: Slot.full(ByteArray.create(0))}
-	end 'create'
-end 'Holder'
-
-type Shelf
-	export var bytes as ByteArray
-
-	static function holding(consumes bytes ByteArray) returns Self
-		return Self{bytes: bytes}
-	end 'holding'
-end 'Shelf'
-
-function main() returns ExitCode
-	let holder = Holder.create()
-	var shelf = Shelf.holding(ByteArray.create(0))
-	match holder.slot 'take'
-		full(bytes) then shelf = Shelf.holding(ByteArray.init(bytes))
-		empty then print("empty\n")
-	end 'take'
-	match holder.slot 'grow'
-		full(bytes) then bytes.push(7)
-		empty then print("empty\n")
-	end 'grow'
-	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'weigh'
-		total = shelf.bytes.count()
-	end 'weigh'
-	print("{total}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:31:57: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-```
-
-<!-- test: error.an-isolated-payload-read-through-a-field-is-not-a-second-owner -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-The same binding passed straight to an `isolated` parameter is the same read of the field's payload, and is refused for the same reason.
+<!-- test: error.a-payload-bound-by-a-match-over-a-field-is-not-moved-into-a-parameter -->
+A match over `holder.slot` lends its payload, so the binding cannot be moved into `Shelf.holding` (E3900), and a write through the binding is refused (E2013).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -2361,22 +881,18 @@ function main() returns ExitCode
 		empty then print("empty\n")
 	end 'grow'
 	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'weigh'
-		total = shelf.bytes.count()
-	end 'weigh'
+	total = shelf.bytes.count()
 	print("{total}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:31:42: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:31:42: 'bytes' is borrowed, not owned, so it cannot be moved into parameter 'bytes'; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: <fragment>:35:20: 'bytes' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = bytes.clone()', or change the subject itself instead of a binding of it
 ```
 
-<!-- test: a-local-union-bound-from-an-awaited-call-moves-its-isolated-payload -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A union whose case carries an `isolated` payload comes back from an awaited service message into a local, and the match arm that binds the payload merges it into the caller's result. The local holds the union the call produced, so the payload it binds is the call's own isolated value and `merge` moves it.
+<!-- test: a-local-union-bound-from-an-awaited-call-moves-its-payload-into-the-result -->
+A union comes back from an awaited service message into a local, and `match consumes` hands its payload to the arm that returns it: the result owns the array and the local holds nothing.
 
 ```maxon
 union Drain
@@ -2391,24 +907,20 @@ service Collector
 		return Self{}
 	end 'create'
 
-	export function drain() returns Drain
-		let collected = StringArray.create(0) as StringArray
-		// TODO: modify blocks are not supported in minimaxon
-		modify collected 'fill'
-			collected.push("alpha")
-			collected.push("beta")
-			collected.push("gamma")
-		end 'fill'
-		self.served = self.served + 1
+	export function drain(mutates self) returns Drain
+		var collected = StringArray.create(0)
+		collected.push("alpha")
+		collected.push("beta")
+		collected.push("gamma")
+		self.served = try self.served + 1 otherwise panic("out of range")
 		return Drain.lines(collected)
 	end 'drain'
 end 'Collector'
 
 function gather(collector Collector.handle) returns StringArray
 	let drained = try await collector.drain() otherwise panic("gather: the collector stopped while the caller held its handle")
-	match drained 'drained'
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		lines(collected) then return merge collected
+	match consumes drained 'drained'
+		lines(collected) then return collected
 		unreadable(reason) then panic("unreadable: {reason}")
 	end 'drained'
 end 'gather'
@@ -2417,7 +929,8 @@ function main() returns ExitCode
 	let collector = spawn Collector.create()
 	let collected = gather(collector)
 	print("{collected.count()}\n")
-	collector.shutdown()
+	collector.handle.shutdown()
+	collector.wait()
 	return 0
 end 'main'
 ```
@@ -2428,10 +941,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-local-union-bound-from-a-plain-call-moves-its-isolated-payload -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-The same union bound from a plain call, with no await between the call and the match, merges its payload the same way.
+<!-- test: a-local-union-bound-from-a-plain-call-moves-its-payload-into-the-result -->
+A union bound from a plain call and matched with `match consumes` hands its payload to the arm, which returns it: the result owns the array and the local holds nothing.
 
 ```maxon
 union Drain
@@ -2440,22 +951,18 @@ union Drain
 end 'Drain'
 
 function drain() returns Drain
-	let collected = StringArray.create(0) as StringArray
-	// TODO: modify blocks are not supported in minimaxon
-	modify collected 'fill'
-		collected.push("alpha")
-		collected.push("beta")
-		collected.push("gamma")
-		collected.push("delta")
-	end 'fill'
+	var collected = StringArray.create(0)
+	collected.push("alpha")
+	collected.push("beta")
+	collected.push("gamma")
+	collected.push("delta")
 	return Drain.lines(collected)
 end 'drain'
 
 function gather() returns StringArray
 	let drained = drain()
-	match drained 'drained'
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		lines(collected) then return merge collected
+	match consumes drained 'drained'
+		lines(collected) then return collected
 		unreadable(reason) then panic("unreadable: {reason}")
 	end 'drained'
 end 'gather'
@@ -2473,9 +980,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-local-union-matched-twice-cannot-give-its-isolated-payload-two-owners -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-Matching the isolated payload out of a local union moves the payload and partially moves the local, so a second `match` over the same local would bind a second owner of one payload and is refused.
+<!-- test: error.a-payload-bound-by-a-match-over-a-local-union-is-not-moved-into-a-parameter -->
+A match over a local union lends its payload, so neither `collected` nor `again`, the bindings of two matches over one local, is moved into `Shelf.holding` (E3900).
 
 ```maxon
 union Drain
@@ -2492,12 +998,9 @@ type Shelf
 end 'Shelf'
 
 function drain() returns Drain
-	let collected = StringArray.create(0) as StringArray
-	// TODO: modify blocks are not supported in minimaxon
-	modify collected 'fill'
-		collected.push("alpha")
-		collected.push("beta")
-	end 'fill'
+	var collected = StringArray.create(0)
+	collected.push("alpha")
+	collected.push("beta")
 	return Drain.lines(collected)
 end 'drain'
 
@@ -2513,21 +1016,18 @@ function main() returns ExitCode
 		unreadable(reason) then panic("unreadable: {reason}")
 	end 'second'
 	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.lines 'weigh'
-		total = shelf.lines.count()
-	end 'weigh'
+	total = shelf.lines.count()
 	print("{total}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:35:8: use of moved value 'drained': its ownership moved to another binding at an earlier bind or assignment
+error E3900: <fragment>:26:47: 'collected' is borrowed, not owned, so it cannot be moved into parameter 'lines'; use 'collected.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:30:43: 'again' is borrowed, not owned, so it cannot be moved into parameter 'lines'; use 'again.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-awaited-local-union-matched-twice-cannot-give-its-isolated-payload-two-owners -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-The same union bound from an awaited service message is refused the same way: the second `match` over the local would give the payload a second owner.
+<!-- test: error.a-payload-bound-by-a-match-over-an-awaited-union-is-not-moved-into-a-parameter -->
+A union that comes back from an awaited service message is matched twice, and each match lends its payload, so neither binding is moved into `Shelf.holding` (E3900).
 
 ```maxon
 union Drain
@@ -2550,14 +1050,11 @@ service Collector
 		return Self{}
 	end 'create'
 
-	export function drain() returns Drain
-		let collected = StringArray.create(0) as StringArray
-		// TODO: modify blocks are not supported in minimaxon
-		modify collected 'fill'
-			collected.push("alpha")
-			collected.push("beta")
-		end 'fill'
-		self.served = self.served + 1
+	export function drain(mutates self) returns Drain
+		var collected = StringArray.create(0)
+		collected.push("alpha")
+		collected.push("beta")
+		self.served = try self.served + 1 otherwise panic("out of range")
 		return Drain.lines(collected)
 	end 'drain'
 end 'Collector'
@@ -2574,10 +1071,7 @@ function gather(collector Collector.handle) returns Count
 		unreadable(reason) then panic("unreadable: {reason}")
 	end 'second'
 	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.lines 'weigh'
-		total = shelf.lines.count()
-	end 'weigh'
+	total = shelf.lines.count()
 	return total
 end 'gather'
 
@@ -2585,17 +1079,18 @@ function main() returns ExitCode
 	let collector = spawn Collector.create()
 	let total = gather(collector)
 	print("{total}\n")
-	collector.shutdown()
+	collector.handle.shutdown()
+	collector.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:45:8: use of moved value 'drained': its ownership moved to another binding at an earlier bind or assignment
+error E3900: <fragment>:35:47: 'collected' is borrowed, not owned, so it cannot be moved into parameter 'lines'; use 'collected.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:39:43: 'again' is borrowed, not owned, so it cannot be moved into parameter 'lines'; use 'again.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-local-alias-of-a-field-union-cannot-give-its-isolated-payload-a-second-owner -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A `let` bound from `holder.slot` holds the same union the field does, so the payload its match binds is still a part of the holder's field and handing it to an `isolated` parameter is refused as the read through the field is: otherwise the shelf and the holder would own one region, and the push through the shelf would grow the array the holder still reaches.
+<!-- test: error.a-local-alias-of-a-field-union-moves-the-field-and-lends-its-payload -->
+`let alias = holder.slot` moves the union out of the field, so a later match over `holder.slot` is refused (E3102), and the payload that the match over `alias` binds is only lent, so it is not moved into `Shelf.holding` (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -2632,11 +1127,8 @@ function main() returns ExitCode
 		empty then print("empty\n")
 	end 'take'
 	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'grow'
-		shelf.bytes.push(7)
-		total = shelf.bytes.count()
-	end 'grow'
+	shelf.bytes.push(7)
+	total = shelf.bytes.count()
 	match holder.slot 'look'
 		full(bytes) then print("{total} {bytes.count()}\n")
 		empty then print("empty\n")
@@ -2645,12 +1137,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:32:42: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: specs/regions-soundness/error.a-local-alias-of-a-field-union-moves-the-field-and-lends-its-payload.maxon:32:42: 'bytes' is borrowed, not owned, so it cannot be moved into parameter 'bytes'; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: specs/regions-soundness/error.a-local-alias-of-a-field-union-moves-the-field-and-lends-its-payload.maxon:38:15: 'holder.slot' was moved into variable 'alias' at line 30; assign 'holder.slot' again before using it
 ```
 
-<!-- test: error.a-parenthesized-field-union-cannot-give-its-isolated-payload-a-second-owner -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-Parentheses around `holder.slot` read the same field, so the payload the match binds is the field's and is refused where an `isolated` value is wanted exactly as it is without them.
+<!-- test: error.a-payload-bound-by-a-match-over-a-parenthesized-field-is-not-moved-into-a-parameter -->
+Parentheses around `holder.slot` change nothing: the match lends its payload, so the binding is not moved into `Shelf.holding` (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -2686,11 +1178,8 @@ function main() returns ExitCode
 		empty then print("empty\n")
 	end 'take'
 	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'grow'
-		shelf.bytes.push(7)
-		total = shelf.bytes.count()
-	end 'grow'
+	shelf.bytes.push(7)
+	total = shelf.bytes.count()
 	match holder.slot 'look'
 		full(bytes) then print("{total} {bytes.count()}\n")
 		empty then print("empty\n")
@@ -2699,12 +1188,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:31:42: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:31:42: 'bytes' is borrowed, not owned, so it cannot be moved into parameter 'bytes'; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-field-union-returned-by-a-helper-cannot-give-its-isolated-payload-a-second-owner -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A function that returns `holder.slot` hands back the union the field still holds, not a fresh one, so the payload a match over its result binds is the field's and is refused where an `isolated` value is wanted.
+<!-- test: error.a-field-returned-by-a-helper-is-not-moved-and-its-payload-is-lent -->
+`slotOf` returns a field of its borrowed parameter, which is refused (E3900), and the payload that a match over its result binds is only lent, so it is not moved into `Shelf.holding` (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -2744,11 +1232,8 @@ function main() returns ExitCode
 		empty then print("empty\n")
 	end 'take'
 	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'grow'
-		shelf.bytes.push(7)
-		total = shelf.bytes.count()
-	end 'grow'
+	shelf.bytes.push(7)
+	total = shelf.bytes.count()
 	match holder.slot 'look'
 		full(bytes) then print("{total} {bytes.count()}\n")
 		empty then print("empty\n")
@@ -2757,12 +1242,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:35:42: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:28:16: 'holder.slot' is borrowed, not owned, so it cannot be moved into the return value; use 'holder.slot.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:35:42: 'bytes' is borrowed, not owned, so it cannot be moved into parameter 'bytes'; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-nested-field-union-bound-to-a-local-cannot-give-its-isolated-payload-a-second-owner -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A union bound out of a field's union payload is still part of that field, so a `let` holding it does not own the `isolated` payload its match binds, and handing that payload to an `isolated` parameter is refused: otherwise the shelf and the nest would own one region.
+<!-- test: error.a-union-given-by-a-match-over-a-nested-field-is-not-moved-into-a-local -->
+A match over `nest.outer` that gives a binding as its result would move a lent union into the local (E3900), and the payload a match over the local binds is only lent, so it is not moved into `Shelf.holding` (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -2807,11 +1292,8 @@ function main() returns ExitCode
 		empty then print("empty\n")
 	end 'take'
 	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'grow'
-		shelf.bytes.push(7)
-		total = shelf.bytes.count()
-	end 'grow'
+	shelf.bytes.push(7)
+	total = shelf.bytes.count()
 	let again = match nest.outer 'again'
 		inner(s) gives s
 		none gives Slot.empty
@@ -2824,12 +1306,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:41:42: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:36:21: 'slot' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'slot.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:40:42: 'bytes' is borrowed, not owned, so it cannot be moved into parameter 'bytes'; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:47:18: 's' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 's.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-local-union-matched-in-a-loop-cannot-give-its-isolated-payload-two-owners -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A `match` over a local union inside a loop runs once per iteration, so the payload the first iteration moved out would be bound again by the second, and the second trip is refused as a second `match` after the first is.
+<!-- test: error.a-payload-bound-by-a-match-in-a-loop-is-not-moved-into-a-parameter -->
+A match over a local union inside a loop lends its payload on every lap, so the binding is not moved into `Shelf.holding` (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -2865,21 +1348,17 @@ function main() returns ExitCode
 		lap = lap + 1
 	end 'laps'
 	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'weigh'
-		total = shelf.bytes.count()
-	end 'weigh'
+	total = shelf.bytes.count()
 	print("{total}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:9: use of moved value 'made': it was moved in an earlier iteration of this loop
+error E3900: <fragment>:29:43: 'bytes' is borrowed, not owned, so it cannot be moved into parameter 'bytes'; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-payload-given-out-of-a-match-over-a-field-is-not-a-second-owner -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A `gives` arm that hands back the payload a `match` over `holder.slot` binds yields the field's own region, so the value the match expression produces is a read of an isolated part the holder still reaches and is refused where an `isolated` value is wanted, as the payload is when passed directly: otherwise the shelf and the holder would own one region.
+<!-- test: error.a-payload-bound-by-a-match-over-a-field-is-not-moved-into-the-result-of-a-match -->
+A match over `holder.slot` that gives its payload as its result would move a lent binding into the result (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -2913,13 +1392,10 @@ function main() returns ExitCode
 		full(bytes) gives bytes
 		empty gives ByteArray.create(0)
 	end 'take'
-	let shelf = Shelf.holding(got)
+	var shelf = Shelf.holding(got)
 	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'grow'
-		shelf.bytes.push(7)
-		total = shelf.bytes.count()
-	end 'grow'
+	shelf.bytes.push(7)
+	total = shelf.bytes.count()
 	match holder.slot 'look'
 		full(bytes) then print("{total} {bytes.count()}\n")
 		empty then print("empty\n")
@@ -2928,12 +1404,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:30:21: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:30:21: 'bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-payload-given-out-of-a-match-over-a-parameter-field-is-not-returned-isolated -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A function that returns `isolated` the payload a `match` over its parameter's field gives does not hand back a fresh region: the caller's holder still reaches it, so the read is refused as it is outside a block.
+<!-- test: error.a-payload-bound-by-a-match-over-a-parameter-field-is-not-returned -->
+A function that returns a match over a field of its borrowed parameter, giving the payload as the result, would move a lent binding into the return value (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -2970,223 +1445,17 @@ end 'grab'
 
 function main() returns ExitCode
 	let holder = Holder.create()
-	let shelf = Shelf.holding(grab(holder))
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'grow'
-		shelf.bytes.push(7)
-	end 'grow'
+	var shelf = Shelf.holding(grab(holder))
+	shelf.bytes.push(7)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:28:21: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:29:21: 'bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.array-init-over-a-named-buffer-leaves-no-live-alias -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-<!-- tier: stdlib -->
-`ByteArray.init(buf)` builds the array over `buf`'s storage, so a buffer bound by a plain `let` is still named after the array exists: two names reach one region. The array is therefore not fresh, and handing it to an `isolated` parameter is refused rather than letting the `setByte` through `buf` write into a region the callee owns.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-function weigh(consumes bytes ByteArray) returns Count
-	return bytes.count()
-end 'weigh'
-
-function main() returns ExitCode
-	let buf = try __ManagedMemory.create(4, 1) otherwise panic("main: create")
-	try buf.setLength(4) otherwise panic("main: setLength")
-	let a = ByteArray.init(buf)
-	let weighed = weigh(a)
-	try buf.setByte(0, value: 9) otherwise panic("main: setByte")
-	print("{weighed}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:13:22: 'a' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: error.a-send-error-union-matched-twice-cannot-give-its-isolated-payload-two-owners -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
-A refused send hands its `isolated` argument back as the payload of the send error, and the first `match e` moves that payload into `adopt`. The union still names it, so a second `match e` that reads the payload would give one region two owners and is refused as a use of a moved value.
-
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-type Payload
-	export var n as Integer
-
-	static function create(n Integer) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Payload'
-
-service Store
-	var seen as Integer
-
-	static function create() returns Self
-		return Self{seen: 0}
-	end 'create'
-
-	export function keep(consumes p Payload)
-		self.seen = self.seen + 1
-		print("kept {p.n}\n")
-	end 'keep'
-end 'Store'
-
-function adopt(consumes p Payload) returns Integer
-	return p.n
-end 'adopt'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	let accepted = Payload.create(1) as Payload
-	try h.keep(accepted) otherwise panic("a capacity of one takes the first send")
-	let second = Payload.create(2) as Payload
-	var total = 0 as Integer
-	try h.keep(second) otherwise (e) 'refused'
-		match e 'first'
-			serviceStopped(back) then total = adopt(back)
-		end 'first'
-		match e 'second'
-			serviceStopped(again) then total = total + again.n
-		end 'second'
-	end 'refused'
-	print("{total}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3102: <fragment>:45:9: use of moved value 'e': its ownership moved to another binding at an earlier bind or assignment
-```
-
-<!-- test: a-send-error-union-hands-its-isolated-payload-back-once -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-<!-- procs: 1 -->
-<!-- preempt: off -->
-With one processor the service does not run between the two sends, so a mailbox of capacity one refuses the second and the send error hands its `isolated` payload back. One `match e` moves that payload into an `isolated` field, which then holds the very record the sender built.
-
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-type Payload
-	export var n as Integer
-
-	static function create(n Integer) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Payload'
-
-type Shelf
-	export var held as Payload
-
-	static function holding(consumes held Payload) returns Self
-		return Self{held: held}
-	end 'holding'
-end 'Shelf'
-
-service Store
-	var seen as Integer
-
-	static function create() returns Self
-		return Self{seen: 0}
-	end 'create'
-
-	export function keep(consumes p Payload)
-		self.seen = self.seen + 1
-		print("kept {p.n}\n")
-	end 'keep'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	let empty = Payload.create(0) as Payload
-	var shelf = Shelf.holding(empty)
-	let accepted = Payload.create(1) as Payload
-	try h.keep(accepted) otherwise panic("a capacity of one takes the first send")
-	let second = Payload.create(2) as Payload
-	try h.keep(second) otherwise (e) 'refused'
-		match e 'first'
-			serviceStopped(back) then shelf = Shelf.holding(back)
-		end 'first'
-	end 'refused'
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.held 'read'
-		print("{shelf.held.n}\n")
-	end 'read'
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-2
-kept 1
-```
-
-<!-- test: error.a-local-alias-of-a-send-error-union-cannot-give-its-isolated-payload-a-second-owner -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
-A `let` bound from the send error `e` takes the union and the `isolated` payload it owns, as a `let` bound from any owned local union does. A later `match e` that moves the payload into `adopt` would leave `other` naming the same payload for a second `adopt`, so the read of `e` is refused as a use of a moved value.
-
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-type Payload
-	export var n as Integer
-
-	static function create(n Integer) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Payload'
-
-service Store
-	var seen as Integer
-
-	static function create() returns Self
-		return Self{seen: 0}
-	end 'create'
-
-	export function keep(consumes p Payload)
-		self.seen = self.seen + 1
-		print("kept {p.n}\n")
-	end 'keep'
-end 'Store'
-
-function adopt(consumes p Payload) returns Integer
-	return p.n
-end 'adopt'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	let accepted = Payload.create(1) as Payload
-	try h.keep(accepted) otherwise panic("a capacity of one takes the first send")
-	let second = Payload.create(2) as Payload
-	var total = 0 as Integer
-	try h.keep(second) otherwise (e) 'refused'
-		let other = e
-		match e 'first'
-			serviceStopped(back) then total = adopt(back)
-		end 'first'
-		match other 'second'
-			serviceStopped(again) then total = total + adopt(again)
-		end 'second'
-	end 'refused'
-	print("{total}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3102: <fragment>:41:9: use of moved value 'e': its ownership moved to another binding at an earlier bind or assignment
-```
-
-<!-- test: error.an-isolated-part-read-through-a-join-cannot-reach-a-constructor-field -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-An `isolated` part of a holder that a join hands to a field declared `isolated` is a read of a region the holder still reaches, however the read arrives: through a conditional expression, through a `match` expression's `gives` arms, as the payload bound directly, or as the holder's own `isolated` field. Each reaches the constructor as the bare read does, so each is refused: otherwise the new shelf and the holder would own one region.
+<!-- test: error.a-borrowed-part-through-a-join-is-not-moved-into-a-constructor-field -->
+A conditional, a `match` expression's `gives` and a direct use that name a borrowed array, the payload a match over a field binds or a field of a borrowed parameter, are not moved into the field of a record literal (E3900), whichever door the array arrives through.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -3253,25 +1522,21 @@ function main() returns ExitCode
 	let d = Shelf.fieldTernary(shelf, flag: true)
 	let e = Shelf.fieldDirect(shelf)
 	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify a.bytes 'weigh'
-		total = a.bytes.count()
-	end 'weigh'
+	total = a.bytes.count()
 	print("{total} {b.bytes.count()} {c.bytes.count()} {d.bytes.count()} {e.bytes.count()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:27:40: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:34:22: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:43:40: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:49:22: 'shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:53:22: 'shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:28:40: 'bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:35:22: 'bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:43:40: 'bytes' is borrowed, not owned, so it cannot be moved into field 'bytes'; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:49:28: 'shelf.bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'shelf.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:53:28: 'shelf.bytes' is borrowed, not owned, so it cannot be moved into field 'bytes'; use 'shelf.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-fresh-isolated-value-through-a-join-reaches-a-constructor-field -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-The payload a `match` moves out of a local `isolated` union is that call's own region, so the same three joins hand it to an `isolated` field without a refusal, and the shelf owns it.
+<!-- test: a-payload-moved-out-of-a-local-union-through-a-join-reaches-a-constructor-field -->
+The payload that `match consumes` moves out of a local union belongs to the arm, so a conditional, a `match` expression's `gives` and a direct use all hand it to the field of a record literal, and the shelf owns it.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -3292,7 +1557,7 @@ type Shelf
 
 	static function viaTernary(flag bool) returns Self
 		let made = make()
-		match made 'take'
+		match consumes made 'take'
 			full(bytes) then return Self{bytes: bytes if flag else ByteArray.create(2)}
 			empty then return Self{bytes: ByteArray.create(0)}
 		end 'take'
@@ -3300,7 +1565,7 @@ type Shelf
 
 	static function viaGives() returns Self
 		let made = make()
-		let got = match made 'take'
+		let got = match consumes made 'take'
 			full(bytes) gives bytes
 			empty gives ByteArray.create(0)
 		end 'take'
@@ -3309,7 +1574,7 @@ type Shelf
 
 	static function direct() returns Self
 		let made = make()
-		match made 'take'
+		match consumes made 'take'
 			full(bytes) then return Self{bytes: bytes}
 			empty then return Self{bytes: ByteArray.create(0)}
 		end 'take'
@@ -3318,10 +1583,7 @@ end 'Shelf'
 
 function weighShelf(shelf Shelf) returns Count
 	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'weigh'
-		total = shelf.bytes.count()
-	end 'weigh'
+	total = shelf.bytes.count()
 	return total
 end 'weighShelf'
 
@@ -3337,9 +1599,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.an-isolated-part-read-through-a-join-cannot-reach-an-isolated-field-store -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A store into an `isolated` field takes an `isolated` value, so an `isolated` part of a holder that reaches it through a `match` expression's `gives` arms or the holder's own `isolated` field is refused as the bare read is, outside a `modify` block.
+<!-- test: error.a-borrowed-part-through-a-join-is-not-stored-in-a-field -->
+A conditional, a `match` expression's `gives` and a direct use that name a borrowed array are not moved into a field the function changes through a `mutates` parameter (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -3367,7 +1628,7 @@ type Shelf
 	end 'holding'
 end 'Shelf'
 
-function storeGives(holder Holder, shelf Shelf)
+function storeGives(holder Holder, mutates shelf Shelf)
 	let got = match holder.slot 'take'
 		full(bytes) gives bytes
 		empty gives ByteArray.create(0)
@@ -3375,109 +1636,35 @@ function storeGives(holder Holder, shelf Shelf)
 	shelf.bytes = got
 end 'storeGives'
 
-function storeFieldTernary(donor Shelf, shelf Shelf, flag bool)
+function storeFieldTernary(donor Shelf, mutates shelf Shelf, flag bool)
 	shelf.bytes = donor.bytes if flag else ByteArray.create(0)
 end 'storeFieldTernary'
 
-function storeFieldDirect(donor Shelf, shelf Shelf)
+function storeFieldDirect(donor Shelf, mutates shelf Shelf)
 	shelf.bytes = donor.bytes
 end 'storeFieldDirect'
 
 function main() returns ExitCode
 	let holder = Holder.create()
-	let shelf = Shelf.holding(ByteArray.create(0))
+	var shelf = Shelf.holding(ByteArray.create(0))
 	let source = Shelf.holding(ByteArray.create(0))
 	storeGives(holder, shelf: shelf)
 	storeFieldTernary(source, shelf: shelf, flag: true)
 	storeFieldDirect(source, shelf: shelf)
 	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'weigh'
-		total = shelf.bytes.count()
-	end 'weigh'
+	total = shelf.bytes.count()
 	print("{total}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:28:21: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:36:16: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:40:16: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:29:21: 'bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:36:22: 'donor.bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:40:22: 'donor.bytes' is borrowed, not owned, so it cannot be moved into field 'bytes'; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-part-read-through-a-join-cannot-reach-an-isolated-field-store-inside-modify -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-Opening the destination with `modify` does not make the source a value: the `isolated` part the store reads still belongs to the holder, so the same five reads are refused where the destination is a field of a `modify` root.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-union Slot
-	full(bytes ByteArray)
-	empty
-end 'Slot'
-
-type Holder
-	export var slot as Slot
-
-	static function create() returns Self
-		return Self{slot: Slot.full(ByteArray.create(0))}
-	end 'create'
-end 'Holder'
-
-type Shelf
-	export var bytes as ByteArray
-
-	static function holding(consumes bytes ByteArray) returns Self
-		return Self{bytes: bytes}
-	end 'holding'
-end 'Shelf'
-
-function insideGives(holder Holder, consumes boxed Shelf)
-	let got = match holder.slot 'take'
-		full(bytes) gives bytes
-		empty gives ByteArray.create(0)
-	end 'take'
-	// TODO: modify blocks are not supported in minimaxon
-	modify boxed 'open'
-		boxed.bytes = got
-	end 'open'
-end 'insideGives'
-
-function insideFieldTernary(donor Shelf, consumes boxed Shelf, flag bool)
-	// TODO: modify blocks are not supported in minimaxon
-	modify boxed 'open'
-		boxed.bytes = donor.bytes if flag else ByteArray.create(0)
-	end 'open'
-end 'insideFieldTernary'
-
-function insideFieldDirect(donor Shelf, consumes boxed Shelf)
-	// TODO: modify blocks are not supported in minimaxon
-	modify boxed 'open'
-		boxed.bytes = donor.bytes
-	end 'open'
-end 'insideFieldDirect'
-
-function main() returns ExitCode
-	let holder = Holder.create()
-	let source = Shelf.holding(ByteArray.create(0))
-	insideGives(holder, boxed: Shelf.holding(ByteArray.create(0)))
-	insideFieldTernary(source, boxed: Shelf.holding(ByteArray.create(0)), flag: true)
-	insideFieldDirect(source, boxed: Shelf.holding(ByteArray.create(0)))
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:28:21: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:39:17: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:45:17: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-```
-
-<!-- test: a-fresh-isolated-value-through-a-join-reaches-an-isolated-field-store -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-The payload a `match` moves out of a local `isolated` union is a fresh region, so the three joins store it into an `isolated` field outside a block and inside a `modify` root alike.
+<!-- test: a-payload-moved-out-of-a-local-union-through-a-join-is-stored-in-a-field -->
+The payload that `match consumes` moves out of a local union belongs to the arm, so the same three joins store it into a field of a `var` record, and the record owns it.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -3503,17 +1690,14 @@ end 'Shelf'
 
 function weighShelf(shelf Shelf) returns Count
 	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'weigh'
-		total = shelf.bytes.count()
-	end 'weigh'
+	total = shelf.bytes.count()
 	return total
 end 'weighShelf'
 
 function storeTernary(flag bool) returns Count
 	let made = make()
-	let shelf = Shelf.holding(ByteArray.create(0))
-	match made 'take'
+	var shelf = Shelf.holding(ByteArray.create(0))
+	match consumes made 'take'
 		full(bytes) then shelf.bytes = bytes if flag else ByteArray.create(2)
 		empty then print("empty\n")
 	end 'take'
@@ -3522,8 +1706,8 @@ end 'storeTernary'
 
 function storeGives() returns Count
 	let made = make()
-	let shelf = Shelf.holding(ByteArray.create(0))
-	let got = match made 'take'
+	var shelf = Shelf.holding(ByteArray.create(0))
+	let got = match consumes made 'take'
 		full(bytes) gives bytes
 		empty gives ByteArray.create(0)
 	end 'take'
@@ -3533,8 +1717,8 @@ end 'storeGives'
 
 function storeDirect() returns Count
 	let made = make()
-	let shelf = Shelf.holding(ByteArray.create(0))
-	match made 'take'
+	var shelf = Shelf.holding(ByteArray.create(0))
+	match consumes made 'take'
 		full(bytes) then shelf.bytes = bytes
 		empty then print("empty\n")
 	end 'take'
@@ -3543,14 +1727,11 @@ end 'storeDirect'
 
 function insideTernary(flag bool) returns Count
 	let made = make()
-	let boxed = Shelf.holding(ByteArray.create(0)) as Shelf
-	// TODO: modify blocks are not supported in minimaxon
-	modify boxed 'open'
-		match made 'take'
-			full(bytes) then boxed.bytes = bytes if flag else ByteArray.create(2)
-			empty then print("empty\n")
-		end 'take'
-	end 'open'
+	var boxed = Shelf.holding(ByteArray.create(0)) as Shelf
+	match consumes made 'take'
+		full(bytes) then boxed.bytes = bytes if flag else ByteArray.create(2)
+		empty then print("empty\n")
+	end 'take'
 	return weighShelf(boxed)
 end 'insideTernary'
 
@@ -3566,9 +1747,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.an-isolated-part-read-through-a-join-cannot-reach-an-isolated-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An argument to an `isolated` parameter moves its value into the callee, so an `isolated` part of a holder that a join hands to one is refused as the bare read is: otherwise the callee and the holder would own one region.
+<!-- test: error.a-borrowed-part-through-a-join-is-not-moved-into-a-consuming-parameter -->
+A borrowed array, the payload a match over a lent field binds or a field of a lent record, is not moved into a parameter that consumes it, directly or through a conditional or a match expression (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -3639,15 +1819,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:32:33: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:39:21: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:48:33: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:54:15: 'shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:58:15: 'shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:33:33: 'bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:40:21: 'bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:48:33: 'bytes' is borrowed, not owned, so it cannot be moved into parameter 'bytes'; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:54:21: 'shelf.bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'shelf.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:58:21: 'shelf.bytes' is borrowed, not owned, so it cannot be moved into parameter 'bytes'; use 'shelf.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-fresh-isolated-value-through-a-join-reaches-an-isolated-argument -->
-The payload a `match` moves out of a local `isolated` union is a fresh region, so the three joins hand it to an `isolated` parameter without a refusal.
+The payload a `match consumes` moves out of a local union is owned, so the three joins hand it to a parameter that consumes it without a refusal.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -3704,88 +1884,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.an-isolated-part-read-through-a-join-cannot-reach-merge -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-`merge` moves an `isolated` region into the current one, so an `isolated` part of a holder that a join hands to it is refused as the bare read is: otherwise the result and the holder would share one region as ordinary mutable data.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-union Slot
-	full(bytes ByteArray)
-	empty
-end 'Slot'
-
-type Holder
-	export var slot as Slot
-
-	static function create() returns Self
-		return Self{slot: Slot.full(ByteArray.create(0))}
-	end 'create'
-end 'Holder'
-
-type Shelf
-	export var bytes as ByteArray
-
-	static function holding(consumes bytes ByteArray) returns Self
-		return Self{bytes: bytes}
-	end 'holding'
-end 'Shelf'
-
-function mergeTernary(holder Holder, flag bool) returns ByteArray
-	match holder.slot 'take'
-		full(bytes) then return merge(bytes if flag else ByteArray.create(0))
-		empty then return ByteArray.create(0)
-	end 'take'
-end 'mergeTernary'
-
-function mergeGives(holder Holder) returns ByteArray
-	let got = match holder.slot 'take'
-		full(bytes) gives bytes
-		empty gives ByteArray.create(0)
-	end 'take'
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	return merge got
-end 'mergeGives'
-
-function mergeDirect(holder Holder) returns ByteArray
-	match holder.slot 'take'
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		full(bytes) then return merge bytes
-		empty then return ByteArray.create(0)
-	end 'take'
-end 'mergeDirect'
-
-function mergeFieldTernary(shelf Shelf, flag bool) returns ByteArray
-	return merge(shelf.bytes if flag else ByteArray.create(0))
-end 'mergeFieldTernary'
-
-function mergeFieldDirect(shelf Shelf) returns ByteArray
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	return merge shelf.bytes
-end 'mergeFieldDirect'
-
-function main() returns ExitCode
-	let holder = Holder.create()
-	let shelf = Shelf.holding(ByteArray.create(0))
-	print("{mergeTernary(holder, flag: true).count()} {mergeGives(holder).count()} {mergeDirect(holder).count()}\n")
-	print("{mergeFieldTernary(shelf, flag: true).count()} {mergeFieldDirect(shelf).count()}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:28:34: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:35:21: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:44:27: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:50:16: 'shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:54:9: 'shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-```
-
-<!-- test: a-fresh-isolated-value-through-a-join-reaches-merge -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The payload a `match` moves out of a local `isolated` union is a fresh region, so `merge` of it through the three joins is ordinary mutable data the caller owns.
+<!-- test: a-payload-moved-out-of-a-local-union-through-a-join-is-returned -->
+The payload that `match consumes` moves out of a local union belongs to the arm, so the same three joins return it, and the caller owns it.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -3803,27 +1903,25 @@ end 'make'
 
 function mergeTernary(flag bool) returns ByteArray
 	let made = make()
-	match made 'take'
-		full(bytes) then return merge(bytes if flag else ByteArray.create(2))
+	match consumes made 'take'
+		full(bytes) then return (bytes if flag else ByteArray.create(2))
 		empty then return ByteArray.create(0)
 	end 'take'
 end 'mergeTernary'
 
 function mergeGives() returns ByteArray
 	let made = make()
-	let got = match made 'take'
+	let got = match consumes made 'take'
 		full(bytes) gives bytes
 		empty gives ByteArray.create(0)
 	end 'take'
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	return merge got
+	return got
 end 'mergeGives'
 
 function mergeDirect() returns ByteArray
 	let made = make()
-	match made 'take'
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		full(bytes) then return merge bytes
+	match consumes made 'take'
+		full(bytes) then return bytes
 		empty then return ByteArray.create(0)
 	end 'take'
 end 'mergeDirect'
@@ -3840,9 +1938,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.an-isolated-part-read-through-a-join-cannot-reach-an-isolated-return -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A function that returns `isolated` hands its caller a region of its own, so an `isolated` part of a holder that a join returns is refused as the bare read is: otherwise the caller and the holder would own one region.
+<!-- test: error.a-borrowed-part-through-a-join-is-not-returned -->
+A conditional, a `match` expression's `gives` and a direct use that name a borrowed array, the payload a match over a field binds or a field of a borrowed parameter, are not moved into the return value (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -3913,15 +2010,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:32:27: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:39:21: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:48:27: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:54:9: 'shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:58:9: 'shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:33:27: 'bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:40:21: 'bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:48:27: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:54:15: 'shelf.bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'shelf.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:58:15: 'shelf.bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'shelf.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-fresh-isolated-value-through-a-join-reaches-an-isolated-return -->
-The payload a `match` moves out of a local `isolated` union is a fresh region, so a function that returns `isolated` hands it back through the three joins.
+The payload a `match consumes` moves out of a local union is owned, so a function returns it through the three joins.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -3978,9 +2075,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.an-isolated-part-read-cannot-reach-an-async-isolated-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `async` call to an `isolated` parameter moves its argument into the coroutine as a plain call does, so an `isolated` part of a holder, bare or through a join, is refused there as it is at a plain call: otherwise the coroutine and the holder would own one region.
+<!-- test: error.a-borrowed-part-is-not-moved-into-an-async-calls-consuming-parameter -->
+An `async` call moves a consumed argument into the coroutine as a plain call does, so a borrowed array is refused there as at a plain call, directly or through a conditional (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -4043,15 +2139,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:32:45: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:39:45: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:45:27: 'shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:49:27: 'shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:33:45: 'bytes' is borrowed, not owned, so it cannot be moved into parameter 'bytes'; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:40:45: 'bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:46:33: 'shelf.bytes' is borrowed, not owned, so it cannot be moved into parameter 'bytes'; use 'shelf.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:50:33: 'shelf.bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'shelf.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-async-call-cannot-move-a-callers-mutable-data-into-an-isolated-parameter -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-An `isolated` parameter takes only a fresh region, and an `async` call is no exception: the caller's mutable data handed to one would be kept by the callee while the caller still reaches it, so it is refused as at a plain call.
+<!-- test: error.an-async-call-does-not-take-a-borrowed-parameter-for-a-consumed-one -->
+`async adopt(p)` hands `p`, which `fromParameter` only borrows, to a parameter that consumes it, which is refused (E3900) as at a plain call.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -4070,11 +2165,8 @@ function adopt(consumes bytes ByteArray) returns Shelf
 	return Shelf.holding(bytes)
 end 'adopt'
 
-function grow(shelf Shelf)
-	// TODO: modify blocks are not supported in minimaxon
-	modify shelf.bytes 'write'
-		shelf.bytes.push(9)
-	end 'write'
+function grow(mutates shelf Shelf)
+	shelf.bytes.push(9)
 end 'grow'
 
 function fromParameter(p ByteArray) returns Shelf
@@ -4083,19 +2175,18 @@ end 'fromParameter'
 
 function main() returns ExitCode
 	let mine = ByteArray.create(1)
-	let other = fromParameter(mine)
+	var other = fromParameter(mine)
 	grow(other)
 	print("{mine.count()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:24:27: 'p' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3900: <fragment>:23:27: 'p' is borrowed, not owned, so it cannot be moved into parameter 'bytes'; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-part-read-captured-by-a-closure-is-not-a-clean-input -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A closure that captures an `isolated` part of a holder hands that region back from every call, so it is no clean input: the result of a call over it cannot go where an isolated value is wanted, bare or through a join.
+<!-- test: error.a-closure-does-not-give-the-borrowed-payload-it-captured -->
+A closure borrows what it captures, so its body cannot give a captured payload as its result, alone or in a conditional (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -4146,13 +2237,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:30:56: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:37:56: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:31:56: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:38:56: 'bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-part-read-through-a-join-with-a-parameter-arm-cannot-reach-an-isolated-field-store -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A join that has an `isolated` parameter as one arm, or a call result whose capability is settled by its arguments, is still a join: an `isolated` part of a holder on its other arm is refused at a store into an `isolated` field, whichever arm it is on.
+<!-- test: error.a-borrowed-part-through-a-join-with-a-parameter-arm-is-not-stored-in-a-field -->
+A join whose other arm is a consumed parameter or a settled call result still moves the borrowed `a.part` into the result of a conditional, which is refused (E3900) at each of the four stores.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -4167,29 +2257,29 @@ type Box
 	end 'holding'
 end 'Box'
 
-function echo(bytes ByteArray) returns ByteArray
+function echo(consumes bytes ByteArray) returns ByteArray
 	return bytes
 end 'echo'
 
-function storeParameterSecond(a Box, b Box, consumes n ByteArray, c bool)
+function storeParameterSecond(a Box, mutates b Box, consumes n ByteArray, c bool)
 	b.part = a.part if c else n
 end 'storeParameterSecond'
 
-function storeParameterFirst(a Box, b Box, consumes n ByteArray, c bool)
+function storeParameterFirst(a Box, mutates b Box, consumes n ByteArray, c bool)
 	b.part = n if c else a.part
 end 'storeParameterFirst'
 
-function storeSettledSecond(a Box, b Box, c bool)
+function storeSettledSecond(a Box, mutates b Box, c bool)
 	b.part = a.part if c else echo(ByteArray.create(0))
 end 'storeSettledSecond'
 
-function storeSettledFirst(a Box, b Box, c bool)
+function storeSettledFirst(a Box, mutates b Box, c bool)
 	b.part = echo(ByteArray.create(0)) if c else a.part
 end 'storeSettledFirst'
 
 function main() returns ExitCode
 	let a = Box.holding(ByteArray.create(0))
-	let b = Box.holding(ByteArray.create(0))
+	var b = Box.holding(ByteArray.create(0))
 	storeParameterSecond(a, b: b, n: ByteArray.create(0), c: true)
 	storeParameterFirst(a, b: b, n: ByteArray.create(0), c: true)
 	storeSettledSecond(a, b: b, c: true)
@@ -4198,15 +2288,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:18:11: 'a.part' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:22:23: 'a.part' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:26:11: 'a.part' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:30:47: 'a.part' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:19:13: 'a.part' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'a.part.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:23:25: 'a.part' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'a.part.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:27:13: 'a.part' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'a.part.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:31:49: 'a.part' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'a.part.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-fresh-isolated-value-through-a-join-with-a-parameter-arm-reaches-an-isolated-field-store -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-With a fresh `isolated` value on the other arm, the same joins reach an `isolated` field: a parameter arm and a settled call result add no holder to the region the field receives.
+<!-- test: a-consumed-parameter-and-a-fresh-value-through-a-join-reach-a-field-store -->
+With a fresh array on the other arm, a join whose arm is a consumed parameter or a call result that consumes its argument reaches the field of a `mutates` record, which then owns what it received.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -4221,37 +2310,34 @@ type Box
 	end 'holding'
 end 'Box'
 
-function echo(bytes ByteArray) returns ByteArray
+function echo(consumes bytes ByteArray) returns ByteArray
 	return bytes
 end 'echo'
 
-function storeParameterSecond(b Box, consumes n ByteArray, c bool)
+function storeParameterSecond(mutates b Box, consumes n ByteArray, c bool)
 	b.part = ByteArray.create(3) if c else n
 end 'storeParameterSecond'
 
-function storeParameterFirst(b Box, consumes n ByteArray, c bool)
+function storeParameterFirst(mutates b Box, consumes n ByteArray, c bool)
 	b.part = n if c else ByteArray.create(3)
 end 'storeParameterFirst'
 
-function storeSettledSecond(b Box, c bool)
+function storeSettledSecond(mutates b Box, c bool)
 	b.part = ByteArray.create(1) if c else echo(ByteArray.create(3))
 end 'storeSettledSecond'
 
-function storeSettledFirst(b Box, c bool)
+function storeSettledFirst(mutates b Box, c bool)
 	b.part = echo(ByteArray.create(3)) if c else ByteArray.create(1)
 end 'storeSettledFirst'
 
 function weighBox(box Box) returns Count
 	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify box.part 'weigh'
-		total = box.part.count()
-	end 'weigh'
+	total = box.part.count()
 	return total
 end 'weighBox'
 
 function main() returns ExitCode
-	let b = Box.holding(ByteArray.create(0))
+	var b = Box.holding(ByteArray.create(0))
 	storeParameterSecond(b, n: ByteArray.create(5), c: true)
 	let one = weighBox(b)
 	storeParameterSecond(b, n: ByteArray.create(5), c: false)
@@ -4279,9 +2365,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.an-isolated-part-read-cannot-reach-a-union-constructors-isolated-payload -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A union case whose payload is `isolated` takes an `isolated` value, so an `isolated` part of a holder handed to its constructor, bare, as a field or through a join, is refused as the bare read is: otherwise the new union and the holder would own one region.
+<!-- test: error.a-borrowed-part-is-not-moved-into-a-union-payload -->
+The payload of a union case is a field of the new value: a borrowed array given to its constructor, bare, as a field or through a conditional, is refused (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -4309,7 +2394,7 @@ type Shelf
 	end 'holding'
 end 'Shelf'
 
-function rewrap(holder Holder, other Holder)
+function rewrap(holder Holder, mutates other Holder)
 	match holder.slot 'take'
 		full(bytes) then other.slot = Slot.full(bytes)
 		empty then print("empty\n")
@@ -4326,7 +2411,7 @@ end 'wrapTernary'
 
 function main() returns ExitCode
 	let holder = Holder.create()
-	let other = Holder.create()
+	var other = Holder.create()
 	let shelf = Shelf.holding(ByteArray.create(0))
 	rewrap(holder, other: other)
 	_ = wrapField(shelf)
@@ -4336,14 +2421,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:28:43: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:34:19: 'shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:38:19: 'shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:29:43: 'bytes' is borrowed, not owned, so it cannot be moved into field 'bytes'; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:35:25: 'shelf.bytes' is borrowed, not owned, so it cannot be moved into field 'bytes'; use 'shelf.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:39:25: 'shelf.bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'shelf.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-part-read-through-an-otherwise-arm-cannot-reach-an-isolated-slot -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The fallback of `try … otherwise` is a second arm of the value, so an `isolated` part of a holder given as the fallback is refused at an `isolated` field store and an `isolated` parameter as the bare read is.
+<!-- test: error.a-borrowed-part-is-not-moved-into-the-fallback-of-a-try -->
+The fallback of `try ... otherwise` is a second arm of the value, so a borrowed array given as the fallback is not moved into the result (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -4373,7 +2457,7 @@ function weigh(consumes bytes ByteArray) returns Count
 	return bytes.count()
 end 'weigh'
 
-function storeOtherwiseField(donor Shelf, shelf Shelf, flag bool)
+function storeOtherwiseField(donor Shelf, mutates shelf Shelf, flag bool)
 	shelf.bytes = try makeOrFail(flag) otherwise donor.bytes
 end 'storeOtherwiseField'
 
@@ -4383,20 +2467,19 @@ end 'argOtherwiseField'
 
 function main() returns ExitCode
 	let donor = Shelf.holding(ByteArray.create(0))
-	let shelf = Shelf.holding(ByteArray.create(0))
+	var shelf = Shelf.holding(ByteArray.create(0))
 	storeOtherwiseField(donor, shelf: shelf, flag: true)
 	print("{argOtherwiseField(donor, flag: true)}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:30:47: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:34:46: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:30:53: 'donor.bytes' is borrowed, not owned, so it cannot be moved into the result of a 'try'; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:34:52: 'donor.bytes' is borrowed, not owned, so it cannot be moved into the result of a 'try'; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-part-read-in-the-middle-arm-of-a-match-expression-cannot-reach-an-isolated-slot -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `match` expression joins all its arms, so an `isolated` part of a holder on its middle arm alone, between two fresh arms, is refused at an `isolated` field store, an `isolated` parameter and an `isolated` return.
+<!-- test: error.a-borrowed-part-in-the-middle-arm-of-a-match-expression-is-not-moved -->
+A `match` expression joins all its arms, so a borrowed array on its middle arm alone, between two fresh arms, is not moved into the result (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -4421,7 +2504,7 @@ function weigh(consumes bytes ByteArray) returns Count
 	return bytes.count()
 end 'weigh'
 
-function storeMiddle(donor Shelf, shelf Shelf, mode Mode)
+function storeMiddle(donor Shelf, mutates shelf Shelf, mode Mode)
 	shelf.bytes = match mode 'pick'
 		first gives ByteArray.create(0)
 		second gives donor.bytes
@@ -4448,21 +2531,20 @@ end 'returnMiddle'
 
 function main() returns ExitCode
 	let donor = Shelf.holding(ByteArray.create(0))
-	let shelf = Shelf.holding(ByteArray.create(0))
+	var shelf = Shelf.holding(ByteArray.create(0))
 	storeMiddle(donor, shelf: shelf, mode: Mode.second)
 	print("{argMiddle(donor, mode: Mode.second)} {weigh(returnMiddle(donor, mode: Mode.second))}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:26:16: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:34:16: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:42:16: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:27:22: 'donor.bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:35:22: 'donor.bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:44:22: 'donor.bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-part-read-captured-by-a-nested-closure-is-not-a-clean-input -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A closure that builds another closure over an `isolated` part of a holder captures that part too, so the result of a call over the outer closure is no clean input to an `isolated` parameter.
+<!-- test: error.a-closure-built-by-a-closure-does-not-give-a-borrowed-payload -->
+A closure that builds another closure over a borrowed payload captures that payload by borrow, so the inner closure cannot give it (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -4506,72 +2588,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:30:79: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-```
-
-<!-- test: error.an-awaited-result-over-an-isolated-part-read-is-not-a-clean-input -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A coroutine is never given an `isolated` part of a holder through a plain parameter, directly or captured by a closure: the spawn is refused (E3207) before its awaited result could reach an `isolated` parameter.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-union Slot
-	full(bytes ByteArray)
-	empty
-end 'Slot'
-
-typealias Maker = function() returns ByteArray
-
-type Holder
-	export var slot as Slot
-
-	static function create() returns Self
-		return Self{slot: Slot.full(ByteArray.create(0))}
-	end 'create'
-end 'Holder'
-
-function weigh(consumes bytes ByteArray) returns Count
-	return bytes.count()
-end 'weigh'
-
-function apply(make Maker) returns ByteArray
-	return make()
-end 'apply'
-
-function echo(bytes ByteArray) returns ByteArray
-	return bytes
-end 'echo'
-
-function awaitClosure(holder Holder) returns Count
-	match holder.slot 'take'
-		full(bytes) then return weigh(await async apply(function() gives bytes))
-		empty then return 0
-	end 'take'
-end 'awaitClosure'
-
-function awaitEcho(holder Holder) returns Count
-	match holder.slot 'take'
-		full(bytes) then return weigh(await async echo(bytes))
-		empty then return 0
-	end 'take'
-end 'awaitEcho'
-
-function main() returns ExitCode
-	let holder = Holder.create()
-	print("{awaitClosure(holder)} {awaitEcho(holder)}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:34:51: 'apply' is spawned with `async`, and 'function' is isolated; an `async` call takes an isolated value only in an `isolated` parameter, which moves it
-error E3207: <fragment>:41:50: 'echo' is spawned with `async`, and 'bytes' is isolated; an `async` call takes an isolated value only in an `isolated` parameter, which moves it
+error E3900: <fragment>:31:79: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.an-isolated-local-moved-by-an-async-call-in-a-loop-is-used-after-move -->
-An `async` call moves its `isolated` argument into the coroutine, so the same `isolated` local handed to it again on a later lap, or read after the call, is a use of a moved value.
+An `async` call moves its consumed argument into the coroutine, so the same local handed to it again on a later lap, or read after the call, is a use of a moved value.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -4609,9 +2630,8 @@ error E3102: specs/regions-soundness/error.an-isolated-local-moved-by-an-async-c
 error E3102: specs/regions-soundness/error.an-isolated-local-moved-by-an-async-call-in-a-loop-is-used-after-move.maxon:24:21: use of moved value 'mine': its ownership moved to parameter 'bytes'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-part-read-cannot-reach-a-service-message-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A service message's `isolated` argument crosses to the service's thread, so an `isolated` part of a holder sent as one, bare, parenthesized or through a join, is refused as the bare read is.
+<!-- test: error.a-borrowed-part-is-not-moved-into-a-service-message -->
+A service message's consumed argument crosses to the service, so a borrowed array sent as one, bare, parenthesized or through a conditional, is refused (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -4646,8 +2666,8 @@ service Keeper
 		return Self{held: 0}
 	end 'create'
 
-	export function keep(consumes bytes ByteArray) returns Count
-		self.held = self.held + bytes.count()
+	export function keep(mutates self, consumes bytes ByteArray) returns Count
+		self.held = try self.held + bytes.count() otherwise panic("out of range")
 		return self.held
 	end 'keep'
 end 'Keeper'
@@ -4672,18 +2692,19 @@ function main() returns ExitCode
 	let holder = Holder.create()
 	let donor = Shelf.holding(ByteArray.create(0))
 	print("{sendPayload(keeper, holder: holder)} {sendField(keeper, donor: donor)} {sendTernary(keeper, donor: donor, flag: true)}\n")
+	keeper.handle.shutdown()
+	keeper.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:41:49: '(bytes)' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:47:31: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:51:31: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:42:50: 'bytes' is borrowed, not owned, so it cannot be moved into parameter 'bytes'; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:48:37: 'donor.bytes' is borrowed, not owned, so it cannot be moved into parameter 'bytes'; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:52:37: 'donor.bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-part-read-cannot-replace-an-isolated-field-by-swap -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The replacement `swap` stores into an `isolated` field takes an `isolated` value, so an `isolated` part of a holder given as the replacement, bare, as a field or through a join, is refused as the bare read is.
+<!-- test: error.a-borrowed-part-is-not-the-replacement-of-an-exchange -->
+The replacement an `exchange` stores into a field is consumed, so a borrowed array given as the replacement, bare or through a conditional, is refused (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -4702,29 +2723,28 @@ function weigh(consumes bytes ByteArray) returns Count
 	return bytes.count()
 end 'weigh'
 
-function swapField(donor Shelf, shelf Shelf) returns Count
+function swapField(donor Shelf, mutates shelf Shelf) returns Count
 	return weigh(exchange(shelf.bytes, value: donor.bytes))
 end 'swapField'
 
-function swapTernary(donor Shelf, shelf Shelf, flag bool) returns Count
+function swapTernary(donor Shelf, mutates shelf Shelf, flag bool) returns Count
 	return weigh(exchange(shelf.bytes, value: (donor.bytes if flag else ByteArray.create(0))))
 end 'swapTernary'
 
 function main() returns ExitCode
 	let donor = Shelf.holding(ByteArray.create(0))
-	let shelf = Shelf.holding(ByteArray.create(0))
+	var shelf = Shelf.holding(ByteArray.create(0))
 	print("{swapField(donor, shelf: shelf)} {swapTernary(donor, shelf: shelf, flag: true)}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:18:37: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:22:38: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:19:50: 'donor.bytes' is borrowed, not owned, so it cannot be moved into parameter 'value'; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:23:51: 'donor.bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-part-read-cannot-be-frozen -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`freeze` makes its operand's region immutable for good, so an `isolated` part of a holder, bare, as a field or through a join, cannot be frozen while the holder still writes it.
+<!-- test: error.a-borrowed-part-is-not-frozen -->
+`freeze` consumes its operand, so a borrowed array, bare, as a field or through a conditional, cannot be frozen while its owner still holds it (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -4775,14 +2795,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:28:34: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:34:16: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:38:17: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:29:34: 'bytes' is borrowed, not owned, so it cannot be moved into parameter 'x'; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:35:22: 'donor.bytes' is borrowed, not owned, so it cannot be moved into parameter 'x'; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:39:22: 'donor.bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-part-read-cannot-enter-a-tuple -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A tuple element is a second path to what it holds, so an `isolated` part of a holder placed in a tuple literal, kept whole or destructured, does not become a clean input to an `isolated` parameter.
+<!-- test: error.a-borrowed-part-is-not-moved-into-a-tuple -->
+A tuple element owns what it holds, so a borrowed array placed in a tuple literal, kept whole or destructured, is refused (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -4818,70 +2837,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:18:14: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:23:18: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:19:20: 'donor.bytes' is borrowed, not owned, so it cannot be moved into field '0'; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:24:24: 'donor.bytes' is borrowed, not owned, so it cannot be moved into field '0'; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-part-read-cannot-be-cast-as-isolated -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`as isolated` claims a fresh region, so an `isolated` part of a holder, bare or through a join, cast to one is refused as the bare read is.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-union Slot
-	full(bytes ByteArray)
-	empty
-end 'Slot'
-
-type Holder
-	export var slot as Slot
-
-	static function create() returns Self
-		return Self{slot: Slot.full(ByteArray.create(0))}
-	end 'create'
-end 'Holder'
-
-type Shelf
-	export var bytes as ByteArray
-
-	static function holding(consumes bytes ByteArray) returns Self
-		return Self{bytes: bytes}
-	end 'holding'
-end 'Shelf'
-
-function weigh(consumes bytes ByteArray) returns Count
-	return bytes.count()
-end 'weigh'
-
-function castPayload(holder Holder) returns Count
-	match holder.slot 'take'
-		full(bytes) then return weigh(bytes as ByteArray)
-		empty then return 0
-	end 'take'
-end 'castPayload'
-
-function castTernary(donor Shelf, flag bool) returns Count
-	return weigh((donor.bytes if flag else ByteArray.create(0)) as ByteArray)
-end 'castTernary'
-
-function main() returns ExitCode
-	let holder = Holder.create()
-	let donor = Shelf.holding(ByteArray.create(0))
-	print("{castPayload(holder)} {castTernary(donor, flag: true)}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:32:33: 'bytes as isolated ByteArray' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:38:16: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-```
-
-<!-- test: error.an-isolated-part-read-assigned-to-an-isolated-var-in-a-loop-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `isolated` local reassigned on a loop's back edge carries every value assigned to it into the next lap, so an `isolated` part of a holder assigned to it, bare or through a join, is refused where it is assigned.
+<!-- test: error.a-borrowed-part-is-not-moved-into-a-variable-in-a-loop -->
+A variable reassigned on a loop's back edge owns each value assigned to it, so a borrowed array assigned to it, bare or through a conditional, is refused where it is assigned (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -4905,7 +2866,7 @@ function loopBare(donor Shelf, rounds Count) returns Count
 	var total = 0 as Count
 	var lap = 0 as Count
 	while lap < rounds 'each'
-		total = total + weigh(cur)
+		total = try total + weigh(cur) otherwise panic("out of range")
 		cur = donor.bytes
 		lap = lap + 1
 	end 'each'
@@ -4917,7 +2878,7 @@ function loopTernary(donor Shelf, rounds Count) returns Count
 	var total = 0 as Count
 	var lap = 0 as Count
 	while lap < rounds 'each'
-		total = total + weigh(cur)
+		total = try total + weigh(cur) otherwise panic("out of range")
 		cur = donor.bytes if lap > 0 else ByteArray.create(1)
 		lap = lap + 1
 	end 'each'
@@ -4931,13 +2892,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:24:9: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:38:9: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:24:15: 'donor.bytes' is borrowed, not owned, so it cannot be moved into variable 'cur'; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:36:15: 'donor.bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-part-read-cannot-reach-a-plain-parameter-that-keeps-it -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A plain parameter whose callee keeps it in a record or hands it back gives the caller a writable path into the region the holder still owns, so an `isolated` part of a holder passed to one is refused as the bare read is.
+<!-- test: error.a-borrowed-part-is-not-moved-into-a-parameter-that-keeps-it -->
+A parameter that its callee keeps in a record is taken `consumes`, and a helper that hands back its argument returns it `borrowed`, so a borrowed array given to the first, or passed through the second into a return value, is refused (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -4968,12 +2928,12 @@ end 'Shelf'
 type Pair
 	export var a as ByteArray
 
-	static function holding(a ByteArray) returns Self
+	static function holding(consumes a ByteArray) returns Self
 		return Self{a: a}
 	end 'holding'
 end 'Pair'
 
-function echo(bytes ByteArray) returns ByteArray
+function echo(bytes ByteArray) returns borrowed ByteArray
 	return bytes
 end 'echo'
 
@@ -4995,22 +2955,24 @@ end 'echoField'
 function main() returns ExitCode
 	let holder = Holder.create()
 	let donor = Shelf.holding(ByteArray.create(0))
-	keepPayload(holder).a.push(1)
-	keepField(donor).a.push(1)
-	echoField(donor).push(1)
+	var one = keepPayload(holder)
+	one.a.push(1)
+	var two = keepField(donor)
+	two.a.push(1)
+	var three = echoField(donor)
+	three.push(1)
 	print("done\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:40:32: 'holding' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-error E3201: <fragment>:46:14: 'holding' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-error E3201: <fragment>:50:9: 'echo' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:41:40: 'bytes' is borrowed, not owned, so it cannot be moved into parameter 'a'; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:47:28: 'donor.bytes' is borrowed, not owned, so it cannot be moved into parameter 'a'; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:51:9: 'echo' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-part-read-through-a-generic-identity-cannot-reach-an-isolated-slot -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A generic function that hands back its argument hands back the region it was given, so an `isolated` part of a holder passed through one is still that part: it is refused at an `isolated` parameter and at an `isolated` field store.
+<!-- test: error.a-borrowed-part-through-a-generic-identity-is-not-moved -->
+A generic function that hands back its argument returns it `borrowed`, so its result is a place that is not moved into a parameter or a field (E3900).
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -5044,7 +3006,7 @@ type Shelf
 	end 'holding'
 end 'Shelf'
 
-function ident(x T) uses T returns T
+function ident(x T) uses T returns borrowed T
 	return x
 end 'ident'
 
@@ -5059,27 +3021,26 @@ function viaGeneric(holder Holder) returns Tally
 	end 'take'
 end 'viaGeneric'
 
-function viaGenericField(donor Shelf, shelf Shelf)
+function viaGenericField(donor Shelf, mutates shelf Shelf)
 	shelf.blob = ident(donor.blob)
 end 'viaGenericField'
 
 function main() returns ExitCode
 	let holder = Holder.create()
 	let donor = Shelf.holding(Blob.create(2))
-	let shelf = Shelf.holding(Blob.create(3))
+	var shelf = Shelf.holding(Blob.create(3))
 	print("{viaGeneric(holder)}\n")
 	viaGenericField(donor, shelf: shelf)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:43:32: 'ident' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-error E3201: <fragment>:49:15: 'ident' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:43:32: 'ident' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'blob'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:49:15: 'ident' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into field 'blob'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-function-value-or-interface-result-is-not-a-clean-input -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A function value can hand back what it captured and a `mutable self` requirement can hand back its receiver's data, so a call through a function-typed parameter or an interface value is no clean call: its result is refused at an `isolated` field store.
+<!-- test: error.a-result-through-an-interface-or-a-closure-that-borrows-is-not-moved -->
+A call through an interface value whose requirement returns `borrowed` gives a place, which is not moved into a field, and a closure whose body gives a value it only captured is refused (E3900).
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -5095,7 +3056,7 @@ end 'Blob'
 typealias Maker = function() returns Blob
 
 interface Source
-	function make(mutates self) returns Blob
+	function make(mutates self) returns borrowed Blob
 end 'Source'
 
 type Pantry implements Source
@@ -5105,7 +3066,7 @@ type Pantry implements Source
 		return Self{stock: Blob.create(2)}
 	end 'create'
 
-	function make() returns Blob
+	function make(mutates self) returns borrowed Blob
 		return self.stock
 	end 'make'
 end 'Pantry'
@@ -5118,18 +3079,18 @@ type Shelf
 	end 'holding'
 end 'Shelf'
 
-function storeFromMaker(make Maker, shelf Shelf)
+function storeFromMaker(make Maker, mutates shelf Shelf)
 	shelf.blob = make()
 end 'storeFromMaker'
 
-function storeFromSource(source Source, shelf Shelf)
+function storeFromSource(mutates source Source, mutates shelf Shelf)
 	shelf.blob = source.make()
 end 'storeFromSource'
 
 function main() returns ExitCode
 	let mine = Blob.create(1)
-	let pantry = Pantry.create()
-	let shelf = Shelf.holding(Blob.create(0))
+	var pantry = Pantry.create() as Source
+	var shelf = Shelf.holding(Blob.create(0))
 	storeFromMaker(function() gives mine, shelf: shelf)
 	storeFromSource(pantry, shelf: shelf)
 	print("done\n")
@@ -5137,13 +3098,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:39:15: 'make()' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; declare it `as isolated Blob`, or store a copy
-error E3200: <fragment>:43:15: 'source.make()' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; declare it `as isolated Blob`, or store a copy
+error E3900: <fragment>:43:22: 'make' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into field 'blob'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:50:34: 'mine' is borrowed, not owned, so it cannot be moved into the return value; use 'mine.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-part-read-reaches-a-callee-declared-later-as-one-declared-earlier -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Whether a callee is declared before or after its caller does not change what its `isolated` parameter takes: an `isolated` part of a holder given to one declared later, by a plain or an `async` call, directly or through a helper that hands its argument back, is refused exactly as for one declared earlier.
+<!-- test: error.a-borrowed-part-is-refused-alike-whether-its-helper-is-declared-before-or-after -->
+Whether a helper is declared before or after its caller does not change the refusal: a borrowed array given to a consuming parameter, through a conditional, or handed back by a `borrowed` helper into a consuming parameter is refused by a plain or an `async` call (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -5171,7 +3131,7 @@ type Shelf
 	end 'holding'
 end 'Shelf'
 
-function echoEarly(bytes ByteArray) returns ByteArray
+function echoEarly(bytes ByteArray) returns borrowed ByteArray
 	return bytes
 end 'echoEarly'
 
@@ -5223,7 +3183,7 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function echoLate(bytes ByteArray) returns ByteArray
+function echoLate(bytes ByteArray) returns borrowed ByteArray
 	return bytes
 end 'echoLate'
 
@@ -5232,17 +3192,16 @@ function weighLate(consumes bytes ByteArray) returns Count
 end 'weighLate'
 ```
 ```maxoncstderr
-error E3198: <fragment>:36:50: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:43:49: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:49:20: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:53:19: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3201: <fragment>:58:50: 'echoEarly' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-error E3201: <fragment>:65:49: 'echoLate' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:37:50: 'bytes' is borrowed, not owned, so it cannot be moved into parameter 'bytes'; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:44:49: 'bytes' is borrowed, not owned, so it cannot be moved into parameter 'bytes'; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:50:26: 'donor.bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:54:25: 'donor.bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:59:50: 'echoEarly' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'bytes'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:66:49: 'echoLate' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'bytes'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-field-read-through-an-isolated-field-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A field of the record an `isolated` field holds lives in that field's region, so reading one through the holder outside a `modify` block, to bind it, store it in a plain field or return it, lets it outlive the statement that opens the part, and each is refused.
+<!-- test: error.a-field-of-a-borrowed-record-is-not-moved-into-a-variable-a-field-or-a-return -->
+A field of the record that a lent field holds is not moved into a variable, into a field or into a return value (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -5268,18 +3227,18 @@ end 'Crate'
 type Pair
 	export var a as ByteArray
 
-	static function holding(a ByteArray) returns Self
+	static function holding(consumes a ByteArray) returns Self
 		return Self{a: a}
 	end 'holding'
 end 'Pair'
 
 function bindDeep(crate Crate) returns Count
-	let d = crate.blob.data
+	var d = crate.blob.data
 	d.push(1)
 	return d.count()
 end 'bindDeep'
 
-function storeDeep(crate Crate, pair Pair)
+function storeDeep(crate Crate, mutates pair Pair)
 	pair.a = crate.blob.data
 end 'storeDeep'
 
@@ -5289,21 +3248,20 @@ end 'returnDeep'
 
 function main() returns ExitCode
 	let crate = Crate.holding(Blob.create())
-	let pair = Pair.holding(ByteArray.create(0))
+	var pair = Pair.holding(ByteArray.create(0))
 	storeDeep(crate, pair: pair)
 	print("{bindDeep(crate)} {returnDeep(crate).count()} {pair.a.count()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3202: <fragment>:30:10: 'crate.blob.data' is mutable and cannot leave the statement that opens 'blob'; a value leaving a one-statement open must be a value, immutable or a fresh isolated
-error E3197: <fragment>:36:2: cannot write 'a' through 'pair', which is read-only while 'blob' is open
-error E3202: <fragment>:40:9: 'crate.blob.data' is mutable and cannot leave the statement that opens 'blob'; a value leaving a one-statement open must be a value, immutable or a fresh isolated
+error E3900: <fragment>:31:21: 'crate.blob.data' is borrowed, not owned, so it cannot be moved into variable 'd'; use 'crate.blob.data.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:37:22: 'crate.blob.data' is borrowed, not owned, so it cannot be moved into field 'a'; use 'crate.blob.data.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:41:20: 'crate.blob.data' is borrowed, not owned, so it cannot be moved into the return value; use 'crate.blob.data.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-element-got-from-an-isolated-array-field-cannot-be-returned-as-plain-data -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An element of an array an `isolated` field holds lives in that field's region, so returning one that `get` read through the field outside a `modify` block as plain data is a read of the `isolated` part.
+<!-- test: error.an-element-got-from-a-lent-array-is-not-returned -->
+`get` returns a place of the array, so an element read through a lent record's array field is not moved into a return value (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -5339,12 +3297,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:23:9: 'try bin.blobs.get(0) otherwise Blob.create()' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:25:9: 'get' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-part-read-handed-back-by-a-closure-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A closure that hands back an `isolated` field of a holder makes the part readable wherever the closure is called, so the closure's body reading the field outside a `modify` block is refused as a direct read is.
+<!-- test: error.a-closure-does-not-give-a-borrowed-field-it-captured -->
+A closure whose body gives a field of a lent record, returned through a call or bound to a variable, is refused in its body (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -5370,7 +3327,7 @@ function leakField(donor Shelf) returns ByteArray
 end 'leakField'
 
 function bindField(donor Shelf) returns Count
-	let got = apply(function() gives donor.bytes)
+	var got = apply(function() gives donor.bytes)
 	got.push(1)
 	return got.count()
 end 'bindField'
@@ -5382,86 +3339,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:20:32: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:24:35: 'donor.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:21:38: 'donor.bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:25:41: 'donor.bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'donor.bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-nested-isolated-field-read-inside-an-outer-window-is-a-part-read -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-Opening an `isolated` local with `modify` opens its own region, not the `isolated` regions its records hold: a nested `isolated` field read inside the window and handed to an `isolated` parameter, to `merge` or to a binding is still a part read.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-type Shelf
-	export var bytes as ByteArray
-
-	static function holding(consumes bytes ByteArray) returns Self
-		return Self{bytes: bytes}
-	end 'holding'
-end 'Shelf'
-
-type Rack
-	export var shelf as Shelf
-
-	static function create() returns Self
-		return Self{shelf: Shelf.holding(ByteArray.create(0))}
-	end 'create'
-end 'Rack'
-
-function weigh(consumes bytes ByteArray) returns Count
-	return bytes.count()
-end 'weigh'
-
-function moveNested() returns Count
-	let rack = Rack.create() as Rack
-	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify rack 'open'
-		total = weigh(rack.shelf.bytes)
-	end 'open'
-	return total
-end 'moveNested'
-
-function mergeNested() returns Count
-	let rack = Rack.create() as Rack
-	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify rack 'open'
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		total = (merge rack.shelf.bytes).count()
-	end 'open'
-	return total
-end 'mergeNested'
-
-function bindNested() returns Count
-	let rack = Rack.create() as Rack
-	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify rack 'open'
-		let got = rack.shelf.bytes
-		total = got.count()
-	end 'open'
-	return total
-end 'bindNested'
-
-function main() returns ExitCode
-	print("{moveNested()} {mergeNested()} {bindNested()}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:30:17: 'rack.shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:41:12: 'rack.shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:52:13: 'rack.shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-```
-
-<!-- test: error.a-call-result-of-a-parameters-data-is-judged-alike-whichever-order-the-callee-is-declared -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A call result whose callee hands back its parameter's plain field is that parameter's data, so it is refused at an `isolated` field store, an `isolated` parameter and an `isolated` return, whether the callee is declared before its caller or after.
+<!-- test: error.a-borrowed-result-of-a-helper-is-refused-alike-whichever-order-it-is-declared -->
+A helper that hands back a field of its parameter returns it `borrowed`, so its result is not moved into a field, a consuming parameter or a return value, whether the helper is declared before its caller or after (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -5477,7 +3360,7 @@ type Box
 	end 'create'
 end 'Box'
 
-function takeEarly(b Box) returns ByteArray
+function takeEarly(b Box) returns borrowed ByteArray
 	return b.plain
 end 'takeEarly'
 
@@ -5485,11 +3368,11 @@ function weigh(consumes bytes ByteArray) returns Count
 	return bytes.count()
 end 'weigh'
 
-function storeEarly(src Box, dst Box)
+function storeEarly(src Box, mutates dst Box)
 	dst.part = takeEarly(src)
 end 'storeEarly'
 
-function storeLate(src Box, dst Box)
+function storeLate(src Box, mutates dst Box)
 	dst.part = takeLate(src)
 end 'storeLate'
 
@@ -5511,29 +3394,28 @@ end 'giveLate'
 
 function main() returns ExitCode
 	let src = Box.create()
-	let dst = Box.create()
+	var dst = Box.create()
 	storeEarly(src, dst: dst)
 	storeLate(src, dst: dst)
 	print("{argEarly(src)} {argLate(src)} {weigh(giveEarly(src))} {weigh(giveLate(src))}\n")
 	return 0
 end 'main'
 
-function takeLate(b Box) returns ByteArray
+function takeLate(b Box) returns borrowed ByteArray
 	return b.plain
 end 'takeLate'
 ```
 ```maxoncstderr
-error E3200: <fragment>:23:13: 'takeEarly(src)' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; declare it `as isolated ByteArray`, or store a copy
-error E3200: <fragment>:27:13: 'takeLate(src)' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; declare it `as isolated ByteArray`, or store a copy
-error E3200: <fragment>:31:15: 'takeEarly(src)' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-error E3200: <fragment>:35:15: 'takeLate(src)' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-error E3200: <fragment>:39:9: 'takeEarly(src)' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; use a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-error E3200: <fragment>:43:9: 'takeLate(src)' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; use a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
+error E3900: <fragment>:24:13: 'takeEarly' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into field 'part'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:28:13: 'takeLate' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into field 'part'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:32:15: 'takeEarly' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'bytes'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:36:15: 'takeLate' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'bytes'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:40:9: 'takeEarly' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:44:9: 'takeLate' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-element-of-an-isolated-array-field-cannot-leave-a-for-loop-into-outside-data -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `for` loop over an `isolated` array field outside a `modify` block reads the field's region, so an element it hands to data outside the region, a plain array or a parameter's plain field, is a second path into that region and is refused.
+<!-- test: error.an-element-of-a-lent-array-is-not-moved-out-of-a-for-loop -->
+An element a `for` loop over a lent array field hands out is borrowed, so it is not given to a consuming parameter or stored in a field outside (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -5566,24 +3448,24 @@ type Pocket
 	end 'create'
 end 'Pocket'
 
-function keepByFor(bin Bin, keep BlobArray)
+function keepByFor(bin Bin, mutates keep BlobArray)
 	for blob in bin.blobs 'each'
 		keep.push(blob)
 	end 'each'
 end 'keepByFor'
 
-function storeByFor(bin Bin, pocket Pocket)
+function storeByFor(bin Bin, mutates pocket Pocket)
 	for blob in bin.blobs 'each'
 		pocket.blob = blob
 	end 'each'
 end 'storeByFor'
 
 function main() returns ExitCode
-	let blobs = BlobArray.create(0) as BlobArray
+	var blobs = BlobArray.create(0) as BlobArray
 	blobs.push(Blob.create())
 	let bin = Bin.holding(blobs)
-	let keep = BlobArray.create(0)
-	let pocket = Pocket.create()
+	var keep = BlobArray.create(0)
+	var pocket = Pocket.create()
 	keepByFor(bin, keep: keep)
 	storeByFor(bin, pocket: pocket)
 	print("{keep.count()} {pocket.blob.data.count()}\n")
@@ -5591,12 +3473,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:31:14: 'bin.blobs' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:37:14: 'bin.blobs' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:34:13: 'blob' is borrowed, not owned, so it cannot be moved into parameter 'value'; use 'blob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:40:17: 'blob' is borrowed, not owned, so it cannot be moved into field 'blob'; use 'blob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-for-loop-over-an-isolated-array-field-hands-out-copies-and-values -->
-The same loops compile when what leaves the region is a copy or a value: a `.clone()` of each element pushed into a plain array or stored into a plain field, and a count summed into a local.
+The same loops compile when what leaves the field is a copy or a value: a `.clone()` of each element pushed into a plain array or stored into a plain field, and a count summed into a local.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -5668,9 +3550,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-closure-over-an-isolated-payload-cannot-hand-it-out-as-plain-data -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A closure that captures an `isolated` payload of a holder's union hands that region back from every call, so returning the call's result as plain data or returning the closure itself gives a second path into the region the holder still owns, and each is refused.
+<!-- test: error.a-closure-over-a-borrowed-payload-is-not-given-away-or-returned -->
+A closure that captures a payload bound by a match over a lent field cannot give the payload, and cannot itself be returned (E3900, E3925).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -5712,20 +3593,23 @@ end 'returnClosure'
 
 function main() returns ExitCode
 	let holder = Holder.create()
-	returnResult(holder).push(1)
-	returnClosure(holder)().push(3)
+	var first = returnResult(holder)
+	first.push(1)
+	let made = returnClosure(holder)
+	var second = made()
+	second.push(3)
 	print("done\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:26:50: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:33:44: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:27:50: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3925: <fragment>:34:27: this function value borrows 'bytes', which it captured, so it cannot be moved into the return value: it could outlive the borrow; clone the value into a local first ('let copy = bytes.clone()') and capture that, or pass the value to the function value's call as an argument instead
+error E3900: <fragment>:34:44: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-closure-over-a-fresh-isolated-payload-hands-it-out-as-plain-data -->
-<!-- skip: language difference: a closure that borrows what it captures does not escape (docs/DIFFERENCES.md: Function values) -->
-The payload a `match` moves out of a local `isolated` union is that call's own region, so the same closures over it hand it out as plain data without a refusal.
+<!-- test: a-closure-over-a-payload-moved-out-of-a-local-union-gives-a-copy -->
+A payload moved out of an owned local union is captured by a closure that gives a copy of it, and the copy is returned, stored in a `mutates` record, handed back by a returned closure and called through a field, each as a value of its own.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -5758,46 +3642,46 @@ end 'apply'
 
 function returnResult() returns ByteArray
 	let made = makeSlot()
-	match made 'take'
-		full(bytes) then return apply(function() gives bytes)
+	match consumes made 'take'
+		full(bytes) then return apply(function() gives bytes.clone())
 		empty then return ByteArray.create(0)
 	end 'take'
 end 'returnResult'
 
-function storeResult(pair Pair)
+function storeResult(mutates pair Pair)
 	let made = makeSlot()
-	match made 'take'
-		full(bytes) then pair.a = apply(function() gives bytes)
+	match consumes made 'take'
+		full(bytes) then pair.a = apply(function() gives bytes.clone())
 		empty then print("empty\n")
 	end 'take'
 end 'storeResult'
 
 function returnClosure() returns Maker
 	let made = makeSlot()
-	match made 'take'
-		full(bytes) then return function() gives bytes
+	match consumes made 'take'
+		full(bytes) then return function() gives bytes.clone()
 		empty then return function() gives ByteArray.create(0)
 	end 'take'
 end 'returnClosure'
 
-function storeClosure(pair Pair)
+function storeClosure(mutates pair Pair)
 	let made = makeSlot()
-	match made 'take'
-		full(bytes) then pair.make = function() gives bytes
+	match consumes made 'take'
+		full(bytes) then pair.make = function() gives bytes.clone()
 		empty then print("empty\n")
 	end 'take'
 end 'storeClosure'
 
 function main() returns ExitCode
-	let pair = Pair.create()
-	let one = returnResult()
+	var pair = Pair.create()
+	var one = returnResult()
 	one.push(1)
 	storeResult(pair)
 	pair.a.push(2)
-	let two = returnClosure()()
+	var two = returnClosure()()
 	two.push(3)
 	storeClosure(pair)
-	let three = pair.make()
+	var three = pair.make()
 	three.push(4)
 	print("{one.count()} {pair.a.count()} {two.count()} {three.count()}\n")
 	return 0
@@ -5810,9 +3694,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.an-isolated-part-read-cannot-be-stored-into-a-plain-field-or-a-plain-variable -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A part of a holder read outside a `modify` block is a second path into the region the holder still owns, so storing it into a plain field or reassigning a plain variable with it is refused as a part read, as a store into an `isolated` slot is.
+<!-- test: error.a-borrowed-part-is-not-stored-in-a-field-or-a-variable -->
+A part of a lent record is not moved into a field or into a variable (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -5828,7 +3711,7 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-function storeIntoField(shelf Shelf)
+function storeIntoField(mutates shelf Shelf)
 	shelf.plain = shelf.part
 end 'storeIntoField'
 
@@ -5839,20 +3722,19 @@ function reassignVariable(shelf Shelf) returns Count
 end 'reassignVariable'
 
 function main() returns ExitCode
-	let shelf = Shelf.create()
+	var shelf = Shelf.create()
 	storeIntoField(shelf)
 	print("{reassignVariable(shelf)}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:15:16: 'shelf.part' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:20:9: 'shelf.part' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:16:22: 'shelf.part' is borrowed, not owned, so it cannot be moved into field 'plain'; use 'shelf.part.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:21:15: 'shelf.part' is borrowed, not owned, so it cannot be moved into variable 'held'; use 'shelf.part.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-part-of-a-holder-taken-out-by-swap-reaches-a-plain-field-and-a-plain-variable -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The same two doors take the region once it is taken out of the holder by `swap` and merged.
+<!-- test: a-part-taken-out-of-a-holder-by-exchange-reaches-a-field-and-a-variable -->
+A part taken out of a holder by `exchange` is owned by the taker, so it is stored in a field of a `mutates` record and assigned to a variable.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -5868,22 +3750,20 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-function storeIntoField(shelf Shelf)
+function storeIntoField(mutates shelf Shelf)
 	let taken = exchange(shelf.part, value: ByteArray.create(0))
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	shelf.plain = merge taken
+	shelf.plain = taken
 end 'storeIntoField'
 
-function reassignVariable(shelf Shelf) returns Count
+function reassignVariable(mutates shelf Shelf) returns Count
 	var held = ByteArray.create(0)
 	let taken = exchange(shelf.part, value: ByteArray.create(0))
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	held = merge taken
+	held = taken
 	return held.count()
 end 'reassignVariable'
 
 function main() returns ExitCode
-	let shelf = Shelf.create()
+	var shelf = Shelf.create()
 	storeIntoField(shelf)
 	print("{shelf.plain.count()} {reassignVariable(shelf)}\n")
 	return 0
@@ -5896,69 +3776,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-payload-part-read-inside-an-open-window-is-used-in-place -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-A payload of a union held by an `isolated` field, matched inside the `modify` block that opens the field, is read and written in place without leaving the block.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-union Slot
-	full(bytes ByteArray)
-	empty
-end 'Slot'
-
-type Holder
-	export var slot as Slot
-
-	static function holding(consumes slot Slot) returns Self
-		return Self{slot: slot}
-	end 'holding'
-end 'Holder'
-
-function weigh(holder Holder) returns Count
-	var total = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify holder.slot 'open'
-		match holder.slot 'take'
-			full(bytes) then total = bytes.count()
-			empty then total = 0
-		end 'take'
-	end 'open'
-	return total
-end 'weigh'
-
-function grow(holder Holder)
-	// TODO: modify blocks are not supported in minimaxon
-	modify holder.slot 'open'
-		match holder.slot 'take'
-			full(bytes) then bytes.push(7)
-			empty then print("empty\n")
-		end 'take'
-	end 'open'
-end 'grow'
-
-function main() returns ExitCode
-	let holder = Holder.holding(Slot.full(ByteArray.create(2)))
-	print("{weigh(holder)}\n")
-	grow(holder)
-	print("{weigh(holder)}\n")
-	return 0
-end 'main'
-```
-```stdout
-2
-3
-```
-```exitcode
-0
-```
-
-<!-- test: error.an-element-reached-by-an-iterator-over-an-isolated-array-field-cannot-leave-into-outside-data -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An iterator made over an `isolated` array field outside a `modify` block reads the field's region, so an element it hands out, by `current` or by a `withIterator` loop, pushed into an array outside the region is a second path into it.
+<!-- test: error.an-element-from-an-iterator-over-a-lent-array-is-not-moved-out -->
+An element an iterator over a lent array field hands out, by `current` or by a loop, is a place that is not moved into a consuming parameter (E3901, E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -5983,22 +3802,22 @@ type Bin
 	end 'holding'
 end 'Bin'
 
-function keepByIterator(bin Bin, keep BlobArray)
+function keepByIterator(bin Bin, mutates keep BlobArray)
 	let it = try bin.blobs.createIterator() otherwise return
 	keep.push(it.current())
 end 'keepByIterator'
 
-function keepByPairs(bin Bin, keep BlobArray)
+function keepByPairs(bin Bin, mutates keep BlobArray)
 	for (_, blob) in bin.blobs.enumerated() 'each'
 		keep.push(blob)
 	end 'each'
 end 'keepByPairs'
 
 function main() returns ExitCode
-	let blobs = BlobArray.create(0) as BlobArray
+	var blobs = BlobArray.create(0) as BlobArray
 	blobs.push(Blob.create())
 	let bin = Bin.holding(blobs)
-	let keep = BlobArray.create(0)
+	var keep = BlobArray.create(0)
 	keepByIterator(bin, keep: keep)
 	keepByPairs(bin, keep: keep)
 	print("{keep.count()}\n")
@@ -6006,13 +3825,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:23:25: 'createIterator' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-error E3201: <fragment>:28:29: 'withIterator' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3901: <fragment>:26:15: 'current' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:31:13: 'blob' is borrowed, not owned, so it cannot be moved into parameter 'value'; use 'blob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-element-of-an-isolated-list-or-map-field-cannot-leave-into-outside-data -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `for` loop over an `isolated` `List` or `Map` field, and a `get` from the map, read the field's region outside a `modify` block, so an element pushed into an outside array or returned as plain data is refused.
+<!-- test: error.an-element-of-a-lent-list-or-map-is-not-moved-out -->
+An element a `for` loop over a lent `List` or `Map` field hands out, and a `get` of the map, is not moved into a consuming parameter or returned (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -6042,7 +3860,7 @@ type Bin
 	end 'create'
 end 'Bin'
 
-function keepFromList(bin Bin, keep BlobArray)
+function keepFromList(bin Bin, mutates keep BlobArray)
 	for blob in bin.list 'each'
 		keep.push(blob)
 	end 'each'
@@ -6054,20 +3872,19 @@ end 'getFromMap'
 
 function main() returns ExitCode
 	let bin = Bin.create()
-	let keep = BlobArray.create(0)
+	var keep = BlobArray.create(0)
 	keepFromList(bin, keep: keep)
 	print("{keep.count()} {getFromMap(bin).data.count()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:26:14: 'bin.list' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3201: <fragment>:32:23: 'get' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:31:13: 'blob' is borrowed, not owned, so it cannot be moved into parameter 'value'; use 'blob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:36:9: 'get' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-value-of-an-isolated-map-field-cannot-leave-a-for-loop-into-outside-data -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `for` loop over an `isolated` `Map` field outside a `modify` block reads the field's region as a loop over an `isolated` array or `List` field does, so a value it hands out pushed into an outside array, stored into a plain field or returned from inside the loop is a second path into that region and is refused.
+<!-- test: error.a-value-of-a-lent-map-is-not-moved-out-of-a-for-loop -->
+A value a `for` loop over a lent `Map` field hands out is not moved into a consuming parameter, stored in a field or returned (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -6102,13 +3919,13 @@ type Pocket
 	end 'create'
 end 'Pocket'
 
-function keepFromMap(bin Bin, keep BlobArray)
+function keepFromMap(bin Bin, mutates keep BlobArray)
 	for (_, blob) in bin.index 'each'
 		keep.push(blob)
 	end 'each'
 end 'keepFromMap'
 
-function storeFromMap(bin Bin, pocket Pocket)
+function storeFromMap(bin Bin, mutates pocket Pocket)
 	for (_, blob) in bin.index 'each'
 		pocket.blob = blob
 	end 'each'
@@ -6123,8 +3940,8 @@ end 'firstFromMap'
 
 function main() returns ExitCode
 	let bin = Bin.create()
-	let keep = BlobArray.create(0)
-	let pocket = Pocket.create()
+	var keep = BlobArray.create(0)
+	var pocket = Pocket.create()
 	keepFromMap(bin, keep: keep)
 	storeFromMap(bin, pocket: pocket)
 	print("{keep.count()} {pocket.blob.data.count()} {firstFromMap(bin).data.count()}\n")
@@ -6132,13 +3949,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:32:19: 'bin.index' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:38:19: 'bin.index' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:44:19: 'bin.index' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:36:13: 'blob' is borrowed, not owned, so it cannot be moved into parameter 'value'; use 'blob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:42:17: 'blob' is borrowed, not owned, so it cannot be moved into field 'blob'; use 'blob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:48:10: 'blob' is borrowed, not owned, so it cannot be moved into the return value; use 'blob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: an-isolated-list-or-map-field-hands-out-copies-and-values -->
-The same loops compile when what leaves the region is a copy or a value.
+The same loops compile when what leaves the field is a copy or a value.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -6197,9 +4014,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-method-of-an-isolated-part-that-hands-back-its-own-data-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A method that hands back data of its receiver, called on an `isolated` field or payload of a holder outside a `modify` block, hands back that part's region, so returning its result as plain data or storing it into a plain field is refused.
+<!-- test: error.a-borrowed-method-result-is-not-returned-or-stored-in-a-field -->
+A method that returns `borrowed` its receiver's data, called on a field or on a payload of a lent record, gives a place that is not moved into a return value or a field (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -6213,7 +4029,7 @@ type Blob
 		return Self{data: ByteArray.create(0)}
 	end 'create'
 
-	function inner() returns ByteArray
+	function inner() returns borrowed ByteArray
 		return self.data
 	end 'inner'
 end 'Blob'
@@ -6244,7 +4060,7 @@ function returnFieldInner(holder Holder) returns ByteArray
 	return holder.blob.inner()
 end 'returnFieldInner'
 
-function storeFieldInner(holder Holder, pair Pair)
+function storeFieldInner(holder Holder, mutates pair Pair)
 	pair.a = holder.blob.inner()
 end 'storeFieldInner'
 
@@ -6257,20 +4073,20 @@ end 'returnPayloadInner'
 
 function main() returns ExitCode
 	let holder = Holder.create()
-	let pair = Pair.create()
+	var pair = Pair.create()
 	storeFieldInner(holder, pair: pair)
 	print("{returnFieldInner(holder).count()} {returnPayloadInner(holder).count()} {pair.a.count()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:40:21: 'inner' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-error E3201: <fragment>:44:23: 'inner' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-error E3201: <fragment>:49:31: 'inner' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:41:21: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:45:23: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into field 'a'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:50:31: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: values-read-from-an-isolated-part-leave-freely -->
-What leaves an `isolated` field or payload read outside a `modify` block as a value is no second path into its region: a scalar field, a count, a read-only helper's count, a comparison and a printed value are each accepted, bound, assigned to a plain variable or returned.
+What leaves a lent field or payload as a value is no second path to it: a scalar field, a count, a read-only helper's count, a comparison and a printed value are each accepted, bound, assigned to a plain variable or returned.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -6337,7 +4153,7 @@ end 'main'
 ```
 
 <!-- test: a-count-of-what-a-method-of-an-isolated-part-hands-back-is-a-value -->
-A method that hands back its receiver's data, called on an `isolated` field or payload outside a `modify` block, hands back mutable data of the part, but a count of that data taken in the same statement is a value and leaves no path into the region: assigning it to a plain variable, binding a read-only helper's count of it, and returning it are each accepted.
+A method that returns `borrowed` its receiver's data, called on a lent field or payload, gives a place, but a count of that data taken in the same statement is a value: assigning it to a plain variable, binding a read-only helper's count of it, and returning it are each accepted.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -6406,9 +4222,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.an-isolated-payload-read-through-two-nested-helpers-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A helper that may hand back its argument hands back the part it was given however many times it is applied, so an `isolated` payload passed through two nested ones is refused at a plain return and an `isolated` parameter.
+<!-- test: error.a-borrowed-part-through-two-nested-helpers-is-not-moved -->
+A helper that hands back its argument returns it `borrowed`, so the result of two nested applications is a place that is not moved into a return value or a parameter (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -6436,7 +4251,7 @@ type Pair
 	end 'create'
 end 'Pair'
 
-function echo(bytes ByteArray) returns ByteArray
+function echo(bytes ByteArray) returns borrowed ByteArray
 	return bytes
 end 'echo'
 
@@ -6466,12 +4281,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:36:32: 'echo' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-error E3201: <fragment>:43:38: 'echo' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:37:27: 'echo' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:44:33: 'echo' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'bytes'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-clone-of-an-isolated-part-read-is-a-clean-value -->
-A `.clone()` of an `isolated` field or payload read outside a `modify` block, or of a value `get` reads from an `isolated` map field, hands back a region of its own, so the copy reaches an `isolated` parameter, an `isolated` field, a plain field and a plain return.
+A `.clone()` of a lent field or payload, or of a value `get` reads from a lent map field, is a value of its own, so the copy reaches a consuming parameter, a field and a return value.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -6539,9 +4354,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-returns-isolated-call-over-an-isolated-part-read-is-a-clean-value -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-A function declared `returns isolated` hands back a region of its own whatever it reads, so its result over an `isolated` field or payload reaches an `isolated` parameter, an `isolated` field, a plain field once merged, and a plain return once merged.
+<!-- test: a-function-that-returns-a-copy-of-a-part-gives-a-value-of-its-own -->
+A function that returns a copy of what it reads hands back a value of its own, so the result reaches a consuming parameter, a field and a return even when it was read from a field or a match payload.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -6580,21 +4394,19 @@ end 'weighPayload'
 
 function returnPayload(holder Holder) returns ByteArray
 	match holder.slot 'take'
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		full(bytes) then return merge copyOf(bytes)
+		full(bytes) then return copyOf(bytes)
 		empty then return ByteArray.create(0)
 	end 'take'
 end 'returnPayload'
 
-function storeField(holder Holder, other Holder)
+function storeField(holder Holder, mutates other Holder)
 	other.bytes = copyOf(holder.bytes)
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	other.plain = merge copyOf(holder.bytes)
+	other.plain = copyOf(holder.bytes)
 end 'storeField'
 
 function main() returns ExitCode
 	let holder = Holder.create()
-	let other = Holder.create()
+	var other = Holder.create()
 	storeField(holder, other: other)
 	print("{weighPayload(holder)} {returnPayload(holder).count()} {other.bytes.count()} {other.plain.count()}\n")
 	return 0
@@ -6607,9 +4419,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-closure-over-an-isolated-payload-given-by-a-match-expression-cannot-be-bound -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A closure that a `match` expression's arm builds over an `isolated` payload of a holder is that payload at every exit, so binding it to a local, for another closure to capture and a call to hand on, is refused at the payload's read.
+<!-- test: error.a-closure-over-a-borrowed-payload-is-not-the-result-of-a-match -->
+A closure built by an arm of a `match` expression over a borrowed payload cannot be the result of the match (E3925), and its body cannot give the payload (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -6670,12 +4481,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:34:38: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:43:38: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3925: <fragment>:35:21: this function value borrows 'bytes', which it captured, so it cannot be moved into the result of a conditional or match: it could outlive the borrow; clone the value into a local first ('let copy = bytes.clone()') and capture that, or pass the value to the function value's call as an argument instead
+error E3900: <fragment>:35:38: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3925: <fragment>:44:21: this function value borrows 'bytes', which it captured, so it cannot be moved into the result of a conditional or match: it could outlive the borrow; clone the value into a local first ('let copy = bytes.clone()') and capture that, or pass the value to the function value's call as an argument instead
+error E3900: <fragment>:44:38: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-closure-over-an-isolated-part-that-hands-back-a-count-is-accepted -->
-A closure that captures an `isolated` field or payload but hands back only a count of it gives no path into the region, so a call over it is accepted.
+A closure that captures a lent field or payload but hands back only a count of it gives no path to the data, so a call over it is accepted.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -6727,9 +4540,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.an-isolated-payload-given-by-a-match-expression-in-a-loop-cannot-reach-a-plain-variable -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `match` expression whose arm gives an `isolated` payload of a holder, assigned to a plain variable on each lap of a loop and returned after it, hands the part out as plain data.
+<!-- test: error.a-payload-given-by-a-match-expression-in-a-loop-is-not-moved-into-a-variable -->
+A `match` expression whose arm gives a borrowed payload, assigned to a variable on each lap, is refused (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -6767,137 +4579,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:23:22: 'bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:23:22: 'bytes' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-unclean-argument-is-quoted-whole-across-nested-parens-strings-and-named-arguments -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A refused argument is quoted from its first token to the comma or parenthesis that ends it at its own depth, so nested calls, string literals holding commas and parentheses, a closure with two parameters and named arguments neither cut it short nor run it on.
-
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-typealias Adder = function(Count, Count) returns Count
-
-type Shelf
-	export var bytes as ByteArray
-
-	static function create() returns Self
-		return Self{bytes: ByteArray.create(0)}
-	end 'create'
-end 'Shelf'
-
-function pick(bytes ByteArray, label String) returns ByteArray
-	if label == "c)" 'mine'
-		return bytes
-	end 'mine'
-	return ByteArray.create(0)
-end 'pick'
-
-function sumWith(add Adder) returns Count
-	return add(1, 2)
-end 'sumWith'
-
-function weighTagged(tag String, consumes bytes ByteArray, extra Count) returns Count
-	if tag == "" 'none'
-		return extra
-	end 'none'
-	return bytes.count() + extra
-end 'weighTagged'
-
-function viaParam(plain ByteArray) returns Count
-	return weighTagged("a, (b", bytes: pick(plain, label: "c)"), extra: sumWith(function(a, b) gives a + b))
-end 'viaParam'
-
-function viaPart(shelf Shelf, flag bool) returns Count
-	return weighTagged("(", bytes: shelf.bytes if sumWith(function(a, b) gives a + b) > 0 or flag else ByteArray.create(0), extra: 1)
-end 'viaPart'
-
-function main() returns ExitCode
-	let shelf = Shelf.create()
-	print("{viaParam(ByteArray.create(0))} {viaPart(shelf, flag: true)}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:36:37: 'pick(plain, label: "c)")' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-error E3198: <fragment>:40:33: 'shelf.bytes' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-```
-
-<!-- test: error.an-isolated-part-read-through-a-generic-helpers-second-parameter-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A generic helper that may hand back either argument hands back the part given at its second parameter, so an `isolated` payload or field given there is refused at an `isolated` parameter and an `isolated` field store.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-type Blob
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Blob'
-
-union Crate
-	full(blob Blob)
-	empty
-end 'Crate'
-
-type Holder
-	export var crate as Crate
-
-	static function create() returns Self
-		return Self{crate: Crate.full(Blob.create(1))}
-	end 'create'
-end 'Holder'
-
-type Shelf
-	export var blob as Blob
-
-	static function holding(consumes blob Blob) returns Self
-		return Self{blob: blob}
-	end 'holding'
-end 'Shelf'
-
-function either(a T, b T, first bool) uses T returns T
-	return a if first else b
-end 'either'
-
-function weigh(consumes blob Blob) returns Tally
-	return blob.n
-end 'weigh'
-
-function viaPayload(holder Holder) returns Tally
-	match holder.crate 'take'
-		full(blob) then return weigh(either(Blob.create(0), b: blob, first: false))
-		empty then return 0
-	end 'take'
-end 'viaPayload'
-
-function viaField(donor Shelf, shelf Shelf)
-	shelf.blob = either(Blob.create(0), b: donor.blob, first: false)
-end 'viaField'
-
-function main() returns ExitCode
-	let holder = Holder.create()
-	let donor = Shelf.holding(Blob.create(2))
-	let shelf = Shelf.holding(Blob.create(3))
-	print("{viaPayload(holder)}\n")
-	viaField(donor, shelf: shelf)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:43:32: 'either' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-error E3201: <fragment>:49:15: 'either' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-```
-
-<!-- test: error.an-isolated-payload-read-through-a-try-otherwise-call-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A throwing helper that may hand back its argument, called under `try … otherwise` with an `isolated` payload of a holder, hands back the part, so returning the result as plain data is refused.
+<!-- test: error.a-borrowed-part-through-a-throwing-helper-is-not-returned -->
+A throwing helper that hands back its argument returns it `borrowed`, so its result under `try ... otherwise` is a place that is not returned (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -6921,7 +4607,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function echoOrFail(bytes ByteArray, fail bool) returns ByteArray throws EchoError
+function echoOrFail(bytes ByteArray, fail bool) returns borrowed ByteArray throws EchoError
 	if fail 'refuse'
 		throw EchoError.empty
 	end 'refuse'
@@ -6942,13 +4628,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:32:31: 'echoOrFail' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:32:27: 'echoOrFail' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 
-<!-- test: error.a-field-of-an-element-a-for-loop-hands-out-over-an-isolated-array-field-cannot-leave -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An element a `for` loop hands out over an `isolated` array field outside a `modify` block is in the field's region, and so is a field of that element, so pushing the field into an outside array, storing it into a plain field or returning it from inside the loop is a second path into the region and is refused, as the element itself is.
+<!-- test: error.a-field-of-an-element-a-for-loop-hands-out-is-not-moved-out -->
+A field of an element that a `for` loop over a lent array hands out is borrowed, so it is not given to a consuming parameter, stored in a field or returned (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -6983,13 +4668,13 @@ type Pocket
 	end 'create'
 end 'Pocket'
 
-function keepData(bin Bin, keep DataArray)
+function keepData(bin Bin, mutates keep DataArray)
 	for blob in bin.blobs 'each'
 		keep.push(blob.data)
 	end 'each'
 end 'keepData'
 
-function storeData(bin Bin, pocket Pocket)
+function storeData(bin Bin, mutates pocket Pocket)
 	for blob in bin.blobs 'each'
 		pocket.bytes = blob.data
 	end 'each'
@@ -7003,11 +4688,11 @@ function firstData(bin Bin) returns ByteArray
 end 'firstData'
 
 function main() returns ExitCode
-	let blobs = BlobArray.create(0) as BlobArray
+	var blobs = BlobArray.create(0) as BlobArray
 	blobs.push(Blob.create())
 	let bin = Bin.holding(blobs)
-	let keep = DataArray.create(0)
-	let pocket = Pocket.create()
+	var keep = DataArray.create(0)
+	var pocket = Pocket.create()
 	keepData(bin, keep: keep)
 	storeData(bin, pocket: pocket)
 	print("{keep.count()} {pocket.bytes.count()} {firstData(bin).count()}\n")
@@ -7015,13 +4700,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:32:14: 'bin.blobs' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:38:14: 'bin.blobs' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:44:14: 'bin.blobs' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:36:18: 'blob.data' is borrowed, not owned, so it cannot be moved into parameter 'value'; use 'blob.data.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:42:23: 'blob.data' is borrowed, not owned, so it cannot be moved into field 'bytes'; use 'blob.data.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:48:15: 'blob.data' is borrowed, not owned, so it cannot be moved into the return value; use 'blob.data.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-for-loop-over-an-isolated-array-field-hands-out-copies-of-element-fields -->
-The same loops compile when what leaves the region is a copy of the element's field or its count.
+The same loops compile when what leaves the field is a copy of the element's field or its count.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -7094,9 +4779,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.an-element-returned-from-inside-a-for-loop-over-an-isolated-array-field-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Returning an element from inside a `for` loop over an `isolated` array field outside a `modify` block hands the field's region out as plain data.
+<!-- test: error.an-element-is-not-returned-from-inside-a-for-loop-over-a-lent-array -->
+An element returned from inside a `for` loop over a lent array field is borrowed, so it is not moved into the return value (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -7129,7 +4813,7 @@ function firstBlob(bin Bin) returns Blob
 end 'firstBlob'
 
 function main() returns ExitCode
-	let blobs = BlobArray.create(0) as BlobArray
+	var blobs = BlobArray.create(0) as BlobArray
 	blobs.push(Blob.create())
 	let bin = Bin.holding(blobs)
 	print("{firstBlob(bin).data.count()}\n")
@@ -7137,12 +4821,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:23:14: 'bin.blobs' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:26:10: 'blob' is borrowed, not owned, so it cannot be moved into the return value; use 'blob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-field-read-in-parentheses-cannot-be-iterated-into-outside-data -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `for` loop over an `isolated` array field written in parentheses reads the field as the bare spelling does, so an element it pushes into an outside array is refused.
+<!-- test: error.an-element-of-a-parenthesized-lent-array-is-not-moved-out-of-a-for-loop -->
+A `for` loop over a lent array field written in parentheses hands out borrowed elements as the bare spelling does, so an element is not given to a consuming parameter (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -7167,29 +4850,28 @@ type Bin
 	end 'holding'
 end 'Bin'
 
-function keepByFor(bin Bin, keep BlobArray)
+function keepByFor(bin Bin, mutates keep BlobArray)
 	for blob in (bin.blobs) 'each'
 		keep.push(blob)
 	end 'each'
 end 'keepByFor'
 
 function main() returns ExitCode
-	let blobs = BlobArray.create(0) as BlobArray
+	var blobs = BlobArray.create(0) as BlobArray
 	blobs.push(Blob.create())
 	let bin = Bin.holding(blobs)
-	let keep = BlobArray.create(0)
+	var keep = BlobArray.create(0)
 	keepByFor(bin, keep: keep)
 	print("{keep.count()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:23:14: '(bin.blobs)' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:26:13: 'blob' is borrowed, not owned, so it cannot be moved into parameter 'value'; use 'blob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-element-of-an-isolated-array-field-captured-by-a-closure-in-a-for-loop-cannot-leave -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A closure built inside a `for` loop over an `isolated` array field captures the element the loop hands out, so the closure stored into a plain field, or what a call over it hands back pushed into an outside array, is a second path into the region.
+<!-- test: error.a-closure-over-an-element-of-a-lent-array-is-not-stored-or-given -->
+A closure built inside a `for` loop over a lent array field captures the element the loop hands out by borrow, so its body cannot give it (E3900) and the closure cannot be stored in a field (E3925).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -7228,7 +4910,7 @@ function apply(make Maker) returns Blob
 	return make()
 end 'apply'
 
-function keepByClosure(bin Bin, keep BlobArray)
+function keepByClosure(bin Bin, mutates keep BlobArray)
 	for blob in bin.blobs 'each'
 		keep.push(apply(function() gives blob))
 	end 'each'
@@ -7241,10 +4923,10 @@ function storeClosure(bin Bin, pocket Pocket)
 end 'storeClosure'
 
 function main() returns ExitCode
-	let blobs = BlobArray.create(0) as BlobArray
+	var blobs = BlobArray.create(0) as BlobArray
 	blobs.push(Blob.create())
 	let bin = Bin.holding(blobs)
-	let keep = BlobArray.create(0)
+	var keep = BlobArray.create(0)
 	let pocket = Pocket.create()
 	keepByClosure(bin, keep: keep)
 	storeClosure(bin, pocket: pocket)
@@ -7253,13 +4935,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:38:36: 'blob' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3198: <fragment>:44:34: 'blob' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:40:36: 'blob' is borrowed, not owned, so it cannot be moved into the return value; use 'blob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3925: <fragment>:46:17: this function value borrows 'blob', which it captured, so it cannot be moved into field 'make': it could outlive the borrow; clone the value into a local first ('let copy = blob.clone()') and capture that, or pass the value to the function value's call as an argument instead
+error E3900: <fragment>:46:34: 'blob' is borrowed, not owned, so it cannot be moved into the return value; use 'blob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-payload-read-through-a-helper-cannot-enter-a-tuple-or-a-union -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A helper that may hand back its argument hands back an `isolated` payload it is given, so its result placed in a tuple bound to a local or in a plain union payload returned is a read of the part.
+<!-- test: error.a-borrowed-part-through-a-helper-is-not-moved-into-a-tuple-or-a-union -->
+A helper that hands back its argument returns it `borrowed`, so a tuple built from the result and a union payload built from it are refused (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -7284,7 +4966,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function echo(bytes ByteArray) returns ByteArray
+function echo(bytes ByteArray) returns borrowed ByteArray
 	return bytes
 end 'echo'
 
@@ -7314,13 +4996,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:29:38: 'echo' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-error E3201: <fragment>:36:28: 'echo' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:30:38: 'echo' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into field 'bytes'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:37:28: 'echo' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into field '0'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-closure-over-an-isolated-payload-given-to-an-async-call-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `async` call is no door out of the part rule: a closure over an `isolated` payload of a holder, the payload itself and an `isolated` field are each refused at the spawn (E3207) when they reach a plain parameter, because an `async` call takes an isolated value only in an `isolated` parameter, which moves it.
+<!-- test: error.a-closure-over-a-borrowed-payload-is-not-given-to-an-async-call -->
+A closure that captures a borrowed payload cannot be given to the parameter of an `async` call (E3925), and its body cannot give the payload (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -7347,7 +5028,7 @@ function apply(make Maker) returns ByteArray
 	return make()
 end 'apply'
 
-function echo(bytes ByteArray) returns ByteArray
+function echo(bytes ByteArray) returns borrowed ByteArray
 	return bytes
 end 'echo'
 
@@ -7376,14 +5057,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:31:45: 'apply' is spawned with `async`, and 'function' is isolated; an `async` call takes an isolated value only in an `isolated` parameter, which moves it
-error E3207: <fragment>:38:44: 'echo' is spawned with `async`, and 'bytes' is isolated; an `async` call takes an isolated value only in an `isolated` parameter, which moves it
-error E3207: <fragment>:44:26: 'echo' is spawned with `async`, and 'holder' is isolated; an `async` call takes an isolated value only in an `isolated` parameter, which moves it
+error E3925: <fragment>:32:45: this function value borrows 'bytes', which it captured, so it cannot be moved into parameter 'make': it could outlive the borrow; clone the value into a local first ('let copy = bytes.clone()') and capture that, or pass the value to the function value's call as an argument instead
+error E3900: <fragment>:32:62: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-coroutine-over-a-fresh-isolated-payload-hands-it-out-as-plain-data -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-The payload a `match` moves out of a local `isolated` union is that call's own region, so what a coroutine hands back from a closure over it is returned as plain data without a refusal.
+<!-- test: a-coroutine-over-a-closure-giving-a-copy-of-a-moved-out-payload-returns-it -->
+A payload moved out of an owned local union is captured by a closure that gives a copy of it, a coroutine runs the closure, and its result is returned as a value of its own.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -7407,8 +5086,8 @@ end 'apply'
 
 function returnFromCoroutine() returns ByteArray
 	let made = makeSlot()
-	match made 'take'
-		full(bytes) then return await async apply(function() gives bytes)
+	match consumes made 'take'
+		full(bytes) then return await async apply(function() gives bytes.clone())
 		empty then return ByteArray.create(0)
 	end 'take'
 end 'returnFromCoroutine'
@@ -7425,9 +5104,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-mutable-receiver-beside-an-isolated-payload-argument-is-named-whole-when-chained -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A method call given an `isolated` payload of a holder opens that payload, so a mutable outside record as its receiver is refused beside it, and the refusal names the receiver as written, a chained call included.
+<!-- test: error.a-borrowed-result-of-a-chained-method-call-is-not-returned-or-stored -->
+A method that hands back its argument returns it `borrowed`, so its result through a chain of methods is a place that is not returned or stored in a field (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -7454,11 +5132,11 @@ type Relay
 		return Self{last: ByteArray.create(0)}
 	end 'create'
 
-	function pass(bytes ByteArray) returns ByteArray
+	function pass(bytes ByteArray) returns borrowed ByteArray
 		return bytes
 	end 'pass'
 
-	function me() returns Relay
+	function me() returns borrowed Relay
 		return self
 	end 'me'
 end 'Relay'
@@ -7470,7 +5148,7 @@ function returnViaMethod(holder Holder, relay Relay) returns ByteArray
 	end 'take'
 end 'returnViaMethod'
 
-function storeViaMethod(holder Holder, relay Relay)
+function storeViaMethod(holder Holder, mutates relay Relay)
 	match holder.slot 'take'
 		full(bytes) then relay.last = relay.pass(bytes)
 		empty then print("empty\n")
@@ -7479,20 +5157,19 @@ end 'storeViaMethod'
 
 function main() returns ExitCode
 	let holder = Holder.create()
-	let relay = Relay.create()
+	var relay = Relay.create()
 	storeViaMethod(holder, relay: relay)
 	print("{returnViaMethod(holder, relay: relay).count()} {relay.last.count()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:36:27: 'relay.me()' is mutable outside 'bytes'; a call into an isolated region takes values, immutable or isolated
-error E3201: <fragment>:43:33: 'relay' is mutable outside 'bytes'; a call into an isolated region takes values, immutable or isolated
+error E3900: <fragment>:37:38: 'pass' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:44:39: 'pass' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into field 'last'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-isolated-part-read-through-a-join-of-two-helper-calls-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A conditional whose arms are two helpers that may hand back their arguments, one given an `isolated` payload and one given fresh data, is a read of the part at a plain return.
+<!-- test: error.a-conditional-of-two-borrowed-helper-results-is-not-returned -->
+A conditional whose arms are a helper that returns a borrowed payload and a helper over fresh data is not returned (E3901).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -7512,7 +5189,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function echo(bytes ByteArray) returns ByteArray
+function echo(bytes ByteArray) returns borrowed ByteArray
 	return bytes
 end 'echo'
 
@@ -7530,12 +5207,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:24:66: 'echo' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3901: <fragment>:25:27: 'echo' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the result of a conditional or match; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-element-a-for-loop-hands-out-over-an-isolated-array-field-cannot-be-kept-by-a-call -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An element a `for` loop hands out over an `isolated` array field outside a `modify` block is data of the field's region, so it is no more an ordinary argument than the field itself: given to a parameter that keeps it, to a constructor that stores it in the record it builds, or to an `async` call, it is refused.
+<!-- test: error.an-element-of-a-lent-array-is-not-given-to-a-consuming-parameter -->
+An element a `for` loop over a lent array field hands out is not given to a parameter that consumes it, directly or through a helper that stores it (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -7565,12 +5241,12 @@ end 'Bin'
 type Pocket
 	export var blob as Blob
 
-	static function holding(blob Blob) returns Self
+	static function holding(consumes blob Blob) returns Self
 		return Self{blob: blob}
 	end 'holding'
 end 'Pocket'
 
-function keep(blob Blob, into PocketArray)
+function keep(consumes blob Blob, mutates into PocketArray)
 	into.push(Pocket.holding(blob))
 end 'keep'
 
@@ -7578,13 +5254,13 @@ function weigh(blob Blob) returns Count
 	return blob.data.count()
 end 'weigh'
 
-function keepEach(bin Bin, pockets PocketArray)
+function keepEach(bin Bin, mutates pockets PocketArray)
 	for blob in bin.blobs 'each'
 		keep(blob, into: pockets)
 	end 'each'
 end 'keepEach'
 
-function holdEach(bin Bin, pockets PocketArray)
+function holdEach(bin Bin, mutates pockets PocketArray)
 	for blob in bin.blobs 'each'
 		pockets.push(Pocket.holding(blob))
 	end 'each'
@@ -7598,10 +5274,10 @@ function weighFirstAsync(bin Bin) returns Count
 end 'weighFirstAsync'
 
 function main() returns ExitCode
-	let blobs = BlobArray.create(0) as BlobArray
+	var blobs = BlobArray.create(0) as BlobArray
 	blobs.push(Blob.create())
 	let bin = Bin.holding(blobs)
-	let pockets = PocketArray.create(0)
+	var pockets = PocketArray.create(0)
 	keepEach(bin, pockets: pockets)
 	holdEach(bin, pockets: pockets)
 	print("{pockets.count()} {weighFirstAsync(bin)}\n")
@@ -7609,9 +5285,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:41:20: 'pockets' is mutable outside 'blob'; a call into an isolated region takes values, immutable or isolated
-error E3198: <fragment>:46:14: 'bin.blobs' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-error E3207: <fragment>:53:28: 'weigh' is spawned with `async`, and 'blob' is isolated; an `async` call takes an isolated value only in an `isolated` parameter, which moves it
+error E3900: <fragment>:44:8: 'blob' is borrowed, not owned, so it cannot be moved into parameter 'blob'; use 'blob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:50:31: 'blob' is borrowed, not owned, so it cannot be moved into parameter 'blob'; use 'blob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-copy-of-an-element-a-for-loop-hands-out-over-an-isolated-array-field-is-an-ordinary-argument -->
@@ -7690,9 +5365,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-call-given-two-handed-back-results-cannot-store-one-region-into-the-other -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A call whose result is a clean count, given what methods of two `isolated` fields hand back so that it may store the first field's data into the second field's region, reaches through two isolated values in one statement and is refused.
+<!-- test: error.a-borrowed-method-result-is-not-moved-into-a-consuming-parameter -->
+One call is given what the methods of two fields return `borrowed`, and stores the first into the second: the first would move into a consuming parameter, which is refused (E3901).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -7708,7 +5382,7 @@ type Blob
 		return Self{data: ByteArray.create(1)}
 	end 'create'
 
-	function inner() returns ByteArray
+	function inner() returns borrowed ByteArray
 		return self.data
 	end 'inner'
 end 'Blob'
@@ -7720,7 +5394,7 @@ type Rack
 		return Self{shelf: Shelf.create(0)}
 	end 'create'
 
-	function inner() returns Shelf
+	function inner() returns borrowed Shelf
 		return self.shelf
 	end 'inner'
 end 'Rack'
@@ -7734,25 +5408,24 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function glue(bytes ByteArray, into Shelf) returns Count
+function glue(consumes bytes ByteArray, mutates into Shelf) returns Count
 	into.push(bytes)
 	return into.count()
 end 'glue'
 
 function main() returns ExitCode
-	let holder = Holder.create()
+	var holder = Holder.create()
 	let n = glue(holder.blob.inner(), into: holder.rack.inner())
 	print("{n}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:46:42: one statement reaches through two isolated values, 'holder' and 'holder'; a statement opens one isolated value, so open one with `modify` or split the statement
+error E3901: <fragment>:48:27: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'bytes'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-handed-back-result-given-to-an-async-call-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An `async` call whose argument is what a method of an `isolated` field hands back would run beside the caller with the field's data, so it is refused although its promise answers a count.
+<!-- test: error.a-borrowed-method-result-is-not-given-to-an-async-call -->
+An `async` call is not given what a method of a field returns `borrowed`, although its promise answers a count (E3901).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -7766,7 +5439,7 @@ type Blob
 		return Self{data: ByteArray.create(1)}
 	end 'create'
 
-	function inner() returns ByteArray
+	function inner() returns borrowed ByteArray
 		return self.data
 	end 'inner'
 end 'Blob'
@@ -7791,12 +5464,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:31:30: 'countOf' is spawned with `async`, and 'holder' is isolated; an `async` call takes an isolated value only in an `isolated` parameter, which moves it
+error E3901: <fragment>:32:42: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'bytes'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-handed-back-result-joined-with-fresh-data-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A conditional whose one arm is what a method of an `isolated` field hands back and whose other arm is fresh data is the field's data in the arm that hands it back, so binding the join is refused.
+<!-- test: error.a-borrowed-method-result-is-not-joined-with-fresh-data -->
+A conditional whose one arm is what a method of a field returns `borrowed` and whose other arm is fresh data does not move the place into its result (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -7810,7 +5482,7 @@ type Blob
 		return Self{data: ByteArray.create(1)}
 	end 'create'
 
-	function inner() returns ByteArray
+	function inner() returns borrowed ByteArray
 		return self.data
 	end 'inner'
 end 'Blob'
@@ -7835,12 +5507,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:26:57: 'inner' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:27:57: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the result of a conditional or match; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-handed-back-result-given-by-a-closure-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A closure that gives what a method of an `isolated` field hands back carries the field's data out of the statement it is read in, so its body is refused.
+<!-- test: error.a-closure-does-not-give-a-borrowed-method-result -->
+A closure that gives what a method of a field returns `borrowed` does not move the place into its result (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -7856,7 +5527,7 @@ type Blob
 		return Self{data: ByteArray.create(1)}
 	end 'create'
 
-	function inner() returns ByteArray
+	function inner() returns borrowed ByteArray
 		return self.data
 	end 'inner'
 end 'Blob'
@@ -7884,11 +5555,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:32:44: 'inner' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:33:44: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: values-of-a-handed-back-result-taken-in-the-same-statement-leave-freely -->
-What a method of an `isolated` field hands back is consumed in its own statement by a sum of two counts and by an interpolation of its count.
+What a method of a lent field returns `borrowed` is consumed in its own statement by a sum of two counts and by an interpolation of its count.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -7937,7 +5608,7 @@ end 'main'
 ```
 
 <!-- test: a-comparison-of-a-handed-back-result-is-a-value -->
-What a method of an `isolated` field hands back, compared with `==` in its own statement against fresh data or a parameter, leaves only a `bool`, so the comparison is accepted.
+What a method of a lent field returns `borrowed`, compared with `==` in its own statement against fresh data or a parameter, leaves only a `bool`, so the comparison is accepted.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -7985,9 +5656,8 @@ true false
 0
 ```
 
-<!-- test: error.a-slice-of-a-handed-back-result-bound-by-try-otherwise-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A slice of what a method of an `isolated` field hands back may view the field's data, so binding it through `try … otherwise` is refused.
+<!-- test: a-copy-of-a-slice-of-a-borrowed-method-result-is-returned -->
+A slice of what a method of a field returns `borrowed` is a view, and `toArray()` copies it, so the copy bound through `try ... otherwise` is returned as a value of its own.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8001,7 +5671,7 @@ type Blob
 		return Self{data: ByteArray.create(2)}
 	end 'create'
 
-	function inner() returns ByteArray
+	function inner() returns borrowed ByteArray
 		return self.data
 	end 'inner'
 end 'Blob'
@@ -8015,7 +5685,7 @@ type Holder
 end 'Holder'
 
 function head(holder Holder) returns ByteArray
-	let got = try holder.blob.inner().slice(0, endIndex: 1) otherwise ByteArray.create(0)
+	let got = try holder.blob.inner().slice(0, endIndex: 1).toArray() otherwise ByteArray.create(0)
 	return got
 end 'head'
 
@@ -8025,13 +5695,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3201: <fragment>:26:28: 'inner' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+```stdout
+1
+
+```
+```exitcode
+0
 ```
 
-<!-- test: error.a-handed-back-result-through-three-nested-helpers-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-What a method of an `isolated` field hands back, passed through three helpers that may each hand back their argument, is still the field's data at a plain return.
+<!-- test: error.a-borrowed-method-result-through-three-helpers-is-not-returned -->
+What a method of a field returns `borrowed`, passed through three helpers that each return their argument `borrowed`, is a place that is not moved into a return value (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8045,7 +5718,7 @@ type Blob
 		return Self{data: ByteArray.create(2)}
 	end 'create'
 
-	function inner() returns ByteArray
+	function inner() returns borrowed ByteArray
 		return self.data
 	end 'inner'
 end 'Blob'
@@ -8058,7 +5731,7 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function echo(bytes ByteArray) returns ByteArray
+function echo(bytes ByteArray) returns borrowed ByteArray
 	return bytes
 end 'echo'
 
@@ -8073,11 +5746,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:30:36: 'inner' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:31:9: 'echo' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-count-of-a-handed-back-result-through-three-nested-helpers-is-a-value -->
-A count taken in the same statement of what a method of an `isolated` field hands back, passed through three helpers that may each hand back their argument, is a value and is accepted.
+A count taken in the same statement of what a method of a lent field returns `borrowed`, passed through three helpers that each return their argument `borrowed`, is a value and is accepted.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8133,9 +5806,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.an-element-of-an-elements-own-array-field-cannot-leave-a-nested-for-loop -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A nested `for` loop over the array field of an element an outer loop hands out over an `isolated` array field iterates data of that field's region, so its element returned as plain data is refused.
+<!-- test: error.an-element-of-an-elements-own-array-is-not-returned-from-a-nested-for-loop -->
+A nested `for` loop over the array field of an element an outer loop hands out iterates borrowed data, so its element is not moved into the return value (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8150,7 +5822,7 @@ type Blob
 	export var chunks as ChunkArray
 
 	static function create() returns Self
-		let chunks = ChunkArray.create(0)
+		var chunks = ChunkArray.create(0)
 		chunks.push(ByteArray.create(1))
 		return Self{chunks: chunks}
 	end 'create'
@@ -8174,7 +5846,7 @@ function firstChunk(bin Bin) returns ByteArray
 end 'firstChunk'
 
 function main() returns ExitCode
-	let blobs = BlobArray.create(0) as BlobArray
+	var blobs = BlobArray.create(0) as BlobArray
 	blobs.push(Blob.create())
 	let bin = Bin.holding(blobs)
 	print("{firstChunk(bin).count()}\n")
@@ -8182,11 +5854,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:26:14: 'bin.blobs' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:31:11: 'chunk' is borrowed, not owned, so it cannot be moved into the return value; use 'chunk.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: the-key-of-a-pair-a-for-loop-hands-out-over-an-isolated-map-field-leaves-freely -->
-A `for` loop destructuring the pairs of an `isolated` map field outside a `modify` block hands out keys that are values, so a key returned or stored in a plain variable leaves freely while the value is read in place.
+A `for` loop destructuring the pairs of a lent map field hands out keys that are values, so a key returned or stored in a plain variable leaves freely while the value is read in place.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8230,7 +5902,7 @@ end 'main'
 ```
 
 <!-- test: a-fresh-constructor-given-a-copy-or-a-value-field-of-an-isolated-part-is-clean -->
-A fresh constructor given a copy of an `isolated` field's data, or a value-type field of the part, builds a record that holds nothing of the region, so the record leaves freely.
+A fresh constructor given a copy of a lent field's data, or a value-type field of the part, builds a record that holds nothing of the field, so the record leaves freely.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8281,9 +5953,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-method-of-an-isolated-part-reached-by-an-index-or-parentheses-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A method that hands back its receiver's data, called on an `isolated` field of a holder reached by an index into an array of holders or by a parenthesised holder, hands back the part's data, so returning it as plain data is refused.
+<!-- test: error.a-borrowed-method-result-reached-by-an-index-or-parentheses-is-not-returned -->
+A method that returns `borrowed` its receiver's data, called on a field of a record reached by an index into an array of records or by a parenthesized record, gives a place that is not moved into a return value (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8299,7 +5970,7 @@ type Blob
 		return Self{data: ByteArray.create(2)}
 	end 'create'
 
-	function inner() returns ByteArray
+	function inner() returns borrowed ByteArray
 		return self.data
 	end 'inner'
 end 'Blob'
@@ -8322,19 +5993,19 @@ end 'byParens'
 
 function main() returns ExitCode
 	let holder = Holder.create()
-	let holders = HolderArray.create(0)
+	var holders = HolderArray.create(0)
 	holders.push(Holder.create())
 	print("{byIndex(holders, at: 0).count()} {byParens(holder).count()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:27:66: 'inner' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-error E3201: <fragment>:31:23: 'inner' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:29:66: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:33:23: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-count-of-a-slice-of-an-isolated-part-is-a-value -->
-A slice of an `isolated` field's data, or of what a method of the field hands back, counted in the same statement leaves only a value, so the count is accepted.
+A slice of a lent field's data, or of what a method of the field returns `borrowed`, counted in the same statement leaves only a value, so the count is accepted.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8382,9 +6053,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.an-element-a-user-defined-cursor-hands-out-over-an-isolated-field-cannot-leave-a-for-loop -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An element a `for` loop hands out through a user-defined `Iterable` held by an `isolated` field outside a `modify` block is data of the field's region, so returning it as plain data is refused.
+<!-- test: error.an-element-a-user-defined-cursor-hands-out-is-not-returned-from-a-for-loop -->
+A `for` loop over a record whose iterator's `current` returns `borrowed` hands out a place, which is not moved into the return value (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8405,19 +6075,19 @@ type RackCursor implements Iterator with Blob
 	var blobs as BlobArray
 	var at as ElementIndex
 
-	static function over(blobs BlobArray) returns Self
+	static function over(consumes blobs BlobArray) returns Self
 		return Self{blobs: blobs, at: 0}
 	end 'over'
 
-	function current() returns Blob
+	function current() returns borrowed Blob
 		return try self.blobs.get(self.at) otherwise panic("a cursor stops at the last blob")
 	end 'current'
 
 	function advance(mutates self) throws IterationError
-		if self.at + 1 >= self.blobs.count() 'last'
+		if (try self.at + 1 otherwise panic("out of range")) >= self.blobs.count() 'last'
 			throw IterationError.exhausted
 		end 'last'
-		self.at = self.at + 1
+		self.at = try self.at + 1 otherwise panic("out of range")
 	end 'advance'
 end 'RackCursor'
 
@@ -8425,13 +6095,13 @@ type Rack implements Iterable with (Blob, RackCursor)
 	var blobs as BlobArray
 
 	static function create() returns Self
-		let blobs = BlobArray.create(0)
+		var blobs = BlobArray.create(0)
 		blobs.push(Blob.create())
 		return Self{blobs: blobs}
 	end 'create'
 
 	function createIterator() returns RackCursor throws IterationError
-		return RackCursor.over(self.blobs)
+		return RackCursor.over(self.blobs.clone())
 	end 'createIterator'
 end 'Rack'
 
@@ -8457,12 +6127,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:58:14: 'holder.rack' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:60:10: 'blob' is borrowed, not owned, so it cannot be moved into the return value; use 'blob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-element-of-an-isolated-fixed-array-field-cannot-leave-a-for-loop -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-An element a `for` loop hands out over an `isolated` `FixedArray` field outside a `modify` block is data of the field's region, so returning it as plain data is refused.
+<!-- test: error.an-element-of-a-lent-fixed-array-is-not-returned-from-a-for-loop -->
+An element a `for` loop over a lent `FixedArray` field hands out is borrowed, so it is not moved into the return value (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8501,12 +6170,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3198: <fragment>:23:14: 'holder.trio' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3900: <fragment>:26:10: 'blob' is borrowed, not owned, so it cannot be moved into the return value; use 'blob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-handed-back-result-kept-by-a-fresh-local-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A method of a fresh local that keeps its argument and answers a count, given what a method of an `isolated` field hands back, would leave the local holding the field's data: the local is mutable data outside the region the call opens, so the call is refused.
+<!-- test: error.a-borrowed-method-result-is-not-kept-by-a-method-of-a-local -->
+A method of a local that keeps its argument and answers a count is not given what a method of a field returns `borrowed` (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8520,7 +6188,7 @@ type Blob
 		return Self{data: ByteArray.create(2)}
 	end 'create'
 
-	function inner() returns ByteArray
+	function inner() returns borrowed ByteArray
 		return self.data
 	end 'inner'
 end 'Blob'
@@ -8540,14 +6208,15 @@ type Keeper
 		return Self{kept: ByteArray.create(0)}
 	end 'create'
 
-	function keep(bytes ByteArray) returns Count
+	function keep(mutates self, consumes bytes ByteArray) returns Count
+		let n = bytes.count()
 		self.kept = bytes
-		return bytes.count()
+		return n
 	end 'keep'
 end 'Keeper'
 
 function keepInLocal(holder Holder) returns Keeper
-	let keeper = Keeper.create()
+	var keeper = Keeper.create()
 	_ = keeper.keep(holder.blob.inner())
 	return keeper
 end 'keepInLocal'
@@ -8559,12 +6228,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:40:6: 'keeper' is mutable outside 'holder'; a call into an isolated region takes values, immutable or isolated
+error E3900: <fragment>:42:30: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'bytes'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-handed-back-result-kept-by-a-helper-into-a-fresh-local-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A helper that answers a count and stores what a method of an `isolated` field hands back into a fresh local it is also given would leave the local holding the field's data: the local is mutable data outside the region the call opens, so the call is refused.
+<!-- test: error.a-borrowed-method-result-is-not-kept-by-a-helper-in-a-local -->
+A helper that answers a count and stores its argument in a local it is also given is not given what a method of a field returns `borrowed` (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8578,7 +6246,7 @@ type Blob
 		return Self{data: ByteArray.create(2)}
 	end 'create'
 
-	function inner() returns ByteArray
+	function inner() returns borrowed ByteArray
 		return self.data
 	end 'inner'
 end 'Blob'
@@ -8599,13 +6267,14 @@ type Keeper
 	end 'create'
 end 'Keeper'
 
-function keepInto(keeper Keeper, bytes ByteArray) returns Count
+function keepInto(mutates keeper Keeper, consumes bytes ByteArray) returns Count
+	let n = bytes.count()
 	keeper.kept = bytes
-	return bytes.count()
+	return n
 end 'keepInto'
 
 function keepInLocal(holder Holder) returns Keeper
-	let keeper = Keeper.create()
+	var keeper = Keeper.create()
 	_ = keepInto(keeper, bytes: holder.blob.inner())
 	return keeper
 end 'keepInLocal'
@@ -8617,12 +6286,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:40:15: 'keeper' is mutable outside 'holder'; a call into an isolated region takes values, immutable or isolated
+error E3900: <fragment>:42:42: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'bytes'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-handed-back-result-given-by-a-match-expression-arm-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `match` expression whose arm gives what a method of an `isolated` field hands back is the field's data, so binding it is refused.
+<!-- test: error.a-match-arm-does-not-give-a-borrowed-method-result -->
+A `match` expression whose arm gives what a method of a field returns `borrowed` does not move the place into its result (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8641,7 +6309,7 @@ type Blob
 		return Self{data: ByteArray.create(2)}
 	end 'create'
 
-	function inner() returns ByteArray
+	function inner() returns borrowed ByteArray
 		return self.data
 	end 'inner'
 end 'Blob'
@@ -8669,11 +6337,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:32:26: 'inner' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:33:26: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the result of a conditional or match; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-for-loop-over-a-handed-back-result-reads-its-bytes-in-place -->
-A `for` loop whose source is what a method of an `isolated` field hands back, and whose body reads only the bytes it hands out, leaves only values, so it is accepted as a loop over the field's data is.
+A `for` loop whose source is what a method of a lent field returns `borrowed`, and whose body reads only the bytes it hands out, leaves only values, so it is accepted as a loop over the field's data is.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8721,9 +6389,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-handed-back-result-in-a-tuple-or-a-union-a-helper-builds-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A helper that puts its argument into a tuple or a union payload hands back what a method of an `isolated` field hands back inside it, so binding either result is refused.
+<!-- test: error.a-borrowed-method-result-is-not-moved-into-a-tuple-or-a-union-a-helper-builds -->
+A helper that takes its argument `consumes` and puts it into a tuple or a union payload is not given what a method of a field returns `borrowed` (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8742,7 +6409,7 @@ type Blob
 		return Self{data: ByteArray.create(2)}
 	end 'create'
 
-	function inner() returns ByteArray
+	function inner() returns borrowed ByteArray
 		return self.data
 	end 'inner'
 end 'Blob'
@@ -8755,17 +6422,18 @@ type Holder
 	end 'create'
 end 'Holder'
 
-function tupled(bytes ByteArray) returns (ByteArray, Count)
-	return (bytes, bytes.count())
+function tupled(consumes bytes ByteArray) returns (ByteArray, Count)
+	let n = bytes.count()
+	return (bytes, n)
 end 'tupled'
 
-function wrapped(bytes ByteArray) returns Maybe
+function wrapped(consumes bytes ByteArray) returns Maybe
 	return Maybe.some(bytes)
 end 'wrapped'
 
 function viaTuple(holder Holder) returns ByteArray
-	let (bytes, n) = tupled(holder.blob.inner())
-	bytes.push(n as Byte)
+	var (bytes, n) = tupled(holder.blob.inner())
+	bytes.push(try n as Byte otherwise panic("out of range"))
 	return bytes
 end 'viaTuple'
 
@@ -8784,13 +6452,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:39:38: 'inner' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-error E3201: <fragment>:45:32: 'inner' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:41:38: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'bytes'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:47:32: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'bytes'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-handed-back-result-is-refused-alike-when-its-types-are-declared-after-their-use -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The handed-back refusal does not depend on declaration order: with the holder, the part and its method declared after the functions that call it, a plain return and a binding of what the method hands back are refused at the same sites.
+<!-- test: error.a-borrowed-method-result-is-refused-alike-when-its-types-are-declared-after-their-use -->
+The refusal does not depend on declaration order: with the holder, the part and its method declared after the functions that call it, a plain return of what the method returns `borrowed` is refused (E3900), and a binding of it is not written through (E2013).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8832,19 +6499,18 @@ type Blob
 		return Self{data: ByteArray.create(2)}
 	end 'create'
 
-	function inner() returns ByteArray
+	function inner() returns borrowed ByteArray
 		return self.data
 	end 'inner'
 end 'Blob'
 ```
 ```maxoncstderr
-error E3201: <fragment>:6:21: 'inner' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-error E3201: <fragment>:10:24: 'inner' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:7:21: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: <fragment>:12:2: 'got' borrows part of what the call it is bound to lends from and cannot be changed; change the subject itself instead of a binding of it, or copy it into a var first: 'var x = got.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-handed-back-result-is-clean-when-copied-counted-in-a-ternary-or-used-inside-a-window -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-What a method of an `isolated` field hands back leaves freely as a copy, as a count chosen by a conditional, as a count a closure takes when called, and as a count of a fresh record built over a copy; inside a `modify` block that opens the field it is bound and written in place.
+<!-- test: error.a-binding-of-a-borrowed-method-result-is-not-written-through -->
+`inner` hands back its own array as a `borrowed` result. A copy, a count chosen by a conditional, a count a closure takes and a record built over a copy all leave freely, but a `let` bound to the borrowed result lends the array and cannot be written through (E2013).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8858,7 +6524,7 @@ type Blob
 		return Self{data: ByteArray.create(2)}
 	end 'create'
 
-	function inner() returns ByteArray
+	function inner() returns borrowed ByteArray
 		return self.data
 	end 'inner'
 end 'Blob'
@@ -8874,13 +6540,13 @@ end 'Holder'
 type Pocket
 	export var bytes as ByteArray
 
-	static function holding(bytes ByteArray) returns Self
+	static function holding(consumes bytes ByteArray) returns Self
 		return Self{bytes: bytes}
 	end 'holding'
 end 'Pocket'
 
 function copied(holder Holder) returns ByteArray
-	let got = holder.blob.inner().clone()
+	var got = holder.blob.inner().clone()
 	got.push(9)
 	return got
 end 'copied'
@@ -8901,12 +6567,9 @@ end 'pocketed'
 
 function grown(holder Holder) returns Count
 	var n = 0 as Count
-	// TODO: modify blocks are not supported in minimaxon
-	modify holder.blob 'open'
-		let got = holder.blob.inner()
-		got.push(5)
-		n = got.count()
-	end 'open'
+	let got = holder.blob.inner()
+	got.push(5)
+	n = got.count()
 	return n
 end 'grown'
 
@@ -8916,16 +6579,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-3 2 2 2 3
-```
-```exitcode
-0
+```maxoncstderr
+error E2013: <fragment>:57:2: 'got' borrows part of what the call it is bound to lends from and cannot be changed; change the subject itself instead of a binding of it, or copy it into a var first: 'var x = got.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.an-element-a-for-loop-hands-out-over-a-handed-back-result-cannot-leave -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `for` loop whose source is what a method of an `isolated` field hands back hands out elements of the field's data, so returning one as plain data is refused.
+<!-- test: error.an-element-of-a-borrowed-method-result-is-not-returned-from-a-for-loop -->
+A `for` loop whose source is what a method of a field returns `borrowed` hands out borrowed elements, so one is not moved into the return value (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8938,12 +6597,12 @@ type Blob
 	export var chunks as ChunkArray
 
 	static function create() returns Self
-		let chunks = ChunkArray.create(0)
+		var chunks = ChunkArray.create(0)
 		chunks.push(ByteArray.create(1))
 		return Self{chunks: chunks}
 	end 'create'
 
-	function inner() returns ChunkArray
+	function inner() returns borrowed ChunkArray
 		return self.chunks
 	end 'inner'
 end 'Blob'
@@ -8970,12 +6629,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:29:27: 'inner' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:32:10: 'chunk' is borrowed, not owned, so it cannot be moved into the return value; use 'chunk.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-part-handed-back-through-a-chain-of-three-receiver-methods-is-a-read-of-the-part -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Three chained methods that each hand back their receiver, called on an `isolated` field, hand back the part itself, so returning the chain's result as plain data is refused while a count read through the same chain leaves as a value.
+<!-- test: error.a-borrowed-method-result-through-a-chain-of-receiver-methods-is-not-returned -->
+Three chained methods that each return their receiver `borrowed`, called on a field, give the place itself, which is not moved into a return value (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -8989,7 +6647,7 @@ type Blob
 		return Self{data: ByteArray.create(2)}
 	end 'create'
 
-	function me() returns Blob
+	function me() returns borrowed Blob
 		return self
 	end 'me'
 end 'Blob'
@@ -9017,7 +6675,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3201: <fragment>:26:21: 'me' hands back mutable data of the isolated region it opens; use it inside a `modify` block
+error E3900: <fragment>:27:31: 'me' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into the return value; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.a-user-equals-reached-by-an-operator-cannot-keep-what-it-is-given -->
@@ -9078,7 +6736,7 @@ error E3187: specs/regions-soundness/error.a-user-equals-reached-by-an-operator-
 ```
 
 <!-- test: a-user-equals-reached-by-an-operator-takes-a-handed-back-result-beside-clean-operands -->
-What a method of an `isolated` field hands back, compared with `==` against fresh data through the type's own `equals`, leaves only a `bool`: nothing in the comparison can keep the region, so the comparison is accepted.
+What a method of a lent field returns `borrowed`, compared with `==` against fresh data through the type's own `equals`, leaves only a `bool`, so the comparison is accepted.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -9130,92 +6788,9 @@ true false
 0
 ```
 
-<!-- test: error.a-match-over-a-union-parameter-with-an-isolated-payload-leaves-the-modify-root-read-only -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`u` is lent to the function, so the `match` over it opens the payload's region for the whole statement and the arm cannot write the root of the enclosing `modify bx`.
-```maxon
-typealias Code = int(0 to 999)
+<!-- test: a-payload-read-beside-an-awaited-call-in-one-statement-is-summed -->
+A match arm reads `b.n`, the payload of a lent union, and awaits a service in the same expression: nothing the service can reach changes the payload, so the sum is read from it and the awaited reply, 1 and 5.
 
-type Bx
-	export var n as Code
-
-	static function create(n Code) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-union Ub
-	u0
-	u1(b Bx)
-end 'Ub'
-
-function viaParam(consumes bx Bx, u Ub)
-	// TODO: modify blocks are not supported in minimaxon
-	modify bx 'w'
-		match u 'm'
-			u0 then print("none\n")
-			u1(b) then bx.n = b.n
-		end 'm'
-	end 'w'
-end 'viaParam'
-
-function main() returns ExitCode
-	let bx = Bx.create(0) as Bx
-	viaParam(bx, u: Ub.u1(Bx.create(1)))
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:21:15: cannot write 'n' through 'bx', which is read-only while 'the isolated value' is open
-```
-
-<!-- test: error.a-match-over-a-field-with-an-isolated-payload-leaves-the-modify-root-read-only -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`h` is outer data inside `modify bx`, so `h.slot` is read-only there, and the `match` over it still opens the payload's region: the arm cannot write the root.
-```maxon
-typealias Code = int(0 to 999)
-
-type Bx
-	export var n as Code
-
-	static function create(n Code) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-union Ub
-	u0
-	u1(b Bx)
-end 'Ub'
-
-type Hd
-	export var slot as Ub
-
-	static function create() returns Self
-		return Self{slot: Ub.u1(Bx.create(1))}
-	end 'create'
-end 'Hd'
-
-function main() returns ExitCode
-	let bx = Bx.create(0) as Bx
-	let h = Hd.create()
-	// TODO: modify blocks are not supported in minimaxon
-	modify bx 'w'
-		match h.slot 'm'
-			u0 then print("none\n")
-			u1(b) then bx.n = b.n
-		end 'm'
-	end 'w'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:32:15: cannot write 'n' through 'bx', which is read-only while 'the isolated value' is open
-```
-
-<!-- test: error.a-match-arm-over-a-union-with-an-isolated-payload-cannot-wait-once-it-has-read-the-payload -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Reading `b.n` opens the payload's region for the statement, and `waits(s)` in the same statement may park the coroutine while it is open.
 ```maxon
 typealias Code = int(0 to 999)
 
@@ -9259,7 +6834,7 @@ end 'waits'
 function fieldReadFirst(h Hd, s S.handle) returns Code
 	return match h.slot 'm'
 		u0 gives 0
-		u1(b) gives b.n + waits(s)
+		u1(b) gives try b.n + waits(s) otherwise panic("out of range")
 	end 'm'
 end 'fieldReadFirst'
 
@@ -9267,16 +6842,22 @@ function main() returns ExitCode
 	let s = spawn S.create()
 	let h = Hd.create()
 	print("{fieldReadFirst(h, s: s)}\n")
-	s.shutdown()
+	s.handle.shutdown()
+	s.wait()
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3205: <fragment>:44:21: cannot call 'waits' inside 'the isolated value'; it may wait (it awaits a reply from 'S' at line 38). Call it before or after the block
+```stdout
+6
+
+```
+```exitcode
+0
 ```
 
 <!-- test: an-isolated-local-rebound-as-isolated-is-read-through-the-new-name -->
-`let a = r as isolated Box` hands the region `r` holds to `a`, as `let a = r` does.
+`let a = r as Box` binds `a` to what `r` holds, as `let a = r` does.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -9305,7 +6886,8 @@ end 'main'
 ```
 
 <!-- test: an-isolated-local-read-through-its-source-after-an-isolated-rebind-is-refused -->
-The source of the rebind no longer holds the region.
+The source of the rebind no longer holds the value, so reading it afterwards is a use of a moved value.
+
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -9327,5 +6909,334 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/regions-soundness/an-isolated-local-read-through-its-source-after-an-isolated-rebind-is-refused.maxon:17:28: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: specs/regions-soundness/an-isolated-local-read-through-its-source-after-an-isolated-rebind-is-refused.maxon:17:28: use of moved value 'r': its ownership moved to a cast; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+```
+
+<!-- test: error.a-local-union-matched-twice-by-match-consumes-is-a-use-of-a-moved-value -->
+The first `match consumes` moves the payload out of the local union, so a second `match` over the same local is a use of a moved value.
+
+```maxon
+union Drain
+	lines(lines StringArray)
+	unreadable(reason String)
+end 'Drain'
+
+type Shelf
+	export var lines as StringArray
+
+	static function holding(consumes lines StringArray) returns Self
+		return Self{lines: lines}
+	end 'holding'
+end 'Shelf'
+
+function drain() returns Drain
+	var collected = StringArray.create(0)
+	collected.push("alpha")
+	collected.push("beta")
+	return Drain.lines(collected)
+end 'drain'
+
+function main() returns ExitCode
+	let drained = drain()
+	var shelf = Shelf.holding(StringArray.create(0))
+	match consumes drained 'first'
+		lines(collected) then shelf = Shelf.holding(collected)
+		unreadable(reason) then panic("unreadable: {reason}")
+	end 'first'
+	match drained 'second'
+		lines(again) then print("{again.count()}\n")
+		unreadable(reason) then panic("unreadable: {reason}")
+	end 'second'
+	var total = 0 as Count
+	total = shelf.lines.count()
+	print("{total}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: <fragment>:29:8: use of moved value 'drained': its ownership moved to a 'match consumes'
+```
+
+<!-- test: error.an-awaited-local-union-matched-twice-by-match-consumes-is-a-use-of-a-moved-value -->
+The first `match consumes` moves the payload out of the union an awaited call returned, so a second `match` over it is a use of a moved value.
+
+```maxon
+union Drain
+	lines(lines StringArray)
+	unreadable(reason String)
+end 'Drain'
+
+type Shelf
+	export var lines as StringArray
+
+	static function holding(consumes lines StringArray) returns Self
+		return Self{lines: lines}
+	end 'holding'
+end 'Shelf'
+
+service Collector
+	var served = 0 as Count
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function drain(mutates self) returns Drain
+		var collected = StringArray.create(0)
+		collected.push("alpha")
+		collected.push("beta")
+		self.served = try self.served + 1 otherwise panic("out of range")
+		return Drain.lines(collected)
+	end 'drain'
+end 'Collector'
+
+function gather(collector Collector.handle) returns Count
+	let drained = try await collector.drain() otherwise panic("gather: the collector stopped while the caller held its handle")
+	var shelf = Shelf.holding(StringArray.create(0))
+	match consumes drained 'first'
+		lines(collected) then shelf = Shelf.holding(collected)
+		unreadable(reason) then panic("unreadable: {reason}")
+	end 'first'
+	match drained 'second'
+		lines(again) then print("{again.count()}\n")
+		unreadable(reason) then panic("unreadable: {reason}")
+	end 'second'
+	var total = 0 as Count
+	total = shelf.lines.count()
+	return total
+end 'gather'
+
+function main() returns ExitCode
+	let collector = spawn Collector.create()
+	let total = gather(collector)
+	print("{total}\n")
+	collector.handle.shutdown()
+	collector.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: <fragment>:38:8: use of moved value 'drained': its ownership moved to a 'match consumes'
+```
+
+<!-- test: error.a-local-union-matched-in-a-loop-by-match-consumes-is-moved-on-the-next-lap -->
+A `match consumes` inside a loop moves the payload out of the local union on the first lap, so the next lap matches a moved value.
+
+```maxon
+typealias Byte = int(0 to u8.max)
+
+typealias ByteArray = Array with Byte
+
+union Slot
+	full(bytes ByteArray)
+	empty
+end 'Slot'
+
+type Shelf
+	export var bytes as ByteArray
+
+	static function holding(consumes bytes ByteArray) returns Self
+		return Self{bytes: bytes}
+	end 'holding'
+end 'Shelf'
+
+function make() returns Slot
+	return Slot.full(ByteArray.create(0))
+end 'make'
+
+function main() returns ExitCode
+	let made = make()
+	var shelf = Shelf.holding(ByteArray.create(0))
+	var lap = 0 as Count
+	while lap < 2 'laps'
+		match consumes made 'take'
+			full(bytes) then shelf = Shelf.holding(bytes)
+			empty then print("empty\n")
+		end 'take'
+		lap = lap + 1
+	end 'laps'
+	var total = 0 as Count
+	total = shelf.bytes.count()
+	print("{total}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: <fragment>:28:18: use of moved value 'made': it was moved in an earlier iteration of this loop
+```
+
+<!-- test: error.a-send-error-matched-twice-by-match-consumes-is-a-use-of-a-moved-value -->
+A send a service refuses hands its argument back inside the send error, so the first `match consumes e` moves the payload out and a second `match consumes e` is a use of a moved value.
+
+```maxon
+typealias Code = int(0 to 999)
+
+type Resp
+	var code as Code
+
+	static function create(code Code) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+service Sink
+	var n as Code
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function take(mutates self, consumes r Resp)
+		self.n = try self.n + 1 otherwise panic("out of range")
+		r.fin()
+	end 'take'
+end 'Sink'
+
+function main() returns ExitCode
+	let s = spawn Sink.create()
+	let r = Resp.create(1)
+	try s.take(r) otherwise (e) 'refused'
+		match consumes e 'first'
+			serviceStopped(back) then back.fin()
+		end 'first'
+		match consumes e 'second'
+			serviceStopped(again) then again.fin()
+		end 'second'
+	end 'refused'
+	s.handle.shutdown()
+	s.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: <fragment>:36:18: use of moved value 'e': its ownership moved to a 'match consumes'
+```
+
+<!-- test: a-send-error-hands-its-payload-back-once-into-a-field -->
+A send a stopped service refuses hands its argument back inside the send error: one `match consumes` moves the payload into a record, which holds the value the sender built until it ends it.
+
+```maxon
+typealias Code = int(0 to 999)
+
+type Resp
+	var code as Code
+
+	static function create(code Code) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+type Shelf
+	var held as Resp
+
+	static function holding(consumes held Resp) returns Self
+		return Self{held: held}
+	end 'holding'
+
+	function release(destructs self)
+		print("released {self.held.code}\n")
+		self.held.fin()
+	end 'release'
+end 'Shelf'
+
+service Sink
+	var n as Code
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function take(mutates self, consumes r Resp)
+		self.n = try self.n + 1 otherwise panic("out of range")
+		r.fin()
+	end 'take'
+end 'Sink'
+
+function shelve(consumes back Resp)
+	let shelf = Shelf.holding(back)
+	print("{shelf.held.code}\n")
+	shelf.release()
+end 'shelve'
+
+function main() returns ExitCode
+	let s = spawn Sink.create()
+	let h = s.handle
+	h.shutdown()
+	s.wait()
+	let r = Resp.create(2)
+	try h.take(r) otherwise (e) 'refused'
+		match consumes e 'first'
+			serviceStopped(back) then shelve(back)
+		end 'first'
+	end 'refused'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+2
+released 2
+fin 2
+```
+
+<!-- test: error.a-let-alias-of-a-send-error-moves-it-from-the-error -->
+A `let` bound from the send error takes the error, so a later `match consumes e` is a use of a moved value.
+
+```maxon
+typealias Code = int(0 to 999)
+
+type Resp
+	var code as Code
+
+	static function create(code Code) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+service Sink
+	var n as Code
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function take(mutates self, consumes r Resp)
+		self.n = try self.n + 1 otherwise panic("out of range")
+		r.fin()
+	end 'take'
+end 'Sink'
+
+function main() returns ExitCode
+	let s = spawn Sink.create()
+	let r = Resp.create(1)
+	try s.take(r) otherwise (e) 'refused'
+		let other = e
+		match consumes e 'first'
+			serviceStopped(back) then back.fin()
+		end 'first'
+		match consumes other 'second'
+			serviceStopped(again) then again.fin()
+		end 'second'
+	end 'refused'
+	s.handle.shutdown()
+	s.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: <fragment>:34:18: use of moved value 'e': its ownership moved to another binding at an earlier bind or assignment
 ```

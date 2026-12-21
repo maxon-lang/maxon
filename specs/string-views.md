@@ -17,42 +17,31 @@ bytes()       returns ByteView
 codepoints()  returns CodepointView
 utf16()       returns UTF16View
 
-toByteArray() returns Array with Byte
+toByteArray() returns ByteArray
 clone()       returns String
 isEmpty()     returns bool
 replaceFirst(old String, with String) returns String
 
-String.from(bytes Array with Byte) returns String
+String.from(bytes ByteArray) returns String
 ```
 
 Four properties are what these tests pin, and each is a decision rather than an accident:
 
-- **⚠⚠ THE THREE VIEWS ARE LAZY.** `bytes()`/`codepoints()`/`utf16()` are served by
-  `stdlib/helpers/string/views.maxon`, whose views hold the `String` itself and read one unit per
-  `advance()` through the corpus's own `createIterator`/`current`/`advance`. `.count()` and `for u in
-  <view>` answer what a materialized `Array` would — which is what the cases below pin — but a view is
-  **not** an `Array`, so it is refused at a declared `Array with Byte` position (`bytearray-element-size`
-  holds that shut).
-- **⚠ `bytes()` AND `toByteArray()` ARE TWO ANSWERS, DISTINGUISHED BY LAZINESS AND BY NOTHING ELSE.**
-  `bytes()` is a view over the receiver's buffer and `toByteArray()` must COPY, because a plain view onto an OWNED buffer is a
-  read-after-free the moment the owner appends (`stdlib/String.maxon:146-161`, whose `managed.slice` is
-  that copy). Both are the corpus's, each with the body its own doc describes.
-- **A copy is INDEPENDENT, and that is the CONTRACT.** `clone()` may not be `return self`: the receiver's
-  record would gain a second owner and the caller's drop would take the receiver's bytes with it.
-  `replaceFirst`'s two no-op cases — an empty needle, and a needle that is absent — answer with a clone
-  for exactly that reason. `toByteArray()` makes the same promise about its array, and
-  `clone-outlives-a-growing-source` is the shape that would catch either breaking it.
-- **`String.from` COPIES the array's bytes** rather than sharing the array's `__ManagedMemory`:
-  the compiler has no shared-ownership relationship between an `Array` record and a `String` record: each box's
-  drop reclaims its own allocation, so a view would be a second reclaimer of one block.
+- **THE THREE VIEWS ARE LAZY.** A view holds the `String` itself and reads one unit per step. `.count()` and
+  `for u in <view>` answer what a materialized array would, which is what the cases below pin, but a view is
+  **not** an `Array`.
+- **`bytes()` AND `toByteArray()` ARE TWO ANSWERS, DISTINGUISHED BY LAZINESS AND BY NOTHING ELSE.** `bytes()` is
+  a view over the receiver's bytes and `toByteArray()` is a COPY, so the array outlives the receiver's growth.
+- **A copy is INDEPENDENT.** `clone()` is a second string with its own bytes, and `replaceFirst`'s two no-op
+  cases, an empty needle and a needle that is absent, answer with a clone for the same reason.
+  `toByteArray()` makes the same promise about its array, and `clone-outlives-a-growing-source` is the shape
+  that would catch either breaking it.
+- **`String.from` COPIES the array's bytes** rather than sharing them, and takes a `ByteArray`: an array of
+  another element type, or a user alias over `Byte`, is refused at the argument.
 
-The nine `utf16*` FREE functions (`utf16Width`, `utf16IsLeadSurrogate`, `utf16IsTrailSurrogate`,
-`utf16IsSurrogate`, `utf16IsBmp`, `utf16LeadSurrogate`, `utf16TrailSurrogate`, `utf16DecodeSurrogates`,
-`utf16IsValidSurrogatePair`) are NOT compiler builtins: they are `stdlib/helpers/string/utf16.maxon`,
-reached through the stdlib loader as ordinary declarations. Their parameter type `Codepoint` is
-declared in `stdlib/Character.maxon`, which the compiler cannot load (`Character` is a name the compiler owns),
-so `Codepoint` is a COMPILER-SYNTHESIZED ranged int alias exactly as `HashValue` is — and, like every
-compiler-owned type name, a user declaration may not bind it to a nominal identity.
+The UTF-16 helpers (`utf16DecodeSurrogates` and its predicates) are the library's own functions in
+`stdlib/text/json`, so the cases that call them are staged in that module. `Codepoint` is the library's ranged
+alias `int(0 to 1114111)`, and a program may declare a type of its own under that name.
 
 ## Tests
 
@@ -192,21 +181,18 @@ HELLOWORLDLONGENOUGHTAIL HELLOWORLDLONGENOUGH
 ```
 
 <!-- test: error.from-rejects-a-non-byte-array -->
-### `String.from`'s argument must be an `Array with Byte`
+### `String.from`'s argument must be a `ByteArray`
 An `Array with integer` strides EIGHT bytes per element, so reading it as bytes would hand back every
-eighth byte of a slot's worth of padding — a silent wrong answer, refused at the argument instead.
+eighth byte of a slot's worth of padding, a silent wrong answer, and it is refused at the argument instead.
 
-⭐ **THE SENTENCE IS THE ORDINARY PARAMETER CHECK'S, AND THAT IS THE POINT.** `String.from` has no
-bespoke parse door: `stdlib/String.maxon`'s own `from(bytes ByteArray)` is met by
-`SemanticCheck.checkArgTypes`, the check every other call's argument answers to, and the anchor is the
-CALL rather than the argument.
+**The sentence is the ordinary parameter check's.** `String.from(bytes ByteArray)` has no door of its own: its
+argument answers to the check every other call's argument answers to, and the refusal is anchored at the call.
 
-⚠⚠ **THE ARRAY IS BUILT AND NOT WRITTEN AS A `[…]`, AND THE DIFFERENCE IS THIS CASE'S WHOLE SUBJECT.** The
-refusal is about a STRIDE, and a bare literal has no stride of its own to be wrong about: it is BUILT at
-the element type of the slot receiving it, exactly as a bare `3` is built at a `Count` parameter
-(`nominal-generic-alias/a-literal-decays-into-a-narrow-ranged-brand`). So `String.from([1, 2, 3])` lays
-down three BYTES and is the case below; what this one refuses is a value that already IS an
-eight-byte-strided array and says so by its brand.
+**The array is built and not written as a `[...]`, and the difference is this case's subject.** The refusal is
+about a STRIDE, and a bare literal has no stride of its own to be wrong about: it is built at the element type of
+the slot receiving it, as a bare `3` is built at a `Count` parameter. So `String.from([1, 2, 3])` lays down three
+BYTES and is the case below; what this one refuses is a value that already IS an eight-byte-strided array and
+says so by its type.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -252,25 +238,12 @@ error E3005: <fragment>:3:17: argument type mismatch for 'bytes': expected 'Byte
 
 <!-- test: error.string-unknown-static-is-named-where-it-is-written -->
 ### An unknown `String` static is named where it is written
-`fromOwnedBytes` is deliberately not exported by `stdlib/String.maxon` ("take these bytes and trust me about
-them" is not a promise the stdlib can let arbitrary code make), and there is no `String.from(codepoints)`.
+`fromOwnedBytes` is deliberately not exported by the library ("take these bytes and trust me about them" is not
+a promise the library can let arbitrary code make), and there is no `String.from(codepoints)`.
 
-⚠ **The case NAME says what the body checks, not how many statics there are**: an unknown static is
-refused **at its own span** rather than mangled into a `String.create` callee no file declares. A test
-whose NAME claims one fact and whose BODY pins another is this project's signature bug wearing a
-filename, and a count of the exported statics is not load-bearing.
-
-⭐⭐ **THE SENTENCE NAMES NO ROSTER, BECAUSE THERE IS NO ROSTER TO NAME.** `String`'s statics are whatever
-`stdlib/String.maxon` declares plus whatever an `extension String` adds, so a message quoting a list
-would be a copy of a surface the compiler does not hold. What the case pins is the whole of why it
-exists: the refusal lands on `create`, **where the author wrote it**, and names both the type and the
-member.
-
-⚠ **`Parser.requireCompilerOwnedStaticIsResolvable` IS THE DOOR THAT ANSWERS.** Without it the callee
-mangles to `String.create`, whose result is typed `unknown` — and the parser then refuses the USE one
-line later (`E2015 :4:11: a member access 'byteLength' on a 'unknown' value`), ending the file before
-`SemanticCheck`'s E3004 could name the call at all. The door speaks for a base no file may declare and a
-member no file does, and leaves a USER type's unknown static to SemanticCheck.
+**The case name says what the body checks, not how many statics there are**: an unknown static is refused
+**at its own span**, where the author wrote it, and the sentence names both the type and the member. It names no
+roster, because `String`'s statics are whatever the library declares plus whatever an `extension String` adds.
 ```maxon
 function main() returns ExitCode
 	let s = String.create()
@@ -281,102 +254,75 @@ end 'main'
 error E2073: <fragment>:3:17: 'String' has no static method named 'create' — the compiler owns that type name, so a static of its own can only come from the module that declares it or from an `extension` of it, and no declaration of that name exists
 ```
 
-<!-- test: error.codepoint-is-a-compiler-owned-type-name -->
-<!-- skip: language difference: a program's module is its own namespace, so it may declare a type under a name that the compiler or the library declares (docs/DIFFERENCES.md) -->
-### A declaration may not bind `Codepoint` to a nominal identity
-`Codepoint` is the stdlib's ranged alias (`stdlib/Character.maxon`), and the compiler retypes integerized
-character literals as it, so a user `type Codepoint` would capture the stdlib's own `Codepoint` parameters:
-the name is reserved as `HashValue` is.
+<!-- test: a-program-may-declare-its-own-codepoint-type -->
+### A declaration may bind `Codepoint` to a nominal identity of its own
+`Codepoint` is the library's ranged alias (`stdlib/text/character`), and the program's module is its own namespace, so a `type Codepoint` of the program is a second type under the name and captures nothing of the library's: `codepoints()` still hands back the library's codepoints, and the program's `Codepoint` is its own record.
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
 type Codepoint
 	export var value as Integer
+
+	static function create(value Integer) returns Self
+		return Self{value: value}
+	end 'create'
 end 'Codepoint'
 
 function main() returns ExitCode
+	let mine = Codepoint.create(42)
+	let library = "A😀".codepoints().count()
+	print("{mine.value} {library}\n")
 	return 0
-end 'main'
-
-typealias Integer = int(i64.min to i64.max)
-```
-```maxoncstderr
-error E2015: <fragment>:2:6: Unsupported: a declaration of the type name 'Codepoint', which the compiler owns — its one meaning comes from the compiler itself or from the stdlib module that declares it, and the compiler has no namespace to tell a user declaration of the name apart from that one
-```
-
-⚠ **THE RANGE-GUARD CASE `codepoint-range-panic-names-the-alias` BELOW RUNS ON EVERY TARGET AND PINS BOTH
-HALVES OF THE ANSWER.** A range
-violation EXITS 2 on every target — that is the guard FIRING — and every target has a panic runtime that
-prints the message and the backtrace. wasm32-wasi has no saved-frame-pointer chain, so every function
-that can reach a panic records itself on a frame stack in linear memory, and its panic runtime writes the message, walks that
-stack for the frames and exits with the panic exit code (`StdToWasm.appendPanicRuntime`). `7` is what an
-UNGUARDED build returns, so the exit code separates a fired guard from a silent wrong answer, and the
-message is pinned everywhere as well.
-
-⚠ **A `stderr` BLOCK CANNOT BE OMITTED**: an absent block asserts the program printed NOTHING
-(`SpecTestRunner.checkRunStderr`, whose `unpinned` arm says so in as many words).
-
-⚠ An EMPTY `actual` READS exactly like "the guard is missing on this target", and it is not: a lane
-without a panic runtime exits 1 with empty stderr for the identical program over a USER-declared
-`typealias Percent = int(0 to 100)`, touching neither stdlib nor `Codepoint`. The guard is
-target-neutral and wasm's panic runtime prints the same message and trace as the native ones, so every
-lane answers it.
-
-<!-- test: error.a-literal-counter-past-a-stdlib-parameters-alias-is-refused -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-### A loop counter between two literals is refused at a stdlib parameter its range overruns, naming the alias
-A counter whose bounds are both literals is plain, and its range `[start, end]` is checked at each use
-the way a literal is. `utf16LeadSurrogate(codepoint Codepoint)` is handed a counter that is
-`1,000,000,000`, outside `Codepoint` (`int(0 to 1114111)`), so the call is the compile-time E3005 and
-the message names the parameter's alias.
-```maxon
-function main() returns ExitCode
-	var lead = 0 as CodeUnit16
-	for i in 1000000000 to 1000000000 'once'
-		lead = utf16LeadSurrogate(i)
-	end 'once'
-	return 7 if lead > 65535 else 9
-end 'main'
-```
-```maxoncstderr
-error E3005: <fragment>:5:10: Value 1000000000 is outside the range of 'Codepoint' (int(0 to 1114111))
-```
-
-<!-- test: stdlib-range-panic-names-the-alias -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-### A REACHABLE stdlib function still gets its range guard, and the panic names the alias
-The run-time twin of the refusal above. `utf16LeadSurrogate` is called, so it keeps every guard it declared; its codepoint is the SUM of two `Codepoint`s, which wears the alias without proving it, so the check that refuses it is the callee's own entry guard, naming `Codepoint` rather than the `CodeUnit16` the `return` would name after the body had run on a value its type said could not occur.
-```maxon
-function main() returns ExitCode
-	let near = (CommandLine.args().count() + 1114109) as Codepoint
-	let lead = utf16LeadSurrogate(near + near)
-	return 7 if lead > 65535 else 9
 end 'main'
 ```
 ```exitcode
-2
+0
 ```
-```stderr
-panic at utf16.maxon:50: Range check failed: value outside typealias 'Codepoint'
-Stack trace:
-  in utf16LeadSurrogate
-  in main
-  in mrt_start
+```stdout
+42 2
+```
+
+<!-- test: error.a-literal-counter-past-a-stdlib-parameters-alias-is-refused -->
+### A loop counter between two literals is refused at a stdlib parameter its range overruns, naming the alias
+A counter whose bounds are both literals is plain, and its range `[start, end]` is checked at each use the way a literal is. `Strconv.quoteRune(rune Codepoint)` is handed a counter that is `1,000,000,000`, outside `Codepoint` (`int(0 to 1114111)`), so the call is the compile-time E3005 and the message names the parameter's alias.
+```maxon
+function main() returns ExitCode
+	var quoted = ""
+	for i in 1000000000 to 1000000000 'once'
+		quoted = Strconv.quoteRune(i)
+	end 'once'
+	return 7 if quoted.count() > 1 else 9
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:5:20: Value 1000000000 is outside the range of 'Codepoint' (int(0 to 1114111)) — 'Codepoint' does not hold every value of 'int(1000000000 to 1000000000)': cast it with 'as Codepoint', which fails or converts a value outside 'Codepoint', or give it a type that 'Codepoint' holds
+```
+
+<!-- test: error.a-sum-of-two-codepoints-handed-to-a-stdlib-parameter-is-refused -->
+### A sum of two `Codepoint`s is refused at a stdlib parameter of that alias
+The sum of two `Codepoint`s may be above the largest one, so it cannot be handed to `Strconv.quoteRune(rune Codepoint)` unproven: the call is refused at compile time (E3057). The cast that makes `near` a `Codepoint` is spelled with `try ... otherwise panic`, so the sum is the one statement refused.
+```maxon
+function main() returns ExitCode
+	let near = try (CommandLine.args().count() + 1114109) as Codepoint otherwise panic("out of range")
+	let quoted = Strconv.quoteRune(near + near)
+	return 7 if quoted.count() > 1 else 9
+end 'main'
+```
+```maxoncstderr
+error E3057: <fragment>:4:38: the result of '+' may be above the maximum of Codepoint, 1114111; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: truncated-sequences-stop-at-the-buffer-end -->
 ### A lead byte may not promise more bytes than the buffer holds
 `String.from(bytes)` is the FIRST door arbitrary bytes reach the UTF-8 decoders through: every earlier
-producer of a `String` is well-formed by construction (a literal is lexer-validated, a slice is
+producer of a `String` is well-formed by construction (a literal is validated, a slice is
 grapheme-aligned, `replace`/`split` rebuild from valid pieces). A truncated lead could therefore make a
-decoder read the byte PAST the allocation — and answer rather than fault, which is the worst version: at
+decoder read the byte PAST the allocation, and answer rather than fault, which is the worst version: at
 the end of a slab the same read crosses a page.
 
 **A sequence the buffer cannot complete decodes as its own lead byte and advances ONE**, so no read
-leaves the buffer. The last row is the well-formed control: it must be untouched.
-
-⚠⚠ **`stdlib/helpers/string/utf8.maxon`'s `utf8WidthFits` carries this rule**, and its own header
-cites THIS CASE as why, so the memory-safety guarantee is the corpus's own as well as the compiler's
-`__utf8_cp_at`. ⇒ `codepoints()`/`utf16()` run on that corpus code, and one pinned output holds for
-both implementations of the rule.
+leaves the buffer. The last row is the well-formed control: it must be untouched. `codepoints()` and `utf16()`
+follow the same rule, and one pinned output holds for both.
 ```maxon
 typealias Byte = int(0 to u8.max)
 
@@ -414,7 +360,7 @@ well-formed-3byte len=3 count=1 cps=[20013,] utf16=[20013,]
 ```
 
 <!-- test: utf16-decode-refuses-two-non-surrogates -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- tier: stdlib/text/json -->
 ### `utf16DecodeSurrogates` refuses two code units that are not surrogates
 The pair arithmetic over two non-surrogates is **-56613888**, a number outside `Codepoint`'s range. The helper
 checks `utf16IsValidSurrogatePair` first and panics naming the two units, so no call hands back a value that is
@@ -430,7 +376,7 @@ end 'main'
 2
 ```
 ```stderr
-panic at utf16.maxon:69: utf16DecodeSurrogates: 0 and 0 are not a lead surrogate followed by a trail surrogate
+panic at utf16.maxon:31: utf16DecodeSurrogates: 0 and 0 are not a lead surrogate followed by a trail surrogate
 Stack trace:
   in utf16DecodeSurrogates
   in main
@@ -438,7 +384,7 @@ Stack trace:
 ```
 
 <!-- test: utf16-decode-refuses-a-lead-followed-by-a-lead -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- tier: stdlib/text/json -->
 ### A lead surrogate followed by another lead surrogate is not a pair
 Both units are surrogates, so only the lead/trail split refuses it: the pair arithmetic over `(55296, low: 55296)`
 is U+FC00 (64512), a valid-looking codepoint belonging to neither unit.
@@ -453,7 +399,7 @@ end 'main'
 2
 ```
 ```stderr
-panic at utf16.maxon:69: utf16DecodeSurrogates: 55296 and 55296 are not a lead surrogate followed by a trail surrogate
+panic at utf16.maxon:31: utf16DecodeSurrogates: 55296 and 55296 are not a lead surrogate followed by a trail surrogate
 Stack trace:
   in utf16DecodeSurrogates
   in main
@@ -461,7 +407,7 @@ Stack trace:
 ```
 
 <!-- test: utf16-decode-refuses-a-lead-followed-by-a-non-surrogate -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- tier: stdlib/text/json -->
 ### A lead surrogate followed by a unit below the trail range is not a pair
 The pair arithmetic over `(55296, low: 46080)` is 55296, a codepoint inside the surrogate block, which no `Character` can hold.
 ```maxon
@@ -475,7 +421,7 @@ end 'main'
 2
 ```
 ```stderr
-panic at utf16.maxon:69: utf16DecodeSurrogates: 55296 and 46080 are not a lead surrogate followed by a trail surrogate
+panic at utf16.maxon:31: utf16DecodeSurrogates: 55296 and 46080 are not a lead surrogate followed by a trail surrogate
 Stack trace:
   in utf16DecodeSurrogates
   in main
@@ -483,7 +429,7 @@ Stack trace:
 ```
 
 <!-- test: utf16-decode-refuses-a-pair-in-the-wrong-order -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- tier: stdlib/text/json -->
 ### A trail surrogate followed by a lead surrogate is not a pair
 `(56320, low: 55296)` is both units in the wrong places; the pair arithmetic over it is U+10FC00 (1113088).
 ```maxon
@@ -497,7 +443,7 @@ end 'main'
 2
 ```
 ```stderr
-panic at utf16.maxon:69: utf16DecodeSurrogates: 56320 and 55296 are not a lead surrogate followed by a trail surrogate
+panic at utf16.maxon:31: utf16DecodeSurrogates: 56320 and 55296 are not a lead surrogate followed by a trail surrogate
 Stack trace:
   in utf16DecodeSurrogates
   in main
@@ -505,7 +451,7 @@ Stack trace:
 ```
 
 <!-- test: utf16-decode-accepts-the-first-and-last-pair -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- tier: stdlib/text/json -->
 ### The first and last pairs decode to the ends of the supplementary planes
 The refusal leaves the whole valid range alone.
 ```maxon
@@ -524,11 +470,10 @@ end 'main'
 ```
 
 <!-- test: ranged-codepoint-alias-stays-legal -->
-### A RANGED `typealias Codepoint` is still legal, exactly as one over `ExitCode` is
-A ranged alias is one type wherever its NAME is declared over one range, so this declaration restates the
-compiler's own `Codepoint` rather than competing with it: the user's `Codepoint` and the builtin's are the
-same alias, a value cast to it flows to `main`'s return as that alias, and there is nothing to refuse. A
-`type Codepoint` is a SECOND identity under the name, which is what the case above refuses.
+### A RANGED `typealias Codepoint` is legal
+A program may declare a ranged alias under the name `Codepoint`, as it may over `ExitCode`: a value cast to it
+flows to `main`'s return as that alias, and there is nothing to refuse. `a-program-may-declare-its-own-codepoint-type`
+is the other legal declaration, a `type` of the program's own under the name.
 ```maxon
 typealias Codepoint = int(0 to 1114111)
 
@@ -543,9 +488,9 @@ end 'main'
 
 <!-- test: a-byte-read-back-through-a-literal-is-still-a-byte -->
 ### An element read out of an `Array with Byte` rebuilds an `Array with Byte`
-An array literal infers its instance from its first element's TYPE, so a `get` that erased its element
-to a bare `int` made `[b.get(0), …]` an eight-byte-strided `Array with integer` — and the byte array
-could not be rebuilt from its own elements. `String.from` is what makes the stride observable.
+An array literal takes its element type from its first element, so an element that `get` hands back as a bare
+`int` would make `[b.get(0), ...]` an eight-byte-strided `Array with integer`, and the byte array could not be
+rebuilt from its own elements. `String.from` is what makes the stride observable.
 ```maxon
 function main() returns ExitCode
 	let src = b"Hi!"
@@ -564,20 +509,15 @@ Hi!
 ```
 
 <!-- test: a-user-ranged-alias-element-keeps-its-name -->
-### The same rule for a USER-declared ranged alias, which is the arm the byte case never reaches
-The case above rides `emitArrayElementAccessor`'s trivial arm; the element type of a compiler-minted
-`Array with Byte` is not a `named` type, so it never reaches `arrayElementValueType`'s ranged-alias arm.
-A `typealias` the AUTHOR wrote does — and without that arm the element erases to a bare `int`, so
-`[x, y]` builds an eight-byte-strided `Array with integer` instead of an `OctetArray`.
+### The same rule for a USER-declared ranged alias
+An element read out of an `OctetArray` keeps the name `Octet`, so a literal `[x, y]` of such elements is an
+`OctetArray` and not an eight-byte-strided `Array with integer`.
 
-⭐⭐ **THE ASSERTION IS THE PARAMETER TYPE, NOT `String.from`.**
-
-⇒ **What the case pins is asserted where it belongs: at the RECORD.** `String.from` cannot be asked, because
-`Octet` is a different type from `Byte` and `OctetArray` a different instance from `ByteArray` — see
-`error.from-refuses-a-user-ranged-byte-alias` below.
-`aggregatesConflict` is nominal over containers, so a `readBack(bytes OctetArray)` parameter admits an
-argument whose element kept the name `Octet` and refuses an `Array_int`; reading the two elements back
-THROUGH that parameter is what proves the STRIDE as well as the name. It prints `177`.
+**The assertion is the parameter type, not `String.from`.** `String.from` cannot be asked, because `Octet` is a
+different type from `Byte` and `OctetArray` a different instance from `ByteArray`: see
+`error.from-refuses-a-user-ranged-byte-alias` below. A `readBack(bytes OctetArray)` parameter admits an argument
+whose element kept the name `Octet` and refuses an `Array with integer`, and reading the two elements back
+THROUGH that parameter proves the stride as well as the name. It prints `177`.
 ```maxon
 typealias Octet = int(0 to u8.max)
 

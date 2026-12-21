@@ -58,8 +58,8 @@ function main() returns ExitCode
 end 'main'
 ```
 
-- A method carries its own visibility — `export` or `public` — and is visible to its declaring directory's
-  subtree without one, whatever the enum's own visibility. Calling an unmarked method from another directory
+- A method carries its own visibility — `export` or `public` — and is visible to its declaring directory
+  without one, whatever the enum's own visibility. Calling an unmarked method from another directory
   is **E3008**.
 - Inside a method, `self.name`, `self.ordinal` and `self.rawValue` read the case, and a
   [struct-backed](#struct-backed-enums) enum's backing field reads through `self` (`self.latency`). Any other

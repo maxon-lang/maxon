@@ -2305,7 +2305,6 @@ name with another extension: executable not found: maxon-spec-pathext-shim.bat
 ```
 
 <!-- test: subprocess-a-bare-name-is-searched-in-createprocess-order-on-windows -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐⭐ **ON WINDOWS A BARE NAME IS SEARCHED IN `CreateProcessW`'s ORDER, AND THE ANSWER IS AN ABSOLUTE PATH TO
@@ -2337,7 +2336,7 @@ let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 typealias FilePathArray = Array with FilePath
 
-function writeProbe(dir FilePath, name String, code ExitCode, placed FilePathArray)
+function writeProbe(dir FilePath, name String, code ExitCode, mutates placed FilePathArray)
 	let probe = dir.join("{name}.cmd")
 	try File.writeText(probe, content: "@exit /b {code}\r\n") otherwise panic("the probe's directory is writable")
 	placed.push(probe)
@@ -2348,14 +2347,14 @@ function resolvesTo(name String, expected FilePath) returns bool
 	return resolved.toLower() == expected.path.toLower()
 end 'resolvesTo'
 
-function makeDirectory(dir FilePath, made FilePathArray)
+function makeDirectory(dir FilePath, mutates made FilePathArray)
 	try Directory.createAll(dir) otherwise panic("cannot make the directory")
-	made.push(dir)
+	made.push(dir.clone())
 end 'makeDirectory'
 
 function exitOf(name String, workingDirectory WorkingDirectory) returns String
-	let config = Configuration.create(Executable.name(name), deadline: childRunDeadlineMs)
-	config.workingDirectory = workingDirectory
+	var config = Configuration.create(Executable.name(name.clone()), deadline: childRunDeadlineMs)
+	config.workingDirectory = workingDirectory.clone()
 	var outcome = ""
 	if let result = try config.run() 'ran'
 		outcome = "exit {result.exitCode()}"
@@ -2378,7 +2377,8 @@ function report(pathDir FilePath) returns ExitCode
 	print("third: {exitOf("maxon-spec-order-third", workingDirectory: inherited)}, PATH directory: {resolvesTo("maxon-spec-order-third", expected: pathDir.join("maxon-spec-order-third.cmd"))}\n")
 	print("relative: {exitOf("sub\\maxon-spec-order-relative", workingDirectory: inherited)}, working directory: {resolvesTo("sub\\maxon-spec-order-relative", expected: workingDir.join("sub").join("maxon-spec-order-relative.cmd"))}\n")
 	print("relative in a given working directory: {exitOf("sub\\maxon-spec-order-relative", workingDirectory: WorkingDirectory.at(workingDir.join("elsewhere")))}\n")
-	let drive = try workingDir.path.split(":").get(0) otherwise return 2
+	let parts = workingDir.path.split(":")
+	let drive = (try parts.get(0) otherwise return 2).clone()
 	print("drive-relative in a given working directory: {exitOf("{drive}:maxon-spec-order-drive", workingDirectory: WorkingDirectory.at(workingDir.join("elsewhere")))}\n")
 	print("rooted: {exitOf("\\maxon-spec-order-rooted", workingDirectory: inherited)}\n")
 	return 0
@@ -2388,7 +2388,7 @@ function childEnvironment(pathDir FilePath) returns Environment
 	let entries = try Process.currentEnvironmentEntries() otherwise panic("this process's environment is readable")
 	let pathKey = Process.envNameKey("PATH")
 	let noCwdSearchKey = Process.envNameKey("NoDefaultCurrentDirectoryInExePath")
-	let vars = EnvMap.create()
+	var vars = EnvMap.create()
 	for entry in entries 'each'
 		let name = Process.envEntryName(entry)
 		let key = Process.envNameKey(name)
@@ -2404,7 +2404,7 @@ end 'childEnvironment'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 1 'child'
-		let pathDir = try FilePath.from(try args.get(1) otherwise return 2) otherwise return 2
+		let pathDir = try FilePath.from(args.get(1)) otherwise return 2
 		return report(pathDir)
 	end 'child'
 	let me = try Process.executablePath() otherwise return 4
@@ -2412,7 +2412,7 @@ function main() returns ExitCode
 	let workingDir = Directory.currentPath().join("maxon-spec-order-cwd")
 	let pathDir = Directory.currentPath().join("maxon-spec-order-path")
 	let elsewhere = workingDir.join("elsewhere")
-	let made = FilePathArray.create(0)
+	var made = FilePathArray.create(0)
 	makeDirectory(workingDir, made: made)
 	makeDirectory(pathDir, made: made)
 	makeDirectory(elsewhere, made: made)
@@ -2420,7 +2420,7 @@ function main() returns ExitCode
 	makeDirectory(workingDir.join("sub"), made: made)
 	makeDirectory(pathDir.join("sub"), made: made)
 	makeDirectory(elsewhere.join("sub"), made: made)
-	let placed = FilePathArray.create(0)
+	var placed = FilePathArray.create(0)
 	writeProbe(appDir.join("sub"), name: "maxon-spec-order-relative", code: 68, placed: placed)
 	writeProbe(workingDir.join("sub"), name: "maxon-spec-order-relative", code: 66, placed: placed)
 	writeProbe(pathDir.join("sub"), name: "maxon-spec-order-relative", code: 67, placed: placed)
@@ -2436,9 +2436,9 @@ function main() returns ExitCode
 	writeProbe(workingDir, name: "maxon-spec-order-drive", code: 88, placed: placed)
 	writeProbe(elsewhere, name: "maxon-spec-order-drive", code: 99, placed: placed)
 	writeProbe(pathDir, name: "maxon-spec-order-third", code: 33, placed: placed)
-	let config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
-	let argv = StringArray.create(0)
-	argv.push(pathDir.path)
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
+	var argv = StringArray.create(0)
+	argv.push(pathDir.path.clone())
 	config.arguments = argv
 	config.workingDirectory = WorkingDirectory.at(workingDir)
 	config.environment = childEnvironment(pathDir)
@@ -2447,7 +2447,7 @@ function main() returns ExitCode
 		try File.delete(probe) otherwise return 6
 	end 'each'
 	while made.count() > 0 'unmake'
-		let dir = try made.pop() otherwise return 6
+		let dir = made.pop()
 		try Directory.delete(dir) otherwise return 6
 	end 'unmake'
 	print(result.stdout)
@@ -3068,7 +3068,6 @@ end 'main'
 ```
 
 <!-- test: subprocess-async-await -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 Async round-trip: spawn `cmd /c echo hello` as a green thread via
 `async Subprocess.run(...)` and consume the result through `try await`.
 The fact that this compiles proves the function passes the async-yield
@@ -3083,13 +3082,13 @@ let childRunDeadlineMs = 60000 as WaitDeadlineMs
 function main() returns ExitCode
 	#if os(Windows)
 		let exe = Executable.name("cmd")
-		let argv = StringArray.create(0)
+		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("echo")
 		argv.push("hello")
 	#else
 		let exe = Executable.path(try FilePath.from("/bin/echo") otherwise return 2)
-		let argv = StringArray.create(0)
+		var argv = StringArray.create(0)
 		argv.push("hello")
 	#endif
 	let p = async MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs)
@@ -3111,7 +3110,6 @@ end 'main'
 ```
 
 <!-- test: subprocess-async-multi -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 Spawn four `async Subprocess.run(...)` calls back-to-back, store the
 promises in an array, then drain them in order. Each child is a
 trivial `cmd /c echo` so the test stays well under the harness's
@@ -3130,17 +3128,33 @@ typealias SubP = Promise with (MxCollectedOutput, MxSubprocessError)
 
 typealias SubPArray = Array with SubP
 
+typealias ChildCount = int(0 to 4)
+
+function checked(consumes p SubP, index ChildCount) returns ExitCode
+	let r = try await p otherwise return 2
+	if not r.succeeded() 'check-success'
+		return 3
+	end 'check-success'
+	if not r.stdout.contains("child-{index}") 'check-stdout'
+		return 4
+	end 'check-stdout'
+	if r.exitCode() != 0 'check-exit'
+		return 5
+	end 'check-exit'
+	return 0
+end 'checked'
+
 function main() returns ExitCode
 	#if os(Windows)
 		let exe = Executable.name("cmd")
 	#else
 		let exe = Executable.path(try FilePath.from("/bin/echo") otherwise return 7)
 	#endif
-	let count = 4
+	let count = 4 as ChildCount
 	var promises = SubPArray.create(0)
-	var i = 0 as FullRangeInt
+	var i = 0 as ChildCount
 	while i < count 'spawn'
-		let argv = StringArray.create(0)
+		var argv = StringArray.create(0)
 		#if os(Windows)
 			argv.push("/c")
 			argv.push("echo")
@@ -3149,20 +3163,18 @@ function main() returns ExitCode
 		promises.push(async MxSubprocess.run(exe.clone(), arguments: argv.clone(), deadline: childRunDeadlineMs))
 		i = i + 1
 	end 'spawn'
-	var j = 0 as FullRangeInt
+	var j = 0 as ChildCount
+	var failure = 0 as ExitCode
 	for p in promises.drain() 'drain'
-		let r = try await p otherwise return 2
-		if not r.succeeded() 'check-success'
-			return 3
-		end 'check-success'
-		if not r.stdout.contains("child-{j}") 'check-stdout'
-			return 4
-		end 'check-stdout'
-		if r.exitCode() != 0 'check-exit'
-			return 5
-		end 'check-exit'
-		j = j + 1
+		let code = checked(p, index: j)
+		if code != 0 and failure == 0 'firstFailure'
+			failure = code
+		end 'firstFailure'
+		j = try j + 1 otherwise panic("four children are drained")
 	end 'drain'
+	if failure != 0 'failed'
+		return failure
+	end 'failed'
 	if j != count 'check-count'
 		return 6
 	end 'check-count'
@@ -3174,7 +3186,6 @@ end 'main'
 ```
 
 <!-- test: subprocess-async-parallel -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 Spawn four `async Subprocess.run(...)` calls that each sleep ~1 second
 (`ping 127.0.0.1 -n 2` does one ping immediately, waits ~1s, then a
 second ping for ~1050ms total). With the local-queue length crossing
@@ -3212,7 +3223,7 @@ let ChildCount = 4
 let SpreadAllowanceInFirstCompletions = 2
 
 function sleepArgs() returns StringArray
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	#if os(Windows)
 		argv.push("/c")
 		argv.push("ping")
@@ -3224,6 +3235,14 @@ function sleepArgs() returns StringArray
 	#endif
 	return argv
 end 'sleepArgs'
+
+function succeeded(consumes p SubP) returns ExitCode
+	let r = try await p otherwise return 2
+	if not r.succeeded() 'check-success'
+		return 3
+	end 'check-success'
+	return 0
+end 'succeeded'
 
 function main() returns ExitCode
 	#if os(Windows)
@@ -3241,19 +3260,25 @@ function main() returns ExitCode
 	var awaited = 0 as ChildTally
 	var firstCompletion = 0 as DurationMs
 	var lastCompletion = 0 as DurationMs
+	var failure = 0 as ExitCode
 	for p in promises.drain() 'drain'
-		let r = try await p otherwise return 2
-		if not r.succeeded() 'check-success'
-			return 3
-		end 'check-success'
+		let code = succeeded(p)
+		if code != 0 and failure == 0 'firstFailure'
+			failure = code
+		end 'firstFailure'
 		let completedAt = Clock.elapsedMs(start)
 		if awaited == 0 'isFirst'
 			firstCompletion = completedAt
 		end 'isFirst'
 		lastCompletion = completedAt
-		awaited = awaited + 1
+		awaited = try awaited + 1 otherwise panic("four children are drained")
 	end 'drain'
-	if lastCompletion - firstCompletion >= firstCompletion * SpreadAllowanceInFirstCompletions 'check-overlap'
+	if failure != 0 'failed'
+		return failure
+	end 'failed'
+	let spread = try lastCompletion - firstCompletion otherwise panic("the last completion is not before the first")
+	let allowance = try firstCompletion * SpreadAllowanceInFirstCompletions otherwise panic("out of range")
+	if spread >= allowance 'check-overlap'
 		return 4
 	end 'check-overlap'
 	return 0
@@ -3648,7 +3673,6 @@ prefix holds x
 ```
 
 <!-- test: subprocess-stdin-bytes-holding-a-nul-reach-the-child-whole -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 A stdin payload is bytes, and a zero byte is one of them: every door that feeds a child's stdin delivers a
 payload holding a NUL whole, never cut at the NUL. The child is this case's own executable, which reads its
 stdin to the end and prints the count and the value of every byte it received.
@@ -3656,12 +3680,11 @@ stdin to the end and prints the count and the value of every byte it received.
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 function readAllStdin() returns String
-	let stdin = Console.stdin()
+	var stdin = Console.stdin()
 	let read = try stdin.readToEnd() otherwise (e) 'unread'
 		return "read threw {e.name}"
 	end 'unread'
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let received = merge read
+	let received = read
 	var line = "{received.count()} bytes ["
 	for (iter, value) in received.enumerated() 'each'
 		if iter > 0 'separator'
@@ -3679,20 +3702,20 @@ function main() returns ExitCode
 		return 0
 	end 'childMode'
 	let exe = Executable.path(try Process.executablePath() otherwise return 2)
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("child")
-	let fed = Configuration.create(exe, deadline: childRunDeadlineMs)
+	var fed = Configuration.create(exe, deadline: childRunDeadlineMs)
 	fed.arguments = argv.clone()
 	fed.standardInput = InputSource.bytes("a\0b")
 	let fedResult = try fed.run() otherwise return 3
 	print("bytes: {fedResult.stdout}")
-	let streamed = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 4
-	let reader = try streamed.takeStdout() otherwise return 4
+	var streamed = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 4
+	var reader = try streamed.takeStdout() otherwise return 4
 	try streamed.writeStdinLine("a\0b") otherwise return 5
 	streamed.closeStdin()
 	let read = try reader.readLine() otherwise return 6
 	let streamedLine = match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives "ended"
 	end 'read'
 	_ = try streamed.wait() otherwise return 7
@@ -3786,7 +3809,6 @@ child exit 0
 ```
 
 <!-- test: subprocess-a-stdin-pipe-that-cannot-be-created-reports-the-creations-own-error -->
-<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 <!-- process: own -->
 A spawn whose stdin pipe cannot be created fails with the error the creation itself reported, not one from a
@@ -4155,16 +4177,16 @@ alpha beta
 ```
 
 <!-- test: subprocess-a-reader-moved-into-a-coroutine-drains-to-the-end-before-the-child-is-released -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-A coroutine drains a taken reader, moved into it through an `isolated` parameter, to the end of the stream; the child is waited for and released once the drain has been awaited, on the error path and the plain path alike. The lines are written and the child's stdin closed before the coroutine starts, so every read the coroutine makes has its answer on the way.
+A coroutine drains a taken reader, moved into it through a `consumes` parameter, to the end of the stream; the child is waited for and released once the drain has been awaited, on the error path and the plain path alike. The lines are written and the child's stdin closed before the coroutine starts, so every read the coroutine makes has its answer on the way.
 ```maxon
 typealias Lines = int(0 to 1000)
 
 function drainOf(consumes reader ChildOutputReader) returns Lines throws StreamError
+	var source = reader
 	var count = 0 as Lines
 	while true 'lineLoop'
-		match try reader.readLine() 'read'
-			line then count = count + 1
+		match try source.readLine() 'read'
+			line then count = try count + 1 otherwise panic("a thousand lines at most")
 			ended then return count
 		end 'read'
 	end 'lineLoop'
@@ -4174,16 +4196,16 @@ end 'drainOf'
 function main() returns ExitCode
 	#if os(Windows)
 		let exe = Executable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
-		let argv = StringArray.create(0)
+		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("findstr")
 		argv.push("x*")
 	#else
 		let exe = Executable.path(try FilePath.from("/bin/cat") otherwise return 2)
-		let argv = StringArray.create(0)
+		var argv = StringArray.create(0)
 	#endif
-	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
-	let reader = try child.takeStdout() otherwise return 4
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
+	var reader = try child.takeStdout() otherwise return 4
 	try child.writeStdinLine("one") otherwise panic("a live child takes a line on its stdin")
 	try child.writeStdinLine("two") otherwise panic("a live child takes a line on its stdin")
 	child.closeStdin()
@@ -4207,8 +4229,7 @@ end 'main'
 ```
 
 <!-- test: subprocess-a-taken-reader-handed-to-a-coroutine-leaves-its-promise-storable -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-A taken reader moved into a coroutine through an `isolated` parameter leaves the caller nothing the coroutine holds, so the promise of the coroutine that drains it may be stored and awaited later.
+A taken reader moved into a coroutine through a `consumes` parameter leaves the caller nothing the coroutine holds, so the promise of the coroutine that drains it may be stored and awaited later.
 ```maxon
 typealias Lines = int(0 to 1000)
 
@@ -4217,10 +4238,11 @@ typealias LinePromise = Promise with (Lines, StreamError)
 typealias LinePromises = Array with LinePromise
 
 function drainOf(consumes reader ChildOutputReader) returns Lines throws StreamError
+	var source = reader
 	var count = 0 as Lines
 	while true 'lineLoop'
-		match try reader.readLine() 'read'
-			line then count = count + 1
+		match try source.readLine() 'read'
+			line then count = try count + 1 otherwise panic("a thousand lines at most")
 			ended then return count
 		end 'read'
 	end 'lineLoop'
@@ -4230,22 +4252,22 @@ end 'drainOf'
 function main() returns ExitCode
 	#if os(Windows)
 		let exe = Executable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
-		let argv = StringArray.create(0)
+		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("findstr")
 		argv.push("x*")
 	#else
 		let exe = Executable.path(try FilePath.from("/bin/cat") otherwise return 2)
-		let argv = StringArray.create(0)
+		var argv = StringArray.create(0)
 	#endif
-	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
-	let reader = try child.takeStdout() otherwise return 4
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
+	var reader = try child.takeStdout() otherwise return 4
 	try child.writeStdinLine("one") otherwise panic("a live child takes a line on its stdin")
 	try child.writeStdinLine("two") otherwise panic("a live child takes a line on its stdin")
 	child.closeStdin()
-	let drains = LinePromises.create(0)
+	var drains = LinePromises.create(0)
 	drains.push(async drainOf(reader))
-	let drain = try drains.pop() otherwise panic("one drain was pushed")
+	let drain = drains.pop()
 	let lines = try await drain otherwise (e) 'drainFailed'
 		child.release()
 		print("{e.name}\n")
@@ -4585,16 +4607,16 @@ out-2
 ```
 
 <!-- test: subprocess-a-stderr-reader-moved-into-a-coroutine-drains-to-the-end-before-the-child-is-released -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-A coroutine drains a taken stderr reader, moved into it through an `isolated` parameter, to the end of the stream; the child is waited for and released once the drain has been awaited, on the error path and the plain path alike.
+A coroutine drains a taken stderr reader, moved into it through a `consumes` parameter, to the end of the stream; the child is waited for and released once the drain has been awaited, on the error path and the plain path alike.
 ```maxon
 typealias Lines = int(0 to 1000)
 
 function drainOf(consumes reader ChildOutputReader) returns Lines throws StreamError
+	var source = reader
 	var count = 0 as Lines
 	while true 'lineLoop'
-		match try reader.readLine() 'read'
-			line then count = count + 1
+		match try source.readLine() 'read'
+			line then count = try count + 1 otherwise panic("a thousand lines at most")
 			ended then return count
 		end 'read'
 	end 'lineLoop'
@@ -4607,9 +4629,9 @@ function main() returns ExitCode
 		return 0
 	end 'childMode'
 	let exe = Executable.path(try Process.executablePath() otherwise return 2)
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("emit")
-	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
 	child.closeStdin()
 	let reader = try child.takeStderr() otherwise return 4
 	let drain = async drainOf(reader)
@@ -4632,8 +4654,7 @@ end 'main'
 ```
 
 <!-- test: subprocess-a-taken-stderr-reader-handed-to-a-coroutine-leaves-its-promise-storable -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-A taken stderr reader moved into a coroutine through an `isolated` parameter leaves the caller nothing the coroutine holds, so the promise of the coroutine that drains it may be stored and awaited later.
+A taken stderr reader moved into a coroutine through a `consumes` parameter leaves the caller nothing the coroutine holds, so the promise of the coroutine that drains it may be stored and awaited later.
 ```maxon
 typealias Lines = int(0 to 1000)
 
@@ -4642,10 +4663,11 @@ typealias LinePromise = Promise with (Lines, StreamError)
 typealias LinePromises = Array with LinePromise
 
 function drainOf(consumes reader ChildOutputReader) returns Lines throws StreamError
+	var source = reader
 	var count = 0 as Lines
 	while true 'lineLoop'
-		match try reader.readLine() 'read'
-			line then count = count + 1
+		match try source.readLine() 'read'
+			line then count = try count + 1 otherwise panic("a thousand lines at most")
 			ended then return count
 		end 'read'
 	end 'lineLoop'
@@ -4658,14 +4680,14 @@ function main() returns ExitCode
 		return 0
 	end 'childMode'
 	let exe = Executable.path(try Process.executablePath() otherwise return 2)
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("emit")
-	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
 	child.closeStdin()
 	let reader = try child.takeStderr() otherwise return 4
-	let drains = LinePromises.create(0)
+	var drains = LinePromises.create(0)
 	drains.push(async drainOf(reader))
-	let drain = try drains.pop() otherwise panic("one drain was pushed")
+	let drain = drains.pop()
 	let lines = try await drain otherwise (e) 'drainFailed'
 		child.release()
 		print("{e.name}\n")
@@ -4685,32 +4707,32 @@ end 'main'
 ```
 
 <!-- test: a-reader-moved-into-a-coroutine-comes-back-with-its-line-and-its-promise-is-storable -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-A taken reader moves into its read coroutine through an `isolated` parameter and comes back in an `isolated` field of the coroutine's `returns isolated` result with the line it read, so the promise is untied and storable, and the reader handed back reads the next line where the coroutine left off.
+A taken reader moves into its read coroutine through a `consumes` parameter and comes back in a field of the coroutine's result with the line it read, so the promise is untied and storable, and the reader handed back reads the next line where the coroutine left off.
 ```maxon
 typealias CarriedPromise = Promise with (Carried, StreamError)
 
 typealias CarriedPromises = Array with CarriedPromise
 
 type Carried
-	export let reader as ChildOutputReader
+	export var reader as ChildOutputReader
 	export let text as String
 
 	static function create(consumes reader ChildOutputReader, text String) returns Carried
-		return Self{reader: reader, text: text}
+		return Self{reader: reader, text: text.clone()}
 	end 'create'
 end 'Carried'
 
 function shown(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives "ended"
 	end 'read'
 end 'shown'
 
 function readOne(consumes reader ChildOutputReader) returns Carried throws StreamError
-	let heard = shown(try reader.readLine())
-	return Carried.create(reader, text: heard)
+	var source = reader
+	let heard = shown(try source.readLine())
+	return Carried.create(source, text: heard)
 end 'readOne'
 
 function main() returns ExitCode
@@ -4719,15 +4741,15 @@ function main() returns ExitCode
 		return 0
 	end 'childMode'
 	let exe = Executable.path(try Process.executablePath() otherwise return 2)
-	let argv = StringArray.create(0)
+	var argv = StringArray.create(0)
 	argv.push("emit")
-	let child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
+	var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
 	child.closeStdin()
 	let reader = try child.takeStdout() otherwise return 4
-	let reads = CarriedPromises.create(0)
+	var reads = CarriedPromises.create(0)
 	reads.push(async readOne(reader))
-	let pending = try reads.pop() otherwise panic("one read was pushed")
-	let carried = try await pending otherwise (e) 'unread'
+	let pending = reads.pop()
+	var carried = try await pending otherwise (e) 'unread'
 		child.release()
 		print("read threw {e.name}\n")
 		return 5

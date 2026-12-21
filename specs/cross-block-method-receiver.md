@@ -1,7 +1,7 @@
 ---
 feature: cross-block-method-receiver
 status: stable
-keywords: [ssa, dominance, method, receiver, statement, branch, merge, block-argument]
+keywords: [method, receiver, statement, branch, merge, var]
 category: control-flow
 ---
 
@@ -9,28 +9,15 @@ category: control-flow
 
 ## Documentation
 
-A variable read in the compiler resolves to the ValueId its binding already holds:
-`Parser.parseVariableReference` hands back `binding.boundValue`, and it hands back
-the SAME ValueId no matter which block the read sits in. There is no re-tagging op
-at the read site and no per-read named reference, so a cross-block read is not a
-distinct construct — it is the same read, evaluated somewhere else.
+A `var` reassigned inside an `if` arm names, after the merge, the value of whichever path was taken: the read is the
+same read wherever it stands, and a value is always defined on every path that reaches it.
 
-What makes that sound across a branch is BLOCK ARGUMENTS. A `var` reassigned
-inside an `if` arm rebinds at parse time; the merge block takes the variable's
-value as a block argument, so the name resolves after the merge to the merge
-block's parameter — a value defined on every path reaching the read. Dominance
-therefore holds by construction rather than by a check, and there is no way for a
-read to name a value that only one arm defines.
+A receiver is a read like any other, and it takes that one path whether it stands in expression position
+(`arr.count()` inside a `return`) or in statement position (`arr.reserve(4)` on its own line). The two positions
+cannot disagree: a statement call on a variable reassigned in an arm lands on the value the taken path produced.
 
-A receiver is a read like any other, and it takes that one path whether it stands
-in expression position (`arr.count()` inside a `return`) or in statement position
-(`arr.reserve(4)` on its own line). One resolution path means the two positions
-cannot disagree: there is no separate statement-position read to fall out of step
-with the expression one.
-
-A variable whose DECLARATION lives inside an arm is a different question, and it
-is refused before any of the above applies — after the merge the name has no
-binding at all, so nothing resolves and no dominance question is ever asked.
+A variable whose DECLARATION lives inside an arm is a different question, and it is refused before any of the above
+applies: after the merge the name has no binding at all.
 
 ## Tests
 
@@ -101,19 +88,22 @@ v=7
 ```
 
 <!-- test: builtin-method-statement-after-if-merge -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
-The builtin-method statement path — a `__ManagedMemory` receiver whose method is
-emitted INLINE rather than as a call, so the receiver value is consumed at the
-call site instead of being passed.
+The same shape over the library's buffer: a `__ManagedMemory` `var` reassigned inside an `if` arm, then
+a method-call STATEMENT on it after the merge. The call lands on the buffer the taken path produced, and the
+length it ends with is the one `setLength` gave.
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
+typealias WordMemory = __ManagedMemory with Integer
+
 function main() returns ExitCode
-	var mm = try __ManagedMemory.create(4, elementSize: 8) otherwise return 1
+	var mm = try WordMemory.create(4, elementSize: 8) otherwise return 1
 	if 2 > 1 'grow'
-		mm = try __ManagedMemory.create(8, elementSize: 8) otherwise return 2
+		mm = try WordMemory.create(8, elementSize: 8) otherwise return 2
 	end 'grow'
-	mm.resize(3)
-	return mm.count()
+	mm.setLength(3)
+	return try mm.length() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

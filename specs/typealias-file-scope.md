@@ -765,36 +765,34 @@ end 'main'
 ```
 
 
-<!-- test: third-file-resolves-a-contested-generic-alias-to-the-nameable-one -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-The generic twin of `third-file-resolves-to-the-nameable-declaration`, and the case that pins the whole
-visibility tier: `lib/main.maxon` declares no `Slots` and sees two, `priv.maxon`'s at the root and
-`lib/shared.maxon`'s in its own directory, and it resolves to its own directory's. Its
-`push(1500)` meets `lib`'s `int(1000 to 2000)`, while `priv.maxon`, outside `lib/` and so blind to
-`lib`'s `Slots`, means its own `int(0 to 100)`.
+<!-- test: a-file-resolves-a-generic-alias-to-its-own-directorys-declaration -->
+The generic twin of a file naming its own directory's alias: `lib/high.maxon` declares no `Slots` and means
+`lib/shared.maxon`'s, over `int(1000 to 2000)`, while `main.maxon`, a file of another directory, means its own
+`Slots` over `int(0 to 100)`. The `push(1500)` meets `lib`'s range, and the root's `push(40)` its own.
 ```maxon
 // --- file: lib/shared.maxon
 typealias Elem = int(1000 to 2000)
 
 typealias Slots = Array with Elem
 
-// --- file: priv.maxon
+// --- file: lib/high.maxon
+export function high() returns ExitCode
+	var w = Slots.create(0)
+	w.push(1500)
+	let top = w.get(0) / 100
+	return top as ExitCode
+end 'high'
+
+// --- file: main.maxon
 typealias Elem = int(0 to 100)
 
 typealias Slots = Array with Elem
 
-function fromPriv() returns ExitCode
-	let w = Slots.create(0)
-	w.push(40)
-	return try w.get(0) otherwise 0
-end 'fromPriv'
-
-// --- file: lib/main.maxon
 function main() returns ExitCode
-	let w = Slots.create(0)
-	w.push(1500)
-	let high = (try w.get(0) otherwise 1000) / 100
-	return (high as ExitCode) + fromPriv()
+	var w = Slots.create(0)
+	w.push(40)
+	let low = w.get(0)
+	return try lib.high() + (low as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -803,16 +801,9 @@ end 'main'
 
 
 <!-- test: error.cross-file-generic-alias-cycle-is-a-type-cycle -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project, and a typealias is its module's, where maxon's E3091 for a cycle through type arguments rests on two files of a directory declaring its names (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-⛔ **A CYCLE THROUGH A CONTESTED ARGUMENT IS A TYPE CYCLE.** The mint a contested argument gets is derived
-from that argument's instance, so each pass of the contest adds one nesting level — bounded on an acyclic
-declaration graph by its depth, and unbounded on a cyclic one. `a.maxon` closes a cycle between its own
-`P` and `Q`, and the contest does not converge.
-
-⚠ **THE CYCLE WALK CANNOT CATCH IT.** `buildInstanceArgGraph` gives a `named`
-argument whose name is contested no edge, and `P` and `Q` each mean a different type in `a.maxon` and in
-`main.maxon` — so the graph has no edge through either, though the program cycles as soon as each file's
-declarations are read as that file's own. The non-convergence IS the detection.
+A cycle between a directory's own aliases is a type cycle, and a same-named acyclic pair in another directory does
+not hide it. `a/a.maxon` closes `P` and `Q` over each other, while `main.maxon` declares its own `P` and `Q`,
+which do not cycle: the cycle is reported once, against `a/`'s declarations (E2012).
 ```maxon
 // --- file: a/a.maxon
 typealias P = Array with Q
@@ -832,11 +823,11 @@ typealias Q = Array with P
 
 function main() returns ExitCode
 	var q = Q.create(0)
-	return fromA() + (q.count() as ExitCode)
+	return try a.fromA() + (q.count() as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3091: a/<fragment>:3:11: typealias 'P' forms a type cycle: its type arguments refer back to 'P'
+error E2012: a/<fragment>:5:26: Circular typealias dependency: P -> Q -> P
 ```
 
 <!-- test: error.cross-file-generic-alias-cycle-through-one-contested-name -->
@@ -975,29 +966,16 @@ end 'main'
 0
 ```
 
-<!-- test: error.contested-generic-alias-at-the-opaque-copy-gate -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
+<!-- test: error.an-uncopyable-element-in-one-modules-alias-is-refused-beside-a-same-named-copyable-alias -->
 <!-- tier: stdlib -->
-The twin of the case above at the OTHER reader-free classifier: `typeSupportsDeepClone` carries the identical
-`isGenericAlias → genericAliasInstance` arm, and `requireOpaqueArrayCopyable` drives it over the same
-`instancesOfBase` walk. A superseded spelling refuses nothing, so the refusal that stands is the one the live instantiations earn — the
-`Bag` whose element is an OS handle genuinely has no `copyFunc`, while the `int(0 to 100)` spelling in
-`cmain.maxon` is a byte blit and earns nothing.
-
-⛔ **THE UNCOPYABLE ELEMENT IS AN OS HANDLE.** What this case pins is the CONTESTED-ALIAS arm not panicking
-out of a file-less door; the refusal is only the observable that proves the arm was walked. A
-managed-element array is deep-cloneable (it has a per-instance one-argument cloner thunk), so the observable
-is the residue the gate always refuses — an OS handle, which cannot be deep-copied by anything.
-
-⚠ **THE REFUSAL IS THE LIBRARY'S, AND BLAME GIVES IT THE USER'S SPAN** — `arr.clone()` is the library's own
-declaration, so this program is refused by the
-OPAQUE copy gate inside that body rather than by the concrete gate at the call, and the sentence printed is
-the opaque one. What the refusal is POSITIONED at is the user's own instantiation, with `stdlib/Array.maxon`'s
-line kept as a `note:`; `specs/array-conditional-conformance-withheld.md` explains that relocation and
-the blame edge once, for every case it touches.
+`Container` clones its items, so it asks its element type to be `Copyable`. Two modules each declare a `Bag` and a
+`NestedContainer`: the root's `Bag` is `Array with Low`, a ranged integer that copies, and `bhandles`' is
+`Array with Handle`, whose `Handle` holds an OS handle that no copy can reproduce. The instantiation in `bhandles`
+is refused with the chain that makes its argument uncopyable (E3017), and the root's, spelled the same, is
+accepted.
 ```maxon
 // --- file: acontainer/acontainer.maxon
-export type Container uses Element
+export type Container uses Element where Element implements Copyable
 	typealias ElementArray = Array with Element
 	export var items as ElementArray
 
@@ -1005,7 +983,7 @@ export type Container uses Element
 		return Self{items: ElementArray.create(0)}
 	end 'create'
 
-	export function push(item Element)
+	export function push(mutates self, consumes item Element)
 		self.items.push(item)
 	end 'push'
 
@@ -1018,14 +996,14 @@ end 'Container'
 export type Handle
 	export var f as __ManagedFile
 
-	export static function create(f __ManagedFile) returns Self
+	export static function create(consumes f __ManagedFile) returns Self
 		return Self{f: f}
 	end 'create'
 end 'Handle'
 
 typealias Bag = Array with Handle
 
-typealias NestedContainer = Container with Bag
+typealias NestedContainer = acontainer.Container with Bag
 
 export function useHandles() returns Integer
 	var sa = Bag.create(0)
@@ -1041,7 +1019,7 @@ typealias Low = int(0 to 100)
 
 typealias Bag = Array with Low
 
-typealias NestedContainer = Container with Bag
+typealias NestedContainer = acontainer.Container with Bag
 
 function main() returns ExitCode
 	var sa = Bag.create(0)
@@ -1049,12 +1027,11 @@ function main() returns ExitCode
 	var nc = NestedContainer.create()
 	nc.push(sa)
 	var dup = nc.duplicate()
-	return useHandles() - 1
+	return try bhandles.useHandles() - 1 otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E2015: bhandles/<fragment>:31:11: Unsupported: `slice` COPIES each element of an `Array with <type parameter>` field, but this generic type is instantiated with a type whose managed element cannot be deep-cloned — a compiler-owned aggregate (`__ManagedFile`), a base-struct-less generic instance with no runtime copy of its own, an ELEMENT held at an interface type (an element slot is one machine word and a fat pointer is two), or a generic instance that owns one of those. String / struct / boxed-union / container (`Array with int`, `List with String`, `Array with (Array with String)`) / trivial instantiations, a record holding an interface-typed FIELD, and a declared generic's instance whose own substituted fields are all deep-cloneable (`Box with String`), ARE supported.
-note: stdlib/Array.maxon:83:32: raised inside the library, on behalf of the construct above
+error E3017: bhandles/<fragment>:31:11: the type argument 'Array with Handle' for 'Element' must be Copyable, but 'Array with Handle' holds 'Handle' as its elements; 'Handle' holds '__ManagedFile' in its field 'f'; '__ManagedFile' has a destructor: a '__ManagedFile' is ended only by calling one of its destructors; remove them if its values may be copied and dropped
 ```
 
 <!-- test: contested-generic-alias-argument-that-owns-heap-is-not-co-owned-trivial -->
@@ -1240,40 +1217,34 @@ end 'main'
 8
 ```
 
-<!-- test: contested-generic-alias-in-a-cross-file-return-type -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-**A CROSS-FILE RETURN TYPE SPELLED WITH A CONTESTED GENERIC ALIAS RESOLVES IN THE CALLEE'S FILE, AND
-THIS CASE EXISTS TO KEEP IT THAT WAY.** `makeBag` returns `StringArray`, and the CALLER is itself a
-contestant that means something else by that name — the shape that would bite hardest if the return
-type were resolved against the reader's file. The caller's alias is unmarked in `app/`, so `adef.maxon`, at
-the root, sees only the library's `StringArray`; the library takes no part in ambiguity, so the caller's bare name is its
-own `Array with Num`. `ProgramSignatures.funcReturnDeclFiles` is the per-callee declaring-file index that
-decides it, and `copyFreeFunctionSweepEntries` carries it across a contest refile; nothing else pins
-either, so a regression in them would be silent.
+<!-- test: a-generic-alias-in-a-cross-module-return-type-resolves-in-the-callees-module -->
+A cross-module return type spelled with a generic alias resolves in the callee's module. `makeBag` returns
+`StringArray`, and its caller is a module that means something else by that name: the caller's own
+`StringArray` is `Array with Num`, while `lib`'s bare name is the library's `Array with String`.
 
 The element type is what discriminates: `theirs.get(1)` is a `String` only if `StringArray` meant the
-library's `Array with String`. Had it resolved against `cmain.maxon`, the element would be a `Num`, and
+library's `Array with String`. Had it resolved in the caller's module, the element would be a `Num`, and
 neither the `otherwise ""` nor the `byteLength()` would compile.
 ```maxon
-// --- file: adef.maxon
-function makeBag() returns StringArray
-	let b = StringArray.create(0)
+// --- file: lib/adef.maxon
+export function makeBag() returns StringArray
+	var b = StringArray.create(0)
 	b.push("four")
 	b.push("nine")
 	return b
 end 'makeBag'
 
-// --- file: app/cmain.maxon
+// --- file: main.maxon
 typealias Num = int(0 to 125)
 
 typealias StringArray = Array with Num
 
 function main() returns ExitCode
-	let mine = StringArray.create(0)
+	var mine = StringArray.create(0)
 	mine.push(4)
-	let theirs = makeBag()
+	let theirs = lib.makeBag()
 	let word = try theirs.get(1) otherwise ""
-	return (word.byteLength() * 20 + mine.count() * 11) as ExitCode
+	return try (word.byteLength() * 20 + mine.count() * 11) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2428,8 +2399,10 @@ end 'main'
 ```
 
 <!-- test: error.an-exported-interface-instance-over-a-file-private-argument-is-refused -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
-`lib/b.maxon` and `app/main.maxon` each declare an unmarked `Measure` and `Items`, and `ItemsSource` is `Source with Items` of `lib/b.maxon`'s. An exported alias and an exported function cannot name an unmarked alias, so both are refused and no dispatch through `ItemsSource` reaches `app/main.maxon`'s own `Items`.
+`lib/b.maxon` and `app/main.maxon` each declare an unmarked `Measure` and `Items`, and `ItemsSource` is
+`Source with Items` of `lib/b.maxon`'s. An exported alias cannot name an unmarked alias in its target, so it is
+refused (E3167); the exported function `makeSource` that returns it is accepted, since a result may be less
+visible than its function.
 ```maxon
 // --- file: lib/b.maxon
 typealias Measure = int(0 to 1000)
@@ -2443,12 +2416,12 @@ end 'Source'
 type Cell implements Source with Items
 	var n as Items
 
-	static function of(n Items) returns Self
+	static function of(consumes n Items) returns Self
 		return Self{n: n}
 	end 'of'
 
 	function first() returns Items
-		return n
+		return self.n.clone()
 	end 'first'
 end 'Cell'
 
@@ -2469,14 +2442,13 @@ function main() returns ExitCode
 	var local = Items.create(0)
 	local.push(1)
 	let one = try local.get(0) otherwise 0
-	let s = makeSource()
+	let s = lib.makeSource()
 	let first = try s.first().get(0) otherwise 0
-	return ((first - 450) as ExitCode) + (one as ExitCode)
+	return try ((first - 450) as ExitCode) + (one as ExitCode) otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3167: lib/<fragment>:22:18: exported typealias 'lib.ItemsSource' names unexported typealias 'Items' in its target
-error E3167: lib/<fragment>:24:17: exported function 'lib.makeSource' names unexported typealias 'Items' in its return type
+error E3167: lib/<fragment>:23:18: exported typealias 'lib.ItemsSource' names unexported typealias 'Items' in its target
 ```
 
 <!-- test: error.an-array-literal-stored-into-another-files-field-is-refused-at-the-field -->
@@ -2562,10 +2534,10 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-hidden-alias-named-before-a-same-named-member-is-refused -->
-<!-- skip: language difference: modules are Go's and another module's names are always qualified, so a bare name never reaches another module, and a type's nested declaration is in scope through its whole body, where maxon walks a body in order and reaches the hidden file-scope name (docs/DIFFERENCES.md: modules are Go's) -->
-A field written before its type's own nested `Idx` does not name that member — the body walk has not reached
-it — so it names the file-scope `Idx`, which another directory keeps unexported.
+<!-- test: a-field-written-before-its-types-nested-alias-names-the-nested-alias -->
+A type's nested `Idx` is in scope through the whole type, so a field written before it names the nested alias
+(`int(0 to 5)`), not the `Idx` another directory keeps unexported. The other directory's function is reached
+qualified.
 ```maxon
 // --- file: other/other.maxon
 typealias Idx = int(0 to 9)
@@ -2588,19 +2560,22 @@ end 'Holder'
 function main() returns ExitCode
 	let h = Holder.make()
 	print("{h.at}")
-	return otherIdx()
+	return other.otherIdx()
 end 'main'
 ```
-```maxoncstderr
-error E3008: <fragment>:12:19: typealias 'Idx' is not exported
+```exitcode
+3
+```
+```stdout
+2
 ```
 
-<!-- test: an-extension-body-names-its-types-nested-function-alias-beside-a-hidden-one -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-An extension body names its type's nested function alias bare, and resolves it to that member even though
-another file keeps an unmarked alias of the same name.
+<!-- test: an-extension-body-names-its-types-nested-function-alias-beside-a-same-named-module-alias -->
+An extension body names its type's nested function alias bare, and resolves it to that member even though the
+module declares an alias of the same name beside the type: `Step` in `extra.maxon` is `int(0 to 9)`, and the
+`Step` of `apply`'s parameter is `Holder`'s function type.
 ```maxon
-// --- file: other/other.maxon
+// --- file: holder/extra.maxon
 typealias Step = int(0 to 9)
 
 export function otherStep() returns ExitCode
@@ -2611,23 +2586,24 @@ end 'otherStep'
 // --- file: holder/holder.maxon
 export type Holder
 	export let base as ExitCode
-	typealias Step = function(ExitCode) returns ExitCode
+	export typealias Step = function(ExitCode) returns ExitCode
 
 	export static function make() returns Holder
 		return Holder{base: 4}
 	end 'make'
 end 'Holder'
 
-// --- file: main.maxon
+// --- file: holder/ext.maxon
 extension Holder
-	function apply(f Step) returns ExitCode
+	export function apply(f Step) returns ExitCode
 		return f(self.base)
 	end 'apply'
 end 'Holder'
 
+// --- file: main.maxon
 function main() returns ExitCode
-	let h = Holder.make()
-	return h.apply(function(n) gives n + otherStep())
+	let h = holder.Holder.make()
+	return h.apply(function(n) gives try n + holder.otherStep() otherwise panic("out of range"))
 end 'main'
 ```
 ```exitcode
@@ -2664,7 +2640,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/typealias-file-scope/error.two-same-range-declarations-are-two-types-at-an-operator.maxon:18:26: operator '+' requires both operands to be the same type: 'Integer (declared in the module alpha)' and 'Integer (declared in the module beta)' are different typealiases — cast one side with 'as'
+error E3005: specs/typealias-file-scope/error.two-same-range-declarations-are-two-types-at-an-operator.maxon:18:26: operator '+' requires both operands to be the same type: 'alpha.Integer' and 'beta.Integer' are different typealiases — cast one side with 'as'
 ```
 
 <!-- test: error.two-same-range-declarations-are-two-types-at-an-argument -->
@@ -2691,7 +2667,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/typealias-file-scope/error.two-same-range-declarations-are-two-types-at-an-argument.maxon:19:15: argument type mismatch for 'v': expected 'Integer (declared in the module beta)', got 'Integer (declared in the module alpha)'
+error E3005: specs/typealias-file-scope/error.two-same-range-declarations-are-two-types-at-an-argument.maxon:19:15: argument type mismatch for 'v': expected 'beta.Integer', got 'alpha.Integer'
 ```
 
 <!-- test: a-return-converts-between-two-same-range-declarations -->
@@ -2754,7 +2730,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2028: specs/typealias-file-scope/error.two-same-range-declarations-do-not-join.maxon:18:24: ternary expression type mismatch: true branch is 'Integer (declared in the module alpha)' but false branch is 'Integer (declared in the module beta)'
+error E2028: specs/typealias-file-scope/error.two-same-range-declarations-do-not-join.maxon:18:24: ternary expression type mismatch: true branch is 'alpha.Integer' but false branch is 'beta.Integer'
 ```
 
 <!-- test: error.two-same-range-declarations-do-not-join-in-a-match -->
@@ -2793,7 +2769,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/typealias-file-scope/error.two-same-range-declarations-do-not-join-in-a-match.maxon:23:10: match arms give incompatible types: 'Integer (declared in the module beta)' vs 'Integer (declared in the module alpha)'
+error E3005: specs/typealias-file-scope/error.two-same-range-declarations-do-not-join-in-a-match.maxon:23:10: match arms give incompatible types: 'beta.Integer' vs 'alpha.Integer'
 ```
 
 <!-- test: error.two-same-range-declarations-are-two-types-at-a-field-store -->
@@ -2832,7 +2808,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/typealias-file-scope/error.two-same-range-declarations-are-two-types-at-a-field-store.maxon:25:8: cannot assign a value of type 'Integer (declared in the module alpha)' to field 'v' of 'Holder', which holds 'Integer (declared in the module beta)'
+error E3005: specs/typealias-file-scope/error.two-same-range-declarations-are-two-types-at-a-field-store.maxon:25:8: cannot assign a value of type 'alpha.Integer' to field 'v' of 'Holder', which holds 'beta.Integer'
 ```
 
 <!-- test: a-cast-between-two-same-range-declarations-converts -->
@@ -2887,7 +2863,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/typealias-file-scope/error.a-files-own-declaration-is-another-type-than-the-visible-one.maxon:13:24: operator '+' requires both operands to be the same type: 'Integer (declared in the module alpha)' and 'Integer (declared in main.maxon)' are different typealiases — cast one side with 'as'
+error E3005: specs/typealias-file-scope/error.a-files-own-declaration-is-another-type-than-the-visible-one.maxon:13:24: operator '+' requires both operands to be the same type: 'alpha.Integer' and 'Integer' are different typealiases — cast one side with 'as'
 ```
 
 <!-- test: a-library-alias-never-makes-an-authors-name-ambiguous -->
@@ -2918,23 +2894,22 @@ end 'main'
 2
 ```
 
-<!-- test: error.two-authors-beside-the-library-are-still-ambiguous -->
-<!-- skip: language difference: another module's names are always qualified by its path, so a bare name never finds two (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-Two author declarations are ambiguous whatever the library declares, and the candidate list names only the
-authors'.
+<!-- test: error.a-bare-name-two-modules-declare-is-refused-naming-each-module -->
+Two modules each export a `StringArray`. A bare `StringArray` in a third module is a declaration of another
+module, so it is refused and the message names each candidate qualified by its module.
 ```maxon
 // --- file: alpha/a.maxon
 export typealias StringArray = Array with String
 
 export function countA(xs alpha.StringArray) returns ExitCode
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'countA'
 
 // --- file: beta/b.maxon
 export typealias StringArray = Array with String
 
 export function countB(xs beta.StringArray) returns ExitCode
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'countB'
 
 // --- file: main.maxon
@@ -2945,7 +2920,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3063: <fragment>:18:11: Ambiguous type name 'StringArray': more than one visible declaration matches it. Qualify it as one of: alpha.StringArray, beta.StringArray
+error E2004: <fragment>:18:11: Undefined variable 'StringArray': a declaration of another module is named with its module, as 'alpha.StringArray' or 'beta.StringArray'
 ```
 
 <!-- test: a-factory-argument-cast-to-a-contested-name-keeps-the-casting-files-alias -->
@@ -3044,10 +3019,9 @@ end 'nominalQ'
 ```
 
 <!-- test: error.a-files-own-alias-is-no-generic-base-beside-another-directorys-generic-type -->
-<!-- skip: language difference: a result may be a less visible type here (docs/DIFFERENCES.md: A result may be less visible than its function) -->
 `b/shadow.maxon` declares its own `Pair`, so the bare `Pair` in `Pair with ExitCode` names that alias and not the
 generic type `a/` exports under the same name. An alias is not a generic base, so the `with` is refused as one
-and nothing else is said about `Pair`: the alias is used by it, and the exported signature names `Bad`.
+(E2055) and nothing else is said about `Pair`.
 ```maxon
 // --- file: a/pair.maxon
 export type Pair uses A, B
@@ -3076,7 +3050,6 @@ end 'main'
 ```
 ```maxoncstderr
 error E2055: b/<fragment>:15:17: Type 'Pair' has no associated types
-error E3167: b/<fragment>:17:17: exported function 'b.create' names unexported typealias 'Bad' in its return type
 ```
 
 <!-- test: a-files-own-alias-leaves-a-directory-qualified-generic-base-meaning-that-directorys-type -->

@@ -184,16 +184,16 @@ end 'main'
 ### The block-structure keywords, beside their real role
 
 <!-- test: block-keywords-as-function-names-beside-real-blocks -->
-<!-- skip: language difference: a word the grammar uses is reserved, so it names no function, case or type, where maxon reads it as a name there (docs/DIFFERENCES.md: The reserved words are exactly the keywords the grammar uses) -->
 `while`, `for`, `end`, `match` and `if` are declared as function NAMES in a program that also runs a
 real `while` loop, a real `for` loop, a real `if`/`else` chain and a real `match` — so a token scan
 that read any of those names as block structure would mis-predict a construct's `end` and take the
 compiler down in `assertScanAligned`. Three of them are declared as STATIC METHODS and called
-`Ops.while(i)`, where the `.` before the keyword is what lets the scans exclude it; a fourth is a
-top-level free function (a different scan context — the depth-counting declaration sweep) declared but
-not called, because a bare `while(…)`/`end(…)`/`for(…)`/`match(…)` is the refused shape the last case
+`Ops.while(i)`, where the `.` before the keyword is what lets the scans exclude it; a fourth, `match`, is a
+top-level free function (a different scan context — the depth-counting declaration sweep) in a directory of its
+own, called `lib.match(-1)`, because a bare `while(…)`/`end(…)`/`for(…)`/`match(…)` is the refused shape the last case
 in this file pins. A free `if` IS callable bare, because `if`'s own position test already excludes it.
 ```maxon
+// --- file: main.maxon
 typealias Integer = int(i64.min to i64.max)
 
 enum Grade
@@ -203,21 +203,17 @@ end 'Grade'
 
 type Ops
 	static function while(n Integer) returns Integer
-		return n * 2
+		return try n * 2 otherwise panic("out of range")
 	end 'while'
 
 	static function for(n Integer) returns Integer
-		return n + 3
+		return try n + 3 otherwise panic("out of range")
 	end 'for'
 
 	static function end(n Integer) returns Integer
-		return n - 1
+		return try n - 1 otherwise panic("out of range")
 	end 'end'
 end 'Ops'
-
-function match(n Integer) returns Integer
-	return n + 1
-end 'match'
 
 function if(n Integer) returns Integer
 	if n > 4 'big'
@@ -234,47 +230,48 @@ function grade(n Integer) returns Grade
 end 'grade'
 
 function main() returns ExitCode
-	var total = 0 as Integer
+	var total = lib.match(-1) as Integer
 	var i = 0 as Integer
 	while i < 3 'count'
-		total = total + Ops.while(i)
+		total = try total + Ops.while(i) otherwise panic("out of range")
 		i = i + 1
 	end 'count'
 	for j in 0 upto 3 'walk'
-		total = total + Ops.for(j)
+		total = try total + Ops.for(j) otherwise panic("out of range")
 	end 'walk'
 	if total > 0 'positive'
-		total = total + Ops.end(10)
+		total = try total + Ops.end(10) otherwise panic("out of range")
 	end 'positive' else 'negative'
-		total = total - 1
+		total = try total - 1 otherwise panic("out of range")
 	end 'negative'
 	let bonus = match grade(if(5)) 'pick'
 		low gives 5
 		high gives 15
 	end 'pick'
-	return total + bonus
+	return try (total + bonus) as ExitCode otherwise panic("out of range")
 end 'main'
+
+// --- file: lib/m.maxon
+export typealias Integer = int(i64.min to i64.max)
+
+export function match(n Integer) returns Integer
+	return try n + 1 otherwise panic("out of range")
+end 'match'
 ```
 ```exitcode
 42
 ```
 
 <!-- test: block-keywords-as-parameter-names-beside-real-blocks -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
 The same keywords in the PARAMETER position, which is the shape whose miscount is a spurious closer
 rather than a spurious opener, and LABELLED at the call site, which is the shape whose miscount is a
 spurious opener. The body of the function that declares them runs a real `while` and a real `if`, and
 its caller runs a real `for`. The two parameters that are READ are the non-block keywords `from` and
 `to`; the case below pins why a bare read of the other three is refused instead.
 
-⭐ **IT PINS A SEMANTIC ERROR, AND THAT IS WHAT MAKES IT STILL A PARSER CASE.** `while`, `for` and `match`
-are unread by construction — the whole point is that they occupy the parameter position — and an unread
-parameter is `E3012` (see `unused-parameters`), which no spelling of these three can avoid: `_` would
-delete the very thing under test. But E3012 is raised in the SEMANTIC stage, so reaching it is proof the
-token stream was counted correctly and the declaration PARSED — a miscount would produce a spurious closer
-and a parse error instead, which is the regression this case exists to catch. The capability is
-tested one stage before any exit code could test it: `E3012 … unused variable:` for `while`, `for` and
-`match`, each at the declared name's own position.
+The parameters `while`, `for` and `match` are unread by construction, since they occupy the parameter position and
+nothing checks them for use, so the program is accepted: a miscount of the token stream would produce a spurious
+closer and a parse error instead, which is the regression this case exists to catch. It runs and exits 42.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -282,11 +279,11 @@ function weigh(while Integer, for Integer, match Integer, from Integer, to Integ
 	var acc = 0 as Integer
 	var k = 0 as Integer
 	while k < 3 'spin'
-		acc = acc + from
+		acc = try acc + from otherwise panic("out of range")
 		k = k + 1
 	end 'spin'
 	if acc > 2 'over'
-		acc = acc + to
+		acc = try acc + to otherwise panic("out of range")
 	end 'over'
 	return acc
 end 'weigh'
@@ -294,15 +291,13 @@ end 'weigh'
 function main() returns ExitCode
 	var total = 0 as Integer
 	for i in 1 upto 4 'walk'
-		total = total + weigh(i, for: 3, match: 4, from: 2, to: 8)
+		total = try total + weigh(i, for: 3, match: 4, from: 2, to: 8) otherwise panic("out of range")
 	end 'walk'
-	return total
+	return try total as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3012: specs/keyword-as-a-declared-name/block-keywords-as-parameter-names-beside-real-blocks.maxon:4:16: unused variable: 'while'
-error E3012: specs/keyword-as-a-declared-name/block-keywords-as-parameter-names-beside-real-blocks.maxon:4:31: unused variable: 'for'
-error E3012: specs/keyword-as-a-declared-name/block-keywords-as-parameter-names-beside-real-blocks.maxon:4:44: unused variable: 'match'
+```exitcode
+42
 ```
 
 <!-- test: error.a-bare-read-of-a-block-keyword-parameter -->
@@ -367,7 +362,6 @@ end 'main'
 ```
 
 <!-- test: a-keyword-case-arm-whose-value-is-a-PARENTHESIZED-match -->
-<!-- skip: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own -->
 ⚠⚠ **`function gives (…)` SPELLS `function <name> (` CHARACTER FOR CHARACTER**, because `function` is a
 legal case NAME and `gives` is word-shaped. Taken at its word, a match ARM reads as a function declaration
 and the parenthesized expression as its parameter list — and everything inside it, the nested `match` and
@@ -379,7 +373,7 @@ its own `end` included, would be recorded as a declared name. `closesBlockAt` wo
 therefore a CHECK (`parenGroupCanBeAParameterList`) rather than a claim: a block keyword may
 stand in a parameter list only where a NAME may, so one anywhere else proves the group is an expression.
 ```maxon
-typealias Integer = int(i64.min to i64.max)
+typealias Integer = int(0 to 1000)
 
 enum Kw
 	function
@@ -393,7 +387,6 @@ end 'Pick'
 
 function classify(k Kw, p Pick) returns Integer
 	return match k 'outer'
-		// TODO: a block inside brackets is not supported in minimaxon: bind the block's value on a line of its own
 		function gives(match p 'inner'
 			one gives 40
 			two gives 2
@@ -403,19 +396,12 @@ function classify(k Kw, p Pick) returns Integer
 end 'classify'
 
 function main() returns ExitCode
-	return classify(Kw.function, p: Pick.one) + classify(Kw.function, p: Pick.two) + classify(Kw.alpha, p: Pick.one)
+	return try classify(Kw.function, p: Pick.one) + classify(Kw.function, p: Pick.two) + classify(Kw.alpha, p: Pick.one) otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 42
 ```
-
-### Two scans that must ask the keyword-as-a-name predicate — each a compiler PANIC on a correct program otherwise
-
-⭐⭐ **BOTH ARE THE SAME HAZARD: A SCAN THAT ASKS A RAW `TokenKind` INSTEAD OF THE ONE PREDICATE THAT
-KNOWS A KEYWORD MAY BE A NAME.** Neither is in the grammar, and in both the widened DECLARATION position
-is what makes a raw-token scan reachable. The cure in both places is to ask the predicate rather than
-test the raw token, not to add a case to the raw test.
 
 <!-- test: a-keyword-named-METHOD-CALL-ending-a-block-HEADER -->
 ⛔ **`opensBlockAt` asks the keyword-as-a-name exclusion ONCE, ahead of every arm, and the `otherwise`
@@ -603,7 +589,6 @@ end 'main'
 ```
 
 <!-- test: a-keyword-named-condition-BESIDE-keyword-named-match-arms -->
-<!-- skip: 'end' is a keyword in minimaxon and cannot be used as a name; rename it -->
 ⭐⭐ **THE DISCRIMINATING CASE: both readings of the same lookahead, alive in one program.** The scoping
 above is only right if the arm lookahead still FIRES where an arm really stands, and the two shapes are
 spelled with the same two tokens. `end gives 4` inside the match body is a keyword-named case name whose
@@ -616,7 +601,6 @@ typealias Integer = int(i64.min to i64.max)
 
 enum Kw
 	function
-	// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 	end
 	if
 	other
@@ -625,7 +609,6 @@ end 'Kw'
 function score(k Kw) returns Integer
 	return match k 'classify'
 		function gives 1
-		// TODO: 'end' is a keyword in minimaxon and cannot be used as a name; rename it
 		end gives 4
 		if gives 8
 		other gives 16
@@ -634,13 +617,13 @@ end 'score'
 
 function gap(to Integer, from Integer) returns Integer
 	if to >= from 'forward'
-		return to - from
+		return try to - from otherwise panic("out of range")
 	end 'forward'
 	return 0
 end 'gap'
 
 function main() returns ExitCode
-	return (score(Kw.end) + gap(46, from: 8)) as ExitCode
+	return try (score(Kw.end) + gap(46, from: 8)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -758,7 +741,6 @@ error E2015: specs/keyword-as-a-declared-name/error.a-bare-read-of-end-in-a-firs
 
 
 <!-- test: a-keyword-named-function-call-split-over-lines -->
-<!-- skip: language difference: a word the grammar uses is reserved, so it names no function, case or type, where maxon reads it as a name there (docs/DIFFERENCES.md: The reserved words are exactly the keywords the grammar uses) -->
 A call to a function named by a block keyword takes a split argument list like any other call, at the top level of an expression and nested inside another call.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -775,9 +757,15 @@ function pass(n Integer) returns Integer
 end 'pass'
 
 function main() returns ExitCode
-	let a = if(5)
-	let b = pass(if(2))
-	return (a + b) as ExitCode
+	let a = if(
+		5
+	)
+	let b = pass(
+		if(
+			2
+		)
+	)
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

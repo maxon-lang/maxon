@@ -10,8 +10,8 @@ category: language
 
 A top-level binding and a `static` member are written `let`. The grammar has no `var` at file scope and none after
 `static`, so either spelling fails exactly as any stray word in that position does: the parser's own error, at the `var`
-token, with no dedicated diagnostic. Mutable state is a local `var`, a `var` field of a record, a `SharedValue`, or a field of
-a service; a counter or flag a helper updates is a local `var` of the caller passed to a `mutable` parameter
+token, with no dedicated diagnostic. Mutable state is a local `var`, a `var` field of a record, or a field of
+a service; a counter or flag a helper updates is a local `var` of the caller passed to a `mutates` parameter
 (`specs/pass-by-reference.md`).
 
 A `var` stays legal as a local, as a field of a `type`, and as a parameter marker's target.
@@ -19,7 +19,6 @@ A `var` stays legal as a local, as a field of a `type`, and as a parameter marke
 ## Tests
 
 <!-- test: error.a-module-var-is-refused -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 A module-level `var` is the parser's generic error at the `var` token.
 ```maxon
 var counter = 0 as FullRangeInt
@@ -29,11 +28,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: <fragment>:2:1: Expected function declaration, got 'var'
+error E2010: <fragment>:2:1: Expected a declaration but got 'var'
 ```
 
 <!-- test: error.an-exported-module-var-is-refused -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 The `export` modifier changes nothing: the word after it is still not a declaration.
 ```maxon
 export var globalState = false
@@ -43,7 +41,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: <fragment>:2:8: Expected function declaration, got 'var'
+error E2010: <fragment>:2:8: Expected 'extension' but got 'var'
 ```
 
 <!-- test: error.a-static-var-is-refused -->

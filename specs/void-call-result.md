@@ -220,7 +220,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/void-call-result/error.unknown-array-method-in-value-position.maxon:9:14: Unsupported: `Array` member 'frobnicate' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
+error E2015: specs/void-call-result/error.unknown-array-method-in-value-position.maxon:9:14: Unsupported: `Array` member 'frobnicate' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: error.unknown-set-method-in-value-position -->
@@ -248,19 +248,25 @@ error E4006: specs/void-call-result/error.unknown-set-method-in-value-position.m
 ```
 
 <!-- test: error.unknown-buffer-member-in-value-position -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 The `__ManagedMemory` buffer surface has its own roster, and it is the one the reader needs — the two
-method sets differ, so naming the `Array`'s here would send them to the wrong question.
+method sets differ, so naming the `Array`'s here would send them to the wrong question. A buffer is the
+array seen through `managed`.
 ```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias IntArray = Array with Int
+
 function main() returns ExitCode
-	let mm = try __ManagedMemory.create(4, elementSize: 1) otherwise return 1
+	var arr = IntArray.create(0)
+	arr.push(1)
+	let mm = arr.managed
 	let x = mm.frobnicate()
 	return x
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:4:13: Unsupported: `__ManagedMemory` member 'frobnicate' — the compiler provides length/capacity/get/set/setLength/setByte/byteAt/elementSize/grow/fill/toCString/makeCharFromBytes/append/slice/clear/remove/swap/shiftRight/shiftLeft/createCursor; that list IS the surface, so nothing else is served here
+error E2015: specs/void-call-result/error.unknown-buffer-member-in-value-position.maxon:10:13: Unsupported: `__ManagedMemory` member 'frobnicate' — the compiler provides append/byteAt/capacity/clear/clone/createCursor/elementSize/get/grow/length/remove/set/setLength/slice/swap/swapRemove; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: error.buffer-only-method-on-an-array-in-value-position -->
@@ -280,7 +286,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/void-call-result/error.buffer-only-method-on-an-array-in-value-position.maxon:9:14: Unsupported: `Array` member 'grow' — the compiler provides managed/get/set/first/count/push/resize/append/appendMemory; that list IS the surface, so nothing else is served here
+error E2015: specs/void-call-result/error.buffer-only-method-on-an-array-in-value-position.maxon:9:14: Unsupported: `Array` member 'grow' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: error.array-void-mutator-in-value-position -->
@@ -306,9 +312,8 @@ error E2004: specs/void-call-result/error.array-void-mutator-in-value-position.m
 <!-- test: error.set-void-mutator-in-value-position -->
 ⚠ THE CONTROL for `Set` — `insert` is its one void mutator.
 
-⭐ **IT NAMES `Set.insert` RATHER THAN A BARE `insert`, FOR THE REASON ITS `String` NEIGHBOUR TWO CASES
-DOWN RECORDS**: an arm blames the member the author wrote, while a corpus call names the function it
-actually resolved to. `stdlib/Set.maxon` is listed, so this is that second shape.
+`Set` is declared by the library, so this is the ordinary refusal every void call gets, and it names the call
+the author wrote.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -324,42 +329,14 @@ end 'main'
 error E2004: specs/void-call-result/error.set-void-mutator-in-value-position.maxon:8:12: Function 's.insert' does not return a value
 ```
 
-<!-- test: error.string-void-mutator-in-value-position -->
-<!-- skip: language difference: a String is built by interpolation, so there is no String.append, of a temporary or of a place (docs/DIFFERENCES.md: A String is built by interpolation) -->
-⚠ THE CONTROL for `String`, and one whose refusal DOES NOT COME FROM AN ARM. `append` is
-`stdlib/String.maxon`'s, so this is the ORDINARY refusal every void call gets. ⭐ **That is why it names
-`String.append` where an arm would name a bare member**: an arm blames the member the author wrote, while
-a corpus call names the function it actually resolved to, exactly as `stdlib-only-string-methods`' E3008
-does.
-```maxon
-function main() returns ExitCode
-	var s = "ab"
-	let x = s.append("cd")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E2004: <fragment>:4:12: Function 'String.append' does not return a value
-```
-
 ### One control PER VOID ARM — because the guard is written once per arm
 
-⚠⚠ **THE REFUSAL IS NAME-SCOPED BY BEING WRITTEN IN EACH VOID ARM, so nothing but a test makes the
-twelve arms agree.** That is the cost of the scoping and it is deliberate — the alternative, one shared
-call ahead of them all, IS the defect above — and the failure mode of a MISSING one is never a compile
-error. It is one of TWO things, depending on the arm; with the guard neutered, 12 of 12 controls in this
-section go red, one per arm, and nothing else in the spec does:
+The refusal is written in each void arm, so each void member needs a control of its own: a member whose
+guard is missing silently accepts `arr = arr.push(1)` (the members that hand the receiver back) or hands a
+`void` result to a binding (the throwing buffer members).
 
-- the eight arms that hand the RECEIVER back (`push`/`reserve`/`resize`/`clear`/`insert`/`append`,
-  `Set.insert`, `String.append`) **silently accept**: `arr = arr.push(1)` compiles and links.
-- the four THROWING buffer arms (`setLength`/`setByte`/`grow`/buffer `append`) tag their result `void`,
-  so with the guard gone `let x = mm.setLength(1)` reaches `declareInitializedBinding` and **PANICS the
-  compiler** — *"maxonTypeOfTag: a `void` tag names no value"*. For those four the guard is not a
-  message, it is the only thing standing between the parser and its own precondition.
-
-Every arm below was verified reachable with the result USED, so every one of these pins a distinct wrong
-answer. The three cases above cover `push`, `Set.insert` and `String.append`; these cover the remaining
-nine.
+Every arm below is reachable with the result USED. The cases above cover `push` and `Set.insert`; these
+cover the remaining members of the `Array` and the buffer.
 
 <!-- test: error.array-reserve-in-value-position -->
 ```maxon
@@ -447,64 +424,64 @@ error E2004: specs/void-call-result/error.array-append-in-value-position.maxon:9
 ```
 
 <!-- test: error.buffer-setlength-in-value-position -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
-⭐ The buffer's three void mutators are THROWING, and a `try` around one makes the result unused — so
-this reachable spelling is the one WITHOUT the `try`, which is exactly where the guard fires.
+The buffer's void mutators throw, and a `try` around one is a value position of its own — so
+this spelling is the one WITHOUT the `try`, a bare call whose result is used.
 ```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias IntArray = Array with Int
+
 function main() returns ExitCode
-	var mm = try __ManagedMemory.create(4, elementSize: 1) otherwise return 1
+	var arr = IntArray.create(0)
+	arr.push(1)
+	var mm = arr.managed
 	let x = mm.setLength(1)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:4:13: Function 'setLength' does not return a value
-```
-
-<!-- test: error.buffer-setbyte-in-value-position -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-```maxon
-function main() returns ExitCode
-	var mm = try __ManagedMemory.create(4, elementSize: 1) otherwise return 1
-	let x = mm.setByte(0, 65)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E2004: <fragment>:4:13: Function 'setByte' does not return a value
+error E2004: <fragment>:10:13: Function 'mm.setLength' does not return a value
 ```
 
 <!-- test: error.buffer-grow-in-value-position -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias IntArray = Array with Int
+
 function main() returns ExitCode
-	var mm = try __ManagedMemory.create(4, elementSize: 1) otherwise return 1
+	var arr = IntArray.create(0)
+	arr.push(1)
+	var mm = arr.managed
 	let x = mm.grow(8)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:4:13: Function 'grow' does not return a value
+error E2004: <fragment>:10:13: Function 'mm.grow' does not return a value
 ```
 
 <!-- test: error.buffer-append-in-value-position -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
-`append` is the one name with TWO void arms — the buffer's throwing one and the `Array`'s — so it needs
-a control on each receiver, or a guard lost from either arm passes on the other's case.
+`append` has a void arm on the buffer and one on the `Array`, so it needs a control on each receiver.
 ```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias IntArray = Array with Int
+
 function main() returns ExitCode
-	var mm = try __ManagedMemory.create(4, elementSize: 1) otherwise return 1
-	let other = try __ManagedMemory.create(4, elementSize: 1) otherwise return 2
+	var arr = IntArray.create(0)
+	arr.push(1)
+	var mm = arr.managed
+	let other = arr.managed
 	let x = mm.append(other)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:5:13: Function 'append' does not return a value
+error E2004: <fragment>:11:13: Function 'mm.append' does not return a value
 ```
 
 ### THE THIRTEENTH ARM — `set`, whose only reachable value spelling is under a `try`
@@ -512,7 +489,7 @@ error E2004: <fragment>:5:13: Function 'append' does not return a value
 ⚠⚠ **A `resultUsed` GUARD CANNOT SEE A THROWING METHOD'S VALUE POSITION, because a `try` target is
 parsed with `resultUsed: false` BY DESIGN** — the `try` decides value-ness at its OWN position, from the
 TAG of the result the target minted (`parseTry`'s `voidInValue`). That is the derived, single-site half of
-this rule, and it is why the buffer's three throwing void mutators need no more than an honest tag: a
+this rule, and it is why the buffer's throwing void mutators need no more than an honest tag: a
 value-position `try mm.setLength(1)` is refused by it. `set` is throwing and valueless too — its runtime
 entry ok-returns a literal `0` and `dispatchArrayMethod`'s own comment calls it *"a discarded dummy"* —
 so an arm that tagged that dummy `integer` would say "there IS a value here" and answer the one check
@@ -529,7 +506,7 @@ BY DIFFERENT CHECKS.** Under a `try` the arm's `resultUsed` is false and only th
 BARE the arm's `resultUsed` is true and only the GUARD can refuse — and there the tag is not merely
 insufficient, it is dangerous: an honest `void` with no guard reaches `declareInitializedBinding` and
 **PANICS the compiler** (*"maxonTypeOfTag: a `void` tag names no value"*), because the bare-throwing-call
-E3057 lives a whole pass later, in `SemanticCheck`. It is the same panic the four buffer mutators'
+E3057 lives a whole pass later, in `SemanticCheck`. It is the same panic the buffer mutators'
 guards prevent. Both spellings are pinned below.
 
 ⚠ The STATEMENT position is what these methods are FOR and it is unaffected:
@@ -554,25 +531,25 @@ error E3059: specs/void-call-result/error.array-set-in-value-position.maxon:9:10
 ```
 
 <!-- test: error.buffer-set-in-value-position -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
-⭐ The buffer's `set` is a SECOND callee (`__managed_mem_set`, capacity-bounded where the `Array`'s is
-length-bounded), reached through the same arm — so it needs its own case for the reason the two `append`
-arms do.
-
-⭐⭐ **AND THE TWO CASES QUOTE THE SAME NOUN, WHICH IS THE POINT OF THIS BLOCK (D11c).** Two callees, one
-source spelling: the author wrote `set` on both surfaces, so `set` is what both messages say, and the cases
-are told apart by their PROGRAMS rather than by their text. A message that distinguished them would be
-distinguishing something the author cannot see.
+The buffer's `set` is a second callee beside the `Array`'s, reached through the same arm, so it needs its
+own case: both messages quote `set`, since the author wrote `set` on both surfaces, and the cases are told
+apart by their programs.
 ```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias IntArray = Array with Int
+
 function main() returns ExitCode
-	var mm = try __ManagedMemory.create(4, elementSize: 1) otherwise return 1
+	var arr = IntArray.create(0)
+	arr.push(1)
+	var mm = arr.managed
 	let x = try mm.set(0, 7) otherwise return 2
 	return x
 end 'main'
 ```
 ```maxoncstderr
-error E3059: <fragment>:4:10: type mismatch: ''set' does not return a value'
+error E3059: <fragment>:10:10: type mismatch: ''set' does not return a value'
 ```
 
 <!-- test: error.bare-array-set-in-value-position -->
@@ -597,150 +574,116 @@ error E2004: specs/void-call-result/error.bare-array-set-in-value-position.maxon
 
 ### THE NOUN A VALUELESS `try` QUOTES IS THE AUTHOR'S METHOD, NOT THE EMITTED SYMBOL
 
-⚠⚠ **E3059 MUST NOT NAME A SYMBOL NO AUTHOR CAN TYPE.** The two `set` cases above and the seven below all
-reach `parseTry`'s `voidInValue` refusal, and a noun taken straight off the `tryCall`'s callee would tell a
-program that says `mm.setLength(1)` about `'__managed_set_length'`, a name the `__` prefix forbids the
-author from writing at all (E2051) — the right code, quoting a construct the program does not contain, as
-E3057's sentence would without the same translation.
+A `try` in value position quotes the method the author wrote: `mm.setLength(1)` is `'setLength'`, never the
+name of a runtime entry that no author can type (the `__` prefix is refused, E2051). The members that
+throw and return nothing are the `set` of an `Array` and of a buffer, the buffer's `setLength`, `grow` and
+`append`, `File.delete`, `File.rename` and `Directory.createAll`; each has a case, since each is its own
+callee.
 
-⇒ The noun comes from E3057's own map (`GtRuntime.runtimeCalleeSourceMethod`) asked from a SECOND
-consumer, not a second map. **These cases exist because a map with one caller is a map whose coverage nothing measures**:
-E3057's caller reaches the file, directory, string-search and buffer families, and NOT the array one; only
-E3059 can reach a callee that is both throwing and VALUELESS, which is a different subset again.
-
-⭐⭐ **THAT SUBSET IS NINE, AND IT IS DERIVED — `isThrowingRuntimeCallee` INTERSECTED WITH THE EMISSION
-SITES THAT TAG THEIR RESULT `void`.** `__managed_set`, the buffer's five void mutators (`set`, `setLength`,
-`setByte`, `grow`, `append`), and — from two other families — `__mf_delete`, `__mf_rename` and
-`__md_create`. All nine are pinned here.
-
-⚠⚠ **THE FILE AND DIRECTORY THREE ARE PINNED NOWHERE ELSE.** The file and directory maps'
-`delete`/`rename`/`create` arms have no E3057 case of their own, so E3059 is their only reader: a
-`managedFileSourceMethod` whose `delete` arm answered `stat` would tell an author who wrote `delete` about
-`'stat'` with the rest of the suite green. **An enumeration is a claim about a SET: derive it from the
-predicates that define the set, because probing family-by-family can only find the families you already
-suspected.**
-
-⚠ The BARE spellings of the buffer four are pinned far above as E2004 (`Function 'setLength' does not
-return a value`), by the arm's own `resultUsed` guard. **Two codes, two checks, one English sentence** —
-and they must both be here, because a guard lost from either arm passes on the other's case.
+The bare spellings of the buffer's members are pinned above as E2004 (`Function 'mm.setLength' does not
+return a value`). Two codes, two checks, one sentence: both are here, because a check lost from either
+passes on the other's case.
 
 <!-- test: error.buffer-try-setlength-in-value-position -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias IntArray = Array with Int
+
 function main() returns ExitCode
-	var mm = try __ManagedMemory.create(4, elementSize: 1) otherwise return 1
+	var arr = IntArray.create(0)
+	arr.push(1)
+	var mm = arr.managed
 	let x = try mm.setLength(1) otherwise return 2
 	return x
 end 'main'
 ```
 ```maxoncstderr
-error E3059: <fragment>:4:10: type mismatch: ''setLength' does not return a value'
-```
-
-<!-- test: error.buffer-try-setbyte-in-value-position -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-```maxon
-function main() returns ExitCode
-	var mm = try __ManagedMemory.create(4, elementSize: 1) otherwise return 1
-	let x = try mm.setByte(0, value: 7) otherwise return 2
-	return x
-end 'main'
-```
-```maxoncstderr
-error E3059: <fragment>:4:10: type mismatch: ''setByte' does not return a value'
+error E3059: <fragment>:10:10: type mismatch: ''setLength' does not return a value'
 ```
 
 <!-- test: error.buffer-try-grow-in-value-position -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
 ```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias IntArray = Array with Int
+
 function main() returns ExitCode
-	var mm = try __ManagedMemory.create(4, elementSize: 1) otherwise return 1
+	var arr = IntArray.create(0)
+	arr.push(1)
+	var mm = arr.managed
 	let x = try mm.grow(8) otherwise return 2
 	return x
 end 'main'
 ```
 ```maxoncstderr
-error E3059: <fragment>:4:10: type mismatch: ''grow' does not return a value'
+error E3059: <fragment>:10:10: type mismatch: ''grow' does not return a value'
 ```
 
 <!-- test: error.buffer-try-append-in-value-position -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 <!-- tier: stdlib -->
-
-⚖ **`append` IS NOT IN THIS ENUMERATION, AND THIS IS THE CASE THAT SAYS SO.** The four above it are void
-THROWING members, and a `try` on one is well-formed until the value position is asked about — which is the
-E3059 this block enumerates. The buffer's `append` is NON-throwing
-(`ManagedMemoryRuntime.ManagedAppendName`, and `managed-memory-methods.error.try-on-the-buffers-append` for the door),
-which takes it out of that class: this program is wrong about the `try` BEFORE it is wrong about the value.
-
-⚠ **AND THAT ORDER IS THE RIGHT ONE.** Both complaints are true and `parseTry` raises both, E3055 first. `try` is what the author wrote OUTERMOST, and
-*"there is nothing here to catch"* is the fact that survives deleting the `let x =` — where E3059 would not
-survive deleting the `try`. The three void throwing siblings below pin E3059.
+The buffer's `append` throws and returns nothing, as `setLength` and `grow` do, so its `try` in value
+position is the same refusal, quoting the method the author wrote.
 ```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias IntArray = Array with Int
+
 function main() returns ExitCode
-	var mm = try __ManagedMemory.create(4, elementSize: 1) otherwise return 1
-	let other = try __ManagedMemory.create(4, elementSize: 1) otherwise return 2
+	var arr = IntArray.create(0)
+	arr.push(1)
+	var mm = arr.managed
+	let other = arr.managed
 	let x = try mm.append(other) otherwise return 3
 	return x
 end 'main'
 ```
 ```maxoncstderr
-error E3055: <fragment>:5:10: try requires a throwing function: this builtin call cannot fail
+error E3059: <fragment>:11:10: type mismatch: ''append' does not return a value'
 ```
 
 <!-- test: error.file-try-delete-in-value-position -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-⭐⭐ **THE THREE CASES BELOW ARE THE ONES THE "SIX" MISSED, AND THEY ARE HERE RATHER THAN IN
-`managed-file.md`/`managed-directory.md` FOR THE REASON THIS WHOLE BLOCK EXISTS: the roster E3059 can reach
-is not any one family's roster, so it has to be enumerated in ONE place.** `delete`, `rename` and `create`
-are the file and directory families' void throwing members. Each has an E3057 sentence in principle and no
-E3057 CASE, so before these three the only reader of those map arms was E3059 and nothing checked it.
-
-⚠ Compile-time on purpose — E3059 is raised in `parseTry`, ahead of every target gate, so unlike its
-siblings in `managed-file.md` this case needs no `<!-- unsupported-targets: -->` marker and no file to exist.
-**VERIFIED, not assumed**: byte-identical output under `--target=x64-linux` and `--target=wasm32-wasi`,
-neither of which can so much as emit `__mf_delete`.
+The file and directory members that throw and return nothing are enumerated here, not in
+`managed-file.md` or `managed-directory.md`: a value-position `try` quotes the author's method for each.
+This is compile-time, ahead of every target gate, so the case needs no file to exist.
 ```maxon
 function main() returns ExitCode
-	let x = try __ManagedFile.delete("no_such_file_void_try_xyz.txt".toByteArray().managed) otherwise return 1
+	let path = FilePath from "no_such_file_void_try_xyz.txt"
+	let x = try File.delete(path) otherwise return 1
 	return x
 end 'main'
 ```
 ```maxoncstderr
-error E3059: <fragment>:3:10: type mismatch: ''delete' does not return a value'
+error E3059: <fragment>:4:10: type mismatch: ''delete' does not return a value'
 ```
 
 <!-- test: error.file-try-rename-in-value-position -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
 ```maxon
 function main() returns ExitCode
-	let x = try __ManagedFile.rename("no_such_a_xyz.txt".toByteArray().managed, "no_such_b_xyz.txt".toByteArray().managed) otherwise return 1
+	let from = FilePath from "no_such_a_xyz.txt"
+	let to = FilePath from "no_such_b_xyz.txt"
+	let x = try File.rename(from, to) otherwise return 1
 	return x
 end 'main'
 ```
 ```maxoncstderr
-error E3059: <fragment>:3:10: type mismatch: ''rename' does not return a value'
+error E3059: <fragment>:5:10: type mismatch: ''rename' does not return a value'
 ```
 
 <!-- test: error.dir-try-create-in-value-position -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-⚠ `create` is spelled by THREE unrelated constants (`Parser.CreateMethod` for `Array`/`Set`,
-`ManagedMemoryCreateMethod`, `ManagedDirectoryCreateMethod`) because three unrelated surfaces happen to use
-the word. This case pins the DIRECTORY one, which is the only one of the three that is void and throwing.
+`Directory.createAll` throws and returns nothing: the `try` in value position quotes the method the author
+wrote, `createAll`.
 ```maxon
 function main() returns ExitCode
-	let x = try __ManagedDirectory.create("no_such_dir_void_try_xyz".toByteArray().managed) otherwise return 1
+	let path = FilePath from "no_such_dir_void_try_xyz"
+	let x = try Directory.createAll(path) otherwise return 1
 	return x
 end 'main'
 ```
 ```maxoncstderr
-error E3059: <fragment>:3:10: type mismatch: ''create' does not return a value'
+error E3059: <fragment>:4:10: type mismatch: ''createAll' does not return a value'
 ```
 
 <!-- test: error.user-void-try-in-value-position -->

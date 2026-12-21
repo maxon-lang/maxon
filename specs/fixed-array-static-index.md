@@ -16,7 +16,7 @@ static type is a concrete `FixedArray with N` have three outcomes, decided by wh
 about the index:
 
 - **A proven index makes the access total.** It cannot fail, so it throws nothing, the call is written
-  bare, and a `try` on it is refused (E3055): there is no out-of-bounds error to catch.
+  bare, and a `try` on it is refused (E3944): there is no out-of-bounds error to catch.
 - **A constant index at or past the size is refused** at compile time (E3005), naming the indices
   `int(0 to N-1)` of `FixedArray with N`. A negative constant is outside `ElementIndex` itself and is
   refused as an argument (E3005).
@@ -234,9 +234,7 @@ end 'main'
 ```
 
 <!-- test: error.a-counter-reaching-past-the-size-requires-try -->
-<!-- skip: language difference: it tests one missing try in a program that has two, the addition around the access, which maxon checks at run time, and the addition's is reported as well (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-`0 to 4` reaches index 4 of a `FixedArray with 4`, so its counter is not proven and a bare access is
-refused.
+`0 to 4` reaches index 4 of a `FixedArray with 4`, so its counter is not proven and a bare access is refused, and the sum around the access, which may exceed `Int`, is refused beside it.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -248,11 +246,13 @@ function main() returns ExitCode
 	for i in 0 to 4 'sum'
 		total = total + v.get(i)
 	end 'sum'
-	return total
+	print("{total}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:9:21: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
+error E3057: <fragment>:10:17: the result of '+' may be above the maximum of Int, 9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:10:24: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
 ```
 
 <!-- test: a-counter-reaching-past-the-size-keeps-its-try -->
@@ -276,7 +276,6 @@ end 'main'
 ```
 
 <!-- test: error.a-counter-with-a-runtime-bound-requires-try -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 A counter whose bound is not a literal has no known range, so a bare access is refused.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -286,18 +285,20 @@ typealias Vec4 = FixedArray with 4 Int
 function sum(v Vec4, n Count) returns Int
 	var total = 0 as Int
 	for i in 0 upto n 'innerSum'
-		total = total + v.get(i)
+		let item = v.get(i)
+		total = try total + item otherwise panic("a sum that fits")
 	end 'innerSum'
 	return total
 end 'sum'
 
 function main() returns ExitCode
 	var v = Vec4.create()
-	return sum(v, n: 2)
+	print("{sum(v, n: 2)}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:8:21: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
+error E3057: <fragment>:9:19: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
 ```
 
 <!-- test: a-let-bound-literal-is-a-constant-index -->
@@ -425,7 +426,6 @@ end 'main'
 ```
 
 <!-- test: error.try-on-a-proven-fixed-array-get -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 A proven `get` cannot fail, so a `try` on it has nothing to catch and is refused.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -435,15 +435,15 @@ typealias Vec4 = FixedArray with 4 Int
 function main() returns ExitCode
 	var v = Vec4.create()
 	let a = try v.get(2) otherwise 0
-	return a
+	print("{a}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3055: <fragment>:7:10: try requires a throwing function: this `get` cannot fail — its index is already proven inside the fixed array's 4 elements, so there is no out-of-bounds error to catch
+error E3944: <fragment>:8:10: 'v.get(2)' cannot fail here: its index is proven inside the collection, so this 'try' handles a failure that never happens; remove the 'try' and its handler
 ```
 
 <!-- test: error.try-on-a-proven-fixed-array-set -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 The same refusal for a proven `set`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
@@ -453,15 +453,15 @@ typealias Vec4 = FixedArray with 4 Int
 function main() returns ExitCode
 	var v = Vec4.create()
 	try v.set(1, value: 5) otherwise ignore
-	return v.get(1)
+	print("{v.get(1)}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3055: <fragment>:7:2: try requires a throwing function: this `set` cannot fail — its index is already proven inside the fixed array's 4 elements, so there is no out-of-bounds error to catch
+error E3944: <fragment>:8:2: 'v.set(1, value: 5)' cannot fail here: its index is proven inside the collection, so this 'try' handles a failure that never happens; remove the 'try' and its handler
 ```
 
 <!-- test: error.an-unproven-fixed-array-index-requires-try -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, which minimaxon asks for before what maxon reports (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 An `ElementIndex` parameter is not proven, so the access can throw and a bare call is refused; the
 message names the ranged type that would prove it.
 ```maxon
@@ -475,11 +475,12 @@ end 'read'
 
 function main() returns ExitCode
 	var v = Vec4.create()
-	return read(v, at: 2)
+	print("{read(v, at: 2)}\n")
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:6:11: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
+error E3057: <fragment>:7:14: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
 ```
 
 <!-- test: error.a-constant-index-at-the-size-is-refused -->

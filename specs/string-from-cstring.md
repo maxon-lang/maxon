@@ -5,44 +5,42 @@ keywords: [String, fromCString, cstring, ManagedMemory, cstr, NUL, copy, ownersh
 category: strings
 ---
 
-# `String.fromCString()` — a NUL-terminated pointer back into an owned `String`
+# `String.fromCString()` — a `cstring` back into an owned `String`
 
 ## Documentation
 
 `stdlib/String.maxon`'s `fromCString(cs)` is `cstr()`'s inverse, and the two are the language's only
-crossing of the boundary between text and a raw byte pointer. It is how an answer from a `__Builtins.*`
+crossing of the boundary between text and a `cstring`. It is how an answer from a `__Builtins.*`
 intrinsic **declared to return `cstring`** becomes something a program can read.
 
-It forwards to `__ManagedMemory.fromCString(cstr)` — the surface's second static, beside `create` — which
-the compiler lowers to `__mm_from_cstring` (`StringRuntime.buildMmFromCString`). A `cstring`, `cstr()` and
-`__ManagedMemory` are library-tier: only a source file under `stdlib/` or `runtime/` may name them, so every
-case below compiles as a library-tier source (`<!-- tier: stdlib -->`).
+`String.fromCString(cs)` is the one way a `cstring` becomes a `String`: a `__ManagedMemory` has no `fromCString` of its own
+(`error.the-managed-memory-has-no-fromcstring-static`). A `cstring`, `cstr()` and `__ManagedMemory` are library-tier: only a
+source file under `stdlib/` or `runtime/` may name them, so every case below compiles as a library-tier source
+(`<!-- tier: stdlib -->`).
 
 ### ⭐ IT COPIES, AND IT HAS TO
 
-A `cstring` is a bare address carrying **no length, no capacity and no ownership**. There is nothing to
-take a view of and no lifetime this call can see, so the bytes are measured with a `strlen` walk and
-blitted into a buffer the returned `String` owns. ⇒ The caller may free, mutate or reallocate the source
-the moment this returns and the `String` is unaffected — which is the whole reason to convert rather than
-to keep the pointer.
+A `cstring` is the two words of the String it was made of and **owns nothing**: its drop and copy are those of a view, and the
+String it came from must outlive it. A `String` that stays valid after the source is gone needs bytes of its own, so the
+bytes before the first `\0` that the length bounds are copied into a buffer the returned `String` owns. ⇒ The caller may free,
+mutate or reallocate the source the moment this returns and the `String` is unaffected — which is the whole reason to
+convert rather than to keep the `cstring`.
 
-The conversion is `emitCStringToManaged`'s, the builder `__ManagedDirectory.filename()` and
-`currentPath()` also use. This feature is a **name a Maxon program can reach it by**; `__mm_from_cstring`
-is a third caller of that builder, not a third copy of the loop.
+The conversion is the runtime entry `rt.str.fromCString`'s: a new String of the bytes of a `cstring` before its first NUL,
+which the `cstring`'s length bounds.
 
 ### ⛔ IT STOPS AT THE FIRST `\0`, BECAUSE THAT IS WHAT NUL-TERMINATED MEANS
 
-A cstring cannot carry an embedded zero. `"a\0b"` is three bytes as a `String`, and one byte after a
-round trip through a pointer. That is not a defect to route around — it is the representation, and it is
+A `cstring` is text up to its first zero byte. `"a\0b"` is three bytes as a `String`, and one byte after a
+round trip through a `cstring`. That is not a defect to route around — it is the meaning of a `cstring` — and it is
 why bytes that may hold a zero travel as a `ByteArray` through `String.from(bytes)` instead.
 
 ## Tests
 
 <!-- test: round-trips-a-literal -->
 <!-- tier: stdlib -->
-The simplest crossing there is: bytes out to a pointer, bytes back into a `String`. A String LITERAL's
-blob is NUL-terminated in `.rdata` by construction, so `cstr()` hands back the blob untouched and this
-case exercises the read side alone.
+The simplest crossing there is: bytes out to a `cstring`, bytes back into a `String`. A String LITERAL's `cstr()` is the
+literal's own two words, so this case exercises the read side alone.
 ```maxon
 function main() returns ExitCode
 	let source = "hello, world"
@@ -60,9 +58,9 @@ hello, world len=12
 
 <!-- test: round-trips-a-packed-receiver -->
 <!-- tier: stdlib -->
-⭐ The other `cstr()` path, so this feature is measured against BOTH of them. A first `append` onto `""`
-leaves `capacity == length`, the shape whose terminator slot the record cannot vouch for — so the source
-is grown and terminated in place before its pointer is taken (`specs/string-cstr.md` owns that half).
+⭐ The other receiver shape, so this feature is measured against BOTH of them. A first `append` onto `""`
+leaves `capacity == length`, a receiver whose buffer is exactly full, and `cstr()` hands back its two words as they are
+(`specs/string-cstr.md` owns that half).
 The exit code is the other half of the assertion: a stranded buffer on either side of the crossing is
 **101**, not a wrong string.
 ```maxon
@@ -107,8 +105,8 @@ owner=original-and-then-a-great-deal-more-so-the-buffer-moves
 
 <!-- test: an-empty-source-round-trips-to-an-empty-string -->
 <!-- tier: stdlib -->
-The degenerate length. `strlen` finds its terminator at offset 0, so the walk never runs and the record is
-built with a zero-byte buffer — the shape most likely to be an off-by-one somewhere, and the reason it has
+The degenerate length. A `cstring` of length 0 has no byte to copy, so the `String` is built with a zero-byte buffer — the
+shape most likely to be an off-by-one somewhere, and the reason it has
 a case rather than being assumed to follow from the others.
 ```maxon
 function main() returns ExitCode
@@ -144,12 +142,11 @@ end 'main'
 source=3 round=1
 ```
 
-<!-- test: the-managed-memory-static-is-reachable-directly -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: error.the-managed-memory-has-no-fromcstring-static -->
 <!-- tier: stdlib -->
-The layer underneath, asked without the `String` wrapper — because that is where the mechanism actually
-lives, and a case that only ever reaches it through `stdlib/String.maxon` could not tell a broken static
-from a broken forwarder.
+The layer underneath `String.fromCString`, asked without the `String` wrapper, is not provided: a raw buffer is built
+over an element type here, and a `cstring` is read into a `String` by `String.fromCString` alone, so the static of the
+buffer is refused (`E2073`).
 ```maxon
 function main() returns ExitCode
 	let buffer = __ManagedMemory.fromCString("through the static".cstr())
@@ -157,17 +154,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-through the static
+```maxoncstderr
+error E2073: specs/string-from-cstring/error.the-managed-memory-has-no-fromcstring-static.maxon:3:31: `__ManagedMemory` static 'fromCString' is not provided: it makes a buffer over the bytes of a NUL-terminated pointer; copy the bytes with 'String.fromCString'
 ```
 
 <!-- test: error-unknown-managed-memory-static -->
 <!-- tier: stdlib -->
-The refusal that names the surface. It renders both statics from the very constants their arms are parsed
-with, so the sentence cannot come to disagree with the dispatch — and it tells a reader that
+The refusal that names the surface. It names the one static that the buffer has, `create`, and tells a reader that
 `createCursor` is not unbuilt but MISFILED, which is the cure they can actually apply. Both references
 register that member under a `// static methods` heading, which is where the confusion came from.
 ```maxon
@@ -177,5 +170,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:3:27: `__ManagedMemory` static 'createCursor' — the statics are `create(count, elementSize)` and `fromCString(cstr)`; `createCursor` is an INSTANCE method, so write it on a receiver
+error E2073: specs/string-from-cstring/error-unknown-managed-memory-static.maxon:3:27: `__ManagedMemory` static 'createCursor' — the compiler provides `create(capacity, elementSize)`; `createCursor` is an INSTANCE method, so write it on a receiver
 ```

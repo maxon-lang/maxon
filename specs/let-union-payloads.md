@@ -21,14 +21,11 @@ end 'Op'
 
 The payload is never reassigned for the whole life of the value:
 
-- A `match` binding of a payload is a `let`, whatever the scrutinee: assigning to it is `E2013`. A field store,
-  a receiver-writing method or a call that writes its parameter writes the record the union holds.
-- The value stored into it at construction may be a `var` that is read again: the payload and the `var` name one
-  record. A `var` at its last use moves in.
-- A read of the payload may be bound to a `var`.
-
-A payload takes a capability word as a record field does (`callee immutable ByteArray`), and an immutable value
-such as a constant byte string is stored only into a payload declared `immutable` (`E3196`).
+- A `match` binding of a payload borrows the match subject, whatever the scrutinee: assigning to it is `E2013`, and so
+  is a field store through it, a receiver-writing method on it and passing it to a parameter that writes it.
+- The value stored into it at construction is moved in: a `var` handed to it is read again only as a copy
+  (`.clone()`), and reading the `var` itself afterwards is `E3102`.
+- A read of the payload may be bound to a `var` as a copy.
 
 ## Tests
 
@@ -124,9 +121,9 @@ end 'main'
 1
 ```
 
-<!-- test: a-field-write-through-the-binding-of-a-let-payload -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-`cell` is bound out of a `let` payload; the payload forbids only reassigning, so a field write through `cell` writes the record the union holds.
+<!-- test: error.a-field-write-through-the-binding-of-a-payload-is-refused -->
+`cell` is bound out of a payload and borrows the match subject, so a field write through it is refused, E2013.
+
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -153,14 +150,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: <fragment>:20:19: 'cell' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = cell.clone()', or change the subject itself instead of a binding of it
 ```
 
-<!-- test: a-writing-method-on-the-binding-of-a-let-payload -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-`items.push` writes the record bound out of the `let` payload.
-
+<!-- test: error.a-writing-method-on-the-binding-of-a-payload-is-refused -->
+`items.push` writes the array bound out of a payload, which borrows the match subject, so it is refused, E2013.
 ```maxon
 union Holder
 	held(items ByteArray)
@@ -176,8 +171,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: <fragment>:10:20: 'items' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = items.clone()', or change the subject itself instead of a binding of it
 ```
 
 <!-- test: error.assigning-to-the-binding-of-a-let-payload -->
@@ -286,9 +281,9 @@ end 'main'
 0
 ```
 
-<!-- test: the-binding-of-a-let-payload-passed-to-a-callee-that-writes-it -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-`bump` writes its parameter, and the record bound out of the `let` payload may be passed to it.
+<!-- test: error.the-binding-of-a-payload-is-not-passed-to-a-callee-that-writes-it -->
+`bump` writes its parameter, and the record bound out of a payload only borrows the match subject, so passing it on is refused, E2013.
+
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -306,8 +301,8 @@ union Holder
 	empty
 end 'Holder'
 
-function bump(cell Cell)
-	cell.level = cell.level + 1
+function bump(mutates cell Cell)
+	cell.level = try cell.level + 1 otherwise panic("out of range")
 end 'bump'
 
 function main() returns ExitCode
@@ -319,8 +314,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: <fragment>:24:24: 'cell' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = cell.clone()', or change the subject itself instead of a binding of it
 ```
 
 <!-- test: the-binding-of-a-let-payload-passed-to-a-parameter-kept-in-a-var-field -->
@@ -541,9 +536,9 @@ end 'main'
 20
 ```
 
-<!-- test: a-var-read-again-after-a-wrapper-that-stores-into-a-let-payload -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`wrapOp` hands its parameter on to a function that stores it in a `let` payload, and a `var` that is read again names the same record.
+<!-- test: error.a-var-is-moved-by-a-wrapper-that-stores-it-into-a-payload -->
+`wrapOp` hands its parameter on to a function that stores it in a payload, so the call moves `scratch`, and the push to it after is refused, E3102.
+
 
 ```maxon
 union Op
@@ -551,27 +546,27 @@ union Op
 	nop
 end 'Op'
 
-function makeOp(callee ByteArray) returns Op
+function makeOp(consumes callee ByteArray) returns Op
 	return Op.call(callee)
 end 'makeOp'
 
-function wrapOp(callee ByteArray) returns Op
+function wrapOp(consumes callee ByteArray) returns Op
 	return makeOp(callee)
 end 'wrapOp'
 
 function main() returns ExitCode
-	let scratch = ByteArray.create(0)
+	var scratch = ByteArray.create(0)
 	scratch.push(1)
 	let op = wrapOp(scratch)
 	scratch.push(2)
 	return match op 'shape'
-		call(callee) gives callee.count() as ExitCode
+		call(callee) gives try callee.count() as ExitCode otherwise panic("out of range")
 		nop gives 0
 	end 'shape'
 end 'main'
 ```
-```exitcode
-2
+```maxoncstderr
+error E3102: <fragment>:19:2: use of moved value 'scratch': its ownership moved to parameter 'callee'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-let-payload-of-an-aliased-array-stored-into-a-tuple -->
@@ -639,9 +634,9 @@ end 'names'
 0
 ```
 
-<!-- test: a-var-read-again-after-a-wrapper-that-stores-it-into-a-let-payload-of-an-alias-over-an-alias -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The payload's type `Grid` is an array of `Row`, which is itself an alias of an instance, so the payload's kind is spelled through both aliases; a `var` stored into it by a wrapper and read again names the same record.
+<!-- test: error.a-var-is-moved-by-a-wrapper-that-stores-it-into-a-payload-of-an-alias-over-an-alias -->
+The payload's type `Grid` is an array of `Row`, which is itself an alias of an instance, so the payload's kind is spelled through both aliases; a `var` stored into it by a wrapper is moved, and the push to it after is refused, E3102.
+
 
 ```maxon
 typealias Row = Array with Byte
@@ -653,27 +648,27 @@ union Op
 	nop
 end 'Op'
 
-function makeOp(grid Grid) returns Op
+function makeOp(consumes grid Grid) returns Op
 	return Op.call(grid)
 end 'makeOp'
 
-function wrapOp(grid Grid) returns Op
+function wrapOp(consumes grid Grid) returns Op
 	return makeOp(grid)
 end 'wrapOp'
 
 function main() returns ExitCode
-	let scratch = Grid.create(0)
+	var scratch = Grid.create(0)
 	scratch.push(Row.create(0))
 	let op = wrapOp(scratch)
 	scratch.push(Row.create(0))
 	return match op 'shape'
-		call(grid) gives grid.count() as ExitCode
+		call(grid) gives try grid.count() as ExitCode otherwise panic("out of range")
 		nop gives 0
 	end 'shape'
 end 'main'
 ```
-```exitcode
-2
+```maxoncstderr
+error E3102: <fragment>:23:2: use of moved value 'scratch': its ownership moved to parameter 'grid'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-let-payload-passed-to-a-constructor-that-stores-it -->

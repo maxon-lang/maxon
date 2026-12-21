@@ -16,7 +16,7 @@ Arrays conditionally implement `Hashable` and `Equatable` when their element typ
 An array whose element's equality is bitwise — an integer of any width, or a payload-free enum that declares
 neither `hash` nor `equals` — hashes as one run of bytes over its storage:
 a `Hasher` that folds `storage` with `combineBytes`, and the `HashValue` its `finalize()` answers. A `ByteArray`'s
-storage is its bytes, so it answers the hash a `String` of the same bytes does, and an `int(i64.min to i64.max)` element is stored as its
+storage is its bytes, so it answers the hash a `String` of the same bytes does where that `String` is 16 bytes or more (a shorter one hashes as its two words), and an `int(i64.min to i64.max)` element is stored as its
 eight bytes, little-endian. How many bytes a narrower integer element or an enum element occupies is not part of
 the language, so its array's hash is defined by its properties alone: equal arrays hash equal, and a call made
 directly, through a `Hashable` value and through a generic `T` all answer the same hash.
@@ -592,11 +592,10 @@ false
 ### A set of type-parameter arrays inside a generic
 
 <!-- test: a-set-of-type-parameter-arrays-inside-a-generic -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 typealias Val = int(i64.min to i64.max)
 
-type Holder uses T where T implements Hashable and Equatable
+type Holder uses T where T implements Hashable and Equatable, T implements Droppable
 	export typealias Items = Array with T
 	export typealias Seen = Set with Items
 	var seen as Seen
@@ -605,7 +604,7 @@ type Holder uses T where T implements Hashable and Equatable
 		return Self{seen: Seen.create()}
 	end 'create'
 
-	function note(i Items)
+	function note(mutates self, consumes i Items)
 		seen.insert(i)
 	end 'note'
 
@@ -619,16 +618,16 @@ typealias H = Holder with Val
 typealias ValArray = Array with Val
 
 function numbers() returns ValArray
-	let xs = ValArray.create(0)
+	var xs = ValArray.create(0)
 	xs.push(41)
 	xs.push(42)
 	return xs
 end 'numbers'
 
 function main() returns ExitCode
-	let holder = H.create()
-	holder.note(freeze(numbers()))
-	holder.note(freeze(numbers()))
+	var holder = H.create()
+	holder.note(numbers())
+	holder.note(numbers())
 	print("{holder.seenCount()}\n")
 	return 0
 end 'main'
@@ -953,34 +952,43 @@ true false
 ### A byte array hashes as its bytes
 
 <!-- test: a-byte-array-hashes-as-its-bytes -->
-<!-- skip: language difference: a String of 1 to 15 bytes hashes as its two words under the software hash tier, which the test runners pin, not as the fold of its bytes that Hasher.combineBytes gives (docs/DIFFERENCES.md: A short String hashes as its two words) -->
 A `ByteArray` is hashed as one run of bytes, not element by element: its hash is
-a `Hasher` that folds `bytes` with `combineBytes`, which is also the hash of a `String` holding the same
-bytes. Every length on either side of the hash's block boundaries, the empty array included.
+a `Hasher` that folds `bytes` with `combineBytes`. A String of 16 bytes or more hashes the same way, so a byte array and the
+`String` holding the same bytes have one hash; a String of 15 bytes or fewer is held in its two words and hashes as those, so only
+the first comparison is made for the short lengths. Every length on either side of the hash's block boundaries, the empty array
+included.
 ```maxon
 typealias LengthList = Array with Count
 
 function bytesOf(length Count) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
+
 	for index in 0 upto length 'eachByte'
-		let mixed = ((index + length * 977 + 1) * 2654435761 + 12345) mod 4294967296
+		let mixed = try ((index + length * 977 + 1) * 2654435761 + 12345) mod 4294967296 otherwise panic("overflow")
 		bytes.push((0x40 + ((mixed shr 11) and 0x3F)) as Byte)
 	end 'eachByte'
+
 	return bytes
 end 'bytesOf'
 
 function folded(bytes ByteArray) returns HashValue
-	let hasher = Hasher.create()
+	var hasher = Hasher.create()
 	hasher.combineBytes(bytes)
 	return hasher.finalize()
 end 'folded'
 
 function main() returns ExitCode
 	let lengths = LengthList from [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 300]
+
 	for length in lengths 'eachLength'
 		let bytes = bytesOf(length)
-		print("{length} as bytes: {bytes.hash() == folded(bytes)} as its string: {bytes.hash() == String.from(bytes).hash()}\n")
+		if length < 16 'short'
+			print("{length} as bytes: {bytes.hash() == folded(bytes)}\n")
+		end 'short' else 'long'
+			print("{length} as bytes: {bytes.hash() == folded(bytes)} as its string: {bytes.hash() == String.from(bytes).hash()}\n")
+		end 'long'
 	end 'eachLength'
+
 	return 0
 end 'main'
 ```
@@ -988,9 +996,9 @@ end 'main'
 0
 ```
 ```stdout
-0 as bytes: true as its string: true
-1 as bytes: true as its string: true
-15 as bytes: true as its string: true
+0 as bytes: true
+1 as bytes: true
+15 as bytes: true
 16 as bytes: true as its string: true
 17 as bytes: true as its string: true
 31 as bytes: true as its string: true

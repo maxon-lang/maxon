@@ -1,49 +1,37 @@
 ---
 feature: managed-memory-shift-swap
 status: stable
-keywords: [managed-memory, buffer, swap, shiftLeft, shiftRight, remove, ownership, sort]
+keywords: [managed-memory, buffer, swap, insert, remove, ownership, sort]
 category: dev
 ---
 
-# `__ManagedMemory` — `remove`, `swap`, `shiftLeft`, `shiftRight`
+# `__ManagedMemory` — `remove` and `swap`, and the slides of an array's `insert` and `remove`
 
 ## Documentation
 
-Four `__ManagedMemory` members that RELOCATE elements inside the buffer rather than
-producing or consuming them. `stdlib/Array.maxon` builds `pop`/`remove`/`insert` out of
-the first three and `stdlib/helpers/sort/smallSort.maxon` builds every sort out of the
-fourth, so the whole growable-array surface rests on them.
+Operations that RELOCATE elements inside a buffer rather than producing or consuming them. The array's
+`insert(at, value:)` and `remove(at)` slide the elements above `at` one slot, and every sort exchanges slots
+with `swap`, so the whole growable-array surface rests on them. `xs.managed` is the array seen as its buffer,
+so the buffer's `remove` and the array's are one operation.
 
-- `remove(index)` returns Element — load the element at `index`, slide the tail down one
-  slot, ERASE the slot the slide vacated at the top, and decrement `length`. Bound is
-  `length`; throws `indexOutOfBounds`. **No teardown runs**: the element is HANDED OUT, so
-  its `+1` leaves with it. The vacated top slot must still be erased, because it holds a
-  duplicate of a pointer this record no longer owns (see THE CAPACITY-SLOT INVARIANT in
-  `maxon-bin/Compiler/Runtime/ManagedMemoryRuntime.maxon`).
-- `shiftRight(index, count)` — RELEASE the occupant of slot `index+count`, slide the `count`
-  elements at `[index, index+count)` UP one slot onto it, then ZERO the slot at `index` the
-  slide vacated. The zeroing is what lets the caller's following `set(index, …)` overwrite
-  rather than decref the stale duplicate the slide left there. Bound is **LENGTH**: the top
-  slot it writes must be live, so `index + count < length`; anything else throws
-  `shiftOutOfBounds`. Nothing is ever slid past the live length, so a caller that opens a hole
-  publishes the longer length FIRST and shifts inside it — which is what `Array.insert` does.
-- `shiftLeft(index, count)` — the counterpart, sliding `[index, index+count)` DOWN one slot.
-  The occupant of `index - 1` that the slide overwrites is RELEASED first, and the slot
-  `index + count - 1` the slide vacated is ZEROED, so no element is leaked or held twice; the
-  length is the caller's to republish. Bound is **LENGTH** too: `index >= 1` and
-  `index + count <= length`, so a zeroed slot above the live range is never pulled into it;
-  anything else throws `shiftOutOfBounds`.
+- `insert(at, value:)` — slide the elements of `[at, count)` UP one slot and store the value in slot `at`. The
+  count grows first, so the slide lands on a slot that no element holds and releases nothing: every element is
+  moved, none is copied or dropped. An `at` at or past the count is the end: the value is appended after the last
+  live element, whatever room is reserved.
+- `remove(at)` returns Element — load the element at `at`, slide the tail down one slot, ERASE the slot the slide
+  vacated at the top, and decrement the count. The bound is the count, never the capacity; an `at` at or past it
+  throws `indexOutOfBounds` and moves nothing. **No teardown runs**: the element is HANDED OUT, so it leaves
+  owned by its receiver. The vacated top slot must still be erased, because it holds a duplicate of a pointer
+  the array no longer owns.
 - `swap(i, j:)` — exchange the raw `element_size` bytes of two slots with **NO refcount
-  traffic**. Bound is `length`; throws `indexOutOfBounds`.
+  traffic**. Bound is the count; throws `indexOutOfBounds`.
 
-Both shift range checks treat `index` and `count` as unsigned and compare them against the bound without
-forming a sum that can overflow, so a negative argument, or a range whose end is past `i64.max` on either
-operand, is `shiftOutOfBounds` rather than a wrapped, passing check. A shift whose range is in bounds and
-whose `count` is 0 moves nothing, releases nothing and zeroes nothing.
+An index is an `ElementIndex`, which holds no negative number. The bound checks compare it against the count
+without forming a sum that can wrap, so the largest `ElementIndex` is refused by `remove` and is the end for
+`insert`.
 
-Every member here is a `__ManagedMemory` member reached through `.managed`, which only a source
-file under `stdlib/` or `runtime/` may write (E3185 anywhere else), so every case compiles in the
-library tier (`<!-- tier: stdlib -->`).
+The cases that reach a buffer through `.managed`, which only a source file under `stdlib/` or `runtime/` may
+write (E3185 anywhere else), compile in the library tier (`<!-- tier: stdlib -->`).
 
 ### Why `swap` cannot be `get` + `set`
 
@@ -52,8 +40,8 @@ occupants stay live inside the container and both refcounts are unchanged. Routi
 through `get`+`set` instead makes `set` do what `set` correctly does for an OVERWRITE —
 release the displaced occupant — while a borrowed copy of that very element is still
 waiting to be stored into the other slot. The element is freed mid-swap and the other slot
-is left pointing at reclaimed memory: the sort-of-managed-elements use-after-free named at
-`stdlib/helpers/sort/smallSort.maxon:24-31`.
+is left pointing at reclaimed memory: the use-after-free that a sort of managed elements would
+meet.
 
 ## Tests
 
@@ -130,260 +118,30 @@ third heap string long enough to require an allocation
 2
 ```
 
-<!-- test: shift-right-opens-a-hole-and-zeroes-it -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-`shiftRight` is bounded by LENGTH, so a caller grows the length first and shifts inside it —
-which is exactly what `Array.insert` does. Slot 3 is the top slot written: `1 + 2 < 4`.
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-function main() returns ExitCode
-	let arr = ByteArray.create(0)
-	arr.push(10)
-	arr.push(20)
-	arr.push(30)
-	arr.resize(4)
-	try arr.managed.shiftRight(1, 2) otherwise return 98
-	try arr.managed.set(1, 99) otherwise return 97
-	var total = 0 as ExitCode
-	for v in arr 'sum'
-		total = total + (v as ExitCode)
-	end 'sum'
-	return total
-end 'main'
-```
-```exitcode
-159
-```
-
-<!-- test: shift-left-closes-the-hole -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-`shiftLeft` zeroes the slot its slide vacated, and the caller republishes the length over it.
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-function main() returns ExitCode
-	let arr = ByteArray.create(0)
-	arr.push(10)
-	arr.push(20)
-	arr.push(30)
-	try arr.managed.shiftLeft(2, 1) otherwise return 98
-	try arr.managed.setLength(2) otherwise return 97
-	var total = 0 as ExitCode
-	for v in arr 'sum'
-		total = total + (v as ExitCode)
-	end 'sum'
-	return total
-end 'main'
-```
-```exitcode
-40
-```
-
-<!-- test: shift-right-into-reserved-capacity-is-shift-out-of-bounds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-`index + count >= length` is refused even with capacity to spare, and the complaint is
-`shiftOutOfBounds` rather than `indexOutOfBounds`: a shift blames the RANGE it was handed, not one
-index. The bound is EXCLUSIVE — `index + count == length - 1` is the largest range that fits — so
-this asks for exactly one slot more: slot 2, the first reserved slot past the live length.
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-function main() returns ExitCode
-	let arr = ByteArray.create(0)
-	arr.push(10)
-	arr.push(20)
-	arr.reserve(16)
-	try arr.managed.shiftRight(1, 1) otherwise (e) 'refused'
-		print("{e.name}\n")
-		return 5
-	end 'refused'
-	return 0
-end 'main'
-```
-```stdout
-shiftOutOfBounds
-```
-```exitcode
-5
-```
-
-<!-- test: shift-left-at-index-zero-is-shift-out-of-bounds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-`shiftLeft` needs `index >= 1`, because `index - 1` is where the first element lands.
-```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
-function main() returns ExitCode
-	let arr = ByteArray.create(0)
-	arr.push(10)
-	arr.push(20)
-	try arr.managed.shiftLeft(0, 2) otherwise return 5
-	return 0
-end 'main'
-```
-```exitcode
-5
-```
-
-<!-- test: shift-right-over-strings-does-not-double-free -->
-<!-- skip: language difference: no tier grows an array of an element that has no zero value with resize, since a grown slot holds no element and an array has no empty slot below its count, where maxon's library may (docs/DIFFERENCES.md: `resize` of an array whose element may have no zero value) -->
-<!-- tier: stdlib -->
-⭐⭐ **THE SLIDE LEAVES A DUPLICATE POINTER AT `index`, AND ZEROING IT IS THE WHOLE OF WHY
-THIS IS NOT A DOUBLE FREE.** The length is published first, exposing an empty slot 2 for the
-shift to land in. After the shift, slot 0 must read NULL and slots 1 and 2 must hold the two
-strings that were at 0 and 1 — so slot 0 is an EMPTY slot (which `get` reports as
-`emptySlot`, not as a copy of `alpha`) and teardown destroys each string exactly once.
-Without the zeroing slot 0 keeps a duplicate of `alpha`'s pointer, teardown decrefs it
-twice, and the run dies or exits 101.
-
-⚠ This stops one step short of `Array.insert`'s body, because the step that FILLS the hole
-is `managed.set` and the compiler refuses that outright for a managed element (**E3109**,
-`requireBufferSetOwnsWhatItStores` — a slot above `length` is owned by nobody). Leaving the
-hole empty tests exactly the half this member owns.
+<!-- test: insert-at-the-front-of-strings-moves-each-string-once -->
+`insert(0, …)` over three live strings slides every one of them up a slot and writes the new string into
+slot 0. The slide moves each string and creates no second owner of any: teardown releases each of the four
+exactly once. A duplicate left behind by the slide would be released twice, and a string the slide
+dropped would leak, which the leak gate reports.
 ```maxon
 typealias StrArray = Array with String
 
 function main() returns ExitCode
-	let xs = StrArray.create(0)
-	xs.push("alpha heap string long enough to require an allocation")
-	xs.push("beta heap string long enough to require an allocation")
-	xs.reserve(3)
-	try xs.managed.setLength(3) otherwise return 97
-	try xs.managed.shiftRight(0, 2) otherwise return 98
-	let hole = try xs.get(0) otherwise "the hole is empty"
-	let moved = try xs.get(1) otherwise "missing"
-	let alsoMoved = try xs.get(2) otherwise "missing"
-	print("{hole}\n")
-	print("{moved}\n")
-	print("{alsoMoved}\n")
-	return xs.count()
-end 'main'
-```
-```stdout
-the hole is empty
-alpha heap string long enough to require an allocation
-beta heap string long enough to require an allocation
-```
-```exitcode
-3
-```
-
-<!-- test: shift-right-whose-range-end-overflows-is-shift-out-of-bounds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-⭐ **THE RANGE CHECK CANNOT BE WRAPPED.** `index + count` here is past `i64.max`, so a check that adds
-the two in signed arithmetic sees a negative end, passes it, and slides memory far outside the buffer. The
-check compares without forming a sum that can overflow, so this is `shiftOutOfBounds` like any other range
-that reaches past the live length.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias IntegerArray = Array with Integer
-
-function main() returns ExitCode
-	let xs = IntegerArray.create(0)
-	xs.push(1)
-	xs.push(2)
-	xs.push(3)
-	xs.push(4)
-	try xs.managed.shiftRight(9223372036854775804, 4) otherwise (e) 'refused'
-		match e 'why'
-			shiftOutOfBounds then print("shiftOutOfBounds\n")
-			default panic("shiftRight refused the range with another error")
-		end 'why'
-		return 0
-	end 'refused'
-	print("shifted\n")
-	return 1
-end 'main'
-```
-```stdout
-shiftOutOfBounds
-```
-```exitcode
-0
-```
-
-<!-- test: shift-left-over-strings-releases-the-overwritten-slot-and-zeroes-the-tail -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-⭐⭐ **A LEFT SLIDE OVERWRITES ONE OCCUPANT AND DUPLICATES ANOTHER, AND THE MEMBER OWNS BOTH.**
-`shiftLeft(1, 2)` slides `[1, 3)` down onto `[0, 2)`: slot 0's `alpha` is released before it is
-overwritten, and slot 2, whose pointer now also sits in slot 1, is zeroed. The length is the caller's and
-stays 3, so slot 2 reads as an empty slot, and teardown releases `beta` and `gamma` once each. Without the
-release `alpha` leaks (exit 101); without the zeroing `gamma` is released twice.
-```maxon
-function main() returns ExitCode
-	let xs = ["alpha {40 + 2} heap string one", "beta {40 + 2} heap string two", "gamma {40 + 2} heap string three"]
-	try xs.managed.shiftLeft(1, 2) otherwise return 3
-	let first = try xs.get(0) otherwise "missing"
-	let second = try xs.get(1) otherwise "missing"
-	let third = try xs.get(2) otherwise "the tail is empty"
-	print("{xs.count()}\n")
-	print("{first}\n")
-	print("{second}\n")
-	print("{third}\n")
-	return 0
-end 'main'
-```
-```stdout
-3
-beta 42 heap string two
-gamma 42 heap string three
-the tail is empty
-```
-```exitcode
-0
-```
-
-<!-- test: shift-right-to-the-live-end-over-strings-does-not-leak -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-`index + count == length` would slide the last live element into the first slot past the live range,
-where no length owns it. It is refused with `shiftOutOfBounds` even with capacity reserved, and the
-refusal moves nothing: every string stays in its slot, teardown releases each once, and the run exits 0,
-never 101.
-```maxon
-typealias StrArray = Array with String
-
-function main() returns ExitCode
-	let xs = StrArray.create(0)
+	var xs = StrArray.create(0)
 	xs.push("alpha {40 + 2} heap string one")
 	xs.push("beta {40 + 2} heap string two")
 	xs.push("gamma {40 + 2} heap string three")
-	xs.reserve(4)
-	try xs.managed.shiftRight(1, 2) otherwise (e) 'refused'
-		match e 'why'
-			shiftOutOfBounds then print("shiftOutOfBounds\n")
-			default panic("shiftRight refused the live end with another error")
-		end 'why'
-	end 'refused'
-	let first = try xs.get(0) otherwise "missing"
-	let second = try xs.get(1) otherwise "missing"
-	let third = try xs.get(2) otherwise "missing"
+	xs.insert(0, value: "delta {40 + 2} heap string four")
 	print("{xs.count()}\n")
-	print("{first}\n")
-	print("{second}\n")
-	print("{third}\n")
+	for s in xs 'each'
+		print("{s}\n")
+	end 'each'
 	return 0
 end 'main'
 ```
 ```stdout
-shiftOutOfBounds
-3
+4
+delta 42 heap string four
 alpha 42 heap string one
 beta 42 heap string two
 gamma 42 heap string three
@@ -392,25 +150,26 @@ gamma 42 heap string three
 0
 ```
 
-<!-- test: shift-right-whose-count-overflows-is-shift-out-of-bounds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-The overflow on the COUNT side: `1 + i64.max` wraps just as `(i64.max - 3) + 4` does above, and the check
-refuses it without forming the sum. The refusal moves nothing.
+<!-- test: an-index-at-the-top-of-its-range-is-refused-by-remove-and-appends-for-insert -->
+⭐ **THE RANGE CHECK CANNOT BE WRAPPED.** An index at the very top of `ElementIndex` is past every count. A check
+that added one to it in a word of that width would wrap to 0 and pass. `remove` refuses it with
+`indexOutOfBounds` and moves nothing, and `insert` takes it as an index past the end and appends.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 typealias IntegerArray = Array with Integer
 
 function main() returns ExitCode
-	let xs = IntegerArray.create(0)
+	var xs = IntegerArray.create(0)
 	xs.push(1)
 	xs.push(2)
 	xs.push(3)
 	xs.push(4)
-	try xs.managed.shiftRight(1, 9223372036854775807) otherwise (e) 'refused'
-		print("{e.name}\n")
+	let top = 18446744073709551615 as ElementIndex
+	try xs.remove(top) otherwise (e) 'refused'
+		print("remove: {e.name}\n")
 	end 'refused'
+	xs.insert(top, value: 5)
 	for x in xs 'each'
 		print("{x}\n")
 	end 'each'
@@ -418,117 +177,72 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-shiftOutOfBounds
+remove: indexOutOfBounds
 1
 2
 3
 4
+5
 ```
 ```exitcode
 0
 ```
 
-<!-- test: shift-right-with-a-negative-argument-is-shift-out-of-bounds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-A negative `index` or `count` read as unsigned is past every length, so both are `shiftOutOfBounds`. Read as
-signed, `-1 + 1` is 0 and `0 + -1` is -1, both below the length, and the slide would read the word before the
-buffer or run backwards through it.
+<!-- test: an-insert-at-or-past-the-live-end-appends-over-strings-and-moves-nothing -->
+The live end is the count, never the capacity: an `insert` at the count, or at an index past it, writes the new
+string after the last live one even with room reserved, and slides nothing. Every string stays in its slot and
+teardown releases each once, so the run ends clean.
 ```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias IntegerArray = Array with Integer
+typealias StrArray = Array with String
 
 function main() returns ExitCode
-	let xs = IntegerArray.create(0)
-	xs.push(1)
-	xs.push(2)
-	xs.push(3)
-	try xs.managed.shiftRight(-1, 1) otherwise (e) 'negativeIndex'
-		print("index: {e.name}\n")
-	end 'negativeIndex'
-	try xs.managed.shiftRight(0, -1) otherwise (e) 'negativeCount'
-		print("count: {e.name}\n")
-	end 'negativeCount'
-	for x in xs 'each'
-		print("{x}\n")
+	var xs = StrArray.create(0)
+	xs.push("alpha {40 + 2} heap string one")
+	xs.push("beta {40 + 2} heap string two")
+	xs.push("gamma {40 + 2} heap string three")
+	xs.reserve(8)
+	xs.insert(3, value: "delta {40 + 2} heap string four")
+	xs.insert(7, value: "epsilon {40 + 2} heap string five")
+	print("{xs.count()}\n")
+	for s in xs 'each'
+		print("{s}\n")
 	end 'each'
 	return 0
 end 'main'
 ```
 ```stdout
-index: shiftOutOfBounds
-count: shiftOutOfBounds
-1
-2
-3
+5
+alpha 42 heap string one
+beta 42 heap string two
+gamma 42 heap string three
+delta 42 heap string four
+epsilon 42 heap string five
 ```
 ```exitcode
 0
 ```
 
-<!-- test: shift-left-with-a-negative-argument-is-shift-out-of-bounds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
+<!-- test: remove-is-bounded-by-the-count-not-the-capacity -->
 <!-- tier: stdlib -->
-The same unsigned reading on the left slide: `-1` as an index is past every length, not one below slot 0, and
-`-1` as a count is past every length too.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias IntegerArray = Array with Integer
-
-function main() returns ExitCode
-	let xs = IntegerArray.create(0)
-	xs.push(1)
-	xs.push(2)
-	xs.push(3)
-	try xs.managed.shiftLeft(-1, 1) otherwise (e) 'negativeIndex'
-		print("index: {e.name}\n")
-	end 'negativeIndex'
-	try xs.managed.shiftLeft(1, -1) otherwise (e) 'negativeCount'
-		print("count: {e.name}\n")
-	end 'negativeCount'
-	for x in xs 'each'
-		print("{x}\n")
-	end 'each'
-	return 0
-end 'main'
-```
-```stdout
-index: shiftOutOfBounds
-count: shiftOutOfBounds
-1
-2
-3
-```
-```exitcode
-0
-```
-
-<!-- test: shift-left-past-the-live-length-is-shift-out-of-bounds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-⭐ **`shiftLeft` IS BOUNDED BY LENGTH, NOT CAPACITY.** `shiftLeft(1, 3)` over three live bytes asks to slide
-slot 3 — a reserved slot past the live length — down into slot 2. Bounded by capacity it would pass and pull
-a zeroed slot into the live range, where a managed element type reads it as an empty slot that no caller
-emptied. Bounded by length it is `shiftOutOfBounds`, and so is a count the size of the whole capacity. The
-refusals move nothing.
+`remove` is bounded by the count, not the capacity. With three live bytes and room for sixteen, the index
+of the first reserved slot, and the index that is the whole capacity, are both `indexOutOfBounds`, and a
+refusal moves nothing.
 ```maxon
 typealias Byte = int(0 to u8.max)
 
 typealias ByteArray = Array with Byte
 
 function main() returns ExitCode
-	let arr = ByteArray.create(0)
+	var arr = ByteArray.create(0)
 	arr.push(10)
 	arr.push(20)
 	arr.push(30)
 	arr.reserve(16)
-	try arr.managed.shiftLeft(1, 3) otherwise (e) 'pastLength'
-		print("past the length: {e.name}\n")
-	end 'pastLength'
-	let capacity = arr.managed.capacity()
-	try arr.managed.shiftLeft(1, capacity) otherwise (e) 'wholeCapacity'
+	let capacity = try arr.managed.capacity() as ElementIndex otherwise panic("a capacity is an index")
+	try arr.remove(arr.count()) otherwise (e) 'pastCount'
+		print("past the count: {e.name}\n")
+	end 'pastCount'
+	try arr.remove(capacity) otherwise (e) 'wholeCapacity'
 		print("the whole capacity: {e.name}\n")
 	end 'wholeCapacity'
 	for b in arr 'each'
@@ -538,8 +252,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-past the length: shiftOutOfBounds
-the whole capacity: shiftOutOfBounds
+past the count: indexOutOfBounds
+the whole capacity: indexOutOfBounds
 10
 20
 30
@@ -548,126 +262,28 @@ the whole capacity: shiftOutOfBounds
 0
 ```
 
-<!-- test: shift-left-whose-range-end-overflows-is-shift-out-of-bounds -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-`i64.max + 2` wraps negative, below every length; the check refuses it without forming the sum.
+<!-- test: removing-the-last-string-slides-nothing -->
+`remove` of the last index has no element above it to slide down. The string is handed out, every other string
+stays in its slot, and teardown releases each once: the leak gate is the assertion.
 ```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias IntegerArray = Array with Integer
+typealias StrArray = Array with String
 
 function main() returns ExitCode
-	let xs = IntegerArray.create(0)
-	xs.push(1)
-	xs.push(2)
-	xs.push(3)
-	try xs.managed.shiftLeft(9223372036854775807, 2) otherwise (e) 'refused'
-		print("{e.name}\n")
-	end 'refused'
-	for x in xs 'each'
-		print("{x}\n")
+	var xs = StrArray.create(0)
+	xs.push("alpha {40 + 2} heap string one")
+	xs.push("beta {40 + 2} heap string two")
+	xs.push("gamma {40 + 2} heap string three")
+	let gone = xs.remove(2)
+	print("{xs.count()}\n")
+	for s in xs 'each'
+		print("{s}\n")
 	end 'each'
+	print("{gone}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-shiftOutOfBounds
-1
 2
-3
-```
-```exitcode
-0
-```
-
-<!-- test: shift-right-releases-the-live-occupant-at-the-top-of-its-range -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-⭐⭐ **THE SLOT THE SLIDE LANDS ON MAY HOLD A LIVE ELEMENT, AND THE MEMBER RELEASES IT.** `shiftRight(0, 2)`
-over three live strings writes `alpha` and `beta` onto slots 1 and 2, so `gamma` in slot 2 is overwritten —
-it is released first, exactly once. Without the release `gamma` leaks and the run exits 101; the hole at
-slot 0 reads as an empty slot.
-```maxon
-typealias StrArray = Array with String
-
-function main() returns ExitCode
-	let xs = StrArray.create(0)
-	xs.push("alpha {40 + 2} heap string one")
-	xs.push("beta {40 + 2} heap string two")
-	xs.push("gamma {40 + 2} heap string three")
-	try xs.managed.shiftRight(0, 2) otherwise return 98
-	let hole = try xs.get(0) otherwise "the hole is empty"
-	let moved = try xs.get(1) otherwise "missing"
-	let alsoMoved = try xs.get(2) otherwise "missing"
-	print("{hole}\n")
-	print("{moved}\n")
-	print("{alsoMoved}\n")
-	return 0
-end 'main'
-```
-```stdout
-the hole is empty
-alpha 42 heap string one
-beta 42 heap string two
-```
-```exitcode
-0
-```
-
-<!-- test: shift-right-of-no-elements-moves-nothing -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-⛔ **A COUNT OF 0 TOUCHES NO SLOT.** The occupant of `index + count` is the one a slide overwrites, and with
-`count` 0 that is the element AT `index` — which no slide overwrites. Released and then zeroed as the hole, it
-would be destroyed while the array still counts it: `beta` would read as an empty slot and the record would
-have freed a string it still owns.
-```maxon
-typealias StrArray = Array with String
-
-function main() returns ExitCode
-	let xs = StrArray.create(0)
-	xs.push("alpha {40 + 2} heap string one")
-	xs.push("beta {40 + 2} heap string two")
-	xs.push("gamma {40 + 2} heap string three")
-	try xs.managed.shiftRight(1, 0) otherwise return 98
-	for s in xs 'each'
-		print("{s}\n")
-	end 'each'
-	return 0
-end 'main'
-```
-```stdout
-alpha 42 heap string one
-beta 42 heap string two
-gamma 42 heap string three
-```
-```exitcode
-0
-```
-
-<!-- test: shift-left-of-no-elements-moves-nothing -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- tier: stdlib -->
-⛔ **THE SAME ON THE LEFT.** With `count` 0 the slot `index - 1` receives nothing and the slot
-`index + count - 1` the slide would vacate is that same slot, so releasing one and zeroing the other would
-destroy `alpha` while the array still counts it.
-```maxon
-typealias StrArray = Array with String
-
-function main() returns ExitCode
-	let xs = StrArray.create(0)
-	xs.push("alpha {40 + 2} heap string one")
-	xs.push("beta {40 + 2} heap string two")
-	xs.push("gamma {40 + 2} heap string three")
-	try xs.managed.shiftLeft(1, 0) otherwise return 98
-	for s in xs 'each'
-		print("{s}\n")
-	end 'each'
-	return 0
-end 'main'
-```
-```stdout
 alpha 42 heap string one
 beta 42 heap string two
 gamma 42 heap string three
@@ -809,9 +425,7 @@ one heap string long enough to require an allocation
 
 <!-- test: swap-bit-packed-bool-slots -->
 <!-- tier: stdlib -->
-A `bool` element is SUB-BYTE PACKED (`element_size@24` is `-1`), so the two slots can share
-one byte and a whole-byte exchange would be wrong. Both fields are read before either is
-written.
+A swap of two `bool` slots exchanges the two values and leaves the third slot as it was.
 ```maxon
 typealias Flags = Array with bool
 

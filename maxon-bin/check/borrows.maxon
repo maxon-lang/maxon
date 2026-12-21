@@ -54,14 +54,27 @@ function mayHoldBorrow(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns 
 	return k == ast.TypeKind.record or k == ast.TypeKind.unionTy or k == ast.TypeKind.typeParam or k == ast.TypeKind.builtinCursor or k == ast.TypeKind.builtinView or k.isBuiltin()
 end 'mayHoldBorrow'
 
+// borrowHolderWords says why the type argument arg holds a borrow, for the refusal of its standing for param. A type parameter
+// holds none itself: it may stand for a type that does, since the interface's 'where' bounds it, or since the extension of an
+// interface is checked once for every type that implements it.
+function borrowHolderWords(p ast.Project, ms ast.ModuleState, arg ast.TypeID, param ast.TypeID) returns String
+	let argName = nameOfType(p, ms: ms, t: arg)
+	if ast.typeKind(ms.types, reads: p.types, t: arg) != ast.TypeKind.typeParam then return "'{argName}' holds a borrow"
+	let owner = ast.typeEntry(ms.types, reads: p.types, t: arg).paramOwner
+	let because = "the interface '{nameOfType(p, ms: ms, t: owner)}' bounds it in its 'where'" if owner != ast.noType else "an extension of the interface '{nameOfType(p, ms: ms, t: ast.typeEntry(ms.types, reads: p.types, t: arg).boundAt(0).ifaceTy)}' is checked once for every type that implements it"
+	let paramOwner = ast.typeEntry(ms.types, reads: p.types, t: param).paramOwner
+	let paramWords = "'{nameOfType(p, ms: ms, t: paramOwner)}'" if paramOwner != ast.noType else "the type parameter '{nameOfType(p, ms: ms, t: param)}'"
+	return "'{argName}' may stand for a type that holds a borrow, because {because}, and {paramWords} stands only for types that hold none"
+end 'borrowHolderWords'
+
 // verifyBorrowFree refuses a type argument that holds a borrow for a type parameter that stands only for types that hold
 // none: the code over the parameter, checked once, may store, return or box its values.
 function verifyBorrowFree(c Checker, p ast.Project, mutates ms ast.ModuleState, pending PendingBorrowFreeList, mutates errs diag.ErrorList)
 	for i in 0 upto pending.count() 'each'
 		let holds = holdsBorrow(p, ms: ms, t: pending.get(i).arg)
 		if mayStandAt(p, ms: ms, param: pending.get(i).param, typeBorrows: holds, valueBorrows: false) then continue 'each'
-		let argName = nameOfType(p, ms: ms, t: pending.get(i).arg)
 		let paramName = nameOfType(p, ms: ms, t: pending.get(i).param)
-		checkFail(c.modID, off: pending.get(i).off, code: diag.errBorrowEscapes, msg: "'{argName}' holds a borrow, so it cannot stand for the type parameter '{paramName}', whose code may store, return or box its values; keep the value in a local and pass it to the functions that use it, or walk the collection with 'for'", errs: errs)
+		let holder = borrowHolderWords(p, ms: ms, arg: pending.get(i).arg, param: pending.get(i).param)
+		checkFail(c.modID, off: pending.get(i).off, code: diag.errBorrowEscapes, msg: "{holder}, so it cannot stand for the type parameter '{paramName}', whose code may store, return or box its values; keep the value in a local and pass it to the functions that use it, or walk the collection with 'for'", errs: errs)
 	end 'each'
 end 'verifyBorrowFree'

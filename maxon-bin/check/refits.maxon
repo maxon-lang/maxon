@@ -282,8 +282,8 @@ function fitJoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 end 'fitJoined'
 
 // readsReceiver is whether the name finds one instance method for a value of type t, which takes its receiver as a let.
-function readsReceiver(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
-	let method = uniqueMethod(c, p: p, ms: ms, t: t, name: name)
+function readsReceiver(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, t ast.TypeID, name String) returns bool
+	let method = probedMethod(c, p: p, ms: ms, t: t, name: name, node: call)
 	if method == ast.noFunc then return false
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
 	return not entry.isStatic and entry.selfConv == ast.Convention.convLet
@@ -300,7 +300,7 @@ function joinedReceiver(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let arg = ast.argValue(ms.tree(), id: ms.tree().listAt(argsRef, index: 0) as ast.NodeID)
 	let local = constantLetNamed(c, p: p, ms: ms, node: arg)
 	if local == ast.noLocal then return receiver
-	if not readsReceiver(c, p: p, ms: ms, t: receiver, name: name) then return receiver
+	if not readsReceiver(c, p: p, ms: ms, call: call, t: receiver, name: name) then return receiver
 	// The argument is not typed yet: the let it names is.
 	let declared = (try c.typing.locals.get(local as Count) otherwise panic("check: a name reads a local that is not declared")).ty
 	let off = offsetOf(c, p: p, ms: ms, node: call)
@@ -325,7 +325,7 @@ function writtenReceiver(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let literal = bareLiteral(p, ms: ms, value: obj, t: receiver)
 	if literal == 0 and constantLiteral(c, p: p, ms: ms, node: obj) == 0 then return receiver
 	let flat = typeIsAnonInt(ms.types, reads: p.types, t: ast.typeArgAt(ms.types, reads: p.types, t: receiver, index: 0))
-	if not readsReceiver(c, p: p, ms: ms, t: receiver, name: name) then return receiver
+	if not readsReceiver(c, p: p, ms: ms, call: call, t: receiver, name: name) then return receiver
 	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
 	for i in 0 upto ms.tree().listLen(argsRef) 'args'
 		let arg = ast.argValue(ms.tree(), id: ms.tree().listAt(argsRef, index: i) as ast.NodeID)

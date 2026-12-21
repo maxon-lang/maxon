@@ -136,8 +136,7 @@ end 'main'
 ```
 
 <!-- test: a-sunk-range-check-still-fires -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-Control. The counter walks below zero, so the range check's sunk panic block runs.
+Control. The counter walks below zero, so the conversion's `otherwise panic` handler, a sunk block, runs.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
@@ -147,25 +146,26 @@ function walkDown(a WordArray, start Word) returns Word
 	var t = 0 as Word
 	var i = start
 	while i > -2 'down'
-		t = t + (try a.get(i as ElementIndex) otherwise 0)
+		let k = try i as ElementIndex otherwise panic("out of range")
+		t = try t + (try a.get(k) otherwise 0) otherwise panic("out of range")
 		i = i - 1
 	end 'down'
 	return t
 end 'walkDown'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 1 to 3 'seed'
 		a.push(i)
 	end 'seed'
-	return walkDown(a, start: 2)
+	return try walkDown(a, start: 2) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 2
 ```
 ```stderr
-panic at a-sunk-range-check-still-fires.test:9: Range check failed: value outside typealias 'ElementIndex'
+panic at a-sunk-range-check-still-fires.test:10: out of range
 Stack trace:
   in walkDown
   in main
@@ -173,7 +173,6 @@ Stack trace:
 ```
 
 <!-- test: a-sunk-panic-handler-still-fires -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 Control. The sixth index is past the end, so the sunk `otherwise panic` handler runs.
 ```maxon
 typealias Word = int(i64.min to i64.max)
@@ -183,24 +182,24 @@ typealias WordArray = Array with Word
 function total(a WordArray, n Count) returns Word
 	var t = 0 as Word
 	for i in 0 upto n 'each'
-		t = t + (try a.get(i) otherwise panic("total: index {i} is past the end"))
+		t = try t + (try a.get(i) otherwise panic("total: index {i} is past the end")) otherwise panic("out of range")
 	end 'each'
 	return t
 end 'total'
 
 function main() returns ExitCode
-	let a = WordArray.create(0)
+	var a = WordArray.create(0)
 	for i in 1 to 5 'seed'
 		a.push(i)
 	end 'seed'
-	return total(a, n: 6)
+	return try total(a, n: 6) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 2
 ```
 ```stderr
-panic at a-sunk-panic-handler-still-fires.test:8: total: index 5 is past the end
+panic at a-sunk-panic-handler-still-fires.test:9: total: index 5 is past the end
 Stack trace:
   in total
   in main

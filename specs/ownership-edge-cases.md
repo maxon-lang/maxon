@@ -1,14 +1,16 @@
 ---
 feature: ownership-edge-cases
 status: experimental
-keywords: [refcount, memory, ownership, destructor, cleanup]
+keywords: [ownership, move, drop, memory, destructor, cleanup]
 category: memory-safety
 ---
 
 # Ownership & Memory Management Edge Cases
 
-Tests for the refcount-based memory manager, ordered from simple to complex.
-Uses `MmTrace: true` so the trace log verifies correct incref/decref/free behaviour.
+Tests for the ownership accounting of the memory manager, ordered from simple to complex. A value has one
+owner and is freed once, when its owner goes: at the end of a scope, at a `return`, `break` or `continue`, on
+an error edge, or when it is replaced. Each case runs under the suite's leak gate, so a value freed twice or
+never fails it.
 
 ## Tests
 
@@ -36,7 +38,7 @@ end 'main'
 ```
 
 <!-- test: rc-alias-incref -->
-Aliasing a struct increfs it; both variables share refcount and object is freed once.
+Binding a struct to a second name moves it; the value is read through the new name and freed once, at the end of its scope.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -59,7 +61,7 @@ end 'main'
 ```
 
 <!-- test: rc-reassign-decrefs-old -->
-Reassigning a var decrefs the old object immediately; the old object must be freed before scope exit.
+Reassigning a var drops the old value immediately; the old value is freed before scope exit.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -109,7 +111,7 @@ end 'main'
 ```
 
 <!-- test: rc-return-transfers-ownership -->
-Returning a struct skips its decref; caller receives ownership and frees it at its own scope exit.
+Returning a struct moves it to the caller, which frees it at its own scope exit.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -136,7 +138,7 @@ end 'main'
 ```
 
 <!-- test: rc-alias-survives-reassign -->
-Aliased reference keeps object alive when the original var is reassigned.
+A value moved into a second name stays alive when the original var is assigned a new value.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -188,7 +190,7 @@ end 'main'
 ```
 
 <!-- test: rc-break-frees-before-exit -->
-Struct allocated before a break is decref'd before the loop block is exited.
+A struct allocated before a break is freed before the loop block is exited.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -217,7 +219,7 @@ end 'main'
 ```
 
 <!-- test: rc-continue-frees-before-restart -->
-Struct allocated before a continue is decref'd before the loop restarts.
+A struct allocated before a continue is freed before the loop restarts.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -317,7 +319,7 @@ end 'main'
 ```
 
 <!-- test: rc-field-overwrite-decrefs-old -->
-Overwriting a struct field via a method decrefs the old field value and increfs the new one.
+Overwriting a struct field via a method drops the old field value and moves the new one in.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -390,7 +392,7 @@ end 'main'
 ```
 
 <!-- test: rc-container-push-incref -->
-Pushing a struct into an array increfs it; after the local var leaves scope the element still lives.
+Pushing a struct into an array moves it in; the element lives as long as the array does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -446,7 +448,7 @@ end 'main'
 ```
 
 <!-- test: rc-container-overwrite-decrefs-old -->
-Setting an element at an existing index must decref the old element and incref the new one.
+Setting an element at an existing index drops the old element and moves the new one in.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -473,7 +475,7 @@ end 'main'
 ```
 
 <!-- test: rc-container-clear-decrefs-all -->
-Clearing an array decrefs every element; all elements freed when rc hits 0.
+Clearing an array drops every element; each is freed once.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -501,7 +503,7 @@ end 'main'
 ```
 
 <!-- test: rc-container-scope-exit-decrefs-elements -->
-When a container holding struct elements goes out of scope, all elements are decref'd.
+When a container holding struct elements goes out of scope, all elements are freed.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -567,7 +569,7 @@ end 'main'
 ```
 
 <!-- test: rc-insert-in-middle-no-leak -->
-Insert at index 0 into an existing array; shiftRight zeroes the gap so no double-free occurs.
+Insert at index 0 into an existing array; the elements above slide up one slot and none is freed twice.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -597,7 +599,7 @@ end 'main'
 ```
 
 <!-- test: rc-remove-middle-no-double-free -->
-Removing the middle element from an array; shiftLeft zeroes the trailing slot so setLength does not double-decref.
+Removing the middle element from an array; the elements above slide down one slot and none is freed twice.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -659,7 +661,7 @@ end 'main'
 ```
 
 <!-- test: rc-return-from-inner-block-cleanup -->
-Returning from inside a nested block must decref all locals in every enclosing block before returning.
+Returning from inside a nested block must free all locals in every enclosing block before returning.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -689,7 +691,7 @@ end 'main'
 ```
 
 <!-- test: rc-return-container-element -->
-Getting an element from a container and returning it; element rc stays above 0 while container is freed.
+Taking an element from a container and returning it; the returned element outlives the container.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -749,7 +751,7 @@ end 'main'
 ```
 
 <!-- test: rc-enum-struct-payload-freed -->
-A enum case with a struct-typed associated value; when the enum is freed its payload must be decref'd.
+An enum case with a struct-typed payload; when the enum is freed its payload is freed too.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -783,7 +785,7 @@ end 'main'
 ```
 
 <!-- test: rc-closure-env-freed -->
-Closure environment block is allocated as a struct and freed when the closure variable goes out of scope.
+A closure is freed when the closure variable goes out of scope, together with what it owns.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -804,7 +806,7 @@ end 'main'
 ```
 
 <!-- test: rc-closure-captures-struct -->
-Closure captures a struct variable by address; the closure env is freed at scope exit but the original struct lives on.
+A closure that reads a struct variable it captures; the closure is freed at scope exit and the struct is freed once.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -857,9 +859,8 @@ end 'main'
 99
 ```
 
-<!-- test: rc-managed-list-insert-incref -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-Inserting a struct into a managed list increfs the value; the node holds the reference.
+<!-- test: a-list-owns-the-value-prepended-to-it -->
+Prepending a struct to a `List` moves it in; the list owns the value and the first element reads it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -871,22 +872,22 @@ type Token
 	end 'create'
 end 'Token'
 
-typealias TokenManagedList = __ManagedList with Token
+typealias TokenList = List with Token
 
 function main() returns ExitCode
-	let managedList = TokenManagedList.create()
-	let t = Token.create(7)
-	let node = managedList.insertFirst(t)
-	return node.value().id
+	var list = TokenList.create()
+	list.prepend(Token.create(7))
+	let first = try list.first() otherwise panic("empty")
+	return try first.id as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 7
 ```
 
-<!-- test: rc-managed-list-remove-decrefs -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-Removing a node from a managed list transfers ownership; value is freed when the result var leaves scope.
+<!-- test: a-list-hands-over-the-value-it-removes -->
+Removing an element from a `List` transfers ownership to the caller; the value is freed when the result
+leaves its scope, and the list no longer holds it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -898,22 +899,21 @@ type Token
 	end 'create'
 end 'Token'
 
-typealias TokenManagedList = __ManagedList with Token
+typealias TokenList = List with Token
 
 function main() returns ExitCode
-	let managedList = TokenManagedList.create()
-	let node = managedList.insertFirst(Token.create(9))
-	let removed = managedList.remove(node)
-	return removed.id + managedList.count()
+	var list = TokenList.create()
+	list.prepend(Token.create(9))
+	let removed = try list.removeFirst() otherwise panic("empty")
+	return try (removed.id + list.count() as Integer) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 9
 ```
 
-<!-- test: rc-managed-list-clear-decrefs-all -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-Clearing a managed list decrefs every node value; all values freed when rc hits 0.
+<!-- test: clearing-a-list-drops-every-value -->
+Clearing a `List` drops every element; each value is freed once and the list reads empty.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -925,24 +925,24 @@ type Token
 	end 'create'
 end 'Token'
 
-typealias TokenManagedList = __ManagedList with Token
+typealias TokenList = List with Token
 
 function main() returns ExitCode
-	let managedList = TokenManagedList.create()
-	managedList.insertLast(Token.create(1))
-	managedList.insertLast(Token.create(2))
-	managedList.insertLast(Token.create(3))
-	managedList.clear()
-	return managedList.count()
+	var list = TokenList.create()
+	list.append(Token.create(1))
+	list.append(Token.create(2))
+	list.append(Token.create(3))
+	list.clear()
+	return try list.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 0
 ```
 
-<!-- test: rc-managed-list-node-set-value-decrefs-old -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-Calling `setValue` on a managed list node decrefs the old value and increfs the new one.
+<!-- test: a-cell-replace-drops-the-old-value -->
+Replacing the value a `Cell` holds drops the old value and moves the new one in; the cell then reads
+the new value.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -954,13 +954,14 @@ type Token
 	end 'create'
 end 'Token'
 
-typealias TokenManagedList = __ManagedList with Token
+typealias TokenCell = Cell with Token
 
 function main() returns ExitCode
-	let managedList = TokenManagedList.create()
-	let node = managedList.insertFirst(Token.create(1))
-	node.setValue(Token.create(99))
-	return node.value().id
+	var cell = TokenCell.create("holder")
+	cell.fill(Token.create(1))
+	cell.replace(Token.create(99))
+	let held = cell.held()
+	return try held.id as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -968,7 +969,7 @@ end 'main'
 ```
 
 <!-- test: rc-for-in-elem-decrefed -->
-In a for-in loop over a struct array each element reference is decref'd at the end of the loop body.
+In a for-in loop over a struct array each element is lent to the body and freed once, with the array.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -999,7 +1000,7 @@ end 'main'
 ```
 
 <!-- test: rc-multiple-aliases-freed-once -->
-Three aliases to the same object; the object is freed exactly once when the last alias leaves scope.
+The original and two clones are three separate values; each is freed exactly once when its scope ends.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1094,9 +1095,7 @@ end 'main'
 ```
 
 <!-- test: rc-return-struct-literal -->
-Returning a struct literal directly from a function must transfer ownership at rc=1.
-The callee constructs the struct (rc=0), increfs it for the assignment, and transfers
-ownership to the caller via KeepVars. The caller must not incref again.
+Returning a struct literal directly from a function moves it to the caller, which frees it once.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1123,9 +1122,8 @@ end 'main'
 ```
 
 <!-- test: rc-return-struct-with-managed-field -->
-Returning a struct whose field is a shared managed reference. The callee increfs
-the shared field when storing it, and transfers the outer struct at rc=1.
-The caller must decref the outer struct, which cascades to decref the managed field.
+Returning a struct whose field is a clone of a value the caller still owns. The callee builds the struct and moves it
+to the caller; the caller frees the struct, which frees the field, and the original value is freed once as well.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1160,7 +1158,7 @@ end 'main'
 ```
 
 <!-- test: rc-list-scope-cleanup -->
-List (struct owning a managed list field) must walk and decref managed list node values on scope exit.
+List (a struct owning a managed list field) must free the values of its list on scope exit.
 ```maxon
 typealias StringList = List with String
 
@@ -1191,7 +1189,7 @@ end 'main'
 ```
 
 <!-- test: rc-char-single-alloc-freed -->
-Single character allocated and freed in the same function scope; Character + child __ManagedMemory both cleaned up.
+A single character is created and freed in the same function scope.
 ```maxon
 function main() returns ExitCode
 	let c = 'A'
@@ -1203,7 +1201,7 @@ end 'main'
 ```
 
 <!-- test: rc-char-alias-incref -->
-Aliasing a character increfs it; both variables share the same Character object.
+Cloning a character gives a second Character; each is freed once.
 ```maxon
 function main() returns ExitCode
 	let a = 'X'
@@ -1216,7 +1214,7 @@ end 'main'
 ```
 
 <!-- test: rc-char-reassign-decrefs-old -->
-Reassigning a character var decrefs and frees the old Character (with its managed child) before storing the new one.
+Reassigning a character var frees the old Character before storing the new one.
 ```maxon
 function main() returns ExitCode
 	var c = 'A'
@@ -1261,7 +1259,7 @@ end 'main'
 ```
 
 <!-- test: rc-tuple-primitive-freed -->
-A tuple of primitives is heap-allocated and freed at scope exit.
+A tuple of primitives is created and dropped at scope exit.
 ```maxon
 function main() returns ExitCode
 	let t = (10, 32)
@@ -1273,7 +1271,7 @@ end 'main'
 ```
 
 <!-- test: rc-tuple-alias-incref -->
-Aliasing a tuple increfs it; both variables share the same tuple object.
+Binding a tuple to a second name moves it; both elements read through the new name.
 ```maxon
 function main() returns ExitCode
 	let a = (3, 7)
@@ -1286,7 +1284,7 @@ end 'main'
 ```
 
 <!-- test: rc-tuple-reassign-decrefs-old -->
-Reassigning a tuple var decrefs the old tuple before storing the new one.
+Reassigning a tuple var drops the old tuple before storing the new one.
 ```maxon
 function main() returns ExitCode
 	var t = (1 as FullRangeInt, 2 as FullRangeInt)
@@ -1299,7 +1297,7 @@ end 'main'
 ```
 
 <!-- test: rc-tuple-with-string-freed -->
-A tuple containing a managed type (String); the destructor must cascade to decref the String field.
+A tuple containing a managed type (String); dropping the tuple frees the String field.
 ```maxon
 function main() returns ExitCode
 	let t = (42, "hello")
@@ -1311,15 +1309,8 @@ end 'main'
 ```
 
 <!-- test: rc-tuple-return-transfers-ownership -->
-Returning a tuple hands the caller a fully-owned value, with no reference left behind for
-either side to release twice or forget to release once.
-
-For a tuple of two primitives — as here — it does so by transferring no ownership at all: the
-pair fits in two registers, so `makePair` copies the halves into them and never allocates a
-record. There is nothing to own. A tuple outside that gate (three fields, a heap-typed field, a
-throwing or address-taken function) is still built on the heap and its reference still moves to
-the caller. Both conventions produce 8; the ownership rule is the same because in the first one
-there is no ownership to get wrong.
+Returning a tuple hands the caller a fully-owned value, so the caller releases it exactly once and nothing is released twice or forgotten.
+Both a tuple of two primitives and a larger one give 8 here; the ownership rule is the same.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1337,7 +1328,7 @@ end 'main'
 ```
 
 <!-- test: rc-tuple-destructuring-cleanup -->
-Destructuring a tuple frees the tuple wrapper while the bindings remain live.
+Destructuring a tuple binds its parts, which stay live, and the tuple itself is released once.
 ```maxon
 function main() returns ExitCode
 	let t = (10, 20)
@@ -1399,7 +1390,7 @@ end 'main'
 ```
 
 <!-- test: rc-tuple-return-destructure-no-crash -->
-Returning a tuple from a function and destructuring it must not crash: a cleanup that decref'd the already-freed tuple would segfault.
+Returning a tuple from a function and destructuring it must not crash or release the tuple twice.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1417,7 +1408,7 @@ end 'main'
 ```
 
 <!-- test: rc-enum-char-rawvalue-from-function -->
-Returning an enum's char rawValue through a function must not underflow the refcount: the returned value is a raw constant, not a managed allocation, so releasing it as one would underflow.
+Returning an enum's char rawValue through a function must not release it: the returned value is a constant, not an allocation of its own, so releasing it would free what the enum still holds.
 ```maxon
 enum Grade
 	excellent = 'A'
@@ -1443,7 +1434,7 @@ end 'main'
 ```
 
 <!-- test: rc-enum-name-from-function -->
-Returning an enum's .name (String) through a function must not underflow the refcount: the returned string is a raw constant, so decrementing it as a managed allocation would underflow.
+Returning an enum's .name (String) through a function must not release it: the returned string is a constant, so freeing it as an allocation would be a double release.
 ```maxon
 enum Direction
 	north
@@ -1470,7 +1461,7 @@ end 'main'
 ```
 
 <!-- test: rc-enum-string-rawvalue-from-function -->
-Returning a string-backed enum's rawValue through a function must not underflow the refcount. Same root cause as the char variant: raw constant treated as managed allocation.
+Returning a string-backed enum's rawValue through a function must not release it. Same hazard as the char variant: a constant freed as an allocation.
 ```maxon
 enum Planet
 	earth = "Earth"
@@ -1496,7 +1487,7 @@ end 'main'
 ```
 
 <!-- test: rc-discarded-self-return -->
-When a self-returning method's result is discarded, the refcount must remain balanced: a cleanup that double-decref'd the struct would segfault.
+When a self-returning method's result is discarded, the struct is released once: a second release would fault.
 ```maxon
 typealias Count = int(i64.min to i64.max)
 
@@ -1524,7 +1515,7 @@ end 'main'
 ```
 
 <!-- test: rc-borrow-field-from-param -->
-Extracting and returning a struct field from a borrowed parameter must not crash: a cleanup that decref'd the returned borrowed field would segfault after printing the correct output.
+Extracting and returning a struct field from a borrowed parameter must not crash: the returned field is the caller's value, so releasing it as a fresh one would fault after printing the correct output.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1635,7 +1626,7 @@ end 'main'
 ```
 
 <!-- test: rc-nested-struct-clone-no-leak -->
-Cloning a struct with a nested struct field must not leak the inner clone: the cloned Inner must reach refcount 0 when the Outer cascade frees it.
+Cloning a struct with a nested struct field must not leak the inner clone: it is freed when the Outer is.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1702,7 +1693,7 @@ hello there
 ```
 
 <!-- test: rc-string-replacefirst-no-leak -->
-String.replaceFirst must not leak internal working allocations. The intermediate ManagedMemory and Buffer created during the replacement must be freed.
+String.replaceFirst must not leak internal working allocations: the intermediate values made during the replacement must be freed.
 ```maxon
 function main() returns ExitCode
 	let s = "hello world"
@@ -1719,7 +1710,7 @@ hell0 world
 ```
 
 <!-- test: rc-string-concat-loop-no-leak -->
-Repeatedly appending strings in a loop must not leak memory. Each append grows the buffer in-place; any old buffer freed during reallocation must be properly cleaned up.
+Repeatedly extending a string in a loop must not leak memory. Each interpolation grows the buffer in place; any old buffer freed during reallocation must be properly cleaned up.
 ```maxon
 function main() returns ExitCode
 	var s = ""
@@ -1737,7 +1728,7 @@ end 'main'
 ```
 
 <!-- test: rc-string-slice-no-leak -->
-String.slice must not leak internal allocations. The slice operation creates managed memory that must be properly tracked and freed.
+String.slice must not leak internal allocations.
 ```maxon
 function main() returns ExitCode
 	let s = "hello world"
@@ -1756,7 +1747,7 @@ hello
 ```
 
 <!-- test: rc-enum-name-no-leak -->
-Accessing enum .name must not leak. The getName function allocates a String wrapper around the name data; both the wrapper and its managed memory must be freed.
+Accessing enum .name must not leak.
 ```maxon
 enum Color
 	Red
@@ -1780,7 +1771,7 @@ Green
 ```
 
 <!-- test: rc-enum-name-reassign-no-leak -->
-Accessing enum .name after reassignment must not leak. Both the old and new enum name string allocations must be properly freed.
+Accessing enum .name after reassignment must not leak. Both the old and new name strings must be freed.
 ```maxon
 enum Status
 	pending
@@ -1803,7 +1794,7 @@ done
 ```
 
 <!-- test: rc-array-of-structs-get-no-leak -->
-Getting a struct from an array via try/otherwise must not leak. When the array is freed, its element destructors must decref all contained structs.
+Getting a struct from an array via try/otherwise must not leak. When the array is freed, each struct it holds is freed.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1828,7 +1819,7 @@ end 'main'
 ```
 
 <!-- test: rc-array-of-structs-literal-no-leak -->
-Creating an array literal of structs must not leak. All struct elements must be decreffed when the array is freed.
+Creating an array literal of structs must not leak. All struct elements are freed when the array is freed.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1855,7 +1846,7 @@ end 'main'
 ```
 
 <!-- test: rc-struct-field-overwrite-in-if-no-leak -->
-Assigning a new struct to a struct field inside an if block must decref the old value and not leak the old struct's managed children (e.g., arrays).
+Assigning a new struct to a struct field inside an if block drops the old value and must not leak the old struct's managed children (e.g., arrays).
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1900,7 +1891,7 @@ end 'main'
 ```
 
 <!-- test: rc-map-string-keys-no-leak -->
-A map with string keys must free all string key allocations when the map is destroyed. The string used as a key is increffed into the map's key array; when the map is freed, these strings must be decreffed.
+A map with string keys frees every key when the map is dropped. A string used as a key is moved into the map.
 ```maxon
 function main() returns ExitCode
 	let m = ["hello": 42]
@@ -1912,7 +1903,7 @@ end 'main'
 ```
 
 <!-- test: rc-map-string-keys-multiple-no-leak -->
-A map with multiple string keys must free all key and value allocations. Each insert increfs the key string; the map destructor must decref all of them.
+A map with multiple string keys frees all keys and values when the map is dropped.
 ```maxon
 function main() returns ExitCode
 	let m = ["a": 1, "b": 2, "c": 3]
@@ -1927,7 +1918,7 @@ end 'main'
 ```
 
 <!-- test: rc-closure-capture-string-no-crash -->
-A closure that captures a string variable must properly manage the string's refcount. The closure environment holds a reference to the string; when the environment is freed, it must decref the string without crashing.
+A closure that captures a string variable owns it: the string is freed with the closure, once and without crashing.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1951,9 +1942,8 @@ end 'main'
 hello
 ```
 
-<!-- test: rc-managed-list-remove-single-no-leak -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-Removing a node from a managed list must properly decref the node's value. The managed list node itself and the stored value must both be freed.
+<!-- test: removing-the-only-value-of-a-list-leaves-nothing-to-leak -->
+Removing the only element of a `List` and dropping the result frees the value and leaves the list empty.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1965,13 +1955,13 @@ type Item
 	end 'create'
 end 'Item'
 
-typealias ItemManagedList = __ManagedList with Item
+typealias ItemList = List with Item
 
 function main() returns ExitCode
-	let managedList = ItemManagedList.create()
-	let node = managedList.insertFirst(Item.create(50))
-	managedList.remove(node)
-	return managedList.count()
+	var list = ItemList.create()
+	list.prepend(Item.create(50))
+	_ = try list.removeFirst() otherwise panic("empty")
+	return try list.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -1995,7 +1985,7 @@ end 'main'
 ```
 
 <!-- test: rc-array-append-no-leak -->
-Array.append must not leak. Appending one array to another must properly manage the element storage and not leak the source array's data.
+Array.append must not leak. Appending one array to another must not leak the source array's elements.
 ```maxon
 function main() returns ExitCode
 	var a = FullRangeIntArray from [1, 2, 3]
@@ -2045,7 +2035,7 @@ end 'main'
 ```
 
 <!-- test: rc-custom-hashable-map-key-no-leak -->
-A map using a custom Hashable struct as key must not leak. The map's internal arrays (keys, values, states) and all managed elements must be freed.
+A map using a custom Hashable struct as key must not leak: every key and value is freed when the map is dropped.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2078,13 +2068,10 @@ end 'main'
 ```
 
 <!-- test: may-return-arg-owned-result-no-over-release -->
-A function that returns its parameter on one path and a freshly-allocated OWNING box
-on another (`pickOr`: `return fallback` vs `return Tag.named(...)`) is a *mixed* returner
-whose call result owns a `+1`. When the caller passes a fresh box as that argument and the
-return-the-param path fires, the result ALIASES the argument. The caller releases BOTH the
-box argument and the result, so it must first ACQUIRE-AND-KEEP its own reference — else the
-box is decref'd twice — `mm_drop`'d as the argument AND `decref`'d as the aliasing result.
-Summing across both the alias path and the fresh-box path must complete cleanly.
+A function that returns its parameter's clone on one path and a freshly built union value on another
+(`pickOr`: `return fallback.clone()` vs `return Tag.named(...)`) hands the caller an owned value on
+every path. The caller owns the result however it was made, and the argument is its own value, so each of the
+two is freed once. Summing across the clone path and the fresh-value path must complete cleanly.
 ```maxon
 typealias N = int(0 to u64.max)
 
@@ -2130,17 +2117,11 @@ sum=9
 ```
 
 <!-- test: rc-snapshot-list-field-then-overwrite-no-uaf -->
-Snapshotting a struct's `List` field into a local, then overwriting that field with a
-fresh list, then iterating the SNAPSHOT (`let old = buf.ops; buf.ops = IntList.create();
-for x in old ...`). Overwriting `buf.ops` decrefs the old list. The snapshot `old` is an
-interior borrow of the old list, so its liveness must span the whole loop — otherwise the
-overwrite frees the old list while `for x in old` still walks it (use-after-free), and scope
-cleanup then decrefs it a second time (double-free). The compiler's own `IrModule.compactOps` has
-this shape: `let oldOps = block.opRefs; block.opRefs = WordList.create(); for x in oldOps`.
-Two halves hold it — InsertRefcounts recognizes the field-overwrite as case (c) and acquires
-the live borrow even though `lowerFieldStore` already emits the decref-old, and StdLiveness roots
-the managed field-load snapshot at itself so the acquired borrow outlives the loop. The sum must
-be computed from the original three elements.
+Snapshotting a struct's `List` field into a local with `clone()`, then overwriting that field with a fresh
+list, then iterating the SNAPSHOT (`let old = buf.ops.clone(); buf.ops = IntList.create(); for x in old ...`).
+The overwrite drops the old list; the snapshot is a list of its own, so it is still whole while `for x in old`
+walks it and is freed once at the end of the function. The sum must be computed from the original three
+elements.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2182,13 +2163,11 @@ total=6
 ```
 
 <!-- test: borrowed-aggregate-forwarded-to-a-consuming-callee -->
-⭐⭐ **TRANSITIVE CONSUME: A BORROWED AGGREGATE AT A CONSUMING ARGUMENT POSITION TAKES ITS OWN REFERENCE**
-(user ruling). `Box.create` stores its parameter into a field, so the analysis marks that
-position CONSUMED; `twice`'s own `item` is only ever FORWARDED, so nothing marks it consumed and it stays
-borrowed. The answer is a refcount rather than a call-graph fixpoint: each box becomes a second owner, `item` is NOT poisoned (so
-the second `Box.create` and the later `item.n` are both legal), and each box's destructor releases exactly
-the reference its own construction took. Runs under the suite's leak gate, so an over-release or a leak
-fails it.
+A borrowed aggregate forwarded to a position that stores it takes its own copy. `Box.create` stores a clone of its
+parameter in a field, and `twice`'s own `item` is only ever forwarded, so it stays borrowed: each box owns
+the copy its own construction made, `item` is not moved (so the second `Box.create` and the later `item.n` are
+both legal), and each box's drop frees exactly its own copy. Runs under the suite's leak gate, so a double
+release or a leak fails it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2228,11 +2207,9 @@ end 'main'
 ```
 
 <!-- test: borrowed-field-read-moved-into-durable-storage -->
-The DIRECT half of the same rule, one call boundary in: `Self{item: other.item}` moves a value into durable
-storage in THIS frame rather than handing it to a callee that will. `other.item` is a borrowed field read —
-a struct has no `clone`, so the fresh box cannot take sole ownership of it — and the same co-ownership
-answers it, through the same door (`Parser.coOwnBorrowedForConsume`). The two doors are one rule, which is what keeps `f(x)` and `Self{f: x}` from
-disagreeing about the same value. The shared `Item` is released once by each holder and freed exactly once.
+The direct half of the same rule, one call boundary in: `Self{item: other.item.clone()}` stores a value in
+durable storage in THIS frame rather than handing it to a callee that will. `other.item` is a borrowed field
+read, so the fresh box takes a clone of it; the two holders own one `Item` each and each is freed exactly once.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2268,18 +2245,13 @@ end 'main'
 
 
 <!-- test: rc-repeated-self-append -->
-Appending a string to ITSELF: the source of the blit IS the buffer the grow has just replaced, so a
-copy that reads the pre-grow pointer reads freed memory and the string silently ends in the freed
-block's contents rather than its own. Every round must double the string.
+Extending a string with ITSELF: the source of the copy IS the buffer the grow has just replaced, so a copy
+that reads the pre-grow pointer reads freed memory and the string silently ends in the freed block's contents
+rather than its own. Every round must double the string.
 
-⭐⭐ **THREE ROUNDS, AND THE THIRD IS THE ONLY ONE THAT REACHES THE HAZARD.** The second grow does NOT
-free the block it copies from. The arithmetic says why.
-Growth is `2 * requiredLen` and the grow test is `capacity < requiredLen`, so round 1 detaches an `.rdata`
-literal onto an owned buffer and frees NOTHING (there was no owed allocation), leaving `len 6, cap 12`;
-round 2 needs exactly 12, `12 < 12` is false, so it appends IN PLACE and frees nothing either. Round 3 is
-the first whose owed base is the record's own buffer. ⇒ a case of one or two rounds, such as
-`string-type-2.md`'s one-round `string-append-self`, cannot fail on this hazard.
-The third round is what makes this case pin its own claim.
+Three rounds: the first grow moves a literal onto an owned buffer and frees nothing, the second still fits the
+buffer it has, and the third is the first whose source is the record's own buffer, so a case of one or two
+rounds cannot fail on this hazard.
 ```maxon
 function main() returns ExitCode
 	var s = "abc"
@@ -2304,15 +2276,13 @@ D=done
 ```
 
 <!-- test: rc-clone-survives-the-source-growing -->
-`clone()` promises an INDEPENDENT string. Independence has two halves, and the second one is
-the easy one to lose: writing to the clone must not touch the original, AND the original
-growing must not touch the clone. A clone that merely VIEWS the original's bytes keeps the
-first promise and breaks the second — the original's next `append` reallocates and frees the
-very block the clone points at, and the clone silently reads the freed block afterwards.
+`clone()` promises an INDEPENDENT string. Independence has two halves: writing to the clone must not touch the
+original, AND the original growing must not touch the clone. A clone that merely VIEWS the original's bytes keeps
+the first promise and breaks the second: the original's next extension reallocates and frees the very block the
+clone points at, and the clone silently reads the freed block afterwards.
 
-The string must OWN its buffer for the grow to free anything (a literal lives in read-only
-data, which is never freed), so it is appended to once before the clone is taken. It must also
-be long enough not to be carried inline.
+The string must OWN its buffer for the grow to free anything (a literal is never freed), so it is extended once
+before the clone is taken. It must also be long enough not to be carried inline.
 ```maxon
 function main() returns ExitCode
 	var s = "0123456789abcdefghijABCDEFGHIJ"
@@ -2333,13 +2303,10 @@ source=0123456789abcdefghijABCDEFGHIJ+TAIL|35
 ```
 
 <!-- test: rc-append-a-clone-of-self -->
-The same aliasing as `rc-repeated-self-append`, one step removed: the source of the append is
-not the receiver's record but a SECOND record over the receiver's bytes. Growing the receiver
-frees those bytes, so an append that copies from wherever the clone points copies from a freed
-block — and the appended half comes out as the allocator's leftovers rather than the string.
-Re-reading the source record's buffer pointer after the grow does not help here, because that
-pointer belongs to a record the grow never updated. What makes it right is that the clone owns
-its own bytes.
+The same hazard as `rc-repeated-self-append`, one step removed: the source of the extension is not the receiver's
+record but a SECOND record over the receiver's bytes. Growing the receiver frees those bytes, so a copy from
+wherever the clone points copies from a freed block, and the appended half comes out as the allocator's
+leftovers rather than the string. What makes it right is that the clone owns its own bytes.
 ```maxon
 function main() returns ExitCode
 	var s = "0123456789abcdefghijABCDEFGHIJ"
@@ -2360,8 +2327,8 @@ end 'main'
 ```
 
 <!-- test: rc-alias-survives-inner-scope -->
-An outer `var` rebound to an inner block's allocation must keep that allocation alive past the
-block's exit: the inner scope releases the binding, not the object the outer one now owns.
+An outer `var` assigned a value from an inner block must keep that value alive past the block's exit: the inner
+scope ends the binding, which has given its value away, and not the value the outer one now owns.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2412,8 +2379,7 @@ end 'main'
 ```
 
 <!-- test: rc-struct-field-store -->
-Storing a parameter into a field is a durable store, so the field must take a reference the
-callee's scope exit cannot take back.
+Storing a parameter's clone into a field gives the field a value of its own, which the callee's scope exit cannot take back.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2481,8 +2447,8 @@ end 'main'
 ```
 
 <!-- test: rc-decref-reclaims-inner-scope -->
-The inner alias holds the outer variable's original object alive across the outer variable being
-reassigned, so the read through the alias must see the old value, not freed memory.
+The inner name takes the outer variable's original value and keeps it alive across the outer variable being
+reassigned, so the read through the inner name sees the old value, not freed memory.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2710,7 +2676,6 @@ end 'main'
 ```
 
 <!-- test: rc-release-on-error-propagation -->
-<!-- skip: language difference: a word the grammar uses is reserved, so it names no function, case or type, where maxon reads it as a name there (docs/DIFFERENCES.md: The reserved words are exactly the keywords the grammar uses) -->
 Propagating an error out of a frame exits that frame's scope, so allocations made before the
 throwing call are freed on the way out.
 ```maxon
@@ -2724,8 +2689,8 @@ type Resource
 	end 'create'
 end 'Resource'
 
-enum ResourceError
-	case notFound
+enum ResourceError implements Error
+	notFound
 end 'ResourceError'
 
 function loadResource() returns Resource throws ResourceError
@@ -2735,14 +2700,14 @@ end 'loadResource'
 function process() returns Integer throws ResourceError
 	let marker = Resource.create(42)
 	let res = try loadResource()
-	return res.id + marker.id
+	return try res.id + marker.id otherwise panic("out of range")
 end 'process'
 
 function main() returns ExitCode
 	let result = try process() otherwise 'err'
 		return 99
 	end 'err'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2750,7 +2715,6 @@ end 'main'
 ```
 
 <!-- test: rc-release-on-error-propagation-in-block -->
-<!-- skip: language difference: a word the grammar uses is reserved, so it names no function, case or type, where maxon reads it as a name there (docs/DIFFERENCES.md: The reserved words are exactly the keywords the grammar uses) -->
 The throwing call sits inside a nested block, so the error edge must unwind every intermediate
 scope as well as the function's own.
 ```maxon
@@ -2764,8 +2728,8 @@ type Wrapper
 	end 'create'
 end 'Wrapper'
 
-enum LookupError
-	case missing
+enum LookupError implements Error
+	missing
 end 'LookupError'
 
 function failingLookup() returns Integer throws LookupError
@@ -2775,9 +2739,9 @@ end 'failingLookup'
 function compute(flag Integer) returns Integer throws LookupError
 	let w = Wrapper.create(flag)
 	if w.val > 0 'positive'
-		let inner = Wrapper.create(w.val * 2)
+		let inner = Wrapper.create(try w.val * 2 otherwise panic("out of range"))
 		let result = try failingLookup()
-		return result + inner.val
+		return try result + inner.val otherwise panic("out of range")
 	end 'positive'
 	return 0
 end 'compute'
@@ -2786,7 +2750,7 @@ function main() returns ExitCode
 	let result = try compute(5) otherwise 'err'
 		return 77
 	end 'err'
-	return result
+	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -2854,8 +2818,8 @@ scan 3 done
 ```
 
 <!-- test: rc-generic-function-with-scope-ops -->
-Scope-enter, scope-exit and move ops live in the body a monomorphization clones, so the cloner
-must carry them across; a clone that drops them leaves the instantiation with no cleanup at all.
+The scope ends a generic function makes, its moves and its drops, are carried by every instantiation of it; an instantiation
+that dropped them would leave no cleanup at all.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

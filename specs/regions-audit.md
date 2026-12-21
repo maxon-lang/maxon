@@ -1,7 +1,7 @@
 ---
 feature: regions-audit
 status: experimental
-keywords: [modify, window, interface, function value, send, immutable, spawn, capture, indirect call]
+keywords: [freeze, frozen, interface, function value, spawn, consumes, promise, indirect call]
 category: semantics
 ---
 
@@ -9,31 +9,26 @@ category: semantics
 
 ## Documentation
 
-Each case below is a program the stage-B audit found accepted where the rulings refuse it. Nested `modify`
-windows keep every enclosing window's root read-only; a result through an interface requirement or a function
-value is read-only; a direct send that waits without end is refused inside a window; an `immutable T` parameter
-refuses a mutable argument; a call through a function value feeds the caller's may-yield bit; a `spawn`
-factory's arguments are checked against its parameters; and a closure that captures a parameter pins it
-mutable-only.
+Each case below is a program that a soundness audit found accepted where it should be refused, kept as the compiler refuses
+it now. `freeze` takes only what the caller gives up: a plain parameter or a by-reference argument is refused
+(`E3900`), a plain value is refused by a `frozen with` parameter, a `spawn` factory's included (`E3005`, and `E3179`
+where the parameter is `frozen with T`), and a record that holds a promise cannot be frozen (`E3171`), nor can a conformer
+that holds one be put in an interface value (`E3919`). A place that an interface requirement lends cannot be written
+through (`E2013`), a `consumes` parameter cannot be pushed to (`E2013`), and a closure that answers frozen data does not
+have the type of a function that answers plain data (`E3005`). A closure that makes its own data, or a clone of it,
+answers a writable result, and a function-typed parameter that is only read through accepts a closure over thawed frozen
+data.
 
 ## Tests
 
-<!-- test: freezing-an-enclosing-windows-root-inside-a-nested-window-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`lines` is open in `'outer'`, so inside `'inner'` it is outside the open block and read-only, and `freeze` needs a writable holder.
+<!-- test: error.freezing-a-plain-parameter-is-refused -->
+A plain parameter is only borrowed, so `freeze` cannot take the array it names: the caller still owns it, and a frozen value is shared and never changes. Take the parameter `consumes`, or freeze a copy.
 
 ```maxon
 typealias LineArray = Array with String
 
-function f(consumes lines LineArray)
-	// TODO: modify blocks are not supported in minimaxon
-	modify lines 'outer'
-		let other = LineArray.create(0) as LineArray
-		// TODO: modify blocks are not supported in minimaxon
-		modify other 'inner'
-			_ = freeze(lines)
-		end 'inner'
-	end 'outer'
+function f(lines LineArray)
+	_ = freeze(lines)
 end 'f'
 
 function main() returns ExitCode
@@ -41,38 +36,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:8:15: 'lines' is used as mutable; freeze a copy: `freeze lines.clone()`
+error E3900: <fragment>:5:13: 'lines' is borrowed, not owned, so it cannot be moved into parameter 'x'; use 'lines.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: writing-an-enclosing-windows-root-inside-a-nested-window-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`lines` is open in `'outer'`, so a push through it inside `'inner'` writes data outside the open block.
-
-```maxon
-typealias LineArray = Array with String
-
-function f(consumes lines LineArray)
-	// TODO: modify blocks are not supported in minimaxon
-	modify lines 'outer'
-		let other = LineArray.create(0) as LineArray
-		// TODO: modify blocks are not supported in minimaxon
-		modify other 'inner'
-			lines.push("x")
-		end 'inner'
-	end 'outer'
-end 'f'
-
-function main() returns ExitCode
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:8:10: cannot write through a read-only value while 'inner' is open
-```
-
-<!-- test: a-result-through-an-interface-requirement-is-read-only -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`h.part()` answers the interface value's own data, and `h` is inferred read-only for a frozen `Shelf`, so writing through the result is refused.
+<!-- test: error.a-write-through-the-place-an-interface-requirement-lends-is-refused -->
+`h.part()` lends a place of the interface value's own data, so a variable bound to it borrows that place and cannot write through it: the data may belong to a frozen `Shelf`.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -86,7 +54,7 @@ type Part
 end 'Part'
 
 interface Holder
-	function part() returns Part
+	function part() returns borrowed Part
 end 'Holder'
 
 type Shelf implements Holder
@@ -96,7 +64,7 @@ type Shelf implements Holder
 		return Self{held: Part.create()}
 	end 'create'
 
-	function part() returns Part
+	function part() returns borrowed Part
 		return self.held
 	end 'part'
 end 'Shelf'
@@ -107,54 +75,17 @@ function poke(h Holder)
 end 'poke'
 
 function main() returns ExitCode
-	var s = freeze(Shelf.create())
+	let s = freeze(Shelf.create())
 	poke(s)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:35:7: 'poke' writes 'h' (line 30: `p.n = 1`); 's' is immutable
+error E2013: <fragment>:30:2: 'p' borrows part of what the call it is bound to lends from and cannot be changed; change the subject itself instead of a binding of it, or copy it into a var first: 'var x = p.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-direct-send-that-waits-without-end-inside-a-window-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`h.fill(sendTimeout: ForeverMs)` waits for room in a full mailbox, so it may wait while `batch` is open.
-
-```maxon
-typealias LineArray = Array with String
-
-typealias Tally = int(0 to u64.max)
-
-service Store
-	var n as Tally
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function fill()
-		self.n = self.n + 1
-	end 'fill'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	var batch = LineArray.create(0) as LineArray
-	// TODO: modify blocks are not supported in minimaxon
-	modify batch 'edit'
-		try h.fill() otherwise panic("a send that waits without end returns only when it is delivered or the service stops")
-		batch.push("sent")
-	end 'edit'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3205: <fragment>:22:7: cannot wait inside 'edit'; another coroutine could run while 'batch' is open. Await before or after the block
-```
-
-<!-- test: a-mutable-argument-to-an-immutable-type-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`look` declares `immutable T`, so a record another name may still write cannot be handed to it.
+<!-- test: error.a-plain-argument-to-a-frozen-type-parameter-is-refused -->
+`look` takes `frozen with T`, so a plain record that another name may still write cannot be handed to it; freeze it first.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -167,7 +98,7 @@ type Row
 	end 'create'
 end 'Row'
 
-function look(_ T) uses T returns Tally
+function look(_ frozen with T) uses T returns Tally
 	return 1
 end 'look'
 
@@ -178,12 +109,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:18:15: 'look' takes `immutable` '_'; 'row' is mutable. Freeze it first
+error E3179: specs/regions-audit/error.a-plain-argument-to-a-frozen-type-parameter-is-refused.maxon:18:10: the type argument 'T' of 'look' is fixed neither by the arguments nor by where the result goes: the parameter takes 'frozen with T' but the argument is a 'Row', which is not frozen: pass a frozen value, which 'freeze(...)' makes
 ```
 
-<!-- test: a-spawn-argument-that-is-mutable-to-an-immutable-factory-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`Sorter.create` declares its parameter `immutable`, so `spawn` refuses a mutable record, as a call does.
+<!-- test: error.a-spawn-argument-that-is-not-frozen-is-refused-by-a-frozen-factory-parameter -->
+`Sorter.create` takes its settings `frozen`, so `spawn` refuses a plain record, as a call does; freeze it first.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -199,7 +129,7 @@ end 'Settings'
 service Sorter
 	var settings as frozen with Settings
 
-	static function create(settings frozen with Settings) returns Self
+	static function create(consumes settings frozen with Settings) returns Self
 		return Self{settings: settings}
 	end 'create'
 
@@ -216,114 +146,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:26:30: 'create' takes `immutable` 'settings'; 's' is mutable. Freeze it first
+error E3005: <fragment>:26:23: argument type mismatch for 'settings': expected 'frozen with Settings', got 'Settings'
 ```
 
-<!-- test: a-closure-that-captures-a-parameter-pins-it-mutable-only -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`wrap` captures its parameter `r` in a closure, so `r` is mutable only and the frozen row is refused at the call.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-typealias Reader = function() returns Tally
-
-type Row
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Row'
-
-function wrap(r Row) returns Reader
-	return function() gives r.n
-end 'wrap'
-
-function main() returns ExitCode
-	var frozen = freeze(Row.create(1))
-	let read = wrap(frozen)
-	print("{read()}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:19:18: 'wrap' writes 'r' (line 14: `return function() gives r.n`); 'frozen' is immutable
-```
-
-<!-- test: a-direct-send-with-a-finite-timeout-inside-a-window-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-Any nonzero `sendTimeout:` waits on another party for room in the mailbox, so a direct send with a finite one is refused inside the window too.
-
-```maxon
-typealias LineArray = Array with String
-
-typealias Tally = int(0 to u64.max)
-
-service Store
-	var n as Tally
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function fill()
-		self.n = self.n + 1
-	end 'fill'
-end 'Store'
-
-function main() returns ExitCode
-	let h = spawn Store.create()
-	var batch = LineArray.create(0) as LineArray
-	// TODO: modify blocks are not supported in minimaxon
-	modify batch 'edit'
-		try h.fill() otherwise panic("a send that waits for room returns when it is delivered or the timeout passes")
-		batch.push("sent")
-	end 'edit'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3205: <fragment>:22:7: cannot wait inside 'edit'; another coroutine could run while 'batch' is open. Await before or after the block
-```
-
-<!-- test: a-call-through-a-function-value-that-yields-inside-a-window-is-refused -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`run` is a closure whose body calls a function that sleeps, so calling it inside the block lets a sibling coroutine run while `batch` is open.
-
-```maxon
-typealias LineArray = Array with String
-
-typealias Tally = int(0 to u64.max)
-
-function slow() returns Tally
-	sleep(1)
-	return 1
-end 'slow'
-
-function pause() returns Tally
-	let later = async slow()
-	return await later
-end 'pause'
-
-function main() returns ExitCode
-	var batch = LineArray.create(0) as LineArray
-	let run = function() gives pause()
-	// TODO: modify blocks are not supported in minimaxon
-	modify batch 'edit'
-		let n = run()
-		batch.push("{n}")
-	end 'edit'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3205: <fragment>:20:14: cannot call the closure at <fragment>:17:12 inside 'edit'; it may yield (it calls 'pause', which awaits a coroutine at line 12). Call it before or after the block
-```
-
-<!-- test: a-result-through-a-function-value-is-read-only -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`getPart()` answers through a function value, so its result is never fresh and cannot be written when the function value was built over frozen data.
+<!-- test: error.a-closure-returning-frozen-data-is-refused-where-the-function-type-returns-plain-data -->
+`getPart()` is declared to answer a plain `Part`, so a closure that answers frozen data does not have the type: frozen and plain data are different types, and the closure is refused where it is handed over.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -350,9 +177,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:20:7: 'poke' writes 'getPart' (line 15: `p.n = 1`); the closure at <fragment>:20:7 is immutable
+error E3005: <fragment>:21:24: Cannot return 'frozen with Part' from function declared to return 'Part'
 ```
-
 
 <!-- test: a-result-through-a-function-value-over-mutable-captures-is-writable -->
 A closure over mutable data hands its result back mutable, so the function-typed parameter that is written through is mutable-only and the mutable closure meets it.
@@ -457,45 +283,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-result-stored-through-a-function-typed-parameter-pins-it-mutable-only -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`collect` stores what the function value hands back into a mutable array, so a closure over frozen data is refused at the call.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-typealias PartGetter = function() returns Part
-
-typealias PartArray = Array with Part
-
-type Part
-	export var n as Tally
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-end 'Part'
-
-function collect(getPart PartGetter) returns PartArray
-	var parts = PartArray.create(0)
-	parts.push(getPart())
-	return parts
-end 'collect'
-
-function main() returns ExitCode
-	let frozen = freeze(Part.create())
-	let parts = collect(function() gives frozen)
-	print("{parts.count()}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:23:22: 'collect' writes 'getPart' (line 16: `parts.push(getPart())`); the closure at <fragment>:23:22 is immutable
-```
-
-<!-- test: a-by-reference-argument-is-not-a-clean-input-to-freeze -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`pin` takes `part` by reference, so `Wrapper.around(part)` is not built from clean inputs and cannot be frozen.
+<!-- test: error.a-by-reference-argument-cannot-be-moved-into-what-freeze-takes -->
+`pin` takes `part` by reference, so `Wrapper.around(part)` cannot take it: the caller still owns `part` and writes it after the freeze, which the frozen value must never see. Pass `part.clone()` instead.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -511,7 +300,7 @@ end 'Part'
 type Wrapper
 	export var part as Part
 
-	static function around(part Part) returns Self
+	static function around(consumes part Part) returns Self
 		return Self{part: part}
 	end 'around'
 end 'Wrapper'
@@ -529,7 +318,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:21:22: 'Wrapper.around(part)' is used as mutable; freeze a copy: `freeze Wrapper.around(part).clone()`
+error E3900: <fragment>:21:37: 'part' is borrowed, not owned, so it cannot be moved into parameter 'part'; use 'part.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-promise-whose-payload-is-not-sendable-is-not-a-clean-input -->
@@ -566,11 +355,8 @@ end 'main'
 error E3171: specs/regions-audit/a-promise-whose-payload-is-not-sendable-is-not-a-clean-input.maxon:23:27: 'Holder' cannot be frozen: 'Promise with Maker' is a promise, whose coroutine belongs to the strand that started it; a frozen value is read by every thread at once, so it may hold only what crosses between threads. Hold that part in a service, or freeze a value without it
 ```
 
-<!-- test: error.a-promise-held-by-a-conformer-is-refused-without-a-service -->
-<!-- skip: language difference: a value that holds a promise is not put in an interface value (E3919), which crosses between threads with what its box holds, where maxon walks its conformers at the doors that share it (docs/DIFFERENCES.md: a value that holds a promise is not put in an interface value) -->
-wasm32-wasi answers E3104 for the `async` spawn that makes the promise before the freeze is judged.
-
-No service runs, and a `freeze` of a record whose interface-typed field holds a conformer that holds a promise is still refused: a promise owns one green thread whichever way the program shares it.
+<!-- test: error.a-promise-held-by-a-conformer-is-refused-in-an-interface-value -->
+A promise belongs to the strand that started it, so a `Pending` that holds one cannot be put in a `Shape` value, which crosses between threads with what it holds: it is refused where `Pending` becomes a `Shape`, whether or not a service runs.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -584,7 +370,7 @@ end 'Shape'
 type Pending implements Shape
 	export var pending as TallyPromise
 
-	static function around(pending TallyPromise) returns Self
+	static function around(consumes pending TallyPromise) returns Self
 		return Self{pending: pending}
 	end 'around'
 
@@ -596,7 +382,7 @@ end 'Pending'
 type Holder
 	export let shape as Shape
 
-	static function create(shape Shape) returns Self
+	static function create(consumes shape Shape) returns Self
 		return Self{shape: shape}
 	end 'create'
 end 'Holder'
@@ -614,6 +400,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3171: <fragment>:36:13: `Holder` cannot be frozen: its `shape` is a `Shape`, and `Pending` stands at `Shape` but no share walk can mark it: its `pending` is a promise, which owns a green thread that exactly one owner may reclaim — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Hold that part in a service, or use a separate interface
-note: <fragment>:36:34: `Pending` is converted to `Shape` here
+error E3919: <fragment>:37:27: a value of 'Pending' cannot be put in a 'Shape' value, which crosses between threads with what it holds: 'Promise with Tally' is a promise, whose coroutine belongs to the strand that started it; keep it at 'Pending'
 ```

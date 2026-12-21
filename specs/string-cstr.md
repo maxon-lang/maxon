@@ -5,74 +5,42 @@ keywords: [String, cstr, cstring, toCString, terminator, NUL, capacity, view, rd
 category: strings
 ---
 
-# `String.cstr()` — a NUL-terminated pointer to the receiver's OWN bytes
+# `String.cstr()` — a `cstring` of the receiver's OWN bytes
 
 ## Documentation
 
-`stdlib/String.maxon`'s `cstr()` is the language's one producer of a `cstring`: a raw byte pointer with
-no length, no capacity and no refcount, whose purpose is to hand a `__Builtins.*` intrinsic something to
-`strlen`. It forwards to `managed.toCString()`, which the compiler lowers to `__mm_to_cstring`
-(`StringRuntime.buildMmToCString`). `cstr()` and the `cstring` type are library-tier: only a source file
-under `stdlib/` or `runtime/` may name them, so every case below compiles as a library-tier source
+`cstr()` is the language's one producer of a `cstring`: a type of its own that is the two words of the String it was
+made of, whose drop and copy own nothing, and whose purpose is to hand a `__Builtins.*` intrinsic something to
+read the text of. It forwards to the runtime entry `rt.str.cstr`. `cstr()` and the `cstring` type are library-tier: only a
+source file under `stdlib/` or `runtime/` may name them, so every case below compiles as a library-tier source
 (`<!-- tier: stdlib -->`).
 
-The answer is **always the receiver's own buffer**, and there are exactly two ways to get there:
+The answer is **always the receiver's own words**, whatever the receiver is:
 
 | The receiver | What happens | Cost |
 |---|---|---|
-| its `buffer[length]` is a byte it OWNS, and that byte is already `\0` | the buffer is handed straight back | **nothing** |
-| anything else | the record is grown by one byte and terminated IN PLACE | **one reallocation, once** |
+| a literal, a String held in its two words, a view, or an owned buffer of any fill | the receiver's two words are handed back as the `cstring` | **nothing**: no allocation, and nothing is written |
 
-⇒ The pointer is owned by the RECEIVER. Nothing is allocated for the caller to free, and nothing is
-left unowned either. The caller's whole obligation is to keep the
-receiver **alive** and **unmutated** for as long as it holds the pointer: a later `append` may reallocate
-the buffer out from under it.
+⇒ The `cstring` is owned by nothing, and it is not terminated: its length is the receiver's, and a consumer reads the bytes
+before the first `\0` that the length bounds. The caller's whole obligation is to keep the receiver **alive** and
+**unmutated** for as long as it holds the `cstring`: a later `append` may reallocate the buffer out from under it. A
+runtime row that needs a zero-terminated text makes its own copy and frees it before it returns (docs/DIFFERENCES).
 
-### ⛔⛔ THE BYTE AT `buffer[length]` MAY NOT BE READ BY EVERY RECORD, AND THAT IS A SEPARATE FACT FROM WHICH ONES ANSWER `\0`
+### ⚠ WHAT THESE CASES PIN
 
-`buffer[length]` sits one PAST the content. Four shapes can vouch for it and are allowed the probe: an
-owned buffer with a SPARE SLOT (`capacity > length`), a byte-string literal's `.rdata` blob, a fused
-inline String's payload, and a String LITERAL's immortal record. Two cannot, and neither is a corner case:
-
-- a **VIEW**, whose bytes are a window into someone else's buffer;
-- an **EXACTLY-FULL owned buffer** (`capacity == length`), which is the ORDINARY state — a first `append`
-  onto `""` leaves exactly that, because `__managed_grown_cap` takes an ask that outruns doubling at face
-  value.
-
-For those two the byte belongs to whatever the allocator hands out next, and **a zero found there is one
-nothing keeps zero**. `BufferOwnership.emitRouteOnVouchedTerminatorSlot` is the admit-list.
-
-### ⛔ AN UNVOUCHED RECEIVER IS GROWN IN PLACE, NEVER COPIED
-
-A copy into a fresh `__mm_alloc` block would be a block a `cstring` has no owner to record against and
-no drop to reclaim it with: `var s = ""` + `s.append("hello world")` + `s.cstr()` would leave the process
-leaking and exiting **101**. So the receiver is grown COW: grow to `length + 1`, terminate in place, hand
-back the record's own buffer (through `__managed_reserve`).
-
-### ⚠ WHAT THESE CASES PIN, AND WHAT THEY DO NOT
-
-The two halves do not catch the same thing:
-
-- **The leak half is pinned squarely.** With a copy path in place of the grow (guard intact),
-  `terminates-a-packed-receiver-without-leaking` exits **101** instead of 0, at length 8 and at 11 alike.
-- **The out-of-bounds READ half is caught only by an accident of the allocator, and this spec says so
-  rather than claiming a pin it does not have.** With the admit-list removed so every record probes,
-  `first=1` in `packed-receiver-pays-once-and-only-once` becomes `first=0`: the probe read the byte it
-  does not own, found a zero there, and handed back a pointer that is not terminated by anything. That the
-  case goes red is real but incidental — the discriminating byte is precisely the byte NOTHING KEEPS
-  ZERO, so a different allocator state would let the sabotage pass. ⛔ **A case here can never pin the
-  read directly, because no consumer of a `cstring` exists outside the library tiers.**
+- **Nothing is allocated and nothing leaks.** `a-cstr-allocates-nothing` reads the thread's allocation count around each
+  ask, and the other two cases end with the leak gate green, at a length of 11 and of 16 alike.
+- **The text is the receiver's.** A consumer of a `cstring` exists only in the library tiers, so each case reads the
+  pointer back through `String.fromCString`, which says the `cstring` ends where the receiver's bytes end.
 
 ## Tests
 
 <!-- test: terminates-a-packed-receiver-without-leaking -->
 <!-- tier: stdlib -->
-⭐⭐ **THE FIVE LINES THAT A COPY PATH WOULD EXIT 101 ON.** A first `append` onto `""` leaves `capacity == length`, which is
-exactly the shape whose terminator slot the record cannot vouch for — so this receiver takes the second
-path on every run, deterministically, and is not relying on any allocator coincidence to do so. The
-receiver is still readable afterwards, and the printed text comes back THROUGH the pointer — which is what
-says the in-place grow moved the bytes rather than losing them, and that the terminator landed where the
-receiver's bytes end.
+⭐⭐ **THE FIVE LINES THAT A `cstr()` THAT COPIED WOULD LEAK ON.** A first `append` onto `""` leaves `capacity == length`, a
+receiver with no spare byte for a terminator, and the `cstring` is still its two words. The
+receiver is still readable afterwards, and the printed text comes back THROUGH the pointer — which says the
+`cstring` ends where the receiver's bytes end.
 ```maxon
 function main() returns ExitCode
 	var s = ""
@@ -90,11 +58,8 @@ hello world len=11
 
 <!-- test: terminates-an-exactly-full-receiver-without-leaking -->
 <!-- tier: stdlib -->
-The same shape at a second length: `HeaderBytes(16) + 16` is 32, exactly one 32-byte slot, so
-`buffer[length]` belongs to the allocator; at length 11 the ask is 27, which a box rounds up to the same
-slot, leaving 5 bytes of the record's own private zeroed slack. The answer this spec requires is the same
-at every length, and that is the point: the guard cannot see the allocator's rounding, so it refuses the
-whole shape rather than the half that is actually unsafe.
+The same shape at a second length: 16 bytes, which leave a receiver with no spare byte either. The answer this spec
+requires is the same at every length, and that is the point: nothing in `cstr()` depends on the receiver's spare room.
 ```maxon
 function main() returns ExitCode
 	var s = ""
@@ -110,33 +75,40 @@ end 'main'
 xxxxxxxxxxxxxxxx len=16
 ```
 
-<!-- test: packed-receiver-pays-once-and-only-once -->
-<!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
+<!-- test: a-cstr-allocates-nothing -->
 <!-- tier: stdlib -->
-⭐ **THE COST, PINNED AS A NUMBER — and the case that says not every receiver pays.** A
-String LITERAL's blob is NUL-terminated in `.rdata` by construction, so it vouches, probes, and costs
-**nothing**. A packed receiver pays **one** reallocation. And asking the SAME receiver again costs
-nothing, because the first ask left it with `capacity > length` and a real `\0` in the slot it now owns —
-which is what distinguishes a grow from a copy: a copy would pay on every call.
+⭐ **THE COST, PINNED AS A NUMBER.** A String LITERAL, a packed receiver (8 bytes, held in its two words) and an
+exactly-full one (16 bytes) each hand back the receiver's own two words, which costs **nothing**, and asking the SAME
+receiver again costs nothing either. The count is the thread's own allocations, read between the two
+statements that bracket each ask.
 ```maxon
 function main() returns ExitCode
 	let lit = "hello world"
-	let beforeLit = __Builtins.mmAllocTotal() + __Builtins.mmRawAllocTotal()
+	let beforeLit = HeapStats.threadAllocations()
 	var p = lit.cstr()
-	let afterLit = __Builtins.mmAllocTotal() + __Builtins.mmRawAllocTotal()
-	var s = ""
-	s.append("xxxxxxxx")
-	let beforeFirst = __Builtins.mmAllocTotal() + __Builtins.mmRawAllocTotal()
-	p = s.cstr()
-	let afterFirst = __Builtins.mmAllocTotal() + __Builtins.mmRawAllocTotal()
-	let beforeSecond = __Builtins.mmAllocTotal() + __Builtins.mmRawAllocTotal()
-	p = s.cstr()
-	let afterSecond = __Builtins.mmAllocTotal() + __Builtins.mmRawAllocTotal()
-	print("literal={afterLit - beforeLit} first={afterFirst - beforeFirst} second={afterSecond - beforeSecond}\n")
+	let afterLit = HeapStats.threadAllocations()
+	var packed = ""
+	packed = "{packed}xxxxxxxx"
+	let beforePacked = HeapStats.threadAllocations()
+	p = packed.cstr()
+	let afterPacked = HeapStats.threadAllocations()
+	var full = ""
+	full = "{full}xxxxxxxxxxxxxxxx"
+	let beforeFull = HeapStats.threadAllocations()
+	p = full.cstr()
+	let afterFull = HeapStats.threadAllocations()
+	let beforeAgain = HeapStats.threadAllocations()
+	p = full.cstr()
+	let afterAgain = HeapStats.threadAllocations()
+	let paidByLiteral = try afterLit - beforeLit otherwise panic("out of range")
+	let paidPacked = try afterPacked - beforePacked otherwise panic("out of range")
+	let paidFull = try afterFull - beforeFull otherwise panic("out of range")
+	let paidAgain = try afterAgain - beforeAgain otherwise panic("out of range")
+	print("literal={paidByLiteral} packed={paidPacked} full={paidFull} again={paidAgain}\n")
 	// The round trip is the only user-reachable consumer of a `cstring`, and it is kept OUT of every
 	// measured window because it allocates. It is what says the pointer is terminated where the
 	// receiver's bytes end rather than merely handed back.
-	if String.fromCString(p).byteLength() != 8 'roundTripIsNotTheReceiversBytes'
+	if String.fromCString(p).byteLength() != 16 'roundTripIsNotTheReceiversBytes'
 		return 1
 	end 'roundTripIsNotTheReceiversBytes'
 	return 0
@@ -146,5 +118,5 @@ end 'main'
 0
 ```
 ```stdout
-literal=0 first=1 second=0
+literal=0 packed=0 full=0 again=0
 ```

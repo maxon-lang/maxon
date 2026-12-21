@@ -163,21 +163,14 @@ end 'main'
 <!-- test: char-literal-coerces-across-a-closure-body -->
 ### A character literal parsed before a closure still converts after it
 
-⛔⛔ **THE CLOSURE-BODY CONTEXT SWAP MUST SAVE AND RESTORE A PER-FUNCTION COLUMN.** `integerizedOperand`
-rewrites a character literal's already-emitted `stringLiteral` op IN PLACE, and finds that op through
-`Parser.charLiteralOps` — a per-function map keyed by `ValueId`. `parseBinary` reads the LEFT operand's
-token span only once the RIGHT operand is in hand, so a closure in the right operand is parsed BETWEEN the
-left literal's emit and its conversion. A swap that reset that map without restoring it gives two wrong
-answers on one line:
+⛔⛔ **A CLOSURE IN THE RIGHT OPERAND LEAVES THE LEFT LITERAL'S CONVERSION ALONE.** A character literal in arithmetic is its code point.
+The left operand `'0'` is written before a closure that sits in the right operand, and the closure holds a character literal of
+its own (`n + '0'`); each literal is converted where it is written, so neither disturbs the other, on one line:
 
-  • `'0' + apply(function(n Integer) gives n + 1, x: 1)` finds no entry and **PANICS the compiler**.
-  • `'A' + apply(function(n Integer) gives n + '0', x: 1)` is worse, because a closure's value ids are a
-    FRESH SSA space that COLLIDES with the enclosing function's: the lookup HITS the closure's entry,
-    rewrites the CLOSURE's op, and leaves the outer literal a `stringLiteral`, printing the record's
-    `.rdata` ADDRESS added as a number where 114 is correct, silently.
+  • `'0' + apply(function(n Integer) gives n + 1, x: 1)` is 48 + 2.
+  • `'A' + apply(function(n Integer) gives n + '0', x: 1)` is 65 + 49: the closure's literal is its own.
 
-The three answers below are `a=50 b=114 c=51`. The third case pins the other
-direction — a literal AFTER the closure — so a fix that saved the map without restoring it would still fail.
+The three answers below are `a=50 b=114 c=51`. The third case has the literal AFTER the closure.
 
 ```maxon
 
@@ -206,9 +199,9 @@ end 'main'
 a=50 b=114 c=51 pad=01
 ```
 
-<!-- test: error.a-codepoint-is-a-codepoint -->
-<!-- skip: language difference: sizeof, countof and a character literal in arithmetic are bare constants fitted per use, where maxon types them Count and Codepoint, so another alias takes them with no cast (docs/DIFFERENCES.md: sizeof and countof) -->
-A character literal used in integer arithmetic produces a `Codepoint`, which a parameter of another alias refuses.
+<!-- test: a-character-literal-in-arithmetic-fits-a-parameter-of-another-alias -->
+A character literal used in integer arithmetic is a constant of its code point, fitted where it is used, so a parameter of
+another alias takes it with no cast.
 ```maxon
 typealias Score = int(0 to u64.max)
 
@@ -221,8 +214,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3005: <fragment>:9:2: argument type mismatch for 'v': expected 'Score', got 'Codepoint' — cast the argument with 'as Score'
+```stdout
+98
+```
+```exitcode
+0
 ```
 
 <!-- test: error.arithmetic-of-a-code-point-outside-the-alias-of-a-parameter -->
@@ -3720,7 +3716,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3057: specs/char-literal-to-int/error.iter-current.maxon:52:20: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
-error E3057: specs/char-literal-to-int/error.iter-current.maxon:52:24: the result of '-' may be below the minimum of int(-9223372036854775808 to 9223372036854775710), -9223372036854775808; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.iter-current.maxon:52:24: the result of '-' may be below the minimum of Word, -9223372036854775808; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 error E3057: specs/char-literal-to-int/error.iter-current.maxon:52:31: the value may not fit ElementIndex (0 to 18446744073709551615); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
@@ -3952,7 +3948,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.op-compare.maxon:40:12: the result of '-' may be below the minimum of int(-9223372036854775808 to 9223372036854775710), -9223372036854775808; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.op-compare.maxon:40:12: the result of '-' may be below the minimum of Word, -9223372036854775808; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 error E3057: specs/char-literal-to-int/error.op-compare.maxon:44:28: the result of '+' may be above the maximum of Word, 9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
@@ -10270,7 +10266,8 @@ error E3005: specs/char-literal-to-int/error.const-table.maxon:32:27: Value 98 i
 ```
 
 <!-- test: exitcode -->
-A program of the review of constant fits, `review-char/k7/exitcode.maxon`: it compiles, and runs as the interpreter runs it.
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+A program of the review of constant fits, `review-char/k7/exitcode.maxon`: it compiles, and runs as the interpreter runs it. The value `'a' + 1000` is 1097, which `ExitCode` holds only where it spans `int(0 to 4294967295)`: on Linux, macOS and WASI it is refused (E3005), which `exitcode-on-posix` pins with a value the range admits.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -10296,6 +10293,45 @@ typealias MakeIndex = function() returns Index
 
 function main() returns ExitCode
 	if 'a' == 98 then return 'a' + 1000
+	print("x\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+x
+```
+
+<!-- test: exitcode-on-posix -->
+<!-- unsupported-targets: x64-windows -->
+A program of the review of constant fits, `review-char/k7/exitcode.maxon`: it compiles, and runs as the interpreter runs it: the POSIX half of `exitcode`, whose `'a' + 1000` is past `ExitCode`'s `int(0 to 255)` there, so it adds 100.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Pat = bits(64)
+
+typealias Pat8 = bits(8)
+
+typealias Byt = int(0 to 255)
+
+typealias Real = float(0.0 to 1.0)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Indexes = Array with Index
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+function main() returns ExitCode
+	if 'a' == 98 then return 'a' + 100
 	print("x\n")
 	return 0
 end 'main'
@@ -10342,7 +10378,7 @@ end 'main'
 ```
 
 <!-- test: error.exitcode3 -->
-A program of the review of constant fits, `review-char/k7/exitcode3.maxon`, is refused: Value 4294967392 is outside the range of 'ExitCode' (int(0 to 4294967295)).
+A program of the review of constant fits, `review-char/k7/exitcode3.maxon`, is refused: Value 4294967392 is outside the range of 'ExitCode', which the diagnostic prints as the target's own: `int(0 to 4294967295)` on Windows, `int(0 to 255)` elsewhere.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -10380,6 +10416,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
+error E3005: specs/char-literal-to-int/error.exitcode3.maxon:33:20: Value 4294967392 is outside the range of 'ExitCode' (int(0 to 255))
+```
+```Maxoncstderr:x64-windows
 error E3005: specs/char-literal-to-int/error.exitcode3.maxon:33:20: Value 4294967392 is outside the range of 'ExitCode' (int(0 to 4294967295))
 ```
 
@@ -11463,7 +11502,7 @@ end 'main'
 ```
 
 <!-- test: error.cond-comp -->
-A program of the review of constant fits, `review-char/k8/cond-comp.maxon`, is refused: Value 98 is outside the range of 'Index' (int(0 to 3)).
+A program of the review of constant fits, `review-char/k8/cond-comp.maxon`, is refused in the branch its target compiles: Value 98 where `os(Windows)` holds (the first branch adds 1), Value 99 elsewhere (the `#else` branch adds 2).
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -11505,11 +11544,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
+error E3005: specs/char-literal-to-int/error.cond-comp.maxon:36:11: Value 99 is outside the range of 'Index' (int(0 to 3))
+```
+```Maxoncstderr:x64-windows
 error E3005: specs/char-literal-to-int/error.cond-comp.maxon:34:11: Value 98 is outside the range of 'Index' (int(0 to 3))
 ```
 
 <!-- test: error.cond-comp2 -->
-A program of the review of constant fits, `review-char/k8/cond-comp2.maxon`, is refused: Value 98 is outside the range of 'Index' (int(0 to 3)).
+A program of the review of constant fits, `review-char/k8/cond-comp2.maxon`, is refused in the constant its target compiles: Value 98 where `os(Windows)` holds (the first branch adds 1), Value 99 elsewhere (the `#else` branch adds 2).
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -11544,7 +11586,7 @@ end 'run'
 #if os(Windows)
 	let big = 'a' + 1
 #else
-	let big = 'a' - 97
+	let big = 'a' + 2
 #endif
 
 function main() returns ExitCode
@@ -11553,6 +11595,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
+error E3005: specs/char-literal-to-int/error.cond-comp2.maxon:39:10: Value 99 is outside the range of 'Index' (int(0 to 3))
+```
+```Maxoncstderr:x64-windows
 error E3005: specs/char-literal-to-int/error.cond-comp2.maxon:39:10: Value 98 is outside the range of 'Index' (int(0 to 3))
 ```
 
@@ -13039,7 +13084,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3057: specs/char-literal-to-int/error.enum-span-raw.maxon:38:14: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
-error E3057: specs/char-literal-to-int/error.enum-span-raw.maxon:38:27: the result of '+' may be above the maximum of int(1 to 18446744073709551615), 18446744073709551615; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.enum-span-raw.maxon:38:27: the result of '+' may be above the maximum of Count, 18446744073709551615; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: error.enum-span-return -->
@@ -13203,7 +13248,7 @@ error E3057: specs/char-literal-to-int/error.enum-span-two.maxon:45:14: throwing
 ```
 
 <!-- test: error.conditional-constant -->
-A program of the review of constant fits, `review-char/keep/conditional-constant.maxon`, is refused: Value 98 is outside the range of 'Index' (int(0 to 3)).
+A program of the review of constant fits, `review-char/keep/conditional-constant.maxon`, is refused in the constant its target compiles: Value 98 where `os(Windows)` holds (the first branch adds 1), Value 99 elsewhere (the `#else` branch adds 2).
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -13238,7 +13283,7 @@ end 'run'
 #if os(Windows)
 	let big = 'a' + 1
 #else
-	let big = 'a' - 97
+	let big = 'a' + 2
 #endif
 
 function main() returns ExitCode
@@ -13247,6 +13292,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
+error E3005: specs/char-literal-to-int/error.conditional-constant.maxon:39:10: Value 99 is outside the range of 'Index' (int(0 to 3))
+```
+```Maxoncstderr:x64-windows
 error E3005: specs/char-literal-to-int/error.conditional-constant.maxon:39:10: Value 98 is outside the range of 'Index' (int(0 to 3))
 ```
 

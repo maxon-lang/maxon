@@ -35,9 +35,8 @@ Real file I/O is also a genuine park point, which is what makes the parallel cas
 filesystem call first parks its green thread with a deadline of *now*, so the scheduler runs everything
 else that is ready, and the kernel call itself runs synchronously once the thread is resumed. Two spawned
 reads therefore INTERLEAVE — each gives up its turn at the I/O point — but their kernel calls do not
-overlap: the concurrency is cooperative, not overlapped I/O. A callee that only computes is refused (E3073);
-`File.exists` appears in the cases below purely to supply that yield point where the subject is the error
-path rather than the I/O.
+overlap: the concurrency is cooperative, not overlapped I/O. `File.exists` appears in the cases below to give
+a callee an I/O point where the subject is the error path rather than the I/O.
 
 **Targets — the green-thread substrate gate; see `async-scheduler.md`'s *Targets* section for the one
 statement of it.** These cases need both the green-thread substrate and the managed-file surface, and a
@@ -250,15 +249,11 @@ FileAFileB
 ```
 
 <!-- test: async-filesystem.async-read-through-a-handle-holding-struct -->
-<!-- skip: language difference: an open file is a linear value, and nothing closes it but its close (docs/DIFFERENCES.md: An open file is a linear value, and nothing closes it but its close) -->
-<!-- tier: stdlib -->
+<!-- tier: stdlib/system/file -->
 ### A struct holding a `__ManagedFile`, spawned as an `async` argument
-⭐ **AN `async` ARGUMENT THAT HOLDS A HANDLE IS LENT, NEVER DEEP-COPIED, AND A HANDLE BOX IS WHY THAT
-DISTINCTION IS LOAD-BEARING.** Duplicating an OS handle would hand two owners a handle whose
-`__mf_destruct` closes it once. `holder` is a unique local, so `async readOn(holder)` lends it to the
-coroutine until `p` is awaited: the box keeps one owner, a read of `holder` before the await is **E3102**,
-and after the await `holder` is the caller's again and its scope end closes the handle once. The
-deep-copy road is refused for exactly the types `typeSupportsDeepClone` refuses.
+An `async` argument that holds an open file is lent to the coroutine, never copied: `async readOn(holder)` lends
+`holder` until `p` is awaited, the coroutine reads through its file, and after the await `holder` is the caller's
+again, which closes the file once.
 ```maxon
 enum HolderError implements Error
 	openFailed
@@ -275,29 +270,28 @@ type Holder
 	end 'openRead'
 end 'Holder'
 
-function readOn(h Holder) returns String throws HolderError
+function readOn(mutates h Holder) returns String throws HolderError
 	let size = try h.f.size() otherwise 'sizeFail'
 		throw HolderError.openFailed
 	end 'sizeFail'
-	let buffer = try ByteMemory.create(size + 1, 1) otherwise 'allocFail'
+	var buffer = try ByteMemory.create(try size + 1 otherwise panic("out of range"), 1) otherwise 'allocFail'
 		throw HolderError.openFailed
 	end 'allocFail'
-	let bytesRead = try h.f.read(buffer, size) otherwise 'readFail'
+	_ = try h.f.readAppending(buffer, most: size as Count) otherwise 'readFail'
 		throw HolderError.openFailed
 	end 'readFail'
-	try buffer.setLength(bytesRead) otherwise 'lenFail'
-		throw HolderError.openFailed
-	end 'lenFail'
 	return String.init(buffer)
 end 'readOn'
 
-// The holder's own scope ends here, so its handle is closed before `main` deletes the file.
+// The handle is closed before `main` deletes the file.
 function readHolder(name String) returns String
-	let holder = try Holder.openRead(name.toByteArray().managed) otherwise 'openFail'
+	var holder = try Holder.openRead(name.toByteArray().managed) otherwise 'openFail'
 		return "OPENFAILED"
 	end 'openFail'
 	let p = async readOn(holder)
-	return try await p otherwise "READFAILED"
+	let content = try await p otherwise "READFAILED"
+	try holder.f.close() otherwise ignore
+	return content
 end 'readHolder'
 
 function main() returns ExitCode

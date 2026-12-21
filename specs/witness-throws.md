@@ -9,37 +9,25 @@ category: type-system
 
 ## Documentation
 
-An interface method may declare a `throws` clause. Dispatched through a witness table — the only route a
-constrained type parameter has to its interface (`type Box uses T where T is Digest`) — a throwing method
-uses the SAME dual-register error ABI a direct throwing call uses: the primary value in the result register
-and the error flag in the error register. The call site must be written with `try`, exactly as a direct
-throwing call must be; a bare `self.item.digest()` on a throwing interface method is E3057, and a `try` on a
-NON-throwing one is E3055.
+An interface method may declare a `throws` clause. A constrained type parameter reaches its interface only through
+the bound (`type Box uses T where T implements Digest`), and a throwing method called through the bound behaves as a
+direct throwing call does. The call site must be written with `try`, exactly as a direct throwing call must be; a bare
+`self.item.digest()` on a throwing interface method is E3057, and a `try` on a non-throwing one is E3944.
 
-Conformance validates the throws relation in BOTH directions:
+Conformance validates the throws relation in both directions:
 
-- an interface method that declares `throws E` requires its implementation to declare a throws clause
-  (E3016) — otherwise a `try` at the dispatch would branch on a flag register the callee never wrote;
-- an interface method that declares NO throws clause requires its implementation to declare none either
-  (E3016) — otherwise the witness dispatch, correctly emitted as a non-throwing call, would silently drop
-  the error the implementation raises;
-- an implementation that throws must throw the SAME error type the interface method declares (E3016) —
-  the `try` at the dispatch has no callee to ask, so it types its caught error off the INTERFACE, and a
-  differing implementation type has its ordinals decoded as the interface's (a scalar under a boxed clause
-  is dereferenced as a box pointer).
+- an interface method that declares `throws E` requires its implementation to declare a throws clause (E3016);
+- an interface method that declares no throws clause requires its implementation to declare none either (E3016), so a
+  call through the bound never drops an error the implementation raises;
+- an implementation that throws must throw the same error type the interface method declares (E3016), because the
+  `try` at the call types its caught error off the interface.
 
-The last rule has ONE exemption: a requirement whose `throws` names an INTERFACE — `throws Error` — declares
-no case, so the `try` at the dispatch binds an opaque scalar with no ordinal to get wrong, and an
-implementation may NARROW it to its own concrete error type. It is one-directional (a concrete requirement
-still demands its own name), and it reaches only a payload-free error, because a boxed union's flag is a heap
-box pointer the scalar catch would decode as an ordinal. Those cases live in `interface-conformance.md`.
+## Tests
 
 ## Tests
 
 <!-- test: witness-throws.propagate-through-witness -->
-The throw is taken through the witness: `Point.digest` throws, `Box.itemDigest` propagates it with a bare
-`try`, and `main`'s `otherwise` yields 55. A dropped error flag would return the impl's throw-path primary
-(0) instead.
+The throw is taken through the bound: `Point.digest` throws, `Box.itemDigest` propagates it with a bare `try`, and `main`'s `otherwise` yields 55.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -92,8 +80,7 @@ end 'main'
 ```
 
 <!-- test: witness-throws.success-edge-through-witness -->
-The SAME program with a value that does not throw — the success edge of the throwing witness dispatch must
-still carry the real result (42), so a fix to the error edge cannot be bought by breaking this one.
+The same program with a value that does not throw: the call through the bound still gives the real result, 42.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -146,9 +133,7 @@ end 'main'
 ```
 
 <!-- test: witness-throws.try-binding-inside-generic-body -->
-The `try`-BOUND spelling inside the shared generic body — `let d = try self.item.digest()`. A `try` target
-reached through a `self.<field>.<method>()` chain whose field is a type parameter must resolve to the witness
-dispatch, not to a further field access.
+The `try`-bound spelling inside the shared generic body, `let d = try self.item.digest()`: a `try` on a call reached through a `self.<field>.<method>()` chain whose field is a type parameter calls the bound's method.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -203,8 +188,7 @@ end 'main'
 ```
 
 <!-- test: witness-throws.otherwise-inside-generic-body -->
-The generic body CATCHES rather than propagates: `try self.item.digest() otherwise 9` inside the shared body,
-so the whole error edge of the witness dispatch is confined to `Box.itemDigest`, which cannot itself throw.
+The generic body catches rather than propagates: `try self.item.digest() otherwise 9` inside the shared body, so the error is confined to `Box.itemDigest`, which cannot itself throw.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -256,9 +240,7 @@ end 'main'
 ```
 
 <!-- test: witness-throws.managed-result-both-edges -->
-A MANAGED (`String`) witness result on both edges. The success edge owns its `+1` and drops it once at scope
-exit; the error edge leaves the result register NULL and must not decref it. A leak or a double free of the
-returned String is exit 101, not a wrong answer.
+A `String` result through the bound on both outcomes. A value that is returned is dropped once at scope exit, and a call that throws leaves nothing to drop: a leak or a double free of the returned String is exit 101, not a wrong answer.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -313,9 +295,7 @@ end 'main'
 ```
 
 <!-- test: witness-throws.boxed-error-caught-at-witness-edge -->
-A PAYLOAD-CARRYING (heap-boxed) union error caught at the witness dispatch's own error edge, inside the
-shared generic body. The box is handed to the caller owned, so the `(e)` binding must release it exactly
-once — a leak or a double free is exit 101.
+A payload-carrying union error thrown through the bound and caught inside the shared generic body. The error is handed to the caller owned, so the `(e)` binding releases it exactly once: a leak or a double free is exit 101.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -372,9 +352,7 @@ end 'main'
 ```
 
 <!-- test: witness-throws.error.impl-must-throw -->
-An interface method that declares `throws E` requires its implementation to declare a throws clause: a
-non-throwing implementation would leave the `try` at the witness dispatch branching on a flag register the
-callee never wrote (E3016).
+An interface method that declares `throws E` requires its implementation to declare a throws clause (E3016): a non-throwing implementation would leave the `try` at the call through the bound with nothing to catch.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -408,10 +386,7 @@ error E3016: specs/witness-throws/witness-throws.error.impl-must-throw.maxon:12:
 ```
 
 <!-- test: witness-throws.error.impl-may-not-throw-beyond-interface -->
-An interface method that declares NO throws clause requires its implementation to declare none either: the
-witness dispatch is emitted as a NON-throwing call, so an implementation that throws would return through the
-dual-register error ABI while every caller read only the primary register — silently dropping the error
-(E3016).
+An interface method that declares no throws clause requires its implementation to declare none either (E3016): a call through the bound is not a throwing call, so an implementation that throws would have its error dropped.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -448,11 +423,7 @@ error E3016: specs/witness-throws/witness-throws.error.impl-may-not-throw-beyond
 ```
 
 <!-- test: witness-throws.error.impl-throws-a-different-type -->
-An implementation may not throw a DIFFERENT error type than the interface method declares (E3016).
-A MONOMORPHIZING compiler could accept it: a `try` there is typed off the callee's own clause,
-so the caught error is whatever the impl actually threw. The compiler dictionary-passes, so the `try` at the dispatch
-has no callee to ask and types its `(e)` binding off the INTERFACE — this program, accepted, caught
-`OtherError.one` as `DigestError.beta` and returned 72.
+An implementation may not throw a different error type than the interface method declares (E3016): a `try` at the call through the bound types its `(e)` binding off the interface, so a differing implementation type would be caught as the interface's.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -496,10 +467,7 @@ error E3016: specs/witness-throws/witness-throws.error.impl-throws-a-different-t
 ```
 
 <!-- test: witness-throws.error.impl-throws-scalar-where-interface-boxes -->
-The same rule, at the severity that makes it a memory-safety obligation rather than a wrong answer: the
-interface declares a BOXED (payload-bearing) union and the implementation throws a SCALAR enum. The `try` types
-its caught error off the interface, so the flag — an ordinal — is dereferenced as a box pointer. Accepted, this
-program SEGFAULTED.
+The same rule where the difference matters most: the interface declares a payload-bearing union and the implementation throws a plain enum. The `try` types its caught error off the interface, so the two would be read as different representations (E3016).
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -541,8 +509,7 @@ error E3016: specs/witness-throws/witness-throws.error.impl-throws-scalar-where-
 ```
 
 <!-- test: witness-throws.error.bare-dispatch-needs-try -->
-A throwing interface method dispatched through a witness WITHOUT `try` is E3057, exactly as a bare throwing
-direct call is — the flag would be dropped and the impl's throw-path primary returned as a real answer.
+A throwing interface method called through the bound without `try` is E3057, exactly as a bare throwing direct call is.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -597,9 +564,7 @@ error E3057: specs/witness-throws/witness-throws.error.bare-dispatch-needs-try.m
 ```
 
 <!-- test: witness-throws.error.try-on-nonthrowing-witness -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
-A `try` on a NON-throwing interface method is E3055, exactly as a `try` on a non-throwing direct call is —
-the desugar would branch on an error-flag register the callee never wrote.
+A `try` on a non-throwing interface method is E3944, exactly as a `try` on a non-throwing direct call is: it handles a failure that never happens, and the message names the fix, to remove the `try` and its handler.
 ```maxon
 typealias Code = int(0 to u32.max)
 
@@ -622,12 +587,12 @@ end 'Point'
 type Box uses T where T implements Digest
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 
 	function itemDigest() returns Code
-		return try self.item.digest()
+		return try self.item.digest() otherwise panic("out of range")
 	end 'itemDigest'
 end 'Box'
 
@@ -635,18 +600,15 @@ typealias PointBox = Box with Point
 
 function main() returns ExitCode
 	let b = PointBox.create(Point.create(3))
-	return b.itemDigest() as ExitCode
+	return try b.itemDigest() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
-error E3055: <fragment>:24:10: try requires a throwing function: 'digest' does not throw'
+error E3944: <fragment>:28:10: 'self.item.digest()' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
 ```
 
 <!-- test: witness-throws.error.propagate-from-non-throwing-generic-body -->
-A bare `try` on a throwing witness dispatch inside a generic method that declares no `throws` has nowhere to
-re-publish the flag, exactly as the direct-call form does not (`error.propagate-from-non-throwing-function`) —
-one rule, one place, reported through the same `checkPropagateType`. Accepted, this program exited 0 where the
-answer is the error path.
+A bare `try` on a throwing call through the bound, inside a generic method that declares no `throws`, has nowhere to pass the failure, exactly as the direct-call form does (`error.propagate-from-non-throwing-function`): E3059.
 ```maxon
 typealias Code = int(0 to u32.max)
 

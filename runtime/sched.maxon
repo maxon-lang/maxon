@@ -1359,6 +1359,9 @@ function idleProcGet(scheduler Count) returns Count
 	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided then return noProc
 	let proc = idleProcPop(scheduler)
 	if proc != noProc and __Raw.loadWord(scheduler, offset: schedMonitorWaitingOffset) == set 'monitor'
+		// The parks the processor's green threads make before the monitor's next round copy the clock (schedClockOffset), which
+		// the monitor's rest left unread since it began.
+		__Raw.storeRelease(scheduler, offset: schedClockOffset, value: monotonicNanos())
 		__Raw.storeWord(scheduler, offset: schedMonitorWaitingOffset, value: unset)
 		notewakeup(scheduler, offset: schedMonitorNoteOffset)
 	end 'monitor'
@@ -2273,7 +2276,9 @@ function makeScheduler(mainContext Count) returns Count
 		// Go's schedinit sets sched.lastpoll: the monitor's first take is a stale gap after the start, since one at its first round
 		// would race the program's first wait on the network and stop the processor before it runs the waiter. After initThread, whose
 		// block the clock reads on Linux.
-		__Raw.storeWord(scheduler, offset: schedLastTakeOffset, value: nanotime(mainContext))
+		let started = nanotime(mainContext)
+		__Raw.storeWord(scheduler, offset: schedLastTakeOffset, value: started)
+		__Raw.storeWord(scheduler, offset: schedClockOffset, value: started)
 		setThreadIdentity(mainContext)
 		#if os(Linux)
 			reopenStandardFds()

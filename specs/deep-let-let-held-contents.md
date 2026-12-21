@@ -1,7 +1,7 @@
 ---
 feature: deep-let-let-held-contents
 status: experimental
-keywords: [let, immutable, let field, keep, mutable container, payload-free union, module let, value type]
+keywords: [let, frozen, let field, keep, mutable container, payload-free union, module let, value type]
 category: memory
 ---
 
@@ -9,14 +9,13 @@ category: memory
 
 ## Documentation
 
-A `let` field is a name that is never reassigned, and the record it holds is written like any other: a parameter a
-function stores into a `let` field of a record is kept where something may write it, and a `var` bound to the same
-record writes what the field holds. A parameter declared `immutable` takes immutable data, and a `var` field
-refuses it. A record whose fields are all `let` values is a value type and goes anywhere, and so is a union whose
-every payload is a `let` value.
+A `let` field is a name that is never reassigned, and the record it holds is written like any other. A parameter declared
+`frozen with` takes frozen data, and a parameter that is consumed and kept in a `var` field refuses a frozen argument (E3197).
+A frozen value handed to a `mutates` parameter is refused by type (E3005). A record whose fields are all `let` values is a value type and goes anywhere, and so is a union whose every payload is a
+`let` value.
 
-A payload-free case of a union held in a module-level `let` has no storage to write, so it passes every door that
-immutable data is refused at, directly, through a call result, or through a merge.
+A payload-free case of a union held in a module-level `let` has no storage to write, so it passes every door a case with a
+payload is refused at, directly or through a call result.
 
 ## Tests
 
@@ -72,10 +71,8 @@ end 'main'
 1
 ```
 
-<!-- test: error.a-parameter-kept-in-a-var-field-of-a-pushed-record-refuses-an-immutable-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`name` is a `var` field here, so the pushed entry holds a mutable `ByteArray`, and the `immutable` `source.title` is refused for it.
-
+<!-- test: error.a-frozen-argument-is-refused-for-a-parameter-a-pushed-record-keeps-in-a-var-field -->
+`name` is consumed into a `var` field here, so the pushed entry holds a writable `ByteArray`, and the frozen `source.title` is refused for it at the call.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -85,7 +82,7 @@ type Entry
 	export var name as ByteArray
 	export var weight as Integer
 
-	static function create(name ByteArray) returns Self
+	static function create(consumes name ByteArray) returns Self
 		return Self{name: name, weight: 0}
 	end 'create'
 end 'Entry'
@@ -94,7 +91,7 @@ type Source
 	export let title as frozen with ByteArray
 
 	static function create() returns Self
-		return Self{title: b"title"}
+		return Self{title: freeze(b"title")}
 	end 'create'
 end 'Source'
 
@@ -105,7 +102,7 @@ type Registry
 		return Self{entries: EntryArray.create(0)}
 	end 'create'
 
-	function add(name ByteArray)
+	function add(mutates self, consumes name ByteArray)
 		self.entries.push(Entry.create(name))
 	end 'add'
 
@@ -118,11 +115,11 @@ function main() returns ExitCode
 	var registry = Registry.create()
 	let source = Source.create()
 	registry.add(source.title)
-	return registry.total() as ExitCode
+	return try registry.total() as ExitCode otherwise panic("a small total")
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:41:15: 'add' writes 'name' (line 30: a result read from it is stored in a writable slot (an element of the container push writes)); 'source' is immutable
+error E3197: <fragment>:42:22: the consumes parameter 'name' of 'Registry.add' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
 <!-- test: a-record-whose-fields-are-all-let-is-a-value-type-pushed-anywhere -->
@@ -225,10 +222,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-union-case-with-a-payload-in-a-module-let-is-refused-at-every-door -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The same three doors as the case above with a module-level `let` that holds a case with a payload. `Target` has a plain `ByteArray` payload, but the value is `immutable` image data, so the case is refused where it is built, the `immutable` result that returns it is refused, and the pass to a `var` field that would keep it as a second holder is refused.
-
+<!-- test: error.a-module-let-union-case-is-not-returned-as-frozen-nor-kept-from-a-frozen-result -->
+A module-level `let` holds a union case with a payload as an ordinary value, so building it is accepted. Returning it from a function declared to return a frozen value is refused at the return (E3005), and handing the frozen result of `fallback()` to a parameter that consumes it into a `var` field is refused at the call (E3197).
 ```maxon
 union Target
 	none
@@ -244,7 +239,7 @@ type Walker
 		return Self{target: Target.none}
 	end 'create'
 
-	function aim(next Target)
+	function aim(mutates self, consumes next Target)
 		self.target = next
 	end 'aim'
 
@@ -270,14 +265,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3196: <fragment>:7:26: cannot store an immutable 'Array with int(0 to 255)' into 'Target.named.label', which holds a mutable 'Array with int(0 to 255)'; declare the payload `immutable Array with int(0 to 255)`
-error E3209: <fragment>:29:2: a return does not fit the declared result: the returned value is mutable, the result is immutable; freeze it
-error E3207: <fragment>:35:13: 'aim' writes 'next' (line 17: `self.target = next`); 'fallback()' is immutable
+error E3005: <fragment>:29:2: Cannot return 'Target' from function declared to return 'frozen with Target'
+error E3197: <fragment>:35:13: the consumes parameter 'next' of 'Walker.aim' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
-<!-- test: error.a-payload-written-through-a-match-in-a-callee-refuses-a-frozen-union -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `match` binding is a payload of its scrutinee's box, so the callee that pushes onto `label` writes the box it was handed, and the frozen value cannot be handed to it.
+<!-- test: error.a-frozen-union-is-refused-where-a-callee-changes-its-subject -->
+A callee cannot write a payload through a `match` binding, which only borrows part of its subject, so it changes the subject
+itself; a frozen union cannot be handed to the callee that does, because the contents of a frozen value are immutable and shared (E3197).
 
 ```maxon
 union Target
@@ -285,21 +279,18 @@ union Target
 	named(label ByteArray)
 end 'Target'
 
-function poke(t Target)
-	match t 'm'
-		none then break
-		named(label) then label.push(65)
-	end 'm'
+function poke(mutates t Target)
+	t = Target.none
 end 'poke'
 
 function main() returns ExitCode
-	let named = freeze(Target.named(ByteArray.create(0)))
+	var named = freeze(Target.named(ByteArray.create(0)))
 	poke(named)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:16:7: 'poke' writes 't' (line 10: `label.push(65)`); 'named' is immutable
+error E3197: specs/deep-let-let-held-contents/error.a-frozen-union-is-refused-where-a-callee-changes-its-subject.maxon:13:7: the mutates parameter 't' of 'poke' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
 <!-- test: an-all-let-union-is-a-value-type-pushed-anywhere -->

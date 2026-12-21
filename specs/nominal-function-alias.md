@@ -673,7 +673,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/specs/nominal-function-alias/error.a-function-value-over-a-contested-shape-is-named-in-source-form.maxon:29:9: argument type mismatch for 'g': expected 'fn(Score) returns Score (declared in main.maxon)', got 'fn(Score) returns Score (declared in the module pkg)'
+error E3005: app/specs/nominal-function-alias/error.a-function-value-over-a-contested-shape-is-named-in-source-form.maxon:29:9: argument type mismatch for 'g': expected 'fn(app.Score) returns app.Score', got 'fn(pkg.Score) returns pkg.Score'
 error E3167: pkg/specs/nominal-function-alias/error.a-function-value-over-a-contested-shape-is-named-in-source-form.maxon:12:22: exported field 'pkg.Holder.grade' names unexported typealias 'Grader' in its type
 ```
 

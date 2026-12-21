@@ -8,10 +8,10 @@ category: codegen
 
 ## Documentation
 
-`strengthReduceDivision` is the Std→Std pass that replaces `x / K` and `x mod K`, for a compile-time
-constant `K`, with a multiply-and-shift sequence computing the same answer. An x64 `idiv` is 20–40
-cycles and is not pipelined; the sequence is one `imul` and three or four single-cycle ALU ops, or —
-for an unsigned power of two — a single `shr` or `and`.
+The rewrite rules of the optimizer (`pressure.rules` and `generic.rules`, with the multipliers derived in `opt/division.maxon`)
+replace `x / K` and `x mod K`, for a compile-time constant `K`, with a multiply-and-shift sequence computing the same answer. An
+x64 `idiv` is 20–40 cycles and is not pipelined; the sequence is one high multiply and a few single-cycle ALU ops, or — for an
+unsigned power of two — a single `shr` or `and`.
 
 ### ⭐⭐ EVERY CASE HERE IS A DIFFERENTIAL TEST, AND THE ORACLE IS THE HARDWARE `idiv`
 
@@ -21,16 +21,15 @@ case computes the answer **twice**: once by dividing by the LITERAL, which the p
 by dividing by a **runtime value of the same magnitude**, which it cannot see through and therefore
 leaves as a real `idiv`. The two must agree.
 
-The reference divisor's ranged type (`int(2 to …)`, `int(… to -2)`) is what keeps that reference a
-*bare* divide: `Parser.emitDivOrMod` proves such a divisor non-zero and emits no guard, no throw and
-no `try` — so the comparison is against the instruction itself and against nothing this pass wrote.
+The reference reads its divisor back out of a one-element array, which the optimizer does not see through, so the
+reference's divide keeps a run-time divisor: it is a real `div`, and the comparison is against the instruction itself and
+against nothing a rule wrote. Its `try` is never taken, since the divisor is at least 2.
 
-⚠ **The reference must be a real CALL, not an inlined body.** A reference small enough for
-`inlineLeaves` to splice with its literal argument would have its divisor folded to a constant and be
-reduced too — and the case would then compare a reduction against itself and pass however wrong both
-were. The reference functions below carry a ranged-parameter guard, which keeps them out of the
-budget; the emitted code (`--emit-ir`) shows `callDirect` at every reference site and `idivReg` inside
-every reference body, which is where that is visible rather than assumed.
+⚠ **The reference's divisor must be opaque.** A reference that used its parameter as the divisor is a leaf, which the optimizer
+copies into each call with the literal argument; the copy's divisor is that literal and is reduced like the other side. Both
+sides are then the same sequence, the comparison folds away, and the case passes however wrong the sequence is. The emitted
+code (`--emit-ir`) shows the difference: a `mulhi` of the literal's multiplier beside a `div` of the held divisor, and a `cmp`
+of the two.
 
 ### The dividends are the edges — and the edges are TWO different sets
 
@@ -41,7 +40,7 @@ every negative dividend the divisor does not divide exactly is off by one withou
 correction.
 
 ⛔⛔ **THEY CATCH NOTHING IN THE DERIVATION.** With the
-`anc` in `deriveSignedMagic` halved — or replaced by `i64.max` — every one of those cases stays
+`anc` in `signedMagic` halved — or replaced by `i64.max` — every one of those cases stays
 GREEN. A fixed-point reciprocal that is a little too coarse is right for almost every dividend and
 wrong only near `anc`, the largest positive `n` that is `-1` modulo the divisor, which is exactly the
 value the derivation's exit condition is stated in terms of. So there is a SECOND case below whose
@@ -50,38 +49,33 @@ fold. Without it this spec would test the sequence and take the constants on tru
 
 ### The divisors it REFUSES, each for a correctness reason
 
-`StdOp.div`/`mod` carry `isPure: false` because `idiv` FAULTS, and reducing one deletes that fault.
-That is sound only where the fault provably cannot happen:
+The rules match a divisor that is a constant, and what they leave alone is decided by the divisor:
 
 - **`0`** — the fault IS the answer. `x / 0` written in source is E3103 at compile time.
-- **`1`, and a signed `-1`** — an algebraic identity rather than a strength reduction, and `x / -1`
-  must keep faulting at `i64.min`, which `specs/division.md` pins as deliberate.
+- **`1`, and a signed `-1`** — an algebraic identity rather than a strength reduction (`generic.rules`), and `x / -1` must keep
+  failing at `i64.min`, which `specs/division.md` pins as deliberate.
 
-Every other divisor is reduced. A signed `i64.min` is a power of two and takes the shift. An unsigned
-divisor at or above `2^63` takes `(x & ~(x - K)) shrLogical 63` for its quotient, because the quotient
-of such a division is `0` or `1`; the derivation reads the divisor as the unsigned value it is, so
-`18446744073709551600` is never mistaken for `-16`.
+Every other divisor is reduced. A signed `i64.min` is a power of two and takes the shift. An unsigned divisor at or above
+`2^63` has a quotient of `0` or `1`, which is the compare `x >= K` read as unsigned; the derivation reads the divisor as the
+unsigned value it is, so `18446744073709551600` is never mistaken for `-16`.
 
 ### What the emitted code looks like
 
-The emitted code (`--emit-ir`) shows it, and nothing in the suite pins it. `x / 8` is `sar 63` / `shr 61` / `lea` / `sar 3`; `x /u 8` is
-one `shr`; `x modu 8` is one `and`; `x / 10` is `mov rax, 7378697629483820647` / `imulHighReg` /
-`sar 2` / `shr 63` / `lea`, and `x / 15` carries one more `lea` for the negative-multiplier fixup.
+The emitted code (`--emit-ir`) shows it. A signed `x / 8` adds the low bits of the sign to `x` and shifts right by 3; `x /u 8` is
+one `shr`; `x modu 8` is one `and`; `x / 10` is a `mulhi` by the derived multiplier, a `shr` and a subtraction of the sign, and
+`x / 15` adds `x` back after the `mulhi`, because its multiplier is read as negative.
 
-A `mod` is derived from its own quotient (`x - (x / |K|) * |K|`), so the two can never disagree about
-a sign or an edge — and where a program computes BOTH by a power of two, the quotient chain is emitted
-ONCE because CSE merges them. ⚠ **That merge does NOT happen for a magic divisor**, and the reason is
-CSE's own: there is no constant interning, so two sites mint two `const` ops for one 64-bit
-multiplier and no expression comparison can call the two `mulHighSigned`s equal.
+A `mod` is derived from its own quotient (`x` less the quotient times `|K|`), so the two can never disagree about a sign or an
+edge.
 
 ## Tests
 
 <!-- test: a-constant-divisor-gives-the-same-answer-as-a-runtime-one -->
 THE GATE. Twelve edge dividends against eleven divisors, chosen so that every arm of both sequences
 is taken by at least one of them: powers of two; magic multipliers whose 64-bit value is POSITIVE
-(`7`, `10`, `1000`, `28` — the last is what `graphemeBreakProperty` divides by); two whose value has
+(`7`, `10`, `1000`, `28`); two whose value has
 its TOP BIT SET and which therefore need the dividend added back (`15` and `100` — without that
-correction the `imul` reads the multiplier as `M - 2^64` and every answer is wrong); a divisor whose
+correction the signed high multiply reads the multiplier as `M - 2^64` and every answer is wrong); a divisor whose
 post-shift is ZERO so no shift op is emitted at all (`3`, reached here through `-3`); and two negative
 divisors, which negate the quotient and leave the remainder alone.
 ```maxon
@@ -94,19 +88,27 @@ typealias PosDivisor = int(2 to 1000000)
 typealias NegDivisor = int(-1000000 to -2)
 
 function refDiv(n Word, d PosDivisor) returns Word
-	return (n / (d as Word))
+	var held = WordArray.create(0)
+	held.push(d as Word)
+	return try n / held.get(0) otherwise panic("a divisor that is never zero")
 end 'refDiv'
 
 function refMod(n Word, d PosDivisor) returns Word
-	return (n mod (d as Word))
+	var held = WordArray.create(0)
+	held.push(d as Word)
+	return try n mod held.get(0) otherwise panic("a divisor that is never zero")
 end 'refMod'
 
 function refDivNeg(n Word, d NegDivisor) returns Word
-	return (n / (d as Word))
+	var held = WordArray.create(0)
+	held.push(d as Word)
+	return try n / held.get(0) otherwise panic("a divisor that is never zero")
 end 'refDivNeg'
 
 function refModNeg(n Word, d NegDivisor) returns Word
-	return (n mod (d as Word))
+	var held = WordArray.create(0)
+	held.push(d as Word)
+	return try n mod held.get(0) otherwise panic("a divisor that is never zero")
 end 'refModNeg'
 
 function edgeDividends() returns WordArray
@@ -190,7 +192,7 @@ end 'main'
 ```
 
 <!-- test: the-hardest-dividend-for-a-divisor-is-the-one-the-derivation-is-ABOUT -->
-⛔⛔ **THE GATE ABOVE CANNOT SEE A MIS-DERIVED MAGIC; THIS CASE CAN.** HALVE `deriveSignedMagic`'s
+⛔⛔ **THE GATE ABOVE CANNOT SEE A MIS-DERIVED MAGIC; THIS CASE CAN.** HALVE `signedMagic`'s
 `anc` and every other case in this file stays GREEN, all passing on a reciprocal that is provably too
 coarse. The reason is
 exact: a fixed-point reciprocal that is slightly wrong is still right for almost every dividend, and
@@ -215,11 +217,15 @@ typealias WordArray = Array with Word
 typealias PosDivisor = int(2 to 1000000)
 
 function refDiv(n Word, d PosDivisor) returns Word
-	return (n / (d as Word))
+	var held = WordArray.create(0)
+	held.push(d as Word)
+	return try n / held.get(0) otherwise panic("a divisor that is never zero")
 end 'refDiv'
 
 function refMod(n Word, d PosDivisor) returns Word
-	return (n mod (d as Word))
+	var held = WordArray.create(0)
+	held.push(d as Word)
+	return try n mod held.get(0) otherwise panic("a divisor that is never zero")
 end 'refMod'
 
 // The largest positive `n` with `n mod d == d - 1`. Both divisions here read a RUNTIME divisor, so
@@ -307,26 +313,34 @@ end 'main'
 <!-- test: a-signed-power-of-two-truncates-toward-zero -->
 ⭐ **THE ONE CASE A BARE SHIFT FAILS, ISOLATED.** `sar` rounds toward negative infinity and `/`
 truncates toward zero, so every negative dividend the divisor does not divide exactly is off by one
-without the sign bias. Removing that bias from `emitPowerOfTwoQuotient` turns this case RED with a
+without the sign bias. Removing the sign bias the power-of-two rule adds turns this case RED with a
 wrong answer while the gate above stays green for its non-negative dividends — the four values here
 are chosen so no other case has to carry the argument.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
+typealias WordArray = Array with Word
+
+function live(n Word) returns Word
+	var held = WordArray.create(0)
+	held.push(n)
+	return held.get(0)
+end 'live'
+
 function main() returns ExitCode
-	if -7 / 2 != -3 'minusSevenHalved'
+	if live(-7) / 2 != -3 'minusSevenHalved'
 		return 1
 	end 'minusSevenHalved'
-	if -1 / 2 != 0 'minusOneHalved'
+	if live(-1) / 2 != 0 'minusOneHalved'
 		return 2
 	end 'minusOneHalved'
-	if -9 / 8 != -1 'minusNineEighthed'
+	if live(-9) / 8 != -1 'minusNineEighthed'
 		return 3
 	end 'minusNineEighthed'
-	if -7 mod 2 != -1 'remainderTakesTheDividendSign'
+	if live(-7) mod 2 != -1 'remainderTakesTheDividendSign'
 		return 4
 	end 'remainderTakesTheDividendSign'
-	let n = i64.min as Word
+	let n = live(i64.min)
 	if n / 2 != -4611686018427387904 'minHalved'
 		return 5
 	end 'minHalved'
@@ -352,11 +366,15 @@ typealias UnsignedArray = Array with Unsigned
 typealias UPosDivisor = int(2 to 1000000)
 
 function refUDiv(n Unsigned, d UPosDivisor) returns Unsigned
-	return (n / (d as Unsigned))
+	var held = UnsignedArray.create(0)
+	held.push(d as Unsigned)
+	return try n / held.get(0) otherwise panic("a divisor that is never zero")
 end 'refUDiv'
 
 function refUMod(n Unsigned, d UPosDivisor) returns Unsigned
-	return (n mod (d as Unsigned))
+	var held = UnsignedArray.create(0)
+	held.push(d as Unsigned)
+	return try n mod held.get(0) otherwise panic("a divisor that is never zero")
 end 'refUMod'
 
 function main() returns ExitCode
@@ -395,21 +413,27 @@ end 'main'
 
 <!-- test: an-unsigned-divisor-above-the-signed-range-keeps-its-answer -->
 `huge` is `2^64 - 16`. Read as a signed word it is `-16`, whose magnitude is a power of two a
-reduction would answer with `shrLogical 4`; the right answer is `0`, because the dividend is smaller
+reduction would answer with a logical shift right by 4; the right answer is `0`, because the dividend is smaller
 than the divisor. Both operands' declared types are `int(0 to u64.max)`, so the division is UNSIGNED,
 and the divisor is folded, so it reaches the classifier as a constant and takes the large-divisor
 quotient. A reduction that read it as `-16` would answer `576460752303423550`.
 ```maxon
 typealias Unsigned = bits(64)
 
+typealias UnsignedArray = Array with Unsigned
+
 typealias UPosDivisor = int(2 to u64.max)
 
 function refUDiv(n Unsigned, d UPosDivisor) returns Unsigned
-	return (n / (d as Unsigned))
+	var held = UnsignedArray.create(0)
+	held.push(d as Unsigned)
+	return try n / held.get(0) otherwise panic("a divisor that is never zero")
 end 'refUDiv'
 
 function refUMod(n Unsigned, d UPosDivisor) returns Unsigned
-	return (n mod (d as Unsigned))
+	var held = UnsignedArray.create(0)
+	held.push(d as Unsigned)
+	return try n mod held.get(0) otherwise panic("a divisor that is never zero")
 end 'refUMod'
 
 function main() returns ExitCode
@@ -435,15 +459,24 @@ end 'main'
 ```
 
 <!-- test: the-refused-divisors-keep-their-answers -->
-The divisors the pass declines keep their answers, and so does `i64.min`, which it reduces to a shift.
-`i64.min mod -1` is `0` — the parser's own overflow guard is what makes it so, and a reduction that
-took `-1` would have had to reproduce it. `x / 1` and `x mod 1` are identities the pass deliberately
-does not spell, and `x / i64.min` is `0` for every dividend but one.
+The divisors the rules decline keep their answers, and so does `i64.min`, which they reduce to a shift.
+`i64.min mod -1` is `0`: a remainder by `-1` is `0` for every dividend (`generic.rules`), and a reduction that
+took `-1` would have had to reproduce it. `x / 1` and `x mod 1` are identities the rules do not spell as a
+reduction, and `x / i64.min` is `0` for every dividend but one. The dividends are read back out of an array, so each
+comparison is made at run time and not by the check stage's constant arithmetic.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 
+typealias WordArray = Array with Word
+
+function live(n Word) returns Word
+	var held = WordArray.create(0)
+	held.push(n)
+	return held.get(0)
+end 'live'
+
 function main() returns ExitCode
-	let lo = i64.min as Word
+	let lo = live(i64.min)
 	if lo mod -1 != 0 'minModMinusOne'
 		return 1
 	end 'minModMinusOne'
@@ -456,10 +489,10 @@ function main() returns ExitCode
 	if lo / i64.min != 1 'minDividedByItself'
 		return 4
 	end 'minDividedByItself'
-	if 7 / i64.min != 0 'smallDividedByMin'
+	if live(7) / i64.min != 0 'smallDividedByMin'
 		return 5
 	end 'smallDividedByMin'
-	if 7 mod i64.min != 7 'smallModMin'
+	if live(7) mod i64.min != 7 'smallModMin'
 		return 6
 	end 'smallModMin'
 	return 0
@@ -469,14 +502,10 @@ end 'main'
 0
 ```
 
-<!-- test: a-reduced-division-still-meets-its-range-check -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-CONTROL. The rewrite replaces the `div` op but keeps its RESULT VALUE ID, which is what the guard
-`insertRangeChecks` had already emitted names. Give the reduced quotient back a value its ranged
-typealias excludes and that guard must still fire, at the same line and out of the same frame — a
-rewrite that minted a fresh result id instead would leave the guard reading a value nothing writes.
-The dividend is a loop counter: it carries no typealias, so the quotient reaches `Small` with no cast
-and the guard that fires is the callee's own.
+<!-- test: error.a-reduced-division-that-may-not-fit-is-refused -->
+CONTROL. A quotient of a loop counter is a value the compiler cannot prove inside `Small`, so handing it to a parameter
+of `Small` is refused (`E3057`) where the quotient is written, whatever the division is later rewritten to. The dividend
+is a loop counter: it carries no typealias, so the refusal is the quotient's own.
 ```maxon
 typealias Small = int(0 to 10)
 
@@ -492,26 +521,17 @@ function main() returns ExitCode
 	return last as ExitCode
 end 'main'
 ```
-```exitcode
-2
-```
-```stderr
-panic at a-reduced-division-still-meets-its-range-check.test:4: Range check failed: value outside typealias 'Small'
-Stack trace:
-  in narrow
-  in main
-  in mrt_start
+```maxoncstderr
+error E3057: <fragment>:11:19: the result of '/' may be above the maximum of Small, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: an-unsigned-magic-divisor-agrees-with-the-hardware-divide -->
 ⭐⭐ **THE UNSIGNED GATE, AND ITS ORACLE IS THE HARDWARE `div` JUST AS THE SIGNED ONE'S IS `idiv`.** Every
 comparison here computes the answer twice: once by dividing by the LITERAL, and once through a reference
-function whose divisor is a RUNTIME value of the same magnitude. The reference's divisor carries a ranged
-type (`int(2 to …)`), which proves it non-zero, so `Parser.emitDivOrMod` emits a bare divide with no guard
-and no throw — the comparison is against the instruction and against nothing this pass wrote. The reference
-also carries a ranged-parameter guard, which keeps it outside `inlineLeaves`' budget: a spliced reference
-would have its divisor folded to the literal and be reduced too, and the case would then compare a
-reduction against itself.
+function whose divisor is a RUNTIME value of the same magnitude: it is read back out of a one-element array, which the
+optimizer does not see through, so the comparison is against the instruction and against nothing a rule wrote. A
+reference that used its parameter directly would be copied into the call with the literal and reduced too, and the case
+would then compare a reduction against itself.
 
 **The dividends are the unsigned edges, and three of them are past `i64.max`.** An integer literal is
 signed 64-bit and cannot name them, so they are built by wrapping arithmetic from `top` — the first value
@@ -520,10 +540,10 @@ with bit 63 set. Those are the dividends that separate an unsigned derivation fr
 and `i64.max` perfectly and is wrong for every value above.
 
 **The divisors exercise the two arms the derivation has, and neither of them pre-shifts the dividend.**
-Shape (i) is a `mulHighUnsigned` by the derived multiplier and ONE logical shift right by
+Shape (i) is a `mulhi.unsigned` by the derived multiplier and ONE logical shift right by
 `floor(log2 d)`: `3`, `10`, `641`, `10000000` and `4294967295` take it. Shape (ii) is for a divisor whose
 reciprocal does not fit in 64 bits, and it recovers the 65th bit with the add-indicator fixup
-`((n - q0) shrLogical 1) + q0` before that same logical shift: `7`, `14` and `100` take it, and `7` is the
+`((n - q0) >> 1) + q0` (logical) before that same logical shift: `7`, `14` and `100` take it, and `7` is the
 FIRST divisor in the list that does — a list that stopped at `3` would test the fixup not at all.
 `10000000` and `4294967295` are large enough that the reciprocal's high word is what carries the answer,
 and `4294967295` is `2^32 - 1`, the divisor whose reciprocal most nearly needs a 65th bit without
@@ -539,11 +559,15 @@ typealias UnsignedArray = Array with Unsigned
 typealias UPosDivisor = int(2 to 4294967295)
 
 function refUDiv(n Unsigned, d UPosDivisor) returns Unsigned
-	return (n / (d as Unsigned))
+	var held = UnsignedArray.create(0)
+	held.push(d as Unsigned)
+	return try n / held.get(0) otherwise panic("a divisor that is never zero")
 end 'refUDiv'
 
 function refUMod(n Unsigned, d UPosDivisor) returns Unsigned
-	return (n mod (d as Unsigned))
+	var held = UnsignedArray.create(0)
+	held.push(d as Unsigned)
+	return try n mod held.get(0) otherwise panic("a divisor that is never zero")
 end 'refUMod'
 
 function edgeDividends() returns UnsignedArray
@@ -646,11 +670,15 @@ typealias UnsignedArray = Array with Unsigned
 typealias UPosDivisor = int(2 to 4294967295)
 
 function refUDiv(n Unsigned, d UPosDivisor) returns Unsigned
-	return (n / (d as Unsigned))
+	var held = UnsignedArray.create(0)
+	held.push(d as Unsigned)
+	return try n / held.get(0) otherwise panic("a divisor that is never zero")
 end 'refUDiv'
 
 function refUMod(n Unsigned, d UPosDivisor) returns Unsigned
-	return (n mod (d as Unsigned))
+	var held = UnsignedArray.create(0)
+	held.push(d as Unsigned)
+	return try n mod held.get(0) otherwise panic("a divisor that is never zero")
 end 'refUMod'
 
 // The largest `n` below 2^64 with `n mod d == d - 1`, from two runtime-divisor `mod`s the pass cannot

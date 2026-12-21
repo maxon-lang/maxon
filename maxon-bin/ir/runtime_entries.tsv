@@ -37,6 +37,10 @@
 # readable	entry	why
 #   a global that a debugger reads in the stopped program, which the sidecar of an executable that defines it gives a record
 #   (docs/COMPILER.md, "Debug info"), in the order of these rows, and what a reader finds through it.
+# starts	entry	how
+#   an entry of code whose call starts a process of the host, and how: every start of one is a call of these. An executable whose
+#   link reaches one is linked with the fact (backend.Linked's startsHostProcess), which gives its run under a test runner the
+#   longer deadline of a run that starts a host process (the driver's runDeadlineMs), since such a start on a loaded machine is slow.
 # reason	name	text
 #   why the interpreter halts a run at a use of what the native runtime does and it has no model of: its name, which is the word
 #   a program marked `// native-only: name` says and the raw value of a case of the interpreter's HaltReason, and its text, the
@@ -230,9 +234,9 @@ entry	SchedRunLogDrain	rt.runLog.drain	Source	call	write	other	-	-	wasi	(buffer 
 entry	SchedRunLogGreenId	rt.runLog.greenId	Source	call	change	other	-	-	wasi	() -> Count: the id of the running green thread, which its run records name (runSegmentGreenOffset), noGreenId in a program without the scheduler
 entry	HashSeed	rt.hash.seed	Source	call	change	pure	-	-	-	() -> the fold of no bytes under the process's secret, which the first hash of the process draws or reads from MAXON_HASH_SEED
 entry	HashSeedDraw	rt.hash.draw	Source	call	change	other	-	-	-	() -> a fresh secret from the system, or the next of the sequence a pinned process draws
-entry	HeapThreadAllocs	rt.heap.threadAllocs	Source	call	change	other	-	-	-	() -> how many boxes the running thread allocated
-entry	HeapThreadFrees	rt.heap.threadFrees	Source	call	change	other	-	-	-	() -> how many boxes the running thread freed
-entry	HeapThreadBytes	rt.heap.threadBytes	Source	call	change	other	-	-	-	() -> how many bytes the boxes the running thread allocated asked for
+entry	HeapThreadAllocs	rt.heap.threadAllocs	Source	call	change	other	-	-	-	() -> how many boxes the calling green thread allocated
+entry	HeapThreadFrees	rt.heap.threadFrees	Source	call	change	other	-	-	-	() -> how many boxes the calling green thread freed
+entry	HeapThreadBytes	rt.heap.threadBytes	Source	call	change	other	-	-	-	() -> how many bytes the boxes the calling green thread allocated asked for
 entry	HeapProcessAllocs	rt.heap.processAllocs	Source	call	change	other	-	-	-	() -> how many boxes every thread allocated
 entry	HeapProcessFrees	rt.heap.processFrees	Source	call	change	other	-	-	-	() -> how many boxes every thread freed
 entry	HeapProcessLive	rt.heap.processLive	Source	call	change	other	-	-	-	() -> how many boxes every thread allocated less those freed
@@ -1251,11 +1255,13 @@ readable	PinDepth	how many pins the one thread of a program without the schedule
 readable	ExitCode	the code the process ends with that Process.setExitCode set
 readable	ExitSet	whether Process.setExitCode set the code the process ends with
 
+starts	StartRequest	starts the child of every run and spawn, on each system as its startChild does
+starts	DebugLaunch	creates the debuggee itself, with the Win32 debug flags no run's start takes
+
 # How the interpreter runs the entries that no function of its own does, a family of each shape: the answers it gives, the
 # entries it runs as another, and the halts at an entry it has no model of, each naming the entry's symbol.
 
-# The answers of an interpreted run: an object has no size in bytes and no page to give back; no monitor reads an
-# interpreted program, whose process is the interpreter's; it asks no platform to verify a chain and keeps no roots of the
+# The answers of an interpreted run: no monitor reads an interpreted program, whose process is the interpreter's; it asks no platform to verify a chain and keeps no roots of the
 # system's (interpTrustCannotAsk, interpRootsNone), which the library refuses the system's trust for; and its scheduler has
 # one worker on one machine, the interpreter's one thread, which the default processor count is all of, and no processors
 # whose runs a run log records, so its drain writes nothing and names no green thread.
@@ -1263,9 +1269,6 @@ family	Answer	giveNum	value	-
 parameter	n	ir.Word	zero=0 cannotAsk=ir.wordOfBits(interpTrustCannotAsk) rootsNone=ir.wordOfBits(interpRootsNone) workers=interpretedWorkers machine=interpretedMachine clock=vm.clockNanos
 interp	SchedCurrentMachine	run=Answer n=machine
 interp	ServiceNow	run=Answer n=clock
-interp	HeapThreadBytes	run=Answer n=zero
-interp	HeapProcessBytes	run=Answer n=zero
-interp	HeapScavenge	run=Answer n=zero
 interp	PlatformVerifyChain	run=Answer n=cannotAsk
 interp	OsMachineCpuCount	run=Answer n=workers
 interp	OsProcessorCount	run=Answer n=workers
@@ -1345,10 +1348,20 @@ reason	directorySize	reads the size of a directory, which is its file system's o
 reason	pathRules	takes a path of a machine whose path rules the interpreter's host does not hold
 reason	signal	sends the process a signal whose default action the interpreter does not run
 reason	scheduler	reads a count of the native scheduler's own work, which the interpreter's one-thread scheduler does not do
+reason	heapCounts	reads a count of the native heap's own work, which the optimizer's placement and the runtime's representation decide and the interpreter does not model
 # The families whose every entry halts, which say their reason: the sanitizer's reports, which only a sanitized native
 # build's checks call, the debug port and the sampler's rows, which drive a process that is no part of the machine, the rows
-# of the host's processes and of a child's streams, the system's shared sections, and the routines of the processor's own
-# instructions.
+# of the host's processes and of a child's streams, the system's shared sections, the routines of the processor's own
+# instructions, and HeapStats' counts, every one of them, since no count of the interpreter's objects is the native heap's.
+family	HeapCounts	-	any	heapCounts
+interp	HeapThreadAllocs	run=HeapCounts
+interp	HeapThreadFrees	run=HeapCounts
+interp	HeapThreadBytes	run=HeapCounts
+interp	HeapProcessAllocs	run=HeapCounts
+interp	HeapProcessFrees	run=HeapCounts
+interp	HeapProcessLive	run=HeapCounts
+interp	HeapProcessBytes	run=HeapCounts
+interp	HeapScavenge	run=HeapCounts
 family	Sanitizer	-	any	sanitizer
 interp	SanitizeOutside	run=Sanitizer
 interp	SanitizeEmpty	run=Sanitizer
@@ -1470,8 +1483,5 @@ interp	ServiceFreed	run=DropRoutine
 interp	ReplyDrop	run=DropRoutine
 interp	ReplyDropString	run=DropRoutine
 
-# The entries the interpreter runs as others: an element of an array of strings, whose model is an array's, and the heap's
-# counts of the process, which are its one thread's.
-interp	HeapProcessAllocs	same=HeapThreadAllocs
-interp	HeapProcessFrees	same=HeapThreadFrees
+# The entries the interpreter runs as others: an element of an array of strings, whose model is an array's.
 interp	StrsElem	same=ArrayElem

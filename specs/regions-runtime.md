@@ -1,66 +1,22 @@
 ---
 feature: regions-runtime
 status: experimental
-keywords: [strand guard, freeze, shared counts, wasm, hold, may yield, modify, sleep]
+keywords: [freeze, shared counts, wasm, hold, may yield, sleep]
 category: runtime
 ---
 
-# Run-time behaviour of regions: the strand guard, `freeze` and holds
+# Run-time behaviour of frozen graphs and of operands held across a yield
 
 ## Documentation
 
-While a `modify` block is open the runtime does not switch to a sibling coroutine of the same green thread:
-a wait that parks the thread, such as `sleep` or a read, blocks the strand for the block instead of letting
-another coroutine run. `freeze` walks the region it freezes and marks every box in it shared, so the frozen
-graph can be read from any thread with atomic counts. On `wasm32-wasi`, which has no green threads, the
-guard is not emitted and `freeze` works the same. A value read from a field and passed as an operand is held
-across every later operand that may yield, so a coroutine that replaces the field meanwhile cannot free it.
+A frozen graph is read from any thread at once: every box in it is shared with atomic counts, so concurrent reads
+neither lose a step nor free a live box. `freeze` of a nested graph reads back whole on `wasm32-wasi`, which has no
+green threads, too. A frozen field read as an operand with `.clone()` is held across every later operand that may
+yield, so a coroutine that replaces the field meanwhile does not free it; the same operand written without the clone
+is refused (`E3186`) while a later operand changes its record. A sibling coroutine of the same green thread runs
+while another sleeps.
 
 ## Tests
-
-<!-- test: strand-guard-holds-sibling-during-park -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`editor` parks in `sleep(150)` inside `modify`, and `sibling` sleeps only 10 ms; without the guard the scheduler would run `sibling` during the park and print it between `before` and `inside`. The pinned order proves no sibling ran while the block was open.
-
-```maxon
-typealias LineArray = Array with String
-
-function sibling() returns Count
-	sleep(10)
-	print("sibling\n")
-	return 1
-end 'sibling'
-
-function editor() returns Count
-	print("before\n")
-	let batch = LineArray.create(0) as LineArray
-	// TODO: modify blocks are not supported in minimaxon
-	modify batch 'fill'
-		batch.push("x")
-		sleep(150)
-		print("inside {batch.count()}\n")
-	end 'fill'
-	print("after\n")
-	return 2
-end 'editor'
-
-function main() returns ExitCode
-	let ed = async editor()
-	let sib = async sibling()
-	_ = await ed
-	_ = await sib
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-before
-inside 1
-after
-sibling
-```
 
 <!-- test: frozen-graph-shared-counts -->
 <!-- procs: 4 -->
@@ -187,9 +143,8 @@ end 'main'
 116
 ```
 
-<!-- test: hold-across-may-yield-call -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-`describe` reads `shelf.cell` as its first operand, then `settle` awaits a coroutine that replaces the field with another frozen cell; the first operand is held across that call, so it still reads `old 7` and the leak gate is clean.
+<!-- test: a-cloned-field-operand-is-held-across-a-call-that-awaits-a-coroutine-replacing-the-field -->
+`describe` takes `shelf.cell.clone()` as its first operand, then `settle` awaits a coroutine that replaces the field with another frozen cell; the cloned operand is held across that call, so it still reads `old 7`, the field reads `new` afterwards and the leak gate is clean.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -197,7 +152,7 @@ typealias Tally = int(0 to u64.max)
 type Cell
 	export var text as String
 
-	static function create(text String) returns Self
+	static function create(consumes text String) returns Self
 		return Self{text: text}
 	end 'create'
 end 'Cell'
@@ -210,23 +165,23 @@ type Shelf
 	end 'create'
 end 'Shelf'
 
-function replace(shelf Shelf) returns Tally
+function replace(mutates shelf Shelf) returns Tally
 	shelf.cell = freeze(Cell.create("new"))
 	return 1
 end 'replace'
 
-function settle(shelf Shelf) returns Tally
+function settle(mutates shelf Shelf) returns Tally
 	let pending = async replace(shelf)
 	return await pending
 end 'settle'
 
-function describe(cell Cell, done Tally) returns String
+function describe(cell frozen with Cell, done Tally) returns String
 	return "{cell.text} {done}"
 end 'describe'
 
 function main() returns ExitCode
-	let shelf = Shelf.create(7)
-	let line = describe(shelf.cell, done: settle(shelf))
+	var shelf = Shelf.create(7)
+	let line = describe(shelf.cell.clone(), done: settle(shelf))
 	print("{line} {shelf.cell.text}\n")
 	return 0
 end 'main'
@@ -238,130 +193,55 @@ end 'main'
 old 7 1 new
 ```
 
-<!-- test: strand-guard-holds-sibling-during-a-one-call-open -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist, and no strand guard holds a sibling while an isolated field is open (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`h.part.park()` opens the isolated `part` for that one call, and `park` sleeps 150 ms inside it while `sibling` sleeps only 10 ms; the pinned order proves no sibling ran while the region was open.
+<!-- test: error.a-field-operand-is-refused-while-a-later-operand-awaits-a-coroutine-that-replaces-it -->
+`describe` reads `shelf.cell` as its first operand without a copy, and `settle` awaits a coroutine that replaces the field: the operand would be held while its field is replaced, so the call is refused at the later operand.
 
 ```maxon
-typealias LineArray = Array with String
+typealias Tally = int(0 to u64.max)
 
-type Part
-	export var lines as LineArray
+type Cell
+	export var text as String
 
-	static function create() returns Self
-		return Self{lines: LineArray.create(0)}
+	static function create(consumes text String) returns Self
+		return Self{text: text}
 	end 'create'
+end 'Cell'
 
-	function park() returns Count
-		sleep(150)
-		print("inside\n")
-		return 1
-	end 'park'
-end 'Part'
+type Shelf
+	export var cell as frozen with Cell
 
-type Holder
-	export var part as Part
-
-	static function create() returns Self
-		return Self{part: Part.create()}
+	static function create(label Tally) returns Self
+		return Self{cell: freeze(Cell.create("old {label}"))}
 	end 'create'
-end 'Holder'
+end 'Shelf'
 
-function sibling() returns Count
-	sleep(10)
-	print("sibling\n")
+function replace(mutates shelf Shelf) returns Tally
+	shelf.cell = freeze(Cell.create("new"))
 	return 1
-end 'sibling'
+end 'replace'
 
-function editor() returns Count
-	print("before\n")
-	let h = Holder.create()
-	let n = h.part.park()
-	print("after {n}\n")
-	return 2
-end 'editor'
+function settle(mutates shelf Shelf) returns Tally
+	let pending = async replace(shelf)
+	return await pending
+end 'settle'
+
+function describe(cell frozen with Cell, done Tally) returns String
+	return "{cell.text} {done}"
+end 'describe'
 
 function main() returns ExitCode
-	let ed = async editor()
-	let sib = async sibling()
-	_ = await ed
-	_ = await sib
+	var shelf = Shelf.create(7)
+	let line = describe(shelf.cell, done: settle(shelf))
+	print("{line} {shelf.cell.text}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-before
-inside
-after 1
-sibling
-```
-
-<!-- test: strand-guard-holds-sibling-during-a-one-statement-open -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist, and no strand guard holds a sibling while an isolated field is open (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`h.part.lines.push(pause())` reads through the isolated `part`, which the statement opens for itself, and `pause` sleeps 150 ms in the middle of it while `sibling` sleeps only 10 ms; the pinned order proves no sibling ran while the region was open.
-
-```maxon
-typealias LineArray = Array with String
-
-type Part
-	export var lines as LineArray
-
-	static function create() returns Self
-		return Self{lines: LineArray.create(0)}
-	end 'create'
-end 'Part'
-
-type Holder
-	export var part as Part
-
-	static function create() returns Self
-		return Self{part: Part.create()}
-	end 'create'
-end 'Holder'
-
-function pause() returns String
-	sleep(150)
-	print("inside\n")
-	return "x"
-end 'pause'
-
-function sibling() returns Count
-	sleep(10)
-	print("sibling\n")
-	return 1
-end 'sibling'
-
-function editor() returns Count
-	print("before\n")
-	let h = Holder.create()
-	h.part.lines.push(pause())
-	print("after\n")
-	return 2
-end 'editor'
-
-function main() returns ExitCode
-	let ed = async editor()
-	let sib = async sibling()
-	_ = await ed
-	_ = await sib
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-before
-inside
-after
-sibling
+```maxoncstderr
+error E3186: <fragment>:36:47: 'shelf' is borrowed by the argument 'shelf.cell', which the enclosing call holds while this runs; pass a copy: 'shelf.cell.clone()', or compute this first into a variable
 ```
 
 <!-- test: strand-guard-is-released-when-a-one-call-open-throws -->
-`h.part.refuse()` throws out of its one-call open into `otherwise 0`, so the guard it took is released on the throw edge too: `sibling` then runs during the 60 ms sleep after it, and the program does not end holding a guard.
+`h.part.refuse()` throws into `otherwise 0`, and `editor` then sleeps 60 ms: `sibling` runs during that sleep and prints before `after 0`.
 
 ```maxon
 typealias LineArray = Array with String
@@ -423,57 +303,4 @@ end 'main'
 before
 sibling
 after 0
-```
-
-<!-- test: strand-guard-holds-sibling-during-an-argument-one-call-open -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist, and no strand guard holds a sibling while an isolated field is open (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`park(part)` passes the isolated `part` in an unmarked position, which opens it for that one call, and `park` sleeps 150 ms inside it while `sibling` sleeps only 10 ms; the pinned order proves no sibling ran while the region was open.
-
-```maxon
-typealias LineArray = Array with String
-
-type Part
-	export var lines as LineArray
-
-	static function create() returns Self
-		return Self{lines: LineArray.create(0)}
-	end 'create'
-end 'Part'
-
-function park(part Part) returns Count
-	sleep(150)
-	print("inside {part.lines.count()}\n")
-	return 1
-end 'park'
-
-function sibling() returns Count
-	sleep(10)
-	print("sibling\n")
-	return 1
-end 'sibling'
-
-function editor() returns Count
-	print("before\n")
-	let part = Part.create() as Part
-	let n = park(part)
-	print("after {n}\n")
-	return 2
-end 'editor'
-
-function main() returns ExitCode
-	let ed = async editor()
-	let sib = async sibling()
-	_ = await ed
-	_ = await sib
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-before
-inside 0
-after 1
-sibling
 ```

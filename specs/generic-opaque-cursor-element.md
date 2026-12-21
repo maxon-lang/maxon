@@ -1,7 +1,7 @@
 ---
 feature: generic-opaque-cursor-element
 status: stable
-keywords: [generics, type-parameter, ownership, layout-descriptor, iterable, for-in, cursor, dictionary]
+keywords: [generics, type-parameter, ownership, iterable, for-in, cursor, dictionary]
 category: type-system
 ---
 
@@ -9,60 +9,22 @@ category: type-system
 
 ## Documentation
 
-`stdlib/Interfaces.maxon`'s `extension Iterable` is re-parsed once per CONFORMER, so a
-`type Bag uses Element implements Iterable with (Element, BagIter)` gets a `Bag.containsWhere` whose body is
-`for item in self`. The loop's element is `current()`'s result, and a `returns <type parameter>` impl
-hands its caller a `+1` (`generic-opaque-owned-return` owns that convention) — so the trip OWNS its
-element and releases it before the next one begins.
+The library's `extension Iterable` gives every conformer methods such as `containsWhere`, written as `for item in self`. For a
+generic conformer, a `type Bag uses Element implements Iterable with (Element, BagIter)`, the loop's element is `current()`'s
+result, a bare type parameter that the trip owns: it is released before the next trip begins, on the early exit out of the
+middle of the loop and on the fall-through alike. N trips over a `String` element take N references and give N back.
 
-For a shared generic body that release is `__drop_type_param`, which reads the destructor out of the
-enclosing instance's layout descriptor at run time. The descriptor arrives as a hidden parameter reserved
-before the body is parsed, and **no token shows that this body needs one**: the loop's
-`createIterator()`, `current()` and `advance()` are emitted by the compiler, so they appear in no token
-the descriptor-need pre-scan reads, and the self-call edges it follows are token-shaped too. The
-reservation is taken from the loop itself; without it the body would emit a drop with nothing to drop
-through and be refused with `E2015` — at `stdlib/Interfaces.maxon`, a line the user never wrote.
+The cursor may be named directly (`returns BagIter`) or through a `typealias` of a generic instance
+(`typealias BagIter = BagIterator with Element`, then `returns BagIter`). Both spellings answer alike.
 
-**`containsWhere` is the one traversal in the library that drops rather than moves**: `map` and `filter` `push` their element into an
-`Array with Element` and that store already reserves the descriptor. And every listed conformer escapes
-for a different accidental reason — `Set` and `Array` declare their own `contains`, `Map`'s element is a
-tuple rather than a bare parameter, `Range` and `String` have concrete elements — so a user's own generic
-`Iterable` is what reaches it.
-
-### What the reservation rests on, and what it deliberately does not reach
-
-The source must be the BARE receiver. `for … in self` walks the enclosing instance, so the protocol calls
-are DIRECT into the conformer's own shared bodies and the descriptor the drop reads is the one the method
-already carries.
-
-Any other source — a parameter, a field, a local — may be a value held at a parameterized interface or at
-a `where`-constrained type parameter, whose protocol calls are witness dispatches through a table that
-carries no dictionary at all. That shape is still refused, and the refusal is what keeps it from being
-built; see `error.a-cursor-over-a-parameter-is-still-refused` below.
-
-Nor does the reservation follow from the LOOP alone: it is taken only when the cursor genuinely yields a
-bare type parameter. A conformer whose element is concrete — `Map`, whose `MapIterator.current()` hands
-back a `(Key, Value)` tuple — owes no `__drop_type_param` at all. Its `map` carries a descriptor for the
-`ElementArray{}` it builds, not for the loop.
-
-### A cursor has TWO spellings, and the reservation is a property of the TYPE, not of the spelling
-
-`createIterator()` may name its cursor directly (`returns BagIterator`) or through an inner generic-instance
-alias (`typealias BagIter = BagIterator with Element`, then `returns BagIter`). Only the first is a type's
-own name: a method is filed under the type that declares it, so `BagIter.current` resolves to nothing by
-name. The question "does this cursor hand out a bare type parameter?" is therefore asked of the TYPE the
-alias denotes; asked of the name, it would silently answer *no* for the aliased spelling — no descriptor,
-and the loop's own drop refused at a line the user never wrote.
-
-**The corpus writes it the second way.** `stdlib/List.maxon`, `stdlib/Set.maxon`, `stdlib/Array.maxon` and
-`stdlib/FixedArray.maxon` all declare a `<Type>Iter` alias; `stdlib/Map.maxon` is the only conformer in the library
-that spells its cursor bare.
+A `for … in` over a parameter held at a parameterized interface, whose cursor is itself an interface instance, compiles in a
+generic type's method.
 
 ## Tests
 
 ### `containsWhere` on a generic conformer
 
-The program the reservation serves. `isBig(30)` is true, so the loop takes the early-exit path out
+The program the library's `containsWhere` runs over a user's generic conformer. `isBig(30)` is true, so the loop takes the early-exit path out
 of the middle of the body — the trip's release has to happen on that exit as well as on the fall-through.
 
 <!-- test: contains-on-a-generic-conformer -->
@@ -176,7 +138,7 @@ end 'main'
 
 ### An aliased cursor over a MANAGED element, every trip
 
-The aliased spelling's half of the refcount arithmetic, and the half a wrong reservation cannot hide in: five
+The aliased spelling's half of the refcount arithmetic, and the half a wrong release cannot hide in: five
 trips take five references and give five back, on the fall-through exit. A missing release is exit 101 and a
 surplus one frees the `String` the bag still holds.
 
@@ -364,24 +326,21 @@ end 'main'
 none of 5
 ```
 
-### error.a-cursor-over-a-parameter-is-still-refused
+### A `for … in` over a parameter held at a parameterized interface compiles
 
-⛔ **THE HALF THAT IS NOT SERVED, AND THE REFUSAL IS LOAD-BEARING.** `source` is held at
-`Bag with (Element, Cursor with Element)` — a PARAMETERIZED INTERFACE over the enclosing type's own
-parameter — so `current()` is a witness dispatch into a generic conformer's impl, and a witness table
-carries no layout descriptor for that impl to read. Reserving a descriptor here would let the body
-compile and the dispatch would jump with a null dictionary, faulting `0xC0000005`. The receiver `self` is
-the one spelling that can never be an existential, which is why it is served while this waits on a witness
-ABI that carries a descriptor.
+`source` is held at `Bag with (Element, Cursor with Element)`, a parameterized interface over the enclosing type's own
+parameter, and the `for … in source` of `count` binds `current()`'s result, a bare type parameter. The declaration
+compiles; the program never calls `count`, and prints the length of `items`.
 
-<!-- test: error.a-cursor-over-a-parameter-is-still-refused -->
-<!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
+<!-- test: a-cursor-over-a-parameter-held-at-a-parameterized-interface-runs -->
+
+`count` loops over a parameter held at a parameterized interface, whose iterator is the interface `Cursor` with the same element type. A conformer of both is passed to it and `count` walks three elements through the witness tables, so the loop that the declaration alone only compiles runs.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 interface Cursor uses Element
 	function current() returns Element
-	function advance() throws IterationError
+	function advance(mutates self) throws IterationError
 end 'Cursor'
 
 interface Bag uses Element, Iter
@@ -401,11 +360,40 @@ type Collector uses Element
 	function count(source ElementBag) returns Integer
 		var n = 0 as Integer
 		for item in source 'collect'
-			n = n + 1
+			n = try n + 1 otherwise panic("count overflow")
 		end 'collect'
 		return n
 	end 'count'
 end 'Collector'
+
+type ThreeCursor implements Cursor with Integer
+	var at as Integer
+
+	static function create() returns Self
+		return Self{at: 1}
+	end 'create'
+
+	function current() returns Integer
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at == 3 'atTheLast'
+			throw IterationError.exhausted
+		end 'atTheLast'
+		self.at = try self.at + 1 otherwise panic("cursor overflow")
+	end 'advance'
+end 'ThreeCursor'
+
+type Three implements Bag with (Integer, ThreeCursor)
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function createIterator() returns ThreeCursor throws IterationError
+		return ThreeCursor.create()
+	end 'createIterator'
+end 'Three'
 
 typealias IntCollector = Collector with Integer
 
@@ -413,9 +401,14 @@ function main() returns ExitCode
 	var c = IntCollector.create()
 	c.items.push(7)
 	print("{c.items.count()}\n")
+	print("{c.count(Three.create())}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: <fragment>:23:11: Unsupported: 'count' owns an opaque type-parameter value it must release on some path: the element of a `for … in` over a value held at a PARAMETERIZED interface, which is `current()`'s result, dispatched through a witness table into a generic conformer's impl — and a witness table carries no layout descriptor for that impl to read, so the element cannot be released. Store the element into an `Array with <type parameter>`, iterate `self`, or iterate in a method of a concrete instantiation
+```exitcode
+0
+```
+```stdout
+1
+3
 ```

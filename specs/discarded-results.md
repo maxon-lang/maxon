@@ -468,8 +468,7 @@ end 'main'
 ```
 
 <!-- test: underscore-not-prefix-suppression -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-An unused BINDING is E3012 and has nothing to do with a discarded RESULT: the name is what went unread, not a
+An unused BINDING is E3219 and has nothing to do with a discarded RESULT: the name is what went unread, not a
 call's answer, and a `_` prefix does not suppress it.
 ```maxon
 
@@ -479,19 +478,19 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3012: specs/discarded-results/underscore-not-prefix-suppression.maxon:4:6: unused variable: 'x'
+error E3219: <fragment>:4:6: unused local: 'x' is bound and nothing reads it; delete it, or discard its value with '_ = '
 ```
 
 <!-- test: underscore-exact-discard -->
-<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (docs/DIFFERENCES.md: A discard takes a value something made) -->
 ```maxon
 
 function main() returns ExitCode
+	_ = 42
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3067: specs/discarded-results/underscore-exact-discard.maxon:4:2: expected a function call
+error E3067: <fragment>:4:2: '_ =' of a value that already exists does nothing: it neither uses the value nor ends it, and an owned value lives on until its scope ends. Delete the line for a plain value; to end an owned one, pass it to a function that consumes it, close it if it is linear, or let its scope end
 ```
 
 <!-- test: tuple-partial-discard -->
@@ -876,18 +875,13 @@ end 'main'
 0
 ```
 
-⭐⭐ **`_ = <rhs>` OPTS OUT OF A VERDICT ON AN EFFECT, SO THERE MUST BE ONE — E3067, "expected a function
-call".** The three cases below each compute a value nothing was ever going to complain about: an intrinsic
-folds to an instruction, a field read loads a word, and `a + b` adds two. None can be the subject of E3064
-or E3065, so `_` claims an exemption from a rule the statement is not under and the whole line does nothing.
-All three are E3067 at the `_`, same message, same column.
-
-⚠ The refusal reads the ops the statement EMITTED, not its tokens, which is why `_ = round(1.5)` is E3067
-and not E3064 — an intrinsic emits no call, so there is no callee for a "result must be used" sentence to
-name (contrast `math-intrinsic-discarded` above, where the same intrinsic in STATEMENT position is E3064).
+⭐⭐ **`_ = <rhs>` TAKES A VALUE SOMETHING MADE, SO A DISCARD OF A VALUE THAT ALREADY EXISTS IS E3067.** The field read and
+`a + b` below compute a value nothing was ever going to complain about: a field read loads a word and `a + b` adds
+two. The `_` claims an exemption from a rule the statement is not under, and the whole line does nothing. Both are
+E3067 at the `_`. `_ = round(1.5)` is a call of a pure function, so it is E3064, the verdict a bare `round(1.5)`
+gets (see `math-intrinsic-discarded` above).
 
 <!-- test: error.underscore-discard-of-an-intrinsic -->
-<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (docs/DIFFERENCES.md: A discard takes a value something made) -->
 ```maxon
 function main() returns ExitCode
 	_ = round(1.5)
@@ -895,11 +889,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3067: specs/discarded-results/error.underscore-discard-of-an-intrinsic.maxon:3:2: expected a function call
+error E3064: <fragment>:3:2: result of pure function 'round' must be used
 ```
 
 <!-- test: error.underscore-discard-of-a-field-read -->
-<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (docs/DIFFERENCES.md: A discard takes a value something made) -->
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -913,15 +906,15 @@ end 'Counter'
 
 function main() returns ExitCode
 	let c = Counter.create(3)
+	_ = c.count
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3067: specs/discarded-results/error.underscore-discard-of-a-field-read.maxon:14:2: expected a function call
+error E3067: <fragment>:14:2: '_ =' of a value that already exists does nothing: it neither uses the value nor ends it, and an owned value lives on until its scope ends. Delete the line for a plain value; to end an owned one, pass it to a function that consumes it, close it if it is linear, or let its scope end
 ```
 
 <!-- test: error.underscore-discard-of-an-arithmetic-expression -->
-<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (docs/DIFFERENCES.md: A discard takes a value something made) -->
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -933,17 +926,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3067: specs/discarded-results/error.underscore-discard-of-an-arithmetic-expression.maxon:7:2: expected a function call
+error E3067: <fragment>:7:2: '_ =' of a value that already exists does nothing: it neither uses the value nor ends it, and an owned value lives on until its scope ends. Delete the line for a plain value; to end an owned one, pass it to a function that consumes it, close it if it is linear, or let its scope end
 ```
 
-⭐⭐ **THE ONE CALL-FREE DISCARD THAT STAYS LEGAL IS A BARE BINDING NAME, BECAUSE E3012 LEAVES NOWHERE ELSE
-TO STAND.** `_ = seen` is the only spelling that names a binding without using it, and E3012 requires every
-binding to be named — delete the acknowledgement and `unused variable` is what you get.
-A spawned promise deliberately never awaited is the shape that needs it: the binding must live
-to scope exit, because that is where the drop happens.
-
-The line is drawn at ONE name token: every longer call-free right-hand side is
-refused above, because `_ = c.count` already names `c` and so acknowledges nothing a bare `c` would not.
+⭐⭐ **A DISCARD OF A BARE BINDING NAME IS REFUSED TOO.** `_ = seen` names a binding without using it, so it is E3067
+like `_ = c.count`, and an unused binding is E3219: the fix is to read the binding, as the case below does, or to delete
+it.
 
 <!-- test: underscore-discard-of-a-bare-binding-is-the-e3012-acknowledgement -->
 ```maxon
@@ -1217,7 +1205,6 @@ error E3064: specs/discarded-results/error.try-otherwise-panic-underscore-discar
 ```
 
 <!-- test: error.pure-map-lookup-discarded-while-another-key-type-has-an-effectful-hash -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 A pure lookup in a `Map` is judged by the key type it is instantiated with. Another `Map` in the same
 program keyed by a type whose `hash` has an effect must not make this one look impure.
 ```maxon
@@ -1227,19 +1214,15 @@ typealias Count = int(0 to 1000)
 
 typealias Widths = Map with (String, Count)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias HashCalls = SharedValue with Integer
-
 type Loud implements Hashable, Equatable
 	export let id as Integer
-	export let calls as HashCalls
 
-	static function create(id Integer, calls HashCalls) returns Loud
-		return Loud{id: id, calls: calls}
+	static function create(id Integer) returns Loud
+		return Loud{id: id}
 	end 'create'
 
 	function hash() returns HashValue
-		calls.publish(calls.current() + 1)
+		print("hashed\n")
 		return (id and 0xFFFF) as HashValue
 	end 'hash'
 
@@ -1268,18 +1251,17 @@ type Registry
 end 'Registry'
 
 function main() returns ExitCode
-	let hashCalls = HashCalls.create(0 as Integer)
 	var loud = LoudMap.create()
-	try loud.insert(Loud.create(1, calls: hashCalls.clone()), value: 2) otherwise return 2
+	try loud.insert(Loud.create(1), value: 2) otherwise return 2
 	let registry = Registry.create()
 	if registry.declares("a") 'found'
 		return 1
 	end 'found'
-	return hashCalls.current() as ExitCode
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3064: specs/discarded-results/error.pure-map-lookup-discarded-while-another-key-type-has-an-effectful-hash.maxon:40:3: result of pure function 'Registry.widthOf' must be used
+error E3064: <fragment>:39:3: result of pure function 'Registry.widthOf' must be used
 ```
 
 <!-- test: error.filepath-keyed-map-lookup-discarded-is-refused-on-every-target -->
@@ -1441,9 +1423,9 @@ end 'main'
 error E3065: specs/discarded-results/error.a-function-writing-an-array-it-was-handed-is-impure.maxon:15:2: result of 'fill' is not used (use '_ = expr' to discard)
 ```
 
-<!-- test: a-function-that-stores-a-fresh-array-into-its-argument-then-writes-it-is-impure -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-An array stored into a record the caller holds has left the function, so the later write is visible.
+<!-- test: error.a-function-that-stores-a-fresh-array-into-its-argument-then-writes-it-is-refused -->
+An array stored into a record the caller holds has moved into it, so the later write through the name it left is refused, E3102.
+
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1456,7 +1438,7 @@ type Sink
 		return Sink{items: IntArray.create(0)}
 	end 'create'
 
-	function attach(extra IntArray)
+	function attach(mutates self, consumes extra IntArray)
 		self.items = extra
 	end 'attach'
 
@@ -1465,15 +1447,15 @@ type Sink
 	end 'size'
 end 'Sink'
 
-function stash(sink Sink, count Integer) returns Integer
-	let extra = IntArray.create(0)
+function stash(mutates sink Sink, count Integer) returns Integer
+	var extra = IntArray.create(0)
 	sink.attach(extra)
 	extra.push(count)
 	return count
 end 'stash'
 
 function main() returns ExitCode
-	let sink = Sink.create()
+	var sink = Sink.create()
 	_ = stash(sink, count: 4)
 	if sink.size() != 1 'wrong'
 		return 1
@@ -1481,8 +1463,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:25:2: use of moved value 'extra': its ownership moved to parameter 'extra'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.a-search-over-a-pure-closure-literal-is-pure -->
@@ -1613,7 +1595,6 @@ probe 2
 ```
 
 <!-- test: a-search-whose-predicate-writes-captured-state-keeps-its-result-droppable -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
 A predicate that writes the receiver it captured writes state the caller can see.
 ```maxon
 typealias Position = int(0 to 1000)
@@ -1626,7 +1607,7 @@ enum SearchError implements Error
 	absent
 end 'SearchError'
 
-function firstWhere(limit Position, test PositionTest) returns Position throws SearchError
+function firstWhere(limit Position, mutates test PositionTest) returns Position throws SearchError
 	for i in 0 upto limit 'each'
 		if test(i) 'hit'
 			return i
@@ -1642,22 +1623,22 @@ type Recorder
 		return Recorder{seen: PositionArray.create(0)}
 	end 'create'
 
-	function record(position Position) returns bool
+	function record(mutates self, position Position) returns bool
 		self.seen.push(position)
 		return position > 1
 	end 'record'
 
-	function firstRecorded() returns Position throws SearchError
+	function firstRecorded(mutates self) returns Position throws SearchError
 		return try firstWhere(100, test: function(i) gives self.record(i))
 	end 'firstRecorded'
 
 	function recorded() returns Position
-		return self.seen.count() as Position
+		return try self.seen.count() as Position otherwise panic("out of range")
 	end 'recorded'
 end 'Recorder'
 
 function main() returns ExitCode
-	let recorder = Recorder.create()
+	var recorder = Recorder.create()
 	_ = try recorder.firstRecorded() otherwise return 1
 	if recorder.recorded() != 3 'wrong'
 		return 2
@@ -1669,9 +1650,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-let-whose-method-hands-a-closure-writing-its-captured-self-is-written -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The same program with the recorder bound by `let`: the closure writes the receiver it captured, and a `let` forbids only reassigning `recorder`, so the call is accepted and the writes land in the recorder.
+<!-- test: error.a-let-whose-method-hands-a-closure-writing-its-captured-self-is-refused -->
+The same program with the recorder bound by `let`: the closure writes the receiver it captured, and a `let` is a read-only place, so the call that writes through it is refused.
 ```maxon
 typealias Position = int(0 to 1000)
 
@@ -1683,7 +1663,7 @@ enum SearchError implements Error
 	absent
 end 'SearchError'
 
-function firstWhere(limit Position, test PositionTest) returns Position throws SearchError
+function firstWhere(limit Position, mutates test PositionTest) returns Position throws SearchError
 	for i in 0 upto limit 'each'
 		if test(i) 'hit'
 			return i
@@ -1699,17 +1679,17 @@ type Recorder
 		return Recorder{seen: PositionArray.create(0)}
 	end 'create'
 
-	function record(position Position) returns bool
+	function record(mutates self, position Position) returns bool
 		self.seen.push(position)
 		return position > 1
 	end 'record'
 
-	function firstRecorded() returns Position throws SearchError
+	function firstRecorded(mutates self) returns Position throws SearchError
 		return try firstWhere(100, test: function(i) gives self.record(i))
 	end 'firstRecorded'
 
 	function recorded() returns Position
-		return self.seen.count() as Position
+		return try self.seen.count() as Position otherwise panic("out of range")
 	end 'recorded'
 end 'Recorder'
 
@@ -1722,8 +1702,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: <fragment>:44:10: 'recorder' cannot be changed because 'recorder' is a let; declare it with 'var'
 ```
 
 <!-- test: a-search-through-a-closure-of-unknown-origin-keeps-its-result-droppable -->
@@ -1803,10 +1783,9 @@ end 'main'
 error E3064: specs/discarded-results/error.a-closure-handed-down-through-two-helpers-is-still-known.maxon:29:2: result of pure function 'anyOver' must be used
 ```
 
-<!-- test: a-registering-factory-keeps-writes-to-its-product-visible -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A function that registers the record it creates in a module-level array and then writes it changes state the caller can see,
-whatever it returns.
+<!-- test: error.a-registering-factory-does-not-write-its-product-after-registering-it -->
+A function that registers the record it creates in an array and then writes it through the name it still holds: the record has moved
+into the array, so the write is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1817,8 +1796,8 @@ type Box
 		return Box{total: 0}
 	end 'create'
 
-	function bump() returns Integer
-		self.total = self.total + 1
+	function bump(mutates self) returns Integer
+		self.total = try self.total + 1 otherwise panic("out of range")
 		return self.total
 	end 'bump'
 
@@ -1836,12 +1815,12 @@ function enroll(mutates registry BoxArray) returns Box
 end 'enroll'
 
 function tamper(mutates registry BoxArray) returns Integer
-	let box = enroll(registry)
+	var box = enroll(registry)
 	return box.bump()
 end 'tamper'
 
 function main() returns ExitCode
-	let registry = BoxArray.create(0)
+	var registry = BoxArray.create(0)
 	_ = tamper(registry)
 	if (try registry.get(0) otherwise return 2).read() != 1 'wrong'
 		return 1
@@ -1849,12 +1828,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:26:9: use of moved value 'box': its ownership moved to parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.a-search-through-a-with-iterator-loop-is-pure -->
-The iterator a `withIterator()` loop walks is created by the loop, so moving it is not an effect of the function.
+The iterator an `enumerated()` loop walks is created by the loop, so moving it is not an effect of the function.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2016,9 +1995,8 @@ end 'main'
 error E3064: specs/discarded-results/error.a-with-iterator-search-stays-pure-beside-an-iterator-that-moves-records-between-its-fields.maxon:46:2: result of pure function 'positionOf' must be used
 ```
 
-<!-- test: error.a-search-through-a-with-iterator-loop-over-a-list-is-pure -->
-<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
-A pure search through `withIterator()` over a `List`, discarded, is refused.
+<!-- test: error.a-search-through-an-enumerated-loop-over-a-list-is-pure -->
+A pure search through an `enumerated()` loop over a `List`, discarded, is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2031,8 +2009,7 @@ end 'SearchError'
 function firstAbove(values IntList, floor Integer) returns Integer throws SearchError
 	for (iter, value) in values.enumerated() 'each'
 		if value > floor 'hit'
-			// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
-			return iter.current()
+			return try iter as Integer otherwise panic("out of range")
 		end 'hit'
 	end 'each'
 	throw SearchError.absent
@@ -2051,7 +2028,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop-over-a-list-is-pure.maxon:20:2: result of pure function 'firstAbove' must be used
+error E3064: <fragment>:20:2: result of pure function 'firstAbove' must be used
 ```
 
 <!-- test: error.a-search-through-a-for-loop-over-a-list-is-pure -->
@@ -2090,8 +2067,7 @@ end 'main'
 error E3064: specs/discarded-results/error.a-search-through-a-for-loop-over-a-list-is-pure.maxon:20:2: result of pure function 'firstAbove' must be used
 ```
 
-<!-- test: a-with-iterator-loop-over-a-list-whose-body-prints-keeps-its-result-droppable -->
-<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
+<!-- test: an-enumerated-loop-over-a-list-whose-body-prints-keeps-its-result-droppable -->
 A loop body that prints is an effect of the function, whatever the iterator does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2101,15 +2077,14 @@ typealias IntList = List with Integer
 function show(values IntList) returns Integer
 	var shown = 0 as Integer
 	for (iter, value) in values.enumerated() 'each'
-		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
-		print("{iter.current()}={value}\n")
-		shown = shown + 1
+		print("{iter}={value}\n")
+		shown = try shown + 1 otherwise panic("out of range")
 	end 'each'
 	return shown
 end 'show'
 
 function main() returns ExitCode
-	let values = IntList.create()
+	var values = IntList.create()
 	values.append(4)
 	_ = show(values)
 	return 0
@@ -2119,11 +2094,10 @@ end 'main'
 0
 ```
 ```stdout
-4=4
+0=4
 ```
 
-<!-- test: a-with-iterator-loop-over-a-list-whose-body-writes-an-argument-keeps-its-result-droppable -->
-<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
+<!-- test: an-enumerated-loop-over-a-list-whose-body-writes-an-argument-keeps-its-result-droppable -->
 A loop body that pushes into an array it was handed is an effect, whatever the container.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2132,21 +2106,21 @@ typealias IntList = List with Integer
 
 typealias IntArray = Array with Integer
 
-function copyInto(values IntList, target IntArray) returns Integer
+function copyInto(values IntList, mutates target IntArray) returns Integer
 	var copied = 0 as Integer
 	for (iter, value) in values.enumerated() 'each'
-		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
-		target.push(value + iter.current())
-		copied = copied + 1
+		let at = try iter as Integer otherwise panic("out of range")
+		target.push(try value + at otherwise panic("out of range"))
+		copied = try copied + 1 otherwise panic("out of range")
 	end 'each'
 	return copied
 end 'copyInto'
 
 function main() returns ExitCode
-	let values = IntList.create()
+	var values = IntList.create()
 	values.append(4)
 	values.append(5)
-	let target = IntArray.create(0)
+	var target = IntArray.create(0)
 	_ = copyInto(values, target: target)
 	if target.count() != 2 'wrong'
 		return 1
@@ -2158,9 +2132,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-search-through-a-with-iterator-loop-over-a-fixed-array-is-pure -->
-<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
-A pure search through `withIterator()` over a `FixedArray`, discarded, is refused.
+<!-- test: error.a-search-through-an-enumerated-loop-over-a-fixed-array-is-pure -->
+A pure search through an `enumerated()` loop over a `FixedArray`, discarded, is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2173,8 +2146,7 @@ end 'SearchError'
 function firstAbove(values IntVector, floor Integer) returns Integer throws SearchError
 	for (iter, value) in values.enumerated() 'each'
 		if value > floor 'hit'
-			// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
-			return iter.current()
+			return try iter as Integer otherwise panic("out of range")
 		end 'hit'
 	end 'each'
 	throw SearchError.absent
@@ -2194,7 +2166,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop-over-a-fixed-array-is-pure.maxon:20:2: result of pure function 'firstAbove' must be used
+error E3064: <fragment>:20:2: result of pure function 'firstAbove' must be used
 ```
 
 <!-- test: error.a-search-through-a-for-loop-over-a-fixed-array-is-pure -->
@@ -2234,8 +2206,7 @@ end 'main'
 error E3064: specs/discarded-results/error.a-search-through-a-for-loop-over-a-fixed-array-is-pure.maxon:20:2: result of pure function 'firstAbove' must be used
 ```
 
-<!-- test: a-with-iterator-loop-over-a-fixed-array-whose-body-prints-keeps-its-result-droppable -->
-<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
+<!-- test: an-enumerated-loop-over-a-fixed-array-whose-body-prints-keeps-its-result-droppable -->
 A loop body that prints is an effect of the function, whatever the iterator does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2245,15 +2216,14 @@ typealias IntVector = FixedArray with 3 Integer
 function show(values IntVector) returns Integer
 	var shown = 0 as Integer
 	for (iter, value) in values.enumerated() 'each'
-		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
-		print("{iter.current()}={value}\n")
-		shown = shown + 1
+		print("{iter}={value}\n")
+		shown = try shown + 1 otherwise panic("out of range")
 	end 'each'
 	return shown
 end 'show'
 
 function main() returns ExitCode
-	let values = IntVector.create()
+	var values = IntVector.create()
 	values.set(0, value: 4)
 	values.set(1, value: 5)
 	values.set(2, value: 6)
@@ -2265,13 +2235,12 @@ end 'main'
 0
 ```
 ```stdout
-4=4
-5=5
-6=6
+0=4
+1=5
+2=6
 ```
 
-<!-- test: a-with-iterator-loop-over-a-fixed-array-whose-body-writes-an-argument-keeps-its-result-droppable -->
-<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
+<!-- test: an-enumerated-loop-over-a-fixed-array-whose-body-writes-an-argument-keeps-its-result-droppable -->
 A loop body that pushes into an array it was handed is an effect, whatever the container.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2280,22 +2249,22 @@ typealias IntVector = FixedArray with 3 Integer
 
 typealias IntArray = Array with Integer
 
-function copyInto(values IntVector, target IntArray) returns Integer
+function copyInto(values IntVector, mutates target IntArray) returns Integer
 	var copied = 0 as Integer
 	for (iter, value) in values.enumerated() 'each'
-		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
-		target.push(value + iter.current())
-		copied = copied + 1
+		let at = try iter as Integer otherwise panic("out of range")
+		target.push(try value + at otherwise panic("out of range"))
+		copied = try copied + 1 otherwise panic("out of range")
 	end 'each'
 	return copied
 end 'copyInto'
 
 function main() returns ExitCode
-	let values = IntVector.create()
+	var values = IntVector.create()
 	values.set(0, value: 4)
 	values.set(1, value: 5)
 	values.set(2, value: 6)
-	let target = IntArray.create(0)
+	var target = IntArray.create(0)
 	_ = copyInto(values, target: target)
 	if target.count() != 3 'wrong'
 		return 1
@@ -2307,9 +2276,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-search-through-a-with-iterator-loop-over-a-set-is-pure -->
-<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
-A pure search through `withIterator()` over a `Set`, discarded, is refused.
+<!-- test: error.a-search-through-an-enumerated-loop-over-a-set-is-pure -->
+A pure search through an `enumerated()` loop over a `Set`, discarded, is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2322,8 +2290,7 @@ end 'SearchError'
 function firstAbove(values IntSet, floor Integer) returns Integer throws SearchError
 	for (iter, value) in values.enumerated() 'each'
 		if value > floor 'hit'
-			// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
-			return iter.current()
+			return try iter as Integer otherwise panic("out of range")
 		end 'hit'
 	end 'each'
 	throw SearchError.absent
@@ -2342,7 +2309,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop-over-a-set-is-pure.maxon:20:2: result of pure function 'firstAbove' must be used
+error E3064: <fragment>:20:2: result of pure function 'firstAbove' must be used
 ```
 
 <!-- test: error.a-search-through-a-for-loop-over-a-set-is-pure -->
@@ -2381,8 +2348,7 @@ end 'main'
 error E3064: specs/discarded-results/error.a-search-through-a-for-loop-over-a-set-is-pure.maxon:20:2: result of pure function 'firstAbove' must be used
 ```
 
-<!-- test: a-with-iterator-loop-over-a-set-whose-body-prints-keeps-its-result-droppable -->
-<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
+<!-- test: an-enumerated-loop-over-a-set-whose-body-prints-keeps-its-result-droppable -->
 A loop body that prints is an effect of the function, whatever the iterator does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2392,15 +2358,14 @@ typealias IntSet = Set with Integer
 function show(values IntSet) returns Integer
 	var shown = 0 as Integer
 	for (iter, value) in values.enumerated() 'each'
-		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
-		print("{iter.current()}={value}\n")
-		shown = shown + 1
+		print("{iter}={value}\n")
+		shown = try shown + 1 otherwise panic("out of range")
 	end 'each'
 	return shown
 end 'show'
 
 function main() returns ExitCode
-	let values = IntSet.create()
+	var values = IntSet.create()
 	values.insert(4)
 	_ = show(values)
 	return 0
@@ -2410,11 +2375,10 @@ end 'main'
 0
 ```
 ```stdout
-4=4
+0=4
 ```
 
-<!-- test: a-with-iterator-loop-over-a-set-whose-body-writes-an-argument-keeps-its-result-droppable -->
-<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
+<!-- test: an-enumerated-loop-over-a-set-whose-body-writes-an-argument-keeps-its-result-droppable -->
 A loop body that pushes into an array it was handed is an effect, whatever the container.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2423,21 +2387,21 @@ typealias IntSet = Set with Integer
 
 typealias IntArray = Array with Integer
 
-function copyInto(values IntSet, target IntArray) returns Integer
+function copyInto(values IntSet, mutates target IntArray) returns Integer
 	var copied = 0 as Integer
 	for (iter, value) in values.enumerated() 'each'
-		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
-		target.push(value + iter.current())
-		copied = copied + 1
+		let at = try iter as Integer otherwise panic("out of range")
+		target.push(try value + at otherwise panic("out of range"))
+		copied = try copied + 1 otherwise panic("out of range")
 	end 'each'
 	return copied
 end 'copyInto'
 
 function main() returns ExitCode
-	let values = IntSet.create()
+	var values = IntSet.create()
 	values.insert(4)
 	values.insert(5)
-	let target = IntArray.create(0)
+	var target = IntArray.create(0)
 	_ = copyInto(values, target: target)
 	if target.count() != 2 'wrong'
 		return 1
@@ -2449,9 +2413,8 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-search-through-a-with-iterator-loop-over-a-map-is-pure -->
-<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
-A pure search through the entries `withIterator()` yields over a `Map`, discarded, is refused.
+<!-- test: error.a-search-through-an-enumerated-loop-over-a-map-is-pure -->
+A pure search through the entries an `enumerated()` loop yields over a `Map`, discarded, is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2465,8 +2428,8 @@ function keyOf(table IntMap, wanted Integer) returns Integer throws SearchError
 	for (iter, entry) in table.enumerated() 'each'
 		let (key, value) = entry
 		if value == wanted 'hit'
-			// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
-			return key + iter.current().0
+			let at = try iter as Integer otherwise panic("out of range")
+			return try key + at otherwise panic("out of range")
 		end 'hit'
 	end 'each'
 	throw SearchError.absent
@@ -2485,7 +2448,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop-over-a-map-is-pure.maxon:22:2: result of pure function 'keyOf' must be used
+error E3064: <fragment>:22:2: result of pure function 'keyOf' must be used
 ```
 
 <!-- test: error.a-search-through-a-for-loop-over-a-map-is-pure -->
@@ -2524,8 +2487,7 @@ end 'main'
 error E3064: specs/discarded-results/error.a-search-through-a-for-loop-over-a-map-is-pure.maxon:20:2: result of pure function 'keyOf' must be used
 ```
 
-<!-- test: a-with-iterator-loop-over-a-map-whose-body-prints-keeps-its-result-droppable -->
-<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
+<!-- test: an-enumerated-loop-over-a-map-whose-body-prints-keeps-its-result-droppable -->
 A loop body that prints is an effect of the function, whatever the iterator does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2536,15 +2498,14 @@ function show(table IntMap) returns Integer
 	var shown = 0 as Integer
 	for (iter, entry) in table.enumerated() 'each'
 		let (key, value) = entry
-		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
-		print("{key}={value}/{iter.current().0}\n")
-		shown = shown + 1
+		print("{key}={value}/{iter}\n")
+		shown = try shown + 1 otherwise panic("out of range")
 	end 'each'
 	return shown
 end 'show'
 
 function main() returns ExitCode
-	let table = IntMap.create()
+	var table = IntMap.create()
 	table.upsert(1, value: 4)
 	_ = show(table)
 	return 0
@@ -2554,33 +2515,32 @@ end 'main'
 0
 ```
 ```stdout
-1=4/1
+1=4/0
 ```
 
-<!-- test: a-with-iterator-loop-over-a-map-whose-body-writes-an-argument-keeps-its-result-droppable -->
-<!-- skip: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone -->
+<!-- test: an-enumerated-loop-over-a-map-whose-body-writes-an-argument-keeps-its-result-droppable -->
 A loop body that inserts into a map it was handed is an effect, whatever the container.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 typealias IntMap = Map with (Integer, Integer)
 
-function copyInto(table IntMap, target IntMap) returns Integer
+function copyInto(table IntMap, mutates target IntMap) returns Integer
 	var copied = 0 as Integer
 	for (iter, entry) in table.enumerated() 'each'
 		let (key, value) = entry
-		// TODO: a use of withIterator()'s iterator other than its index() is not supported in minimaxon: enumerated() binds the index alone
-		target.upsert(key, value: value + iter.current().0)
-		copied = copied + 1
+		let at = try iter as Integer otherwise panic("out of range")
+		target.upsert(key, value: try value + at otherwise panic("out of range"))
+		copied = try copied + 1 otherwise panic("out of range")
 	end 'each'
 	return copied
 end 'copyInto'
 
 function main() returns ExitCode
-	let table = IntMap.create()
+	var table = IntMap.create()
 	table.upsert(1, value: 4)
 	table.upsert(2, value: 5)
-	let target = IntMap.create()
+	var target = IntMap.create()
 	_ = copyInto(table, target: target)
 	if target.count() != 2 'wrong'
 		return 1
@@ -2641,61 +2601,9 @@ end 'main'
 error E3064: specs/discarded-results/error.a-record-holding-a-cursor-over-an-argument-takes-a-write-to-the-cursor-for-free.maxon:40:2: result of pure function 'walked' must be used
 ```
 
-<!-- test: a-record-holding-a-cursor-over-an-argument-keeps-a-write-through-the-cursor-visible -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A write through the cursor to the argument it reads is an effect.
-```maxon
-typealias Integer = int(i64.min to i64.max)
+<!-- test: error.a-record-handed-a-foreign-record-moves-it-from-the-caller -->
+A record stored below a record the function made moves with it: the sibling name and the caller's name are both refused after the move, E3102.
 
-typealias IntArray = Array with Integer
-
-type Cursor
-	var data as IntArray
-
-	static function over(data IntArray) returns Cursor
-		return Cursor{data: data}
-	end 'over'
-
-	function wipe()
-		self.data.clear()
-	end 'wipe'
-end 'Cursor'
-
-type Walker
-	var cursor as Cursor
-
-	static function over(data IntArray) returns Walker
-		return Walker{cursor: Cursor.over(data)}
-	end 'over'
-
-	function wipe()
-		self.cursor.wipe()
-	end 'wipe'
-end 'Walker'
-
-function wiped(data IntArray) returns Integer
-	let walker = Walker.over(data)
-	walker.wipe()
-	return 1
-end 'wiped'
-
-function main() returns ExitCode
-	let values = IntArray.create(0)
-	values.push(4)
-	_ = wiped(values)
-	if values.count() != 0 'wrong'
-		return 1
-	end 'wrong'
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: a-record-another-call-handed-a-foreign-record-keeps-a-write-through-it-visible -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A record stored below a record the function made is foreign afterwards, wherever it was reached from.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2714,33 +2622,33 @@ type Child
 		return Child{box: Box.create(0)}
 	end 'create'
 
-	function bump()
-		self.box.number = self.box.number + 1
+	function bump(mutates self)
+		self.box.number = try self.box.number + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Child'
 
 type Parent
 	var child as Child
 
-	static function over(child Child) returns Parent
+	static function over(consumes child Child) returns Parent
 		return Parent{child: child}
 	end 'over'
 
-	function adopt(box Box)
+	function adopt(mutates self, consumes box Box)
 		self.child.box = box
 	end 'adopt'
 end 'Parent'
 
-function bumped(target Box) returns Integer
-	let child = Child.create()
-	let parent = Parent.over(child)
+function bumped(consumes target Box) returns Integer
+	var child = Child.create()
+	var parent = Parent.over(child)
 	parent.adopt(target)
 	child.bump()
 	return 1
 end 'bumped'
 
 function main() returns ExitCode
-	let target = Box.create(5)
+	var target = Box.create(5)
 	_ = bumped(target)
 	if target.number != 6 'wrong'
 		return 1
@@ -2748,8 +2656,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:40:2: use of moved value 'child': its ownership moved to parameter 'child'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: <fragment>:47:5: use of moved value 'target': its ownership moved to parameter 'target'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.a-record-no-call-handed-a-foreign-record-takes-a-write-through-it-for-free -->
@@ -2796,52 +2705,7 @@ end 'main'
 error E3064: specs/discarded-results/error.a-record-no-call-handed-a-foreign-record-takes-a-write-through-it-for-free.maxon:32:2: result of pure function 'bumped' must be used
 ```
 
-<!-- test: a-write-two-levels-below-a-record-made-here-keeps-its-result-droppable -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A record the function made holds an argument two levels down; a write that reaches it is an effect.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias IntArray = Array with Integer
-
-type Child
-	export var data as IntArray
-
-	static function over(data IntArray) returns Child
-		return Child{data: data}
-	end 'over'
-end 'Child'
-
-type Parent
-	var child as Child
-
-	static function over(data IntArray) returns Parent
-		return Parent{child: Child.over(data)}
-	end 'over'
-
-	function grow()
-		self.child.data.push(1)
-	end 'grow'
-end 'Parent'
-
-function grown(target IntArray) returns Integer
-	let parent = Parent.over(target)
-	parent.grow()
-	return 1
-end 'grown'
-
-function main() returns ExitCode
-	let values = IntArray.create(0)
-	_ = grown(values)
-	return 0 if values.count() == 1 else 1
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: a-call-two-levels-below-a-record-made-here-keeps-its-result-droppable -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: error.a-call-two-levels-below-a-record-made-here-moves-the-argument-from-the-caller -->
 The same, reached through a call on the argument held two levels down.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2851,7 +2715,7 @@ typealias IntArray = Array with Integer
 type Child
 	export var data as IntArray
 
-	static function over(data IntArray) returns Child
+	static function over(consumes data IntArray) returns Child
 		return Child{data: data}
 	end 'over'
 end 'Child'
@@ -2859,35 +2723,34 @@ end 'Child'
 type Parent
 	var child as Child
 
-	static function over(data IntArray) returns Parent
+	static function over(consumes data IntArray) returns Parent
 		return Parent{child: Child.over(data)}
 	end 'over'
 
-	function shorten()
+	function shorten(mutates self)
 		self.child.data.truncate(1)
 	end 'shorten'
 end 'Parent'
 
-function shortened(target IntArray) returns Integer
-	let parent = Parent.over(target)
+function shortened(consumes target IntArray) returns Integer
+	var parent = Parent.over(target)
 	parent.shorten()
 	return 1
 end 'shortened'
 
 function main() returns ExitCode
-	let values = IntArray.create(0)
+	var values = IntArray.create(0)
 	values.push(2)
 	values.push(1)
 	_ = shortened(values)
 	return 0 if values.count() == 1 else 1
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:37:14: use of moved value 'values': its ownership moved to parameter 'target'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-closure-calling-a-method-that-writes-two-levels-down-keeps-its-result-droppable -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: error.a-closure-calling-a-method-that-writes-two-levels-down-moves-the-argument-from-the-caller -->
 The same, reached from a closure that captured the record.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -2899,7 +2762,7 @@ typealias Action = function() returns Integer mutates captures
 type Child
 	export var data as IntArray
 
-	static function over(data IntArray) returns Child
+	static function over(consumes data IntArray) returns Child
 		return Child{data: data}
 	end 'over'
 end 'Child'
@@ -2907,38 +2770,38 @@ end 'Child'
 type Parent
 	var child as Child
 
-	static function over(data IntArray) returns Parent
+	static function over(consumes data IntArray) returns Parent
 		return Parent{child: Child.over(data)}
 	end 'over'
 
-	function growCount() returns Integer
+	function growCount(mutates self) returns Integer
 		self.child.data.push(1)
 		return 1
 	end 'growCount'
 end 'Parent'
 
-function run(action Action) returns Integer
+function run(mutates action Action) returns Integer
 	return action()
 end 'run'
 
-function grown(target IntArray) returns Integer
-	let parent = Parent.over(target)
+function grown(consumes target IntArray) returns Integer
+	var parent = Parent.over(target)
 	return run(function() gives parent.growCount())
 end 'grown'
 
 function main() returns ExitCode
-	let values = IntArray.create(0)
+	var values = IntArray.create(0)
 	_ = grown(values)
 	return 0 if values.count() == 1 else 1
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:41:14: use of moved value 'values': its ownership moved to parameter 'target'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-write-through-records-holding-records-keeps-its-result-droppable -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The same shape over records instead of arrays.
+<!-- test: error.a-write-through-records-holding-records-is-pure-and-moves-the-argument -->
+The same shape over records instead of arrays: the function's only effect is on what it was handed, so its discarded result is E3064 and the caller's read after the call is E3102.
+
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2953,7 +2816,7 @@ end 'Box'
 type Child
 	export var box as Box
 
-	static function over(box Box) returns Child
+	static function over(consumes box Box) returns Child
 		return Child{box: box}
 	end 'over'
 end 'Child'
@@ -2961,34 +2824,35 @@ end 'Child'
 type Parent
 	var child as Child
 
-	static function over(child Child) returns Parent
+	static function over(consumes child Child) returns Parent
 		return Parent{child: child}
 	end 'over'
 
-	function bump()
-		self.child.box.number = self.child.box.number + 1
+	function bump(mutates self)
+		self.child.box.number = try self.child.box.number + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Parent'
 
-function bumped(target Box) returns Integer
-	let parent = Parent.over(Child.over(target))
+function bumped(consumes target Box) returns Integer
+	var parent = Parent.over(Child.over(target))
 	parent.bump()
 	return 1
 end 'bumped'
 
 function main() returns ExitCode
-	let target = Box.create(5)
+	var target = Box.create(5)
 	_ = bumped(target)
 	return 0 if target.number == 6 else 1
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3064: <fragment>:40:2: result of pure function 'bumped' must be used
+error E3102: <fragment>:41:14: use of moved value 'target': its ownership moved to parameter 'target'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: an-argument-adopted-through-a-chain-of-calls-keeps-its-result-droppable -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A record that adopts an argument several calls down is no longer made of what the function made, whatever else the chain does.
+<!-- test: error.an-argument-adopted-through-a-chain-of-calls-is-moved-from-the-caller -->
+A record that adopts an argument several calls down holds it moved: the discarded result is E3064 and the caller's read after the call is E3102.
+
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3001,11 +2865,11 @@ type Holder
 		return Holder{items: IntArray.create(0)}
 	end 'make'
 
-	function adopt(fresh IntArray)
+	function adopt(mutates self, consumes fresh IntArray)
 		self.items = fresh
 	end 'adopt'
 
-	function grow()
+	function grow(mutates self)
 		self.items.push(1)
 	end 'grow'
 end 'Holder'
@@ -3017,40 +2881,40 @@ type Wrapper
 		return Wrapper{items: IntArray.create(0)}
 	end 'make'
 
-	function touchChild()
+	function touchChild(mutates self)
 		self.items.push(1)
 	end 'touchChild'
 end 'Wrapper'
 
-function relay(target Holder, items IntArray)
+function relay(mutates target Holder, consumes items IntArray)
 	target.adopt(items)
 end 'relay'
 
-function hand(target Holder, items IntArray)
-	let scratch = Wrapper.make()
+function hand(mutates target Holder, consumes items IntArray)
+	var scratch = Wrapper.make()
 	scratch.touchChild()
 	relay(target, items: items)
 end 'hand'
 
-function grown(items IntArray) returns Integer
-	let holder = Holder.make()
+function grown(consumes items IntArray) returns Integer
+	var holder = Holder.make()
 	hand(holder, items: items)
 	holder.grow()
 	return 1
 end 'grown'
 
 function main() returns ExitCode
-	let values = IntArray.create(0)
+	var values = IntArray.create(0)
 	_ = grown(values)
 	return 0 if values.count() == 1 else 1
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3064: <fragment>:53:2: result of pure function 'grown' must be used
+error E3102: <fragment>:54:14: use of moved value 'values': its ownership moved to parameter 'items'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-record-adopting-an-argument-through-a-chain-keeps-a-later-write-visible -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: error.a-record-adopting-an-argument-through-a-chain-moves-it-from-the-caller -->
 The same shape over records instead of arrays.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3070,12 +2934,12 @@ type Holder
 		return Holder{box: Box.create(0)}
 	end 'make'
 
-	function adopt(fresh Box)
+	function adopt(mutates self, consumes fresh Box)
 		self.box = fresh
 	end 'adopt'
 
-	function bumpBox()
-		self.box.number = self.box.number + 1
+	function bumpBox(mutates self)
+		self.box.number = try self.box.number + 1 otherwise panic("out of range")
 	end 'bumpBox'
 end 'Holder'
 
@@ -3086,47 +2950,48 @@ type Wrapper
 		return Wrapper{box: Box.create(0)}
 	end 'make'
 
-	function touchChild()
+	function touchChild(mutates self)
 		self.box.number = 1
 	end 'touchChild'
 end 'Wrapper'
 
-function relay(target Holder, box Box)
+function relay(mutates target Holder, consumes box Box)
 	target.adopt(box)
 end 'relay'
 
-function hand(target Holder, box Box)
-	let scratch = Wrapper.make()
+function hand(mutates target Holder, consumes box Box)
+	var scratch = Wrapper.make()
 	scratch.touchChild()
 	relay(target, box: box)
 end 'hand'
 
-function bumped(box Box) returns Integer
-	let holder = Holder.make()
+function bumped(consumes box Box) returns Integer
+	var holder = Holder.make()
 	hand(holder, box: box)
 	holder.bumpBox()
 	return 1
 end 'bumped'
 
 function main() returns ExitCode
-	let box = Box.create(5)
+	var box = Box.create(5)
 	_ = bumped(box)
 	return 0 if box.number == 6 else 1
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3064: <fragment>:59:2: result of pure function 'bumped' must be used
+error E3102: <fragment>:60:14: use of moved value 'box': its ownership moved to parameter 'box'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: an-adoption-through-a-function-parameter-keeps-a-later-write-visible -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A record handed an argument by a function the caller passed in holds that argument afterwards, so a later write reaches it.
+<!-- test: error.an-adoption-through-a-function-parameter-moves-the-argument-from-the-caller -->
+A record handed an argument by a function the caller passed in holds it afterwards: the argument moved, so the caller's read after the call is refused, E3102.
+
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 typealias IntArray = Array with Integer
 
-typealias Adopt = function(mutates Holder, mutates IntArray)
+typealias Adopt = function(mutates Holder, consumes IntArray)
 
 type Holder
 	var items as IntArray
@@ -3135,52 +3000,51 @@ type Holder
 		return Holder{items: IntArray.create(0)}
 	end 'create'
 
-	function adopt(fresh IntArray)
+	function adopt(mutates self, consumes fresh IntArray)
 		self.items = fresh
 	end 'adopt'
 
-	function grow()
+	function grow(mutates self)
 		self.items.push(1)
 	end 'grow'
 end 'Holder'
 
-function adoptInto(mutates holder Holder, mutates items IntArray)
+function adoptInto(mutates holder Holder, consumes items IntArray)
 	holder.adopt(items)
 end 'adoptInto'
 
-function apply(holder Holder, items IntArray, action Adopt)
+function apply(mutates holder Holder, consumes items IntArray, action Adopt)
 	action(holder, items)
 end 'apply'
 
-function made(items IntArray, action Adopt) returns Holder
-	let holder = Holder.create()
+function made(consumes items IntArray, action Adopt) returns Holder
+	var holder = Holder.create()
 	apply(holder, items: items, action: action)
 	return holder
 end 'made'
 
-function grown(target IntArray) returns Integer
-	let holder = made(target, action: adoptInto)
+function grown(consumes target IntArray) returns Integer
+	var holder = made(target, action: adoptInto)
 	holder.grow()
 	return 1
 end 'grown'
 
 function main() returns ExitCode
-	let values = IntArray.create(0)
+	var values = IntArray.create(0)
 	_ = grown(values)
 	return 0 if values.count() == 1 else 1
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:47:14: use of moved value 'values': its ownership moved to parameter 'target'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: an-adoption-through-a-function-parameter-keeps-a-later-write-visible-over-records -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: error.an-adoption-through-a-function-parameter-moves-the-record-from-the-caller -->
 The same shape over records instead of arrays.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-typealias Adopt = function(mutates Holder, mutates Box)
+typealias Adopt = function(mutates Holder, consumes Box)
 
 type Box
 	export var number as Integer
@@ -3197,44 +3061,44 @@ type Holder
 		return Holder{box: Box.create(0)}
 	end 'create'
 
-	function bump()
-		self.box.number = self.box.number + 1
+	function bump(mutates self)
+		self.box.number = try self.box.number + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Holder'
 
-function adoptInto(mutates holder Holder, mutates box Box)
+function adoptInto(mutates holder Holder, consumes box Box)
 	holder.box = box
 end 'adoptInto'
 
-function apply(holder Holder, box Box, action Adopt)
+function apply(mutates holder Holder, consumes box Box, action Adopt)
 	action(holder, box)
 end 'apply'
 
-function made(box Box, action Adopt) returns Holder
-	let holder = Holder.create()
+function made(consumes box Box, action Adopt) returns Holder
+	var holder = Holder.create()
 	apply(holder, box: box, action: action)
 	return holder
 end 'made'
 
-function bumped(target Box) returns Integer
-	let holder = made(target, action: adoptInto)
+function bumped(consumes target Box) returns Integer
+	var holder = made(target, action: adoptInto)
 	holder.bump()
 	return 1
 end 'bumped'
 
 function main() returns ExitCode
-	let target = Box.create(5)
+	var target = Box.create(5)
 	_ = bumped(target)
 	return 0 if target.number == 6 else 1
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:49:14: use of moved value 'target': its ownership moved to parameter 'target'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: an-adoption-in-a-generic-method-that-stops-at-a-drop-keeps-a-later-write-visible -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A generic method whose body, read without its type arguments, stops at the drop of a local it may not own still stores its argument.
+<!-- test: error.an-adoption-in-a-generic-method-is-pure-and-moves-the-argument -->
+A generic method that makes a local of its type parameter's array, which needs the Droppable bound, and stores its argument: the discarded result is E3064 and the caller's read after the call is E3102.
+
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3249,7 +3113,7 @@ type Shelf uses T
 		return Self{items: IntArray.create(0), flagged: false}
 	end 'create'
 
-	function adopt(fresh IntArray, scratchy bool)
+	function adopt(mutates self, consumes fresh IntArray, scratchy bool) where T implements Droppable
 		if scratchy 'scratch'
 			let scratch = TArray.create(0)
 			if scratch.isEmpty() 'empty'
@@ -3259,94 +3123,39 @@ type Shelf uses T
 		self.items = fresh
 	end 'adopt'
 
-	static function filled(fresh IntArray) returns Self
-		let made = Self.create()
+	static function filled(consumes fresh IntArray) returns Self where T implements Droppable
+		var made = Self.create()
 		made.adopt(fresh, scratchy: false)
 		return made
 	end 'filled'
 
-	function grow()
+	function grow(mutates self)
 		self.items.push(1)
 	end 'grow'
 end 'Shelf'
 
 typealias IntShelf = Shelf with Integer
 
-function grown(target IntArray) returns Integer
-	let shelf = IntShelf.filled(target)
+function grown(consumes target IntArray) returns Integer
+	var shelf = IntShelf.filled(target)
 	shelf.grow()
 	return 1
 end 'grown'
 
 function main() returns ExitCode
-	let values = IntArray.create(0)
+	var values = IntArray.create(0)
 	_ = grown(values)
 	return 0 if values.count() == 1 else 1
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3064: <fragment>:46:2: result of pure function 'grown' must be used
+error E3102: <fragment>:47:14: use of moved value 'values': its ownership moved to parameter 'target'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: moving-a-node-out-of-an-argument-chain-keeps-its-result-droppable -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-Reinserting a node moves it out of the chain it was in, which is the argument's chain, not the receiver's.
-```maxon
-typealias Integer = int(i64.min to i64.max)
+<!-- test: error.a-loop-cannot-bind-the-borrowed-argument-to-a-variable-it-writes -->
+A loop cannot reach the borrowed argument through a variable it later writes: binding the argument to `held` is refused, E3900.
 
-typealias IntChain = __ManagedList with Integer
-
-function steal(source IntChain) returns Integer
-	let mine = IntChain.create()
-	let node = try source.head() otherwise 'empty'
-		return 0
-	end 'empty'
-	mine.reinsertFirst(node)
-	return mine.count() as Integer
-end 'steal'
-
-function main() returns ExitCode
-	let chain = IntChain.create()
-	_ = chain.insertLast(5)
-	_ = steal(chain)
-	return 0 if chain.count() == 0 else 1
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: moving-a-node-out-of-a-global-chain-keeps-its-result-droppable -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-The same move out of a module-level chain.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias IntChain = __ManagedList with Integer
-
-function takeFromShelf(mutates shelf IntChain) returns Integer
-	let mine = IntChain.create()
-	let node = try shelf.head() otherwise 'empty'
-		return 0
-	end 'empty'
-	mine.reinsertLast(node)
-	return mine.count() as Integer
-end 'takeFromShelf'
-
-function main() returns ExitCode
-	var shelf = IntChain.create()
-	_ = shelf.insertLast(5)
-	_ = takeFromShelf(shelf)
-	return 0 if shelf.count() == 0 else 1
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: a-loop-that-reaches-a-global-through-a-co-owned-copy-keeps-its-result-droppable -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A record the first trip made and a later trip swapped for a global is not made by the function, however many names it passes through.
 ```maxon
 typealias Small = int(0 to 100)
 
@@ -3375,13 +3184,13 @@ function scribble(mutates shared Box) returns Small
 end 'scribble'
 
 function main() returns ExitCode
-	let shared = Box.create(0)
+	var shared = Box.create(0)
 	_ = scribble(shared)
 	return 0 if shared.n == 7 else 1
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: <fragment>:22:10: 'shared' is borrowed, not owned, so it cannot be moved into variable 'held'; use 'shared.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.a-static-returning-another-instance-of-its-type-is-judged-on-its-own-body -->
@@ -3417,50 +3226,6 @@ end 'main'
 ```
 ```maxoncstderr
 error E3064: specs/discarded-results/error.a-static-returning-another-instance-of-its-type-is-judged-on-its-own-body.maxon:26:2: result of pure function 'weigh' must be used
-```
-
-<!-- test: moving-a-node-out-of-a-field-chain-keeps-its-result-droppable -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-The same move out of a chain a record holds, where the method that moves it is the only thing that touches the chain.
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-typealias IntChain = __ManagedList with Integer
-
-type Shelf
-	var chain as IntChain
-
-	static function create() returns Shelf
-		return Shelf{chain: IntChain.create()}
-	end 'create'
-
-	function stock()
-		_ = self.chain.insertLast(5)
-	end 'stock'
-
-	function left() returns Integer
-		return self.chain.count() as Integer
-	end 'left'
-
-	function steal() returns Integer
-		let mine = IntChain.create()
-		let node = try self.chain.head() otherwise 'empty'
-			return 0
-		end 'empty'
-		mine.reinsertFirst(node)
-		return mine.count() as Integer
-	end 'steal'
-end 'Shelf'
-
-function main() returns ExitCode
-	let shelf = Shelf.create()
-	shelf.stock()
-	_ = shelf.steal()
-	return 0 if shelf.left() == 0 else 1
-end 'main'
-```
-```exitcode
-0
 ```
 
 <!-- test: an-allocation-counter-read-keeps-its-result-droppable -->
@@ -3518,8 +3283,9 @@ end 'main'
 error E3064: specs/discarded-results/error.a-record-holding-only-what-the-function-made-takes-a-deep-write-for-free.maxon:25:2: result of pure function 'scratch' must be used
 ```
 
-<!-- test: a-record-holding-an-argument-keeps-a-deep-write-visible -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: error.a-record-holding-an-argument-moves-it-from-the-caller -->
+A record that holds an argument holds it moved: the caller's read after the call is refused, E3102.
+
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3528,23 +3294,23 @@ typealias IntArray = Array with Integer
 type Cursor
 	var data as IntArray
 
-	static function over(data IntArray) returns Cursor
+	static function over(consumes data IntArray) returns Cursor
 		return Cursor{data: data}
 	end 'over'
 
-	function drop()
+	function drop(mutates self)
 		self.data.clear()
 	end 'drop'
 end 'Cursor'
 
-function wipe(values IntArray) returns Integer
-	let cursor = Cursor.over(values)
+function wipe(consumes values IntArray) returns Integer
+	var cursor = Cursor.over(values)
 	cursor.drop()
 	return 1
 end 'wipe'
 
 function main() returns ExitCode
-	let values = IntArray.create(0)
+	var values = IntArray.create(0)
 	values.push(4)
 	_ = wipe(values)
 	if values.count() != 0 'wrong'
@@ -3553,12 +3319,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:28:5: use of moved value 'values': its ownership moved to parameter 'values'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-record-given-an-argument-after-it-was-made-keeps-a-deep-write-visible -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: error.a-record-given-an-argument-after-it-was-made-is-pure-and-moves-the-argument -->
+A record handed an argument after it was made holds it moved: the discarded result is E3064 and the caller's read after the call is E3102.
+
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3567,28 +3334,28 @@ typealias IntArray = Array with Integer
 type Cursor
 	var data as IntArray
 
-	static function over(data IntArray) returns Cursor
+	static function over(consumes data IntArray) returns Cursor
 		return Cursor{data: data}
 	end 'over'
 
-	function adopt(extra IntArray)
+	function adopt(mutates self, consumes extra IntArray)
 		self.data = extra
 	end 'adopt'
 
-	function drop()
+	function drop(mutates self)
 		self.data.clear()
 	end 'drop'
 end 'Cursor'
 
-function reset(extra IntArray) returns Integer
-	let cursor = Cursor.over(IntArray.create(0))
+function reset(consumes extra IntArray) returns Integer
+	var cursor = Cursor.over(IntArray.create(0))
 	cursor.adopt(extra)
 	cursor.drop()
 	return 1
 end 'reset'
 
 function main() returns ExitCode
-	let values = IntArray.create(0)
+	var values = IntArray.create(0)
 	values.push(4)
 	_ = reset(values)
 	if values.count() != 0 'wrong'
@@ -3597,12 +3364,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3064: <fragment>:32:2: result of pure function 'reset' must be used
+error E3102: <fragment>:33:5: use of moved value 'values': its ownership moved to parameter 'extra'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-function-whose-record-drops-a-promise-it-made-keeps-its-result-droppable -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 Dropping a record that holds a promise cancels the green thread, which is more than bookkeeping: the worker below never
 runs, so the flag stays 0.
 ```maxon
@@ -3610,33 +3377,50 @@ typealias Integer = int(i64.min to i64.max)
 
 typealias IntPromise = Promise with Integer
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias FlagCell = SharedValue with Integer
+service Flag
+	var value as Integer
+
+	static function create() returns Self
+		return Self{value: 0}
+	end 'create'
+
+	export function set(mutates self, to Integer)
+		self.value = to
+	end 'set'
+
+	export function current() returns Integer
+		return self.value
+	end 'current'
+end 'Flag'
 
 type Holder
 	var promise as IntPromise
 
-	static function wrap(promise IntPromise) returns Holder
+	static function wrap(consumes promise IntPromise) returns Holder
 		return Holder{promise: promise}
 	end 'wrap'
 end 'Holder'
 
-function worker(flag FlagCell) returns Integer
+function worker(flag Flag.handle) returns Integer
 	Scheduler.yield()
-	flag.publish(1 as Integer)
+	try flag.set(1) otherwise panic("an open mailbox with room takes the send")
 	return 1
 end 'worker'
 
-function keep(flag FlagCell) returns Integer
+function keep(flag Flag.handle) returns Integer
 	let promise = async worker(flag.clone())
-	let holder = Holder.wrap(promise)
+	_ = Holder.wrap(promise)
 	return 1
 end 'keep'
 
 function main() returns ExitCode
-	let flag = FlagCell.create(0 as Integer)
-	_ = keep(flag.clone())
-	return flag.current() as ExitCode
+	let flag = spawn Flag.create()
+	_ = keep(flag.handle.clone())
+	sleep(50)
+	let seen = try await flag.current() otherwise panic("the service answers")
+	flag.handle.shutdown()
+	flag.wait()
+	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3644,7 +3428,6 @@ end 'main'
 ```
 
 <!-- test: a-function-whose-array-drops-a-promise-it-made-keeps-its-result-droppable -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 An array a function fills with a promise it made drops that promise, and the thread with it, when the function ends.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3654,24 +3437,42 @@ typealias IntPromise = Promise with Integer
 typealias PromiseArray = Array with IntPromise
 
 // TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias FlagCell = SharedValue with Integer
+service Flag
+	var value as Integer
 
-function worker(flag FlagCell) returns Integer
+	static function create() returns Self
+		return Self{value: 0}
+	end 'create'
+
+	export function set(mutates self, to Integer)
+		self.value = to
+	end 'set'
+
+	export function current() returns Integer
+		return self.value
+	end 'current'
+end 'Flag'
+
+function worker(flag Flag.handle) returns Integer
 	Scheduler.yield()
-	flag.publish(1 as Integer)
+	try flag.set(1) otherwise panic("an open mailbox with room takes the send")
 	return 1
 end 'worker'
 
-function park(flag FlagCell) returns Integer
-	let parked = PromiseArray.create(0)
+function park(flag Flag.handle) returns Integer
+	var parked = PromiseArray.create(0)
 	parked.push(async worker(flag.clone()))
 	return 1
 end 'park'
 
 function main() returns ExitCode
-	let flag = FlagCell.create(0 as Integer)
-	_ = park(flag.clone())
-	return flag.current() as ExitCode
+	let flag = spawn Flag.create()
+	_ = park(flag.handle.clone())
+	sleep(50)
+	let seen = try await flag.current() otherwise panic("the service answers")
+	flag.handle.shutdown()
+	flag.wait()
+	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

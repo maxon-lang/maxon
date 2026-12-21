@@ -1163,7 +1163,6 @@ named in the options: 200 connection=close [get https://127.0.0.1/?- body=0 tls1
 ```
 
 <!-- test: http-tls.a-plain-peer-on-a-tls-port-is-refused-cleanly -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- procs: 1 -->
 A plain HTTP client that reaches the TLS port is refused with the alert and nothing else, and the server keeps serving: a peer that goes on sending 200 KB after the refusal still hears the unexpected_message alert record (the server drains what the peer sent before it closes), `HttpClient` over `http://` gets `invalidResponse`, and the https request that follows is answered. The reverse, an `https` URL on a plain server, is a typed TLS failure on the client, and the plain server keeps serving too.
 ```maxon
@@ -1171,18 +1170,18 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -1192,7 +1191,7 @@ end 'fromHex'
 function toHex(bytes ByteArray) returns String
 	var text = ""
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
 	return text
 end 'toHex'
@@ -1241,7 +1240,7 @@ end 'describeHttp'
 
 function alpnName(protocol TlsApplicationProtocol) returns String
 	return match protocol 'protocol'
-		negotiated(name) gives name
+		negotiated(name) gives name.clone()
 		unnegotiated gives "none"
 	end 'protocol'
 end 'alpnName'
@@ -1258,13 +1257,13 @@ function identityOf(chainHex String, keyHex String) returns TlsIdentity
 end 'identityOf'
 
 function serverOptions() returns TlsServerOptions
-	let options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
+	var options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
 	options.setVerificationTime(verificationTime)
 	return options
 end 'serverOptions'
 
 function clientOptions() returns TlsClientOptions
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
 	options.setVerificationTime(verificationTime)
 	return options
@@ -1314,7 +1313,7 @@ function serving(consumes server HttpServer) returns HttpServing
 end 'serving'
 
 function fetch(method HttpMethod, url String, body String, options TlsClientOptions) returns String
-	let request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
+	var request = try HttpRequest.create(method, url: url) otherwise return "bad-url"
 	request.setBody(body)
 	let response = try HttpClient.send(request, tls: options) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
@@ -1334,7 +1333,13 @@ function filler() returns String
 end 'filler'
 
 function plainBytesHeard(port NetworkPort) returns String
-	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect failed"
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect failed"
+	let heard = exchangePlainBytes(client)
+	try client.close() otherwise ignore
+	return heard
+end 'plainBytesHeard'
+
+function exchangePlainBytes(mutates client TcpClient) returns String
 	let padding = filler()
 	_ = try client.send("GET / HTTP/1.1\r\nHost: x\r\n\r\n") otherwise (error) 'headUnsent'
 		return "send {error.name}"
@@ -1345,18 +1350,16 @@ function plainBytesHeard(port NetworkPort) returns String
 	_ = try client.send(padding) otherwise (error) 'unsent'
 		return "send {error.name}"
 	end 'unsent'
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let heard = merge alert
+	var heard = alert
 	while true 'reading'
 		let chunk = try client.readSome(1024) otherwise break
 		if chunk.isEmpty() 'ended'
 			break
 		end 'ended'
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		heard.append(merge chunk)
+		heard.append(chunk)
 	end 'reading'
 	return "heard {toHex(heard)}"
-end 'plainBytesHeard'
+end 'exchangePlainBytes'
 
 function plainClientOnTheTlsPort() returns ExitCode
 	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: serverOptions()) otherwise return 1
@@ -1386,7 +1389,7 @@ end 'tlsClientOnThePlainPort'
 function secureExchange(consumes server HttpServer) returns ExitCode
 	let port = server.port()
 	var config = ServerConfig.create()
-	config.maxHeadBytes = 64
+	config.maxHeadBytes = 128
 	let peer = server.serve(freeze(EchoHandler.create()), config: config)
 	print("HttpClient over https to a plain server: {fetch(HttpMethod.get, url: "https://127.0.0.1:{port}/", body: "", options: clientOptions())}\n")
 	let plain = try HttpClient.get("http://127.0.0.1:{port}/still") otherwise 'refused2x240'
@@ -1412,6 +1415,125 @@ HttpClient over http: error invalidResponse
 then over https: 200 connection=close [get https://localhost/after?- body=0 tls13 alpn=http/1.1 peers=0]
 HttpClient over https to a plain server: error tlsFailed(protocolError(unexpectedMessage))
 then over http: 200 [get http://127.0.0.1/still?- body=0 plaintext]
+```
+```exitcode
+0
+```
+
+<!-- test: http-tls.a-fatal-alert-from-the-client-is-no-refusal-the-server-sent -->
+<!-- procs: 1 -->
+A client that sends a fatal alert record in the handshake's place leaves the server nothing to answer with: it queues no alert for an alert it received, so there is no refusal to linger behind. The server closes the connection at once, where it lingers after a refusal that it sent (the case above): with the server's cap at one connection and a linger far longer than the case, a second client is served as soon as the first sees the connection end, though the first holds its socket open.
+```maxon
+function digit(symbol Byte) returns Byte
+	if symbol >= 0x61 'letter'
+		return symbol - 0x57
+	end 'letter'
+	return try symbol - 0x30 otherwise panic("out of range")
+end 'digit'
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		if isHigh 'first'
+			high = digit(symbol)
+		end 'first' else 'second'
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+function identityOf(chainHex String, keyHex String) returns TlsIdentity
+	return try TlsIdentity.fromDer(ByteArrays from [fromHex(chainHex)], key: fromHex(keyHex)) otherwise panic("the case's identity was refused")
+end 'identityOf'
+
+function serverOptions() returns TlsServerOptions
+	var options = TlsServerOptions.create(identityOf(httpLeafHex, keyHex: httpKeyHex))
+	options.setVerificationTime(verificationTime)
+	return options
+end 'serverOptions'
+
+function clientOptions() returns TlsClientOptions
+	var options = TlsClientOptions.create()
+	try options.setTrustedRoots(RootCertificates from [fromHex(httpRootHex)]) otherwise panic("the case's root was refused")
+	options.setVerificationTime(verificationTime)
+	return options
+end 'clientOptions'
+
+let httpRootHex = "308201393081e0a003020102020101300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a30143112301006035504030c094874747020526f6f743059301306072a8648ce3d020106082a8648ce3d030107034200042add37c17913cb18b549a69580089eb9323de7f22de2c3181db98b7b1af13c6b78135256dd11551b86c4f86e3dae6cfcf245eaf6442184dae9ea608c2f3c004aa3233021300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300a06082a8648ce3d040302034800304502206d7b3dc25a0ad07455032b4f016cfd69ff1cbc4e021961faeb5b09bf70c9c4a2022100ac903b13c31af0fcbbc8fd0200ef73a4e7877e9f1cd46fdf7e837272898dd63e"
+
+let httpLeafHex = "308201673082010ea003020102020102300a06082a8648ce3d04030230143112301006035504030c094874747020526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042ea351304f300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301301a0603551d110413301187047f00000182096c6f63616c686f7374300a06082a8648ce3d04030203470030440220497a1f88f2932abb12b4accf346bd317243ca613a4fa172595c9956b4fde24790220354de8edd3761aae3fd7480214164f9f348b6310a675ae89043a325099c7c49c"
+
+let httpKeyHex = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207dd23c58ab3675629f5831918dc3ab1f33f01b146b91cf0a5a86d9e701dba53ea14403420004f497701f24f5e42fd21956fde64826c0fc9f7c509714de2f66013c4035563f2626251fd4d3af54f434ef90687ba04a87bbe7ea32e2d44a0ba71f96d2be49042e"
+
+let verificationTime = 1767225600
+
+// A fatal handshake_failure alert record, as a client sends one in place of its hello.
+let fatalAlertHex = "15030300020228"
+
+let ServerLingerMs = 30000
+
+let ClientWaitMs = 5000
+
+type ServedHandler implements HttpHandler
+	static function create() returns ServedHandler
+		return ServedHandler{}
+	end 'create'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		var live = exchange
+		return live.respondWith(StatusCode.ok, body: "served", contentType: HttpFieldValue.plainText)
+	end 'handle'
+end 'ServedHandler'
+
+function afterTheAlert(port NetworkPort) returns String
+	var first = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect failed"
+	let ended = exchangeAlert(first)
+	let served = fetch(port)
+	try first.close() otherwise ignore
+	return "{ended}, then {served}"
+end 'afterTheAlert'
+
+function exchangeAlert(mutates client TcpClient) returns String
+	_ = try client.send(String.from(fromHex(fatalAlertHex))) otherwise (error) 'unsent'
+		return "send {error.name}"
+	end 'unsent'
+	while true 'reading'
+		let chunk = try client.readSome(1024) otherwise (error) 'unended'
+			return "no end of the connection: {error.name}"
+		end 'unended'
+		if chunk.isEmpty() then return "the server ended the connection"
+	end 'reading'
+	return "unreachable"
+end 'exchangeAlert'
+
+function fetch(port NetworkPort) returns String
+	var request = try HttpRequest.create(HttpMethod.get, url: "https://localhost:{port}/") otherwise return "bad-url"
+	var limits = HttpClientLimits.create()
+	limits.timeoutMs = ClientWaitMs
+	let response = try HttpClient.send(request, limits: limits, tls: clientOptions()) otherwise (error) 'failed'
+		return "error {error.name}"
+	end 'failed'
+	return "{response.statusCode().number()} [{response.body()}]"
+end 'fetch'
+
+function main() returns ExitCode
+	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: serverOptions()) otherwise return 1
+	let port = server.port()
+	var config = ServerConfig.create()
+	config.lingerMs = ServerLingerMs
+	config.maxConnections = ConnectionCap.atMost(1)
+	let peer = server.serve(freeze(ServedHandler.create()), config: config)
+	print("after a client's fatal alert: {afterTheAlert(port)}\n")
+	peer.stop(1000)
+	return 0
+end 'main'
+```
+```stdout
+after a client's fatal alert: the server ended the connection, then 200 [served]
 ```
 ```exitcode
 0

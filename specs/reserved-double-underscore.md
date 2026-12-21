@@ -14,15 +14,19 @@ symbols — runtime intrinsics (`__gt_spawn`, `__chkstk`), built-in types
 (`__ManagedMemory`, `__Builtins`), synthetic destructor names (`__destruct_String`),
 and parser-generated temporaries (`__discard_*`, `__try_result_*`).
 
-The files that DECLARE the reserved space — `stdlib/Builtins.maxon`,
-`stdlib/Testing.maxon` and the `runtime/` tier — may write these names; no other
-file may **declare** one, **call** one (E3004) or **name** one as a function value
+Only a module of a library tier — the standard library and the `runtime/` tier — may write these names: no other
+file may **declare** one (E2051), **call** one (E3004) or **name** one as a function value
 (E3155). Any binding site that introduces a
 fresh `__`-prefixed name — function, type, typealias, field, parameter, local
-variable, enum case, match binding — is a compile-time error.
+variable, enum case, match binding — is a compile-time error. A file's name does not make it a
+library file: a user file called `Builtins.maxon` is refused as any other is.
 
 The check fires at the parser, before any later stage runs, so the error message
 points at the offending name's source location.
+
+A library may declare a name that the compiler emits itself (`__write_stdout`, `__mm_leak_check`): every link name
+starts with its module, so the library's declaration and the compiler's own never meet, and `print` keeps writing
+through the compiler's.
 
 ### Error Example
 
@@ -214,110 +218,16 @@ error E2051: specs/reserved-double-underscore/union-name.maxon:2:7: identifier '
 ```
 
 <!-- test: user-file-named-builtins-is-not-exempt -->
-`stdlib/Builtins.maxon` is the ONE file whose declarations may carry the reserved prefix — it DECLARES
-the reserved space (the error enums a builtin throws, the parse helpers `int.fromString` rewrites to)
-rather than merely using it, and the compiler exempts it at `requireUnreservedName`.
+The library tiers are the only modules that DECLARE the reserved space (the error enums a builtin throws, the
+parse helpers `int.fromString` rewrites to), rather than merely using it.
 
-This is the NEGATIVE CONTROL on that exemption, and it is the half that matters: the exemption is keyed
-on the FILE'S IDENTITY (`<stdlibDir>/Builtins.maxon`, both sides resolved), not on its basename. Keyed on
-the basename, any program could opt out of the reservation for a whole file by naming it `Builtins.maxon`
-— and every guarantee that leans on "no user `__` name can be declared" would leak through it.
+This is the NEGATIVE CONTROL on that exemption, and it is the half that matters: the exemption belongs to a
+module of a library tier, never to a file's name. Were it keyed on the basename, any program could opt out of
+the reservation for a whole file by naming it `Builtins.maxon` — and every guarantee that leans on "no user `__`
+name can be declared" would leak through it.
 
-⚠ The POSITIVE direction is pinnable because the stdlib loader LISTS that module. A test compiles a
-throwaway project, so it can never CONTAIN the checkout's own `stdlib/Builtins.maxon` — but it does not
-have to: that module is loaded into every compile, and a fragment can
-simply NAME one of the `__`-prefixed types it declares. `reserved-space-module-declarations-reach-a-user-program`
-below is that pin, and it deliberately names `__ManagedListError` — a type the compiler synthesizes
-nowhere, so nothing but the module's own declaration can be answering.
-
-⚠⚠ **A STANDING INSTRUCTION, NOT A FOOTNOTE.**
-Every reader that reads *"`__`-prefixed"* as *"the compiler emitted this"* is wrong for a name this
-module declares, and such a reader can be reachably wrong where only wasm can see it:
-
-```
-# append `export function __probeSub(a int, b int) returns int` + a `main` doing
-# `let f = __probeSub` / `return f(50, 8) as ExitCode` to stdlib/Builtins.maxon, then:
-maxon build stdlib/Builtins.maxon --output=out --target=wasm32-wasi
-vendor/wasmtime/wasmtime run -S cli-exit-with-code=y out.wasm
-```
-
-`wasm trap: indirect call type mismatch`, exit **3** — against **42** for the identical program with the
-`__` dropped from the name — is what a `lowerFunctionRef` that takes the target's BARE address instead of
-its `__fnref_` env-thunk answers, because an `(a, b) -> R` function is then called through the uniform
-`(a, b, env) -> R` signature. **x64 answers 42 either way**: the extra `env` word lands in an argument
-register the callee never reads, so the wrong-shaped call returns the right number. ⇒ **When you touch this exemption, sweep every reader of
-`isCompilerInternalCallee` and run the sweep's result on `--target=wasm32-wasi`, which is the only local
-target that type-checks an indirect call.** The readers share ONE predicate
-(`MmRuntime.isSignaturelessCompilerCallee`), so an edit cannot move one reader's answer without moving all
-of them.
-
-⚠ **THAT TRANSCRIPT HAS NO CASE.** The `// --- stdlib-overlay:` fixture at the end of this file can stage
-exactly that program — a `__`-named function taken as a VALUE — and `--target=wasm32-wasi` is where a wrong
-answer shows; the fixture is what a case would be written with.
-
-**A COLLISION IS THE HAZARD THE PREFIX EXEMPTION MAKES POSSIBLE RATHER THAN MERELY MISREADS.** A name this
-module declares may be a name the compiler *itself emits* — and then the program holds two functions of one
-name, which no linker and no name index can resolve. Reachable only through the real module:
-
-```
-# append `export function __print_string(value String)` (empty body) + a `main` that CALLS it
-# to stdlib/Builtins.maxon, then:
-maxon build stdlib/Builtins.maxon --output=out
-```
-
-⇒ **THE CASE** is `error.stdlib-overlay-write-stdout-collides-at-the-std-tier` — the same door through the
-same gate, with a symbol the compiler emits — and its twin `stdlib-overlay-write-stdout-alone-is-legal` is
-the half of the rule stated in the paragraph below. The `// --- stdlib-overlay:` fixture at the end of this
-file is what makes them RE-RUNNABLE rather than merely reproducible. (An empty body does not compile on its
-own — an unused parameter is E3012 — so the case gives `value` a use; the collision is on the NAME and does
-not care.)
-
-Unrefused, the collision is `panic at DeadFunctionElimination.maxon:108: indexFunctionsByName: two functions
-are named '__print_string'` — no file, no line, and **both of the causes the message names are false here**
-(it is not E3006 at merge, which only ever compares two *parsed* declarations, and no installer runs twice).
-Refused: `error E4015: stdlib\Builtins.maxon:337:17: declaration of '__print_string' collides with a symbol the
-compiler EMITS into this program …`.
-
-⚠ **WHAT CREATES THE PAIR DEPENDS ON THE RUNTIME, so "just don't call it" is not the rule it looks like.**
-For a USAGE-GATED symbol the CALL is what installs the compiler's own copy, so the declaration alone is
-clean (`stdlib-overlay-write-stdout-alone-is-legal`, below). A program whose globals are all image data installs no `__module_init` / `__maxon_global_cleanup`, so a
-declaration of either is the rooted-name door the next paragraph pins. ⇒ **Do NOT cure this by gating the call or steering it to the surviving definition** — that trades
-a loud refusal for a silent miscompile, since `print("x")` would then bind to the author's declaration
-instead of the runtime's, which is the one that knows the String record's layout. The refusal is at the
-DUPLICATE, and it is total (no binary is written either way). ⇒ **And the panic stays, behind a
-DISCRIMINATOR**: only a pair with MIXED provenance (one parsed, one synthesized) is a user error; a pair
-that is both-synthesized or both-parsed is a compiler bug and panics, naming its own cause. Keep that
-split if you touch `FunctionNameIndex.refuseDuplicateFunctionName` — a fix that made every duplicate a user
-diagnostic would hide an installer that ran twice, and would pass any test written only against the collision.
-
-**THE SAME RULE THROUGH A DOOR WITH NO PAIR TO COUNT.** The collision refusal notices
-TWO functions of one name, so it is blind to a declaration of a name the compiler owns but does not EMIT
-into this particular program — and `DeadFunctionElimination.seedRoots` roots four such names
-(`__module_init`, `__maxon_global_cleanup`, `__mm_leak_check`, `__gt_enqueue`) into *every* program's
-reachability set. Pinned by
-`error.stdlib-overlay-mm-leak-check-takes-a-rooted-name`:
-
-```
-# append `export function __mm_leak_check()` (empty body) to stdlib/Builtins.maxon, then compile
-# ANY program that carries no heap, e.g. `function main() returns ExitCode / return 0 / end 'main'`:
-maxon build main.maxon
-```
-
-Unrefused, it is `panic at DeadFunctionElimination.maxon:109: requireUnreachableStdlibStayedDead:
-'__mm_leak_check' is in StdlibFacts.unreachable …` — no file, no line, and the message offers two causes of
-which only one is the compiler's fault; `__module_init` and `__gt_enqueue` answer identically. Refused:
-`error E4015: stdlib\Builtins.maxon:337:17: declaration of '__mm_leak_check' takes a name the compiler
-owns …`, positioned at the declaration.
-
-⚠ **REFUSED WHETHER OR NOT THE COMPILER EMITS ITS OWN COPY HERE, AND THAT IS THE RULING RATHER THAN AN
-IMPLEMENTATION ACCIDENT.** Simply not rooting a parsed hit would COMPILE — the declaration is dead code and
-would be pruned — but then `__module_init` would be legal in a program that installs no runtime under that name and E4015 in
-one that does: the legality of a NAME decided by which runtime floor some other program happens
-to carry. ⇒ **The rule is about the name.** Both detections raise the one code (E4015,
-`IrDeclarationTakesCompilerOwnedName`), because a second number for one rule is the same disease one level
-up. ⇒ **And `main` carries the OPPOSITE premise at the same root set** — it must be the author's — so the two
-kinds of root deliberately do not share a door; kind 3 (`.rdata` slots) checks neither, because a witness
-slot legitimately names a PARSED `Type.method`.
+The POSITIVE direction is pinned by the `// --- stdlib-overlay:` cases at the end of this file, which stage a
+library file that declares `__`-prefixed names and a program that reaches them.
 ```maxon
 // --- file: Builtins.maxon
 export enum __ParseError implements Error
@@ -334,10 +244,10 @@ error E2051: <fragment>:3:13: identifier '__ParseError' is reserved: declaration
 
 <!-- test: user-file-cannot-call-a-reserved-name -->
 **THE CALL SIDE OF THE SAME EXEMPTION.** Beside the DECLARATION door, the CALL door is open for exactly
-the file that declares the name, so `stdlib/Builtins.maxon` can both declare `__int_fromString` and call
+the file that declares the name, so the library can both declare `__int_fromString` and call
 it — and this is the pin that the call door is open no wider.
 
-`__int_fromString` is a name the real `stdlib/Builtins.maxon` genuinely DOES declare, which is what makes
+`__int_fromString` is a name the library genuinely DOES declare, which is what makes
 this case distinct from `builtins-clock.unknown-internal-callee`'s `__whatever`: the refusal here is not
 "no such name anywhere" but "not a name YOUR file may write". The reserved-prefix wording is deliberate
 and stays — it tells the author the prefix is the problem, rather than giving a source-written `__` call
@@ -362,7 +272,7 @@ protection is a property of the NAME and not of how an entry is reached. This ca
 doors to one rule: without it the name resolves to the tier's declaration, links, and reaches the entry
 through a synthesized `__fnref_` thunk when the value is called.
 
-⚠ The subject is a `runtime/` entry rather than a `stdlib/Builtins.maxon` name because a tier entry is
+⚠ The subject is a `runtime/` entry rather than a library name because a tier entry is
 the case that LINKS, and the value is CALLED so that nothing about the case turns on an unused binding:
 unrefused, this program compiles, links and exits 0, reaching the checkpoint through the thunk. A case
 that only BOUND the name would rest on E3012 to fail, which is a different rule and would go green the
@@ -385,9 +295,8 @@ error E3155: <fragment>:3:10: reference to undefined function '__parallel_bounda
 <!-- test: user-file-named-builtins-cannot-name-a-reserved-entry-as-a-value -->
 **THE NEGATIVE CONTROL ON THE VALUE DOOR'S EXEMPTION** — the program above, one file name over. The
 exemption `Parser.requireFunctionValueNameIsNotReserved` reads is the CALL door's
-(`fileMayUseReservedNames`), which is keyed on PROVENANCE and never on a spelling: for a file claiming to
-be `Builtins.maxon` that is the IDENTITY test (`<stdlibDir>/Builtins.maxon`, both sides resolved), of
-which the basename is only a prefilter. Both doors are pinned on both sides, because a rule
+(`fileMayUseReservedNames`), which is keyed on PROVENANCE and never on a spelling: for a file named
+`Builtins.maxon` that is the library tier test, which no file's name satisfies. Both doors are pinned on both sides, because a rule
 pinned on one side is a rule that can lapse on the other.
 ```maxon
 // --- file: Builtins.maxon
@@ -401,14 +310,10 @@ end 'main'
 error E3155: <fragment>:4:10: reference to undefined function '__parallel_boundary': the '__' prefix names a compiler intrinsic, and no intrinsic of that name exists
 ```
 
-<!-- test: user-file-cannot-name-the-fault-probe-as-a-value -->
-<!-- skip: language difference: the runtime has no fault probe, so maxon_force_segfault is an ordinary name, which names nothing here (E2004) where maxon reserves it (E3155) (docs/DIFFERENCES.md: maxon_force_segfault) -->
-**THE TIER ENTRY THAT WEARS NO PREFIX, IN VALUE POSITION.** `maxon_force_segfault` is reserved by NAME
-rather than by shape — its spelling is the frame a backtrace prints, which `specs/safety.md` asserts —
-so it is the arm of `MmRuntime.reservedCalleeReasonOf` a prefix test cannot reach, and it carries its
-own sentence. Unrefused this program does not merely link: it RUNS, reaching the probe through the
-`__fnref_` thunk and faulting, which is the compiler's own fault injector with a user program's finger
-on it.
+<!-- test: error.the-fault-probe-name-is-an-ordinary-undefined-name -->
+**A NAME WITHOUT THE PREFIX IS NOT RESERVED.** The runtime has no fault probe, so `maxon_force_segfault` is an
+ordinary name: it names nothing here, and a program that writes it as a value is refused as any program is that
+writes a name nothing declares.
 ```maxon
 function main() returns ExitCode
 	let f = maxon_force_segfault
@@ -417,17 +322,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3155: <fragment>:3:10: reference to undefined function 'maxon_force_segfault': that name is the compiler's own fault-probe entry point, which no program reaches by naming the symbol
+error E2004: <fragment>:3:10: Undefined variable 'maxon_force_segfault'
 ```
 
 <!-- test: error.function-backed-enum-case-cannot-name-a-reserved-entry -->
-<!-- skip: language difference: where maxon's place for a diagnostic is not the offending token, minimaxon reports it at the token, so the reserved name that backs an enum case is refused at the name here and at the case in maxon (docs/DIFFERENCES.md: where maxon's place for a diagnostic is not the offending token) -->
 **THE SECOND POSITION A NAME BECOMES A FUNCTION VALUE, AND IT IS A DECLARATION RATHER THAN AN
-EXPRESSION.** A function-backed enum case IS a function reference written in a declaration, so
-`Parser.checkFunctionBackedCase` asks the same gate `let f = doubleFn` asks — which is why the value
-door is cured at `requireNameIsUsableAsFunctionValue` and not at the expression site. Refused at the
-CASE, whether or not any program ever reads the enum: `.rawValue` would otherwise hand a caller the
-tier entry's address.
+EXPRESSION.** A function-backed enum case IS a function reference written in a declaration, so it is asked the
+same question `let f = doubleFn` is. It is refused at the name the case is backed by, whether or not any program
+ever reads the enum: `.rawValue` would otherwise hand a caller the tier entry's address.
 ```maxon
 enum Boundary
 	checkpoint = __parallel_boundary
@@ -440,17 +342,16 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3155: <fragment>:3:2: reference to undefined function '__parallel_boundary': the '__' prefix names a compiler intrinsic, and no intrinsic of that name exists
+error E3155: <fragment>:3:15: reference to undefined function '__parallel_boundary': the '__' prefix names a compiler intrinsic, and no intrinsic of that name exists
 ```
 
 <!-- test: a-reserved-space-file-may-name-its-own-entry-as-a-value -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 ⭐ **THE POSITIVE CONTROL ON THE VALUE DOOR'S EXEMPTION — the branch the three refusals above never
 reach.** `Parser.requireFunctionValueNameIsNotReserved` admits a reserved name in value position on
 `fileMayUseReservedNames() and declaresCallee`, and this is the only program that exercises it: the
 compiler's OWN function addresses (`__destruct_<T>`, `__str_decref`) are minted at `emitCodeAddress`
 and emit their op directly, so they pass no door at all. Without this case the admit branch could be
-deleted or inverted and every case in this file would stay green while `stdlib/Builtins.maxon` lost the
+deleted or inverted and every case in this file would stay green while a library module lost the
 right to name what it declares.
 
 ⚠ The overlay declares the entry AND names it, because the exemption is the DECLARING file's — a user
@@ -458,13 +359,13 @@ file spelling the same name is the negative control two cases up. The 42 is rout
 VALUE, so a run that admitted the name and then mis-lowered the reference cannot pass either.
 ```maxon
 // --- stdlib-overlay: core/Interfaces.maxon
-export typealias OverlayHalf = int(0 to 100)
+public typealias OverlayHalf = int(0 to 100)
 
-export function __overlayDouble(n OverlayHalf) returns OverlayHalf
-	return n * 2
+public function __overlayDouble(n OverlayHalf) returns OverlayHalf
+	return try n * 2 otherwise panic("out of range")
 end '__overlayDouble'
 
-export function overlayApplyDouble(n OverlayHalf) returns OverlayHalf
+public function overlayApplyDouble(n OverlayHalf) returns OverlayHalf
 	let f = __overlayDouble
 	return f(n)
 end 'overlayApplyDouble'
@@ -478,20 +379,19 @@ end 'main'
 ```
 
 <!-- test: a-reserved-space-files-top-level-constant-may-name-its-own-entry-as-a-value -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 The same exemption for a top-level constant: its initializer is parsed with the declaring file's own
 privileges, so `Builtins.maxon` may name its own entry there too.
 ```maxon
 // --- stdlib-overlay: core/Interfaces.maxon
-export typealias OverlayTriple = int(0 to 100)
+public typealias OverlayTriple = int(0 to 100)
 
-export function __overlayTriple(n OverlayTriple) returns OverlayTriple
-	return n * 3
+public function __overlayTriple(n OverlayTriple) returns OverlayTriple
+	return try n * 3 otherwise panic("out of range")
 end '__overlayTriple'
 
 let overlayTripleFunction = __overlayTriple
 
-export function overlayApplyTriple(n OverlayTriple) returns OverlayTriple
+public function overlayApplyTriple(n OverlayTriple) returns OverlayTriple
 	return overlayTripleFunction(n)
 end 'overlayApplyTriple'
 // --- file: main.maxon
@@ -505,9 +405,8 @@ end 'main'
 
 <!-- test: user-file-named-builtins-cannot-call-a-reserved-name -->
 **THE NEGATIVE CONTROL ON THE CALL-SIDE EXEMPTION, and it is the half that matters** — the exact mirror of
-`user-file-named-builtins-is-not-exempt` one door over. The exemption is keyed on the FILE'S IDENTITY
-(`<stdlibDir>/Builtins.maxon`, both sides resolved), and the BASENAME test in front of that compare is a
-prefilter, never the answer. Keyed on the basename, any program could reach every compiler internal —
+`user-file-named-builtins-is-not-exempt` one door over. The exemption belongs to a module of a library
+tier, and a file's name is never the answer. Keyed on the basename, any program could reach every compiler internal —
 `__mm_free`, `__gt_spawn` — by naming one of its own files `Builtins.maxon`.
 
 Both sides of one rule are therefore pinned the same way, because a rule pinned on one side is a rule that
@@ -561,33 +460,28 @@ end 'main'
 error E3004: <fragment>:4:16: call to undefined function '__int_fromString': the '__' prefix names a compiler intrinsic, and no intrinsic of that name exists
 ```
 
-<!-- test: reserved-space-module-declarations-reach-a-user-program -->
-<!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-**THE POSITIVE CONTROL ON THE DECLARATION-SIDE EXEMPTION, and it is the half every negative case
-above assumes.** The four cases before this one prove the exemption is not WIDER than one file. None of
-them proves it is not EMPTY: a compiler that refused `stdlib/Builtins.maxon`'s own declarations too would
-pass every one of them.
-
-The fragment cannot contain the checkout's `Builtins.maxon`, and does not need to: the stdlib loader
-lists that module, so it is loaded into this compile like any other stdlib source, and its `__`-prefixed declarations are therefore in scope here.
-
-⚠ **IT NAMES `__ManagedListError` ON PURPOSE.** Its `__Managed{Memory,File,Directory}Error` siblings would
-prove less. `__ManagedListError` is declared only by `stdlib/Builtins.maxon:144`, and no line of the compiler
-mentions it — so a `match` that names its four cases exhaustively can be answered by nothing else. The
-`nodeNotInList` arm is third, which is also a reading of the declaration's ORDER and not merely its
-membership.
+<!-- test: a-builtin-reserved-space-type-may-be-named-by-a-user-program -->
+**A TYPE OF THE RESERVED SPACE IS NAMED WHERE IT IS A TYPE.** The refusals above are of a DECLARATION, a CALL and
+a FUNCTION VALUE written in a file that is no library module. Naming a built-in `__` type, here
+`__ManagedMemoryError`, which the compiler declares itself, is none of those, so a program may write it. The `match`
+names the cases in their declared order, and `sliceOutOfBounds` is third, so the answer reads the declaration's
+order and not only its membership.
 ```maxon
-function rank(e __ManagedListError) returns ExitCode
+function rank(e __ManagedMemoryError) returns ExitCode
 	return match e 'which'
-		empty gives 1
-		endOfList gives 2
-		nodeNotInList gives 3
-		nodeAlreadyInList gives 4
+		indexOutOfBounds gives 1
+		emptySlot gives 2
+		sliceOutOfBounds gives 3
+		invalidLength gives 4
+		invalidCapacity gives 5
+		shiftOutOfBounds gives 6
+		invalidByteRange gives 7
+		invalidAllocation gives 8
 	end 'which'
 end 'rank'
 
 function main() returns ExitCode
-	return rank(__ManagedListError.nodeNotInList)
+	return rank(__ManagedMemoryError.sliceOutOfBounds)
 end 'main'
 ```
 ```exitcode
@@ -598,7 +492,7 @@ end 'main'
 **THE POSITIVE CONTROL ON THE *CALL*-SIDE RULE, AND IT IS THE HALF THE FOUR REFUSALS ABOVE LEAVE
 UNSTATED.** `user-file-cannot-call-a-reserved-name` pins that `__int_fromString("42")` is refused from
 ordinary source. On its own that reads as *"the reserved free functions are unreachable"*, and they are
-not: `stdlib/Builtins.maxon` marks three of them `public` (`__float_bitsFromText`,
+not: the library marks three of them `public` (`__float_bitsFromText`,
 `__float_textFromBits`, `__int_fromString`) precisely so that a program CAN reach them — through the
 PRIMITIVE-STATIC spelling, which is the surface, where `__` is the mangling.
 
@@ -616,7 +510,7 @@ them through this surface. The compiler compiling its own source is an ordinary 
 functions, and it gets no exemption from this file's rule; it spells the surface instead.
 
 ⚠ The rendered digits are not `float.toString`'s — `100` and not `100.0`,
-and `-0` keeping its sign. `stdlib/Builtins.maxon`'s FLOAT TEXT band states why the two spellings are
+and `-0` keeping its sign. the library's float text code states why the two spellings are
 deliberately different, and `ranged-typealias.md` pins the same digits as they reach an E3005 message.
 ```maxon
 typealias FBits = int(i64.min to i64.max)
@@ -639,7 +533,7 @@ end 'main'
 
 <!-- test: error.the-reserved-spelling-of-a-primitive-static-stays-shut -->
 **THE NEGATIVE HALF OF THE CASE ABOVE, on the SAME function.** Reaching `__float_textFromBits` by the
-name `stdlib/Builtins.maxon` wrote is the author reaching into the reserved space, and it is refused —
+name the library wrote is the author reaching into the reserved space, and it is refused —
 so the positive control cannot be read as "the door opened". It is `user-file-cannot-call-a-reserved-name`
 one function over, stated here because this is the pair that makes the mint exemption's shape legible.
 ```maxon
@@ -654,41 +548,33 @@ end 'main'
 error E3004: <fragment>:5:10: call to undefined function '__float_textFromBits': the '__' prefix names a compiler intrinsic, and no intrinsic of that name exists
 ```
 
-### The `// --- stdlib-overlay:` fixture — the four E4015 doors
+### The `// --- stdlib-overlay:` fixture — a library that declares the reserved space
 
-⭐⭐ **WITHOUT THIS FIXTURE NOTHING IN THE SUITE CAN REACH THESE DOORS, AND A CHECK THAT CANNOT FAIL IS
-NOT A CHECK.** Every route to E4015 through
-`FunctionNameIndex` or through `DeadFunctionElimination.seedRoots` needs a DECLARATION carrying the
-reserved prefix, and exactly one file may write one — `<stdlibDir>/Builtins.maxon`, by IDENTITY. A spec
-fragment is a throwaway file in a scratch directory, so it can never BE that file, and the negative
-controls above are what prove it cannot fake it.
+A declaration carrying the reserved prefix is legal only in a module of a library tier, and a spec fragment is a
+program, so nothing in a fragment can declare one. The cases below reach the library side with a
+`// --- stdlib-overlay: <path under stdlib/>` section: it names a stdlib file, and the runner copies the compiler
+under test and the whole of ITS `stdlib/` into a directory of the case's own, writes the section's text at the TOP
+of the named copy, and compiles with the copied binary, which locates `stdlib/` by walking up from its own path, so
+the copy is the one it loads. The checkout's `stdlib/` is never written to, and no two cases can see each other's
+overlay.
 
-⇒ the harness stages a private stdlib for the case that asks for one. A
-`// --- stdlib-overlay: <path under stdlib/>` section names a stdlib file; the runner copies the compiler
-under test and the whole of ITS `stdlib/` into a directory of the case's own, writes the section's text at
-the TOP of the named copy, and compiles with the copied binary — which locates `stdlib/` by walking up
-from its own path (`StdlibSource.locateStdlibDir`), so the copy is the one it loads. The checkout's
-`stdlib/` is never written to, and no two cases can see each other's overlay.
+The section is placed at the top of the file, so a diagnostic in the overlay names a line the reader can find: the
+overlay's own line 1 is the copy's line 1, and it normalizes to the merged fragment as a `// --- file:` section does.
+The compiler sweeps every file's declarations before parsing any of them, so nothing about a stdlib module depends on
+where in the file a declaration sits.
 
-⚠ **THE SECTION IS PLACED AT THE TOP OF THE FILE, AND THAT IS A POSITION CONTRACT, NOT AN IMPLEMENTATION
-DETAIL.** A diagnostic in the overlay must name a line the READER can find, and the only line number that
-does not move when `stdlib/Builtins.maxon` gains or loses a line is one counted from the file's start. So
-the overlay's own line 1 is the copy's line 1, and it normalizes to the merged fragment exactly as a
-`// --- file:` section does. The compiler sweeps every file's declarations before parsing any of them, so nothing
-about a stdlib module depends on where in the file a declaration sits.
+The overlay's declarations are `public` where the program reads them: an unmarked declaration is its module's alone,
+and an `export` reaches only the tree of its module's parent.
 
 <!-- test: stdlib-overlay-declaration-reaches-the-user-program -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-
 ⭐ **THE POSITIVE CONTROL ON THE FIXTURE ITSELF, and every case below is worthless without it.** A runner
 that staged the overlay and then compiled with the ORIGINAL binary — or that dropped the section on the
-floor — would leave the three refusals below
-passing for a reason that has nothing to do with an overlay: an unknown type refuses a program too. This
-case can only be answered by the overlay actually being the `Builtins.maxon` this compile loaded, and it
-answers 42 rather than merely compiling.
+floor — would leave the cases below passing for a reason that has nothing to do with an overlay: an unknown
+type refuses a program too. This case can only be answered by the overlay actually being the library this compile
+loaded, and it answers 42 rather than merely compiling.
 ```maxon
 // --- stdlib-overlay: core/Interfaces.maxon
-export enum __OverlayProbe
+public enum __OverlayProbe
 	first
 	second
 end '__OverlayProbe'
@@ -708,58 +594,40 @@ end 'main'
 42
 ```
 
-<!-- test: error.stdlib-overlay-write-stdout-collides-at-the-std-tier -->
-<!-- skip: language difference: a declaration's link name starts with its module, so no name the library declares is a symbol the compiler emits or roots, and maxon's E4015 does not arise (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
+<!-- test: a-library-function-named-as-a-symbol-the-compiler-emits-leaves-print-alone -->
+⭐ **A LIBRARY'S DECLARATION AND THE COMPILER'S OWN SYMBOL OF ONE NAME ARE TWO FUNCTIONS.** `__write_stdout` is
+the symbol the compiler emits for `print`. A library may declare a function of that name as well, because every link
+name starts with its module, and the program holds both: `print` keeps writing through the compiler's, which is the
+one that knows the `String` record's layout, and the library's function is the one a library call reaches.
 
-⭐ **THE STD-TIER `FunctionNameIndex` DOOR — the only one no earlier
-index can reach.** `__write_stdout` is USAGE-GATED: the compiler installs its own copy because the program
-calls `print` (whose corpus body's only floor is `__Builtins.writeStdout`), and that installer runs after
-the whole Maxon tier, so the pair first exists at `DeadFunctionElimination`'s index.
-
-⚠ **THE EXEMPLAR MUST BE A SYMBOL THE COMPILER EMITS.** A case naming a symbol nothing emits would pin
-nothing while still passing — which is the failure mode this whole file is about. `__write_stdout` is
-emitted at this tier through this gate. (An empty body does not compile on its own — an unused parameter is
-E3012 — so the case gives `value` a use.)
-
-⚠⚠ **THE DECLARATION MUST CARRY THE SIGNATURE THE COMPILER'S OWN EMITTED CALL PASSES, and getting that
-wrong moves the answer to a DIFFERENT DOOR.** A declaration exists, so `SemanticCheck` stops skipping the
-parser-emitted `__write_stdout` call inside `stdlib/Print.maxon` and type-checks it; a signature that does
-not match is `E3005` at `stdlib/Print.maxon:10` and never reaches the tier this case is about.
-
-⇒ **SO THIS CASE ALSO PINS THE BYTE-VIEW FOLD, from the one angle a spec can see it.** The emitted call
-passes the `String` ITSELF, because `foldByteViewIntoStreamWrite` rewrites `__str_bytes_view`'s call into
-the write rather than letting the view be built — so `(value String)` is what type-checks here. Without
-the fold the argument would be the view; a buffer signature on this declaration is
-`E3005 … expected 'ByteArray', got 'String'`. Undo the fold and this case fails.
+⚠ The case needs both halves to be told apart. `hi` reaches standard output, which the library's `__write_stdout`
+never writes to, and the exit code is the library's own answer, 3, which the compiler's symbol cannot give.
 ```maxon
 // --- stdlib-overlay: core/Interfaces.maxon
-export typealias WrittenByteCount = int(0 to u64.max)
-
-export function __write_stdout(value String) returns WrittenByteCount
+public function __write_stdout(value String) returns Count
 	return value.byteLength()
 end '__write_stdout'
+
+public function overlayWritten(text String) returns Count
+	return __write_stdout(text)
+end 'overlayWritten'
 // --- file: main.maxon
 function main() returns ExitCode
 	print("hi")
-	return 0
+	return try overlayWritten("abc") as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E4015: <fragment>:5:17: declaration of '__write_stdout' collides with a symbol the compiler EMITS into this program, and a program cannot hold two functions of one name. The compiler's own definition is the one its emitted code is bound to — the entry stub's calls, the runtime's own call sites, and every call it lowers to that name — so the declaration is the side that must move: rename it
+```stdout
+hi
+```
+```exitcode
+3
 ```
 
 <!-- test: stdlib-overlay-write-stdout-alone-is-legal -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
-
-⭐ **THE OTHER HALF OF THE USAGE GATE, and it is what makes the case above a statement about the PAIR
-rather than about the prefix.** The same `__write_stdout` declaration, in a program that never prints: no
-installer runs, there is no second `__write_stdout`, the declaration is unreachable and is pruned. A rule
-that refused the NAME would refuse this too — and that is exactly the rule applied to the four ROOTED names, which is
-why the next case's message is a different sentence about a different thing.
-
-⚠ It is also the pin that `stdlib/Print.maxon` being LISTED does not widen the runtime floor:
-the corpus module is loaded into this program like every other, and `__write_stdout` is not installed,
-because `scanRuntimeUsage` skips a stdlib body no path from `main` reaches (`LibraryFacts.unreachable`).
+⭐ **THE SAME DECLARATION IN A PROGRAM THAT NEVER PRINTS.** The library's `__write_stdout` is declared and nothing
+reaches it, and the program is accepted. The case above is the same declaration beside a call of `print`, so the
+pair shows that the declaration is legal whether or not the compiler's own symbol of that name is in the program.
 
 ⚠ The exit code is routed through a SECOND declaration in the same overlay, and that is deliberate: a
 program returning a bare `42` would compile with the overlay dropped on the floor, so the case would go on
@@ -767,13 +635,13 @@ passing for a compiler that had never staged one. What a case asserts has to be 
 skipped the mechanism.
 ```maxon
 // --- stdlib-overlay: core/Interfaces.maxon
-export typealias WrittenByteCount = int(0 to u64.max)
+public typealias WrittenByteCount = int(0 to u64.max)
 
-export function __write_stdout(value String) returns WrittenByteCount
+public function __write_stdout(value String) returns WrittenByteCount
 	return value.byteLength()
 end '__write_stdout'
 
-export enum __UnprintedProbe
+public enum __UnprintedProbe
 	answer
 end '__UnprintedProbe'
 // --- file: main.maxon
@@ -787,23 +655,27 @@ end 'main'
 42
 ```
 
-<!-- test: error.stdlib-overlay-mm-leak-check-takes-a-rooted-name -->
-<!-- skip: language difference: a declaration's link name starts with its module, so no name the library declares is a symbol the compiler emits or roots, and maxon's E4015 does not arise (docs/DIFFERENCES.md: Maxon's implementation limits are not refused) -->
+<!-- test: a-library-function-named-as-a-name-the-compiler-roots-is-accepted -->
+⭐ **THE SAME RULE FOR A NAME THE COMPILER KEEPS ALIVE IN EVERY PROGRAM.** `__mm_leak_check` is one of the names the
+compiler emits whether or not a program allocates. A library may declare a function of that name as well, and a
+program that never allocates is accepted and runs: the compiler's symbol and the library's never meet.
 
-⭐ **THE ROOTED-NAME DOOR — the same rule where there is NO PAIR TO COUNT.** `__mm_leak_check` is one of the four
-names `DeadFunctionElimination.seedRoots` roots into EVERY program's reachability set, so a heap-free
-program that installs no memory runtime still roots it — at the declaration, whose body the earlier passes
-were told was unreachable and never lowered. Refused for the NAME, and the message says so: the legality
-of a name must not turn on which runtime floor some other program happens to carry.
+⚠ The exit code is the library function's own answer, 7, routed through a wrapper, so a run that dropped the overlay
+cannot pass.
 ```maxon
 // --- stdlib-overlay: core/Interfaces.maxon
-export function __mm_leak_check()
+public function __mm_leak_check() returns Count
+	return 7
 end '__mm_leak_check'
+
+public function overlayLeakCheck() returns Count
+	return __mm_leak_check()
+end 'overlayLeakCheck'
 // --- file: main.maxon
 function main() returns ExitCode
-	return 0
+	return try overlayLeakCheck() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E4015: <fragment>:3:17: declaration of '__mm_leak_check' takes a name the compiler owns: it roots that name into every program's reachability set, for a function it emits itself. This program installs no runtime under it, so the declaration is what the root would keep — with an EMPTY body, since the passes that lower bodies were told the name was unreachable. Rename the declaration
+```exitcode
+7
 ```

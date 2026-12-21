@@ -12,10 +12,6 @@ let StrictUnknownBlockLine = 20
 
 let StrictRefusalExitCode = 1
 
-function strictCountedSkipNames() returns StringArray
-	return ["RequiredFunctions", "RequiredData", "RequiredRdata", "TargetIr:{harness.HostLane}", "mm-trace", "MmTrace"]
-end 'strictCountedSkipNames'
-
 function strictProgram() returns String
 	return harness.functionSource("main", statements: ["return 0"])
 end 'strictProgram'
@@ -73,29 +69,24 @@ test 'an unsupported-targets line that names a target twice is refused, naming i
 	harness.specReadRefused(StrictCaseDirName, spec: spec, at: line, reason: "{line}: the list of targets names x64-linux twice")
 end 'an unsupported-targets line that names a target twice is refused, naming it'
 
-function countedSkipCases() returns StringArray
-	var cases = StringArray.create(0)
-	cases.push(harness.specCase("skipped.required-functions", directives: StringArray.create(0), source: strictProgram(), blocks: ["```RequiredFunctions\nmain\n```\n", harness.exitCodeBlock(0)]))
-	cases.push(harness.specCase("skipped.required-data", directives: StringArray.create(0), source: strictProgram(), blocks: ["```RequiredData\nmain\n```\n", harness.exitCodeBlock(0)]))
-	cases.push(harness.specCase("skipped.required-rdata", directives: StringArray.create(0), source: strictProgram(), blocks: ["```RequiredRdata\nmain\n```\n", harness.exitCodeBlock(0)]))
-	cases.push(harness.specCase("skipped.target-ir", directives: StringArray.create(0), source: strictProgram(), blocks: ["```TargetIr:{harness.HostLane}\nmain\n```\n", harness.exitCodeBlock(0)]))
-	cases.push(harness.specCase("skipped.mm-trace-block", directives: StringArray.create(0), source: strictProgram(), blocks: ["```mm-trace\nmain\n```\n", harness.exitCodeBlock(0)]))
-	cases.push(harness.specCase("skipped.mm-trace-directive", directives: ["MmTrace"], source: strictProgram(), blocks: [harness.exitCodeBlock(0)]))
-	return cases
-end 'countedSkipCases'
+test 'a block of emitted code or of the allocator trace is refused as a block of no kind, naming the fence'
+	for fence in ["RequiredFunctions", "RequiredData", "RequiredRdata", "TargetIr:{harness.HostLane}", "mm-trace"] 'eachFence'
+		let block = "```{fence}\nmain\n```\n"
+		try strictRefused([strictCase(StringArray.create(0), blocks: [harness.exitCodeBlock(0), block])], line: StrictUnknownBlockLine, naming: fence)
+	end 'eachFence'
+end 'a block of emitted code or of the allocator trace is refused as a block of no kind, naming the fence'
 
-test 'a case that carries a block or a directive the run does not read is a counted skip naming it, and is not refused'
-	let files = [harness.specFile(StrictSpecName, cases: countedSkipCases())]
-	let staged = harness.StagedSpecs.stage(StrictCaseDirName, files: files)
-	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
-	staged.discard()
-	try Expect.equal(ran.exitCode(), expected: 0, message: "the run ends well: {ran.stdout}{ran.stderr}")
-	try Expect.isTrue(ran.stdout.startsWith("\n0 passed, 0 failed, {countedSkipCases().count()} skipped\n{harness.SkippedByReasonHeading}\n"), message: "the run counts every case skipped: {ran.stdout}")
-	for name in strictCountedSkipNames() 'eachName'
-		try Expect.contains(ran.stdout, needle: name, message: "a reason names {name}: {ran.stdout}")
-	end 'eachName'
-	try Expect.equal(ran.stderr, expected: "", message: "the run says nothing on standard error")
-end 'a case that carries a block or a directive the run does not read is a counted skip naming it, and is not refused'
+test 'a directive of a kind the run no longer reads is refused as a comment line no directive claims, naming it'
+	for directive in ["MmTrace", "PoisonFreed", "skip-on: x64-linux: a reason"] 'eachDirective'
+		try strictRefused([strictCase([directive.clone()], blocks: [harness.exitCodeBlock(0)])], line: StrictFirstCaseLine + 1, naming: "no directive claims the comment line <!-- {directive} -->")
+	end 'eachDirective'
+end 'a directive of a kind the run no longer reads is refused as a comment line no directive claims, naming it'
+
+test 'a stdin line that holds the input open, a host line that names no capability and a skip line with another reason are refused'
+	try strictRefused([strictCase(["stdin: hold"], blocks: [harness.exitCodeBlock(0)])], line: StrictFirstCaseLine + 1, naming: "stdin is after")
+	try strictRefused([strictCase(["host: ipv7"], blocks: [harness.exitCodeBlock(0)])], line: StrictFirstCaseLine + 1, naming: "host is one of")
+	try strictRefused([strictCase(["skip: it is not of this language"], blocks: [harness.exitCodeBlock(0)])], line: StrictFirstCaseLine + 1, naming: "never by a skip line")
+end 'a stdin line that holds the input open, a host line that names no capability and a skip line with another reason are refused'
 
 test 'an unsupported-targets line that names the host lane skips its case before it compiles, and one that names another lane runs it'
 	let skipped = harness.specCase("targets.host-lane", directives: ["unsupported-targets: {harness.HostLane}"], source: harness.functionSource("main", statements: ["return missing()"]), blocks: [harness.exitCodeBlock(0)])
@@ -103,3 +94,15 @@ test 'an unsupported-targets line that names the host lane skips its case before
 	let ended = harness.summaryText(1, failed: 0, skipped: 1, reasons: [harness.skippedByReason(1, reason: "unsupported on {harness.HostLane}")])
 	harness.specRunEnds(StrictCaseDirName, files: [harness.specFile(StrictSpecName, cases: [skipped, elsewhere])], arguments: StringArray.create(0), exitCode: 0, stdout: ended)
 end 'an unsupported-targets line that names the host lane skips its case before it compiles, and one that names another lane runs it'
+
+test 'a spec file whose lines end in a carriage return is refused, naming the file, the line of the first one and the fix, and nothing runs'
+	let plain = harness.specFile(StrictSpecName, cases: [strictCase(StringArray.create(0), blocks: [harness.exitCodeBlock(0)])])
+	let spec = harness.TreeFile.make(plain.path, content: plain.content.replace(harness.LineFeed, with: "{harness.CarriageReturn}{harness.LineFeed}"))
+	let staged = harness.StagedSpecs.stage(StrictCaseDirName, files: [spec.clone()])
+	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
+	harness.expectSpecRun(staged, ran: ran, exitCode: StrictRefusalExitCode, stdout: "", stderr: harness.normalizedOutput(ran.stderr, staged: staged.dir))
+	staged.discard()
+	try Expect.contains(ran.stderr, needle: "{StrictSpecName}.md:1: ", message: "the refusal names the file and the line of the first carriage return: {ran.stderr}")
+	try Expect.contains(ran.stderr, needle: "carriage return", message: "the refusal names what it refused: {ran.stderr}")
+	try Expect.contains(ran.stderr, needle: "LF line endings", message: "the refusal names the fix: {ran.stderr}")
+end 'a spec file whose lines end in a carriage return is refused, naming the file, the line of the first one and the fix, and nothing runs'

@@ -1,7 +1,7 @@
 ---
 feature: generic-nested-declared-instance
 status: stable
-keywords: [generics, type-parameter, layout-descriptor, dictionary, inner-alias, static-constructor]
+keywords: [generics, type-parameter, inner-alias, static-constructor, sizeof]
 category: type-system
 ---
 
@@ -9,46 +9,23 @@ category: type-system
 
 ## Documentation
 
-`type Bag uses Element` may declare `typealias EChain = Inner with Element` and hold one:
-`var chain as EChain`. The instance `Inner with Element` is not concrete — its type argument is `Bag`'s own
-parameter — so **it has no layout-descriptor blob and can never have one**. The blob carries its argument's
-SIZE, and a type parameter's size is itself a descriptor read; asking for it is
-`primitiveTypeByteSize`'s panic rather than a number.
+`type Bag uses Element` may declare `typealias EChain = Inner with Element` and hold one: `var chain as EChain`. The
+instance `Inner with Element` has `Bag`'s own parameter as its argument, so what it reaches of that argument is the
+argument `Bag` is instantiated with: in a `Bag with String`, `sizeof(T)` inside `Inner` is the size of a `String`, and
+the strings a `Bag` takes are copied and dropped as strings.
 
-Every layout-needing call through such a value therefore FORWARDS the enclosing frame's descriptor blocks
-instead of pointing at a blob. That works because the instance's arguments are a contiguous, in-order run of
-the caller's own parameters, so one base address lines the caller's blocks up with the callee's — and because
-the four words a shared body ever reads (`copyFunc@32`, `destroyFunc@40`, `elementLogicalSize@56`,
-`retainFunc@64`) are facts about the type ARGUMENT, which the run makes identical on both sides.
+That holds for each way the instance is reached: a call on the field (`chain.count()`), a static constructor's result
+(`EChain.create()`), a local bound from either, a parameter declared at the alias, a closure's parameter, the cursor of a
+`for` loop built through the alias, and a chain of two nested instances. An instance over the second of two parameters is
+that parameter's, not the first's.
 
-### The two halves, and why the STATIC one needs the forward too
-
-The forward serves a receiver — `chain.count()` — and a static constructor's RESULT alike; without it
-`EChain.create()` would reach the mint and **abort the compiler**. Nothing in the argument-run reasoning is
-receiver-specific: both spellings hold a value typed at the instance and both need the caller's blocks. They
-are one decision (`LowerMaxonToStd.emitInstanceDescriptorAddr`).
-
-The supply half is only half the answer: the caller has to CARRY a descriptor to forward. The descriptor-need
-fixpoint follows self-calls, and across the `Bag`/`Inner` boundary it draws a cross-type EDGE, from a call
-whose receiver RESOLVES to such an instance — an inner alias (`EChain.create()`), a field
-declared at one (`chain.count()`), or a local bound from either. It is an EDGE and not a seed deliberately:
-whether `Inner.create` needs a descriptor stays the fixpoint's own answer about `Inner.create`, so a holder
-whose calls need nothing pays nothing. Seeded instead, `Holder.create(cell Cell)` — a body that is only
-`Self{cell: cell}` — would gain a hidden parameter and every call site a `lea` for a blob it never reads.
-
-### What is deliberately NOT covered
-
-The containers this compiler serves itself — `Array`, `FixedArray` and every declared array-literal conformer —
-keep the receiver-blind edge tuned to them (`Parser.corpusServesArrayMember`), which withholds statics.
-This edge is for a DECLARED generic.
+## Tests
 
 ## Tests
 
 ### A static constructor builds the enclosing type's own nested instance
 
-`Bag.create` is a `Self`-returning static, so it can carry a
-descriptor its caller sources from the instance it builds, and it forwards block 0 into `Inner.create` —
-whose `Array with T` reads `destroyFunc@40` out of it at run time.
+`Bag.create` is a `Self`-returning static that builds the enclosing type's own nested instance with `EChain.create()`, whose `Array with T` is made for `Element`.
 
 <!-- test: a-static-constructor-builds-the-nested-instance -->
 ```maxon
@@ -91,11 +68,9 @@ end 'main'
 0
 ```
 
-### A call on the field reads the forwarded block
+### A call on the field reads the argument's size
 
-`sizeof(T)` inside `Inner` is a load of `elementLogicalSize@56` from whatever descriptor the frame was
-handed. `Bag.probe` hands over its own block 0, which describes `Element` — and `Element` is `Int`, so the
-answer is a machine word.
+`sizeof(T)` inside `Inner`, called on the field of a `Bag`, is the size of `Element`, which is `Int` here, so the answer is a machine word.
 
 <!-- test: a-call-on-the-field-reads-the-forwarded-block -->
 ```maxon
@@ -137,10 +112,9 @@ end 'main'
 8
 ```
 
-### A nested instance built into a LOCAL, held in no field
+### A nested instance built into a local, held in no field
 
-The holder declares no field at the instance at all, so nothing about the TYPE could have seen it — the edge
-is drawn off the construction itself, and the local it is bound to carries the same base onward.
+The holder declares no field at the instance at all: the instance is built into a local, and the local's calls are the instance's.
 
 <!-- test: a-nested-instance-built-into-a-local -->
 ```maxon
@@ -184,12 +158,9 @@ end 'main'
 5
 ```
 
-### The whole chain over a MANAGED element
+### The whole chain over a managed element
 
-The forwarded word is a real destructor here, not a zero: `Bag with String` puts `__str_decref` in block 0's
-`destroyFunc@40`, `Inner.create` stamps it into the record its `Array with T` builds, and the two `String`s
-the bag takes are released by that record's own walk. One retain per store against one release per
-destruction is the whole of the contract — a surplus release faults and a missing one is exit 101.
+The `Bag with String` holds two strings through its nested `Inner`, and they are copied in and dropped as strings: one copy per store against one drop per destruction, with none missing and none extra.
 
 <!-- test: the-whole-chain-over-a-managed-element -->
 ```maxon
@@ -242,13 +213,9 @@ end 'main'
 2
 ```
 
-### A PARAMETER declared at the inner alias is a receiver too
+### A parameter declared at the inner alias is an instance too
 
-The edge resolves a receiver through name doors — an inner alias, a field of the enclosing type, a local
-bound by `var <n> = <name>` — and a parameter is none of them: the alias appears as the declaration's TYPE
-rather than as a value. Without a door of its own, `c.slotSize()` would draw no edge, `probeVia` would
-reserve nothing, and the call would reach the mint for an instance that can never have a blob — a
-`LayoutDescriptor` panic. `var x as EChain` is the same shape with `as` between the two tokens.
+A parameter declared at the inner alias is an instance too: `c.slotSize()` in `probeVia` reads the size of the `Element` of the `Bag` it is called on.
 
 <!-- test: a-parameter-declared-at-the-inner-alias -->
 ```maxon
@@ -296,15 +263,7 @@ end 'main'
 
 ### A `for … in self` whose cursor is built through the inner alias
 
-The loop's `createIterator()` / `current()` /
-`advance()` are emitted by the parser and appear in NO token — the per-trip drop's SEED reads that fact,
-and it hides the CALL EDGES just as completely. `BIter.create()` inside `createIterator` reserves a
-descriptor, so without edges from the emitted calls `forwardCallerLayout` would find that caller
-`Bag.walk` has no layout descriptor to forward to `Bag.createIterator`.
-
-The element is a concrete `Int`, deliberately: that keeps the per-trip drop's own seed OFF (its gate asks whether the
-cursor yields a bare type parameter), so the reservation under test can only have arrived through the
-emitted-call edges.
+The loop's `createIterator()`, `current()` and `advance()` are written by the language and appear in no token. `Bag.createIterator` builds its cursor through the inner alias, and the loop walks it. The element is a concrete `Int`.
 
 <!-- test: a-cursor-built-through-the-inner-alias-is-walked -->
 ```maxon
@@ -365,18 +324,17 @@ end 'main'
 
 ### An instance over the SECOND of two parameters reads that parameter's size
 
-`Wrapper with (Small, String)` hands `Slot with U` the block of `U`, so `sizeof(V)` inside `Slot` is `String`'s.
+`Wrapper with (Small, String)` gives `Slot with U` the `String` of `U`, so `sizeof(V)` inside `Slot` is `String`'s: the same for the instance built through the wrapper and for a `Slot with String` built directly.
 
 <!-- test: an-instance-over-the-second-parameter-of-two-reads-that-parameters-size -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 ```maxon
 typealias Small = int(0 to 255)
 
-type Slot uses V
+type Slot uses V where V implements Copyable
 	export var v as V
 
 	static function create(first V) returns Self
-		return Self{v: first}
+		return Self{v: first.clone()}
 	end 'create'
 
 	function slotSize() returns Count
@@ -384,13 +342,13 @@ type Slot uses V
 	end 'slotSize'
 end 'Slot'
 
-type Wrapper uses T, U
+type Wrapper uses T, U where T implements Copyable, U implements Copyable
 	export typealias Inner = Slot with U
 	var tag as T
 	var inner as Inner
 
 	static function create(t T, u U) returns Self
-		return Self{tag: t, inner: Inner.create(u)}
+		return Self{tag: t.clone(), inner: Inner.create(u)}
 	end 'create'
 
 	function ownSize() returns Count
@@ -413,7 +371,7 @@ end 'main'
 0
 ```
 ```stdout
-56 56
+8 8
 ```
 
 ### A call two nested instances deep
@@ -469,8 +427,7 @@ end 'main'
 
 ### A call on the nested field of a `Self`-typed parameter
 
-`other.chain.slotSize()` reaches the same `Inner` the receiver's own `chain` does, so `probe` forwards its
-block 0 to it exactly as it does for `chain.slotSize()`.
+`other.chain.slotSize()` reaches the same `Inner` the receiver's own `chain` does, so `probe` answers the same size for it as for `chain.slotSize()`.
 
 <!-- test: a-call-on-the-nested-field-of-a-self-typed-parameter -->
 ```maxon
@@ -515,8 +472,7 @@ end 'main'
 
 ### A closure parameter named like a nested field denotes the parameter's instance only inside the closure
 
-`inner` is a field over a `Pair`, whose `slotSize()` reads the block; the closure's own `inner` is an
-`Inner with Element`, whose `slotSize()` reads none. The call after the closure is the field's.
+`inner` is a field over a `Pair`, whose `slotSize()` reads the size of its argument; the closure's own `inner` is an `Inner with Element`, whose `slotSize()` reads that of its own. The call after the closure is the field's.
 
 <!-- test: a-closure-parameter-named-like-a-nested-field-calls-through-its-own-instance-and-the-field-keeps-its-own-after -->
 ```maxon
@@ -663,7 +619,7 @@ end 'main'
 
 ### A closure parameter's extent runs through a multi-line body
 
-The closure's body is a `match` whose arms stand on the lines after the `gives`; the parameter `e` stays an `Inner` instance through the final `end`, so the arm's `e.slotSize()` draws its edge.
+The closure's body is a `match` whose arms stand on the lines after the `gives`; the parameter `e` stays an `Inner` instance through the final `end`, so the arm's `e.slotSize()` is the instance's.
 
 <!-- test: a-closure-parameters-extent-runs-through-a-multi-line-match-body -->
 ```maxon
@@ -713,16 +669,15 @@ end 'main'
 
 ### A forwarded size read through a cursor of a two-parameter instance
 
-`Pairs with (bool, String)` reaches `Slot with W` through its iterator, which `map` builds from a body that carries no descriptor of its own. The read of `sizeof(V)` is `String`'s, never a blank block's.
+`Pairs with (bool, String)` reaches `Slot with W` through its iterator, which `map` walks. The read of `sizeof(V)` is `String`'s.
 
 <!-- test: a-forwarded-size-read-through-a-cursor-of-a-two-parameter-instance -->
-<!-- skip: language difference: sizeof and a buffer's elementSize() give minimaxon's layout, which packs no element narrower than a byte, holds a String of up to 15 bytes in its two words, an interface value in one word and each field of a record in a word of its own, where maxon bit-packs and inlines (docs/DIFFERENCES.md: sizeof gives minimaxon's layout; elementSize() is what sizeof gives for the element) -->
 ```maxon
-public type Slot uses V
+public type Slot uses V where V implements Copyable
 	var v as V
 
 	public static function create(x V) returns Self
-		return Self{v: x}
+		return Self{v: x.clone()}
 	end 'create'
 
 	public static function measure() returns Count
@@ -730,7 +685,7 @@ public type Slot uses V
 	end 'measure'
 end 'Slot'
 
-public type PairIter uses K, W implements Iterator with Count
+public type PairIter uses K, W implements Iterator with Count where W implements Copyable
 	public typealias Held = Slot with W
 	var done as bool
 
@@ -742,7 +697,7 @@ public type PairIter uses K, W implements Iterator with Count
 		return Held.measure()
 	end 'current'
 
-	public function advance() throws IterationError
+	public function advance(mutates self) throws IterationError
 		if done 'finished'
 			throw IterationError.exhausted
 		end 'finished'
@@ -750,13 +705,13 @@ public type PairIter uses K, W implements Iterator with Count
 	end 'advance'
 end 'PairIter'
 
-public type Pairs uses Key, Value implements Iterable with (Count, PIter)
+public type Pairs uses Key, Value implements Iterable with (Count, PIter) where Key implements Copyable, Value implements Copyable
 	public typealias PIter = PairIter with (Key, Value)
 	var tag as Key
 	var value as Value
 
 	public static function create(tag Key, value Value) returns Self
-		return Self{tag: tag, value: value}
+		return Self{tag: tag.clone(), value: value.clone()}
 	end 'create'
 
 	public function createIterator() returns PIter throws IterationError
@@ -777,7 +732,7 @@ end 'main'
 0
 ```
 ```stdout
-2 56
+2 8
 ```
 
 ### A local bound to a longer chain is the instance the whole chain answers

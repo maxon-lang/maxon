@@ -56,35 +56,26 @@ function swap(t (Integer, Integer)) returns (Integer, Integer)
 end 'swap'
 ```
 
-A returned pair may cost nothing. A two-element tuple whose elements are register-wide — a whole-word
-integer or a `bool` — returned by a function that does not throw and whose address is not taken, comes
-back in the two return registers and allocates nothing. Every other tuple is a heap record, and a pair
-that escapes into an array or any other container keeps its heap record.
+A tuple whose every element is a word with nothing to drop, an integer or a `bool`, is held in place: a function that returns one writes it into an area of its caller's frame, and the tuple built to hand one to a function that takes a tuple is such an area, so none of these allocates. A tuple with an element that owns heap, such as a `String`, is a heap record at a site that needs one, and is freed with its elements.
+
+### Ownership
+
+A tuple is owned by one variable. Assigning it or passing it to a `consumes` parameter moves it, and `.clone()` copies it. A tuple parameter is borrowed: it cannot be returned, bound to a variable or stored in a field (E3900), and `t.clone()` gives an owned copy that can.
 
 ### Casts
 
-`t as T` between two tuple types converts element by element: each element whose type differs takes the
-cast its own value would, with that cast's refusals (E3009, E3131) and range checks (E3005 for a constant,
-a run-time panic otherwise), and a nested tuple converts the same way. The result is a new tuple and the
-source is left as it was, so a later write through either name reaches only its own tuple. A cast whose
-elements each denote the same type and capability, such as two brands of one instance, shares the record.
-A cast on a tuple literal converts the literal's own element values, and retypes the literal when no
-element converts.
+`t as T` between two tuple types converts element by element: each element whose type differs takes the cast its own value would, with that cast's refusals (E3009, E3131) and its range checks: a constant outside the range is E3005, and a value known only at run time fails with `ArithmeticError`, so the cast is written under `try`. A nested tuple converts the same way. The cast takes its operand, so a later use of the source is E3102, and a cast that leaves the source usable is written on its `.clone()`. A cast on a tuple literal converts the literal's own element values.
 
 ```text
 typealias Small = int(0 to 100)
 typealias Big = int(0 to 100000)
 typealias SmallPair = (Small, Small)
 var wide = (1 as Big, 2 as Big)
-let narrow = wide as SmallPair
+let narrow = try wide.clone() as SmallPair otherwise panic("out of range")
 wide.0 = 5000      // narrow.0 is 1
 ```
 
-A tuple converts only to a tuple with the same number of elements (E3009), and each element keeps its
-capability (E3226): build the tuple from a frozen element (`freeze x.clone()`), or from a `clone()` for an
-unmarked element.
-`immutable` on an element of a value type means the type itself, so `(immutable P, W)` is the type
-`(P, W)`.
+A tuple converts only to a tuple with the same number of elements (E3009). A cast does not freeze or thaw an element (E3005): `freeze(value)` gives an element up to a frozen one and `thaw(value)` copies one out, and the tuple is built from the result.
 
 ## Tests
 
@@ -225,45 +216,47 @@ end 'main'
 ```
 
 <!-- test: small-tuple-return-allocates-nothing -->
-<!-- MmTrace -->
-A returned tuple of exactly two register-wide fields is a VALUE: it comes back in the two return
-registers rather than a heap record, so the call allocates nothing. Returning the pair by register
-is what makes this observable — the heap lowering is still the fallback for every tuple and every
-shape that does not fit the gate.
-
-⭐ **THE ASSERTION IS THE ABSENCE OF A `__Tuple2` LINE.** Everything the block below does hold is
-the interpolation `print` builds — one `InterpolationScratch` per `{…}` and the `StringRecord` they
-are copied into, the same shape `mm-trace.md`'s `heap-alloc-free` pins. A `__Tuple2` line reappearing
-here is the value convention ceasing to cover `pair`, which is the regression to chase.
+A returned pair of two words is held in place: `pair` writes it into an area of its caller's frame instead of allocating a heap record, so the call allocates nothing. `pair` calls `churn`, which is too large to be spliced, so the call stands between the two readings of the allocation count.
 ```maxon
-typealias Num = int(0 to 1000)
+typealias Word = bits(64)
 
-function pair(a Num, b Num) returns (Num, Num)
-	return (try a + 1 otherwise panic("out of range"), try b + 2 otherwise panic("out of range"))
+function churn(x Word) returns Word
+	var acc = x
+	acc = acc xor (acc shl 13)
+	acc = acc xor (acc shr 7)
+	acc = acc xor (acc shl 17)
+	acc = acc + 0x9E3779B97F4A7C15
+	acc = acc xor (acc shr 11)
+	acc = acc xor (acc shl 5)
+	acc = acc + 0x7F4A7C159E3779B9
+	acc = acc xor (acc shr 3)
+	acc = acc xor (acc shl 29)
+	acc = acc + 0x1234567890ABCDEF
+	acc = acc xor (acc shr 19)
+	return acc
+end 'churn'
+
+typealias WordPair = (Word, Word)
+
+function pair(a Word, b Word) returns WordPair
+	return (churn(a), churn(b))
 end 'pair'
 
 function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
 	let p = pair(10, b: 20)
-	print("{p.0} {p.1}")
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter only rises")
+	if allocs != 0 'allocs'
+		return 1
+	end 'allocs'
+	if p.0 != churn(10) or p.1 != churn(20) 'halves'
+		return 2
+	end 'halves'
 	return 0
 end 'main'
 ```
 ```exitcode
 0
-```
-```stdout
-11 22
-```
-```mm-trace
-mm_alloc InterpolationScratch #1 size=20
-mm_alloc InterpolationScratch #2 size=20
-mm_alloc StringRecord #3 size=62
-mm_decref InterpolationScratch #1 rc=0
-mm_free InterpolationScratch #1
-mm_decref InterpolationScratch #2 rc=0
-mm_free InterpolationScratch #2
-mm_decref StringRecord #3 rc=0
-mm_free StringRecord #3
 ```
 
 <!-- test: value-tuple-return-through-function-value -->
@@ -337,33 +330,51 @@ end 'main'
 ```
 
 <!-- test: value-tuple-return-forwarded -->
-<!-- MmTrace -->
-`return pair(...)` forwards a two-register result straight back out: `pair` writes the pair into the two
-return registers, `forward` hands those same two values on without ever naming a record, and `main` reads
-them out of the registers. Nothing allocates at either end, and the EMPTY ```mm-trace below is what says so
-on every run — a `__Tuple2` line appearing there is the forwarding shape ceasing to be recognised, at
-either end. Returns 33.
+`return pair(...)` forwards a pair that is held in place: `pair` writes it into the area `forward` was given, `forward` hands that area on, and `main` reads both halves from it. The allocation count around the call of `forward` is 0; the call stands because `pair` calls `churn`, which is too large to be spliced.
 ```maxon
-typealias Num = int(0 to 1000)
+typealias Word = bits(64)
 
-function pair(a Num, b Num) returns (Num, Num)
-	return (try a + 1 otherwise panic("out of range"), try b + 2 otherwise panic("out of range"))
+function churn(x Word) returns Word
+	var acc = x
+	acc = acc xor (acc shl 13)
+	acc = acc xor (acc shr 7)
+	acc = acc xor (acc shl 17)
+	acc = acc + 0x9E3779B97F4A7C15
+	acc = acc xor (acc shr 11)
+	acc = acc xor (acc shl 5)
+	acc = acc + 0x7F4A7C159E3779B9
+	acc = acc xor (acc shr 3)
+	acc = acc xor (acc shl 29)
+	acc = acc + 0x1234567890ABCDEF
+	acc = acc xor (acc shr 19)
+	return acc
+end 'churn'
+
+typealias WordPair = (Word, Word)
+
+function pair(a Word, b Word) returns WordPair
+	return (churn(a), churn(b))
 end 'pair'
 
-function forward(a Num, b Num) returns (Num, Num)
+function forward(a Word, b Word) returns WordPair
 	return pair(a, b: b)
 end 'forward'
 
 function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
 	let f = forward(10, b: 20)
-	return f.0 + f.1
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter only rises")
+	if allocs != 0 'allocs'
+		return 1
+	end 'allocs'
+	if f.0 != churn(10) or f.1 != churn(20) 'halves'
+		return 2
+	end 'halves'
+	return 0
 end 'main'
 ```
 ```exitcode
-33
-```
-```mm-trace
-
+0
 ```
 
 <!-- test: value-tuple-return-of-param -->
@@ -459,116 +470,108 @@ end 'main'
 75
 ```
 
-<!-- test: a-bool-half-pair-returns-in-registers -->
-<!-- MmTrace -->
-RED: today a `(bool, Num)` return is a heap `__Tuple2` on every call, because a bool half is read as
-an `i1` and the two-register convention admits only whole-word halves — so a `__Tuple2` alloc, decref
-and free appear in the trace below and this case fails on its `mm-trace` block.
-
-A `bool` is a whole return-register value like any other: a pair of a bool and an integer is a VALUE,
-and the call must allocate nothing, exactly as `(Num, Num)` already does in
-`small-tuple-return-allocates-nothing`. Both `return` shapes here are fresh two-word boxes nothing
-else in `classify` can see, and `main`'s only uses of the pair are the two half reads.
-
-⭐ **THE ASSERTION IS THE ABSENCE OF A `__Tuple2` LINE.** The block holds the interpolation `print`
-builds and nothing else — one `InterpolationScratch` per `{…}` (five bytes for the bool's text, 21 for
-the integer's) and the `StringRecord` they are copied into.
+<!-- test: a-bool-half-pair-is-returned-without-an-allocation -->
+A `bool` is a word like any other: a pair of a bool and a word is held in place in the caller's frame, so the call allocates nothing. Both `return` shapes of `classify` build the pair in the area the caller gave it, and `main`'s only uses of the pair are the two half reads. `classify` calls `churn`, which is too large to be spliced, so the call stands between the two readings.
 ```maxon
-typealias Num = int(0 to 1000)
+typealias Word = bits(64)
 
-function classify(x Num) returns (bool, Num)
+function churn(x Word) returns Word
+	var acc = x
+	acc = acc xor (acc shl 13)
+	acc = acc xor (acc shr 7)
+	acc = acc xor (acc shl 17)
+	acc = acc + 0x9E3779B97F4A7C15
+	acc = acc xor (acc shr 11)
+	acc = acc xor (acc shl 5)
+	acc = acc + 0x7F4A7C159E3779B9
+	acc = acc xor (acc shr 3)
+	acc = acc xor (acc shl 29)
+	acc = acc + 0x1234567890ABCDEF
+	acc = acc xor (acc shr 19)
+	return acc
+end 'churn'
+
+typealias Flagged = (bool, Word)
+
+function classify(x Word) returns Flagged
 	if x == 0 'zero'
 		return (false, 0)
 	end 'zero'
-	return (x > 500, try x + 1 otherwise panic("out of range"))
+	let h = churn(x)
+	return ((h and 1) == 1, h)
 end 'classify'
 
 function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
 	let p = classify(750)
-	print("{p.0} {p.1}")
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter only rises")
+	if allocs != 0 'allocs'
+		return 1
+	end 'allocs'
+	let h = churn(750)
+	if p.0 != ((h and 1) == 1) or p.1 != h 'halves'
+		return 2
+	end 'halves'
 	return 0
 end 'main'
 ```
 ```exitcode
 0
 ```
-```stdout
-true 751
-```
-```mm-trace
-mm_alloc InterpolationScratch #1 size=5
-mm_alloc InterpolationScratch #2 size=20
-mm_alloc StringRecord #3 size=65
-mm_decref InterpolationScratch #1 rc=0
-mm_free InterpolationScratch #1
-mm_decref InterpolationScratch #2 rc=0
-mm_free InterpolationScratch #2
-mm_decref StringRecord #3 rc=0
-mm_free StringRecord #3
-```
 
-<!-- test: a-bool-half-pair-returns-in-registers-from-two-call-sites -->
-<!-- MmTrace -->
-RED: the bool in the HIGH half is refused by the same gate, so `split` keeps the heap record and the
-trace below carries a `__Tuple2` alloc, decref and free per call site.
-
-The bool on the other end of the pair, and called TWICE so the result cannot be the frame-local a
-called-once leaf earns: the register arm is what deletes the box here. Each call builds a fresh
-two-word box, each call site reads both halves and drops the box through the trivial `__mm_decref`,
-so nothing allocates at either end and the block is the interpolation alone.
+<!-- test: a-bool-half-pair-is-returned-without-an-allocation-from-two-call-sites -->
+The bool on the other end of the pair, and called twice: each call builds the pair in an area of the caller's frame and each call site reads both halves, so nothing allocates at either call. The count is read around both calls, which stand because `split` calls `churn`, which is too large to be spliced.
 ```maxon
-typealias Num = int(0 to 1000)
+typealias Word = bits(64)
 
-function split(x Num) returns (Num, bool)
+function churn(x Word) returns Word
+	var acc = x
+	acc = acc xor (acc shl 13)
+	acc = acc xor (acc shr 7)
+	acc = acc xor (acc shl 17)
+	acc = acc + 0x9E3779B97F4A7C15
+	acc = acc xor (acc shr 11)
+	acc = acc xor (acc shl 5)
+	acc = acc + 0x7F4A7C159E3779B9
+	acc = acc xor (acc shr 3)
+	acc = acc xor (acc shl 29)
+	acc = acc + 0x1234567890ABCDEF
+	acc = acc xor (acc shr 19)
+	return acc
+end 'churn'
+
+typealias Flagged = (Word, bool)
+
+function split(x Word) returns Flagged
 	if x == 0 'zero'
 		return (0, false)
 	end 'zero'
-	return (try x + 1 otherwise panic("out of range"), x > 500)
+	let h = churn(x)
+	return (h, (h and 1) == 1)
 end 'split'
 
 function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
 	let a = split(10)
 	let b = split(700)
-	print("{a.0} {a.1} {b.0} {b.1}")
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter only rises")
+	if allocs != 0 'allocs'
+		return 1
+	end 'allocs'
+	let ha = churn(10)
+	let hb = churn(700)
+	if a.0 != ha or a.1 != ((ha and 1) == 1) or b.0 != hb or b.1 != ((hb and 1) == 1) 'halves'
+		return 2
+	end 'halves'
 	return 0
 end 'main'
 ```
 ```exitcode
 0
 ```
-```stdout
-11 false 701 true
-```
-```mm-trace
-mm_alloc InterpolationScratch #1 size=20
-mm_alloc InterpolationScratch #2 size=5
-mm_alloc InterpolationScratch #3 size=20
-mm_alloc InterpolationScratch #4 size=5
-mm_alloc StringRecord #5 size=74
-mm_decref InterpolationScratch #1 rc=0
-mm_free InterpolationScratch #1
-mm_decref InterpolationScratch #2 rc=0
-mm_free InterpolationScratch #2
-mm_decref InterpolationScratch #3 rc=0
-mm_free InterpolationScratch #3
-mm_decref InterpolationScratch #4 rc=0
-mm_free InterpolationScratch #4
-mm_decref StringRecord #5 rc=0
-mm_free StringRecord #5
-```
 
 <!-- test: a-bool-half-pair-return-is-read-back-correctly -->
-RED: nothing — this case is GREEN today, on the heap convention, and its whole job is to stay green
-when the pair comes back in registers. It carries no trace marker, so it is the ONE case of the three
-that reaches the wasm lane — where the flag rides an `i64` local that every bool consumer wraps back
-to `i32`, and a dropped or swapped half is a validation failure rather than a wrong word.
-
-`probe` is called TWICE so it keeps a frame of its own and really hands the pair back in the two
-registers, and each call site reads both halves and drops the box through the one trivial
-`__mm_decref` — the call-site shape, rather than the frame-local one the other two cases take. The
-exit code is computed from BOTH halves of BOTH results: each bool chooses a value and each integer is
-one, so a half read out of the wrong register, or a bool widened from the wrong bits, is a different
-exit code. Returns 42.
+A pair of a bool and a word read back through both halves: `probe` is called twice, and each call site reads both halves. The exit code is computed from both halves of both results: each bool chooses a value and each integer is one, so a half read from the wrong place, or a bool widened from the wrong bits, is a different exit code. Returns 42.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -589,23 +592,7 @@ end 'main'
 ```
 
 <!-- test: for-in-over-map-allocates-no-tuple -->
-A `for` loop over a Map allocates NO tuple record per iteration. `MapIterator.current()` builds its
-`(key, value)` pair as a fresh box nothing else in that body can see and returns it, so the box is deleted
-and the pair leaves in the two return registers; the loop reads both halves out and drops nothing.
-
-⭐⭐ **THE GATE IS DECIDED PER COMPILE, AND THIS PROGRAM IS WHY IT HAS TO BE.** `current()` is ONE shared
-generic body over `(Key, Value)`, so it cannot know whether its two words need dropping — but its CALL SITE
-does, from the concrete instantiation. Here the pair is `(Integer, Integer)`, the loop's drop of it is the
-trivial `__mm_decref`, and no record is needed at either end. Over a `Map with (String, String)` that drop
-is a `__destruct___Tuple2.String.String` cascade instead, the call site cannot take a register pair, and
-`current()` keeps the heap convention for that whole program — which is what makes handing the two words
-over as owned impossible to get wrong.
-
-⛔ **THE `mm-trace` BLOCK IS THE PIN, AND IT HOLDS EVERY ALLOCATION THE Map MACHINERY ITSELF MAKES AND NOT ONE
-`__Tuple2` LINE.** A per-iteration record coming back — by the value convention ceasing to cover
-`current()`, or by the loop body gaining a use of the pair that is neither a half read nor the drop — puts
-three of them there and turns this red. Its ids are densely renumbered by first appearance, so a
-regenerated block shifts every later `#n`; regenerate it with `--update-required`, never by hand.
+A `for` loop over a Map allocates no tuple record per iteration. `MapIterator.current()` returns its `(key, value)` pair held in place, in an area of the caller's frame, and the loop reads both halves out. The loop's own machinery, its iterator and cursors, is allocated once for the loop: a loop over three entries allocates what a loop over one entry does, and the count of each is read around its call.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -620,77 +607,25 @@ function sum(m IntMap) returns Integer
 end 'sum'
 
 function main() returns ExitCode
-	let m = [1: 10, 2: 20, 3: 30]
-	return try sum(m) as ExitCode otherwise panic("out of range")
+	let one = [1: 10]
+	let three = [1: 10, 2: 20, 3: 30]
+	let beforeOne = HeapStats.threadAllocations()
+	let a = sum(one)
+	let loopOne = try HeapStats.threadAllocations() - beforeOne otherwise panic("a counter only rises")
+	let beforeThree = HeapStats.threadAllocations()
+	let b = sum(three)
+	let loopThree = try HeapStats.threadAllocations() - beforeThree otherwise panic("a counter only rises")
+	if loopThree != loopOne 'perIteration'
+		return 1
+	end 'perIteration'
+	if a != 10 or b != 60 'sums'
+		return 2
+	end 'sums'
+	return 0
 end 'main'
 ```
 ```exitcode
-60
-```
-```mm-trace
-mm_alloc ArrayRecord #1 size=48
-mm_alloc ArrayRecord #2 size=48
-mm_alloc ArrayRecord #3 size=48
-mm_alloc ArrayRecord #4 size=48
-mm_alloc Map #5 size=56
-mm_alloc ArrayRecord #6 size=48
-mm_decref ArrayRecord #1 rc=0
-mm_free ArrayRecord #1
-mm_alloc ElementBuffer #7 size=128
-mm_alloc ArrayRecord #8 size=48
-mm_decref ArrayRecord #2 rc=0
-mm_free ArrayRecord #2
-mm_alloc ElementBuffer #9 size=128
-mm_alloc ArrayRecord #10 size=48
-mm_decref ArrayRecord #3 rc=0
-mm_free ArrayRecord #3
-mm_alloc ElementBuffer #11 size=16
-mm_alloc ArrayRecord #12 size=48
-mm_decref ArrayRecord #4 rc=0
-mm_free ArrayRecord #4
-mm_alloc ElementBuffer #13 size=64
-mm_alloc CursorRecord #14 size=16
-mm_incref ArrayRecord #10 rc=2
-mm_incref ArrayRecord #6 rc=2
-mm_alloc CursorRecord #15 size=16
-mm_incref ArrayRecord #6 rc=3
-mm_incref ArrayRecord #8 rc=2
-mm_alloc CursorRecord #16 size=16
-mm_incref ArrayRecord #8 rc=3
-mm_alloc MapIterator #17 size=32
-mm_incref CursorRecord #14 rc=2
-mm_decref ArrayRecord #8 rc=2
-mm_decref ArrayRecord #6 rc=2
-mm_decref CursorRecord #14 rc=1
-mm_decref MapIterator #17 rc=0
-mm_decref CursorRecord #15 rc=0
-mm_decref ArrayRecord #6 rc=1
-mm_free CursorRecord #15
-mm_decref CursorRecord #16 rc=0
-mm_decref ArrayRecord #8 rc=1
-mm_free CursorRecord #16
-mm_decref CursorRecord #14 rc=0
-mm_decref ArrayRecord #10 rc=1
-mm_free CursorRecord #14
-mm_free MapIterator #17
-mm_decref Map #5 rc=0
-mm_decref ArrayRecord #6 rc=0
-mm_decref ElementBuffer #7 rc=0
-mm_free ElementBuffer #7
-mm_free ArrayRecord #6
-mm_decref ArrayRecord #8 rc=0
-mm_decref ElementBuffer #9 rc=0
-mm_free ElementBuffer #9
-mm_free ArrayRecord #8
-mm_decref ArrayRecord #10 rc=0
-mm_decref ElementBuffer #11 rc=0
-mm_free ElementBuffer #11
-mm_free ArrayRecord #10
-mm_decref ArrayRecord #12 rc=0
-mm_decref ElementBuffer #13 rc=0
-mm_free ElementBuffer #13
-mm_free ArrayRecord #12
-mm_free Map #5
+0
 ```
 <!-- test: destructure-match-result-then-compare -->
 Destructuring `let (a, b) = match X { … gives (x, y) }` binds the elements of a
@@ -978,7 +913,6 @@ end 'main'
 ```
 
 <!-- test: error.one-element-tuple-type -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 A one-element tuple TYPE is refused: `(a)` is grouping and must stay grouping, so parentheses around a
 single type would be indistinguishable from it.
 ```maxon
@@ -989,7 +923,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:2:18: Unsupported: a one-element tuple type (a tuple has at least 2 elements, and parentheses around a single type would be indistinguishable from grouping)
+error E2010: <fragment>:2:22: Expected ',' but got ')'
 ```
 
 <!-- test: error.destructure-arity-mismatch -->
@@ -1234,41 +1168,40 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: tuple-of-a-type-parameter-returned-by-a-function-field-text-first -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 `Sink` never types a value at `T`: the only place `T` appears is the tuple its `make` field returns, and the tuple's release is a read of `T`'s descriptor. `Top with String` and `Top with Integer` each hand `Sink` their own, so the two instances of `Sink` must not share one descriptor. The `String` instance is built first, and an `Integer` tuple released through it would free an integer as text.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Sink uses K, T
+type Sink uses K, T where K implements Copyable, T implements Droppable
 	typealias Pair = (T, K)
 	typealias Maker = function() returns Pair
 	let make as Maker
-	var count as Integer
+	var last as K
 
-	static function create(make Maker) returns Self
-		return Self{make: make, count: 0}
+	static function create(consumes make Maker, consumes first K) returns Self
+		return Self{make: make, last: first}
 	end 'create'
 
-	function run()
+	function run(mutates self)
 		let r = self.make()
-		self.count = self.count + r.1
+		self.last = r.1.clone()
 	end 'run'
 
-	function total() returns Integer
-		return self.count
+	function total() returns K
+		return self.last.clone()
 	end 'total'
 end 'Sink'
 
-type Top uses U
+type Top uses U where U implements Droppable
 	typealias Maker = function() returns (U, Integer)
 	typealias S = Sink with (Integer, U)
 	var sink as S
 
-	static function create(make Maker) returns Self
-		return Self{sink: S.create(make)}
+	static function create(consumes make Maker) returns Self
+		return Self{sink: S.create(make, first: 0)}
 	end 'create'
 
-	function go()
+	function go(mutates self)
 		self.sink.run()
 	end 'go'
 
@@ -1282,9 +1215,9 @@ typealias TopInt = Top with Integer
 typealias TopText = Top with String
 
 function main() returns ExitCode
-	let b = TopText.create(function() gives ("a heap string long enough to allocate", 3))
+	var b = TopText.create(function() gives ("a heap string long enough to allocate", 3))
 	b.go()
-	let a = TopInt.create(function() gives (5, 2))
+	var a = TopInt.create(function() gives (5, 2))
 	a.go()
 	print("{a.total()} {b.total()}\n")
 	return 0
@@ -1298,41 +1231,40 @@ end 'main'
 ```
 
 <!-- test: tuple-of-a-type-parameter-returned-by-a-function-field-integer-first -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 The same program with the `Integer` instance built first: a `String` tuple released through the `Integer` descriptor would never free its text, which is exit 101.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
-type Sink uses K, T
+type Sink uses K, T where K implements Copyable, T implements Droppable
 	typealias Pair = (T, K)
 	typealias Maker = function() returns Pair
 	let make as Maker
-	var count as Integer
+	var last as K
 
-	static function create(make Maker) returns Self
-		return Self{make: make, count: 0}
+	static function create(consumes make Maker, consumes first K) returns Self
+		return Self{make: make, last: first}
 	end 'create'
 
-	function run()
+	function run(mutates self)
 		let r = self.make()
-		self.count = self.count + r.1
+		self.last = r.1.clone()
 	end 'run'
 
-	function total() returns Integer
-		return self.count
+	function total() returns K
+		return self.last.clone()
 	end 'total'
 end 'Sink'
 
-type Top uses U
+type Top uses U where U implements Droppable
 	typealias Maker = function() returns (U, Integer)
 	typealias S = Sink with (Integer, U)
 	var sink as S
 
-	static function create(make Maker) returns Self
-		return Self{sink: S.create(make)}
+	static function create(consumes make Maker) returns Self
+		return Self{sink: S.create(make, first: 0)}
 	end 'create'
 
-	function go()
+	function go(mutates self)
 		self.sink.run()
 	end 'go'
 
@@ -1346,9 +1278,9 @@ typealias TopInt = Top with Integer
 typealias TopText = Top with String
 
 function main() returns ExitCode
-	let a = TopInt.create(function() gives (5, 2))
+	var a = TopInt.create(function() gives (5, 2))
 	a.go()
-	let b = TopText.create(function() gives ("a heap string long enough to allocate", 3))
+	var b = TopText.create(function() gives ("a heap string long enough to allocate", 3))
 	b.go()
 	print("{a.total()} {b.total()}\n")
 	return 0
@@ -1380,18 +1312,10 @@ end 'main'
 hellohellohello
 ```
 
-<!-- test: returned-tuple-copies-only-when-trivial -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-⭐ **THE TWO HALVES OF `return t` ON A TUPLE PARAMETER, PINNED SIDE BY SIDE, BECAUSE THEY DIFFER.** A
-TRIVIAL tuple gets its own record — the caller's `a` keeps its `2` after the returned `b` is written — and
-that is what a tuple is for. A MANAGED-element tuple gets an `__mm_retain` instead, because a shallow copy
-would leave two records pointing at one `String` and free it twice, so writing through the returned `n` shows
-on `m`. The split is a soundness one, not a taste one. Both halves are pinned because a share nobody pins can
-become a wrong answer without a test noticing.
+<!-- test: error.a-borrowed-tuple-is-not-returned-whatever-its-elements -->
+A borrowed tuple parameter is not returned as it is, whatever its elements: `return t` is refused for a tuple of two integers and for a tuple that holds a `String` alike (`E3900`), since the result would be a second name for the caller's tuple, and the two would see each other's writes. The copy is made by `t.clone()`; the refusal names it.
 
-⚠ The exit code deliberately adds 7. `a.1 + m.1` alone is `2 + 99` = **101**, which is the runtime's
-LEAK-DETECTED exit code — a spec whose correct answer collides with the failure marker cannot tell the two
-apart, and this one nearly did.
+The two halves are pinned side by side because the same refusal stands on each, and neither tuple is treated differently from the other.
 ```maxon
 
 typealias Num = int(i64.min to i64.max)
@@ -1417,30 +1341,19 @@ function main() returns ExitCode
 	var b = echoTrivial(a)
 	b.1 = 99
 	let m = seedManaged()
-	let n = echoManaged(m)
+	var n = echoManaged(m)
 	n.1 = 99
 	print("trivial a.1={a.1} b.1={b.1} managed m.1={m.1} n.1={n.1}")
-	return (a.1 + m.1 + 7) as ExitCode
+	return 0
 end 'main'
 ```
-```stdout
-trivial a.1=2 b.1=99 managed m.1=99 n.1=99
-```
-```exitcode
-108
+```maxoncstderr
+error E3900: <fragment>:6:9: 't' is borrowed, not owned, so it cannot be moved into the return value; use 't.clone()' to give it its own copy
+error E3900: <fragment>:10:9: 't' is borrowed, not owned, so it cannot be moved into the return value; use 't.clone()' to give it its own copy
 ```
 
-<!-- test: merged-tuple-copies-at-every-hand-off -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-⭐⭐ **THE VALUE-SEMANTICS ANSWER BELONGS TO THE HAND-OFF, NOT TO THE `return` KEYWORD.** The case
-above pins `return t`; this one pins the two doors that reach the caller through a MERGE first — a ternary arm
-and a `try … otherwise` fallback — and a BINDING as the negative control. A borrowed trivial tuple is copied at
-a hand-off and INCREF'd at a binding, so `a.1` and `m.1` keep their `2` while `g.1` reads the `55` the callee
-wrote through its alias.
-
-⚠ The merge is why this is pinned. A merged value reaches the same shared promotion as a returned one, and an
-incref'd tuple would answer the return copy's `not valueIsOwnedHeap` question wrongly by design, so the copy
-gate lives in `promoteBorrowedToOwned`, where all three doors ask it.
+<!-- test: error.a-borrowed-tuple-is-not-handed-over-by-a-conditional-a-fallback-or-a-binding -->
+A borrowed tuple parameter reaches the caller by no door but a copy. The case above pins `return t`; this one pins the doors that reach the caller through a conditional first, a ternary arm and a `try ... otherwise` fallback, and the binding of the parameter to a variable. Each is refused at the parameter (`E3900`, the door named in the message): the conditional, the fallback and the variable would each hold a second name for the caller's tuple.
 ```maxon
 
 typealias Num = int(i64.min to i64.max)
@@ -1484,14 +1397,13 @@ function main() returns ExitCode
 	let g = seedTrivial()
 	let z = viaBinding(g)
 	print("merged a.1={a.1} fallback m.1={m.1} binding g.1={g.1} z={z}")
-	return (a.1 + m.1 + g.1 + 9) as ExitCode
+	return 0
 end 'main'
 ```
-```stdout
-merged a.1=2 fallback m.1=2 binding g.1=55 z=0
-```
-```exitcode
-68
+```maxoncstderr
+error E3900: <fragment>:17:9: 't' is borrowed, not owned, so it cannot be moved into the result of a conditional or match; use 't.clone()' to give it its own copy
+error E3900: <fragment>:21:36: 't' is borrowed, not owned, so it cannot be moved into the result of a 'try'; use 't.clone()' to give it its own copy
+error E3900: <fragment>:25:10: 't' is borrowed, not owned, so it cannot be moved into variable 'q'; use 't.clone()' to give it its own copy
 ```
 
 ### A tuple typealias across a FILE BOUNDARY, in BOTH orders
@@ -1828,7 +1740,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/specs/tuples/error.a-tuple-over-a-contested-alias-is-named-in-source-form.maxon:27:9: argument type mismatch for 'p': expected '(Bytes, String) (declared in main.maxon)', got '(Bytes, String) (declared in the module pkg)'
+error E3005: app/specs/tuples/error.a-tuple-over-a-contested-alias-is-named-in-source-form.maxon:27:9: argument type mismatch for 'p': expected '(app.Bytes, String)', got '(pkg.Bytes, String)'
 error E3167: pkg/specs/tuples/error.a-tuple-over-a-contested-alias-is-named-in-source-form.maxon:7:13: exported field 'pkg.Holder.pair' names unexported typealias 'Bytes' in its type
 ```
 
@@ -2018,7 +1930,7 @@ function main() returns ExitCode
 	var xs = Pairs.create(0)
 	var sb = ""
 	sb = "{sb}a heap "
-	sb = "{sb}payload"
+	sb = "{sb}payload longer than fifteen bytes"
 	xs.push((sb, 5))
 	let ys = xs.clone()
 	let cloned = try ys.get(0) otherwise panic("cloned")
@@ -2030,38 +1942,36 @@ end 'main'
 6
 ```
 ```stdout
-a heap payload
+a heap payload longer than fifteen bytes
 ```
 
 <!-- test: array-of-bare-primitive-element-tuples-clones-each -->
-<!-- skip: language difference: a full-range integer and a Count have no common 64-bit word, so their sum is E3005, where maxon computes it past 64 bits and checks the result at run time (docs/DIFFERENCES.md: A full-range integer and a Count have no common word) -->
-The CONTROL for the case above, and the reason the two are a pair: with the element spelled `int` rather than
-through a ranged alias, the sweep's spelling and the canonical one are the SAME bytes, so this program
-compiled and ran throughout — a clone case written only this way would have passed for a reason that has
-nothing to do with the defect. The ALIAS is the discriminator, not the tuple and not the clone.
-Returns 6.
+The control for the case above: the element is spelled `int`, with no ranged alias, and the String beside it is longer than 15 bytes, so it has a heap box. The clone copies the box for the new array and each array drops its own, which the leak check holds to account: a box dropped twice or never ends the run in a failure. Returns 6.
 ```maxon
 typealias Pair = (String, int)
 
 typealias Pairs = Array with Pair
 
 function main() returns ExitCode
-	let xs = Pairs.create(0)
+	var xs = Pairs.create(0)
 	var sb = ""
-	sb = "{sb}a heap "
-	sb = "{sb}payload"
+	sb = "{sb}a heap payload longer"
+	sb = "{sb} than fifteen bytes"
 	xs.push((sb, 5))
 	let ys = xs.clone()
 	let cloned = try ys.get(0) otherwise panic("cloned")
 	print("{cloned.0}\n")
-	return cloned.1 + ys.count()
+	if ys.count() != 1 'count'
+		return 1
+	end 'count'
+	return try (cloned.1 + 1) as ExitCode otherwise panic("not an exit code")
 end 'main'
 ```
 ```exitcode
 6
 ```
 ```stdout
-a heap payload
+a heap payload longer than fifteen bytes
 ```
 
 <!-- test: array-of-managed-element-tuples-clone-balances-both-copies -->
@@ -2081,7 +1991,7 @@ function main() returns ExitCode
 	var xs = Pairs.create(0)
 	var sb = ""
 	sb = "{sb}shared "
-	sb = "{sb}record"
+	sb = "{sb}record that is long enough to box"
 	xs.push((sb, 3))
 	let ys = xs.clone()
 	let original = xs.get(0)
@@ -2094,7 +2004,7 @@ end 'main'
 8
 ```
 ```stdout
-shared record|shared record
+shared record that is long enough to box|shared record that is long enough to box
 ```
 
 <!-- test: array-of-substituted-entry-tuples-clones-each -->
@@ -3359,7 +3269,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: app/<fragment>:24:9: argument type mismatch for 'p': expected '(Xs, Item) (declared in main.maxon)', got '(Xs, Item) (declared in the module pkg)'
+error E3005: app/<fragment>:24:9: argument type mismatch for 'p': expected '(app.Xs, Item)', got '(pkg.Xs, Item)'
 error E3167: pkg/<fragment>:8:13: exported field 'pkg.Holder.pair' names unexported typealias 'Xs' in its type
 ```
 
@@ -3420,8 +3330,7 @@ end 'main'
 ```
 
 <!-- test: a-trivial-tuple-read-out-of-a-field-is-sent-as-a-copy -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A trivial tuple read out of a field is sent to a service as a copy: the message carries its own value and the
+A trivial tuple read out of a field is sent to a service as a copy, `spot.pair.clone()`: the message carries its own value and the
 field keeps the caller's. Returns 43.
 ```maxon
 typealias Num = int(0 to 1000)
@@ -3431,7 +3340,7 @@ typealias Pair = (Num, Num)
 type Spot
 	export var pair as Pair
 
-	static function create(pair Pair) returns Self
+	static function create(consumes pair Pair) returns Self
 		return Self{pair: pair}
 	end 'create'
 end 'Spot'
@@ -3443,8 +3352,8 @@ service Tally
 		return Self{sum: 0}
 	end 'create'
 
-	export function take(pair Pair)
-		self.sum = pair.0 + pair.1
+	export function take(mutates self, pair Pair)
+		self.sum = try pair.0 + pair.1 otherwise panic("out of range")
 	end 'take'
 
 	export function total() returns Num
@@ -3455,10 +3364,11 @@ end 'Tally'
 function main() returns ExitCode
 	let spot = Spot.create((3 as Num, 40 as Num))
 	let t = spawn Tally.create()
-	try t.take(spot.pair) otherwise panic("an open mailbox with room takes the send")
+	try t.take(spot.pair.clone()) otherwise panic("an open mailbox with room takes the send")
 	let sum = try await t.total() otherwise panic("the tally is running")
-	t.shutdown()
-	return sum + spot.pair.0 - 3
+	t.handle.shutdown()
+	t.wait()
+	return try sum + spot.pair.0 - 3 as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3521,27 +3431,28 @@ end 'main'
 46
 ```
 
-<!-- test: a-closure-capturing-a-borrowed-tuple-sees-a-write-through-an-alias -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A closure that captures a borrowed tuple holds a reference to the caller's record, as a binding does, so a
-write through `var q = t` is what the closure reads. Returns 55.
+<!-- test: a-closure-capturing-a-mutates-tuple-reads-a-later-write -->
+A closure that captures a `mutates` tuple parameter reads the caller's tuple, not a copy of it, so a write through the parameter after the closure was made is what the closure reads: it answers 55, and the caller's tuple holds 55.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
-function capture(t (Num, Num)) returns Num
+function capture(mutates t (Num, Num)) returns Num
 	let r = function() gives t.1
-	var q = t
-	q.1 = 55
+	t.1 = 55
 	return r()
 end 'capture'
 
 function main() returns ExitCode
-	let g = (1 as Num, 2 as Num)
-	return capture(g) as ExitCode
+	var g = (1 as Num, 2 as Num)
+	print("{capture(g)} {g.1}\n")
+	return 0
 end 'main'
 ```
+```stdout
+55 55
+```
 ```exitcode
-55
+0
 ```
 
 <!-- test: a-message-parameter-of-a-generic-alias-names-its-own-modules-alias-beside-a-sibling-of-the-same-name -->
@@ -3683,18 +3594,17 @@ end 'main'
 ```
 
 <!-- test: a-borrowed-trivial-tuple-starts-a-generic-service-from-a-generic-body-as-a-copy -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 `launch` is generic, so inside it `x` is a `T`; called with a trivial tuple, the service's factory is still
 handed a copy. Returns 43.
 ```maxon
 typealias Num = int(0 to 1000)
 
-type Box uses T
+service Box uses T
 	var item as T
 	var tag as Num
 
-	static function create(item T, tag Num) returns Self
-		return Self{item: item, tag: tag}
+	static function create(item T, tag Num) returns Self where T implements Copyable
+		return Self{item: item.clone(), tag: tag}
 	end 'create'
 
 	export function tagOf() returns Num
@@ -3702,16 +3612,17 @@ type Box uses T
 	end 'tagOf'
 end 'Box'
 
-function launch(x T) uses T returns Num
-	let h = spawn Box.create(x, tag: 43)
+function launch(x T) uses T returns Num where T implements Copyable
+	let h = spawn Box.create(x.clone(), tag: 43)
 	let t = try await h.tagOf() otherwise panic("the box is running")
-	h.shutdown()
+	h.handle.shutdown()
+	h.wait()
 	return t
 end 'launch'
 
 function main() returns ExitCode
 	let p = (3 as Num, 40 as Num)
-	return launch(p)
+	return try launch(p) as ExitCode otherwise panic("launch(p) is not an exit code")
 end 'main'
 ```
 ```exitcode
@@ -3719,18 +3630,18 @@ end 'main'
 ```
 
 <!-- test: a-generic-function-declared-before-the-body-that-mints-its-tuple-argument-compiles -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 `launch`'s instance takes a tuple only `main`'s body spells, and `launch` is declared first; the instance
 still knows the tuple's layout. Returns 43.
 ```maxon
 typealias Num = int(0 to 1000)
 
-function launch(x T) uses T returns Num
-	return x.0 + x.1
+function launch(x T) uses T returns T where T implements Copyable
+	return x.clone()
 end 'launch'
 
 function main() returns ExitCode
-	return launch((3 as Num, 40 as Num))
+	let r = launch((3 as Num, 40 as Num))
+	return try (r.0 + r.1) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3738,18 +3649,18 @@ end 'main'
 ```
 
 <!-- test: a-generic-function-declared-before-the-body-that-mints-its-tuple-of-an-array-compiles -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 The same, with a tuple whose first element is an array. Returns 43.
 ```maxon
 typealias Num = int(0 to 1000)
 
-function launch(x T) uses T returns Num
-	return x.0.count() as Num + x.1
+function launch(x T) uses T returns T where T implements Copyable
+	return x.clone()
 end 'launch'
 
 function main() returns ExitCode
 	let xs = [1 as Num, 2 as Num, 3 as Num]
-	return launch((xs, 40 as Num))
+	let r = launch((xs, 40 as Num))
+	return try ((r.0.count() as Num) + r.1) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3757,7 +3668,6 @@ end 'main'
 ```
 
 <!-- test: a-tuple-literal-argument-is-typed-by-the-declaration-its-reader-can-see -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 Two sibling directories each declare a `launch`. The second's is generic, so the tuple literal it is called
 with is typed by that one, not by the first directory's `launch(p Pair)`, which it cannot see. Returns 46.
 ```maxon
@@ -3771,23 +3681,24 @@ function launch(p Pair) returns Num
 end 'launch'
 
 export function first() returns ExitCode
-	return launch((3 as Num, 40 as Num))
+	return try launch((3 as Num, 40 as Num)) as ExitCode otherwise panic("out of range")
 end 'first'
 
 // --- file: second/second.maxon
 typealias Num = int(0 to 1000)
 
-function launch(x T) uses T returns Num
-	return x.0 + x.1
+function launch(consumes x T) uses T returns T
+	return x
 end 'launch'
 
 export function second() returns ExitCode
-	return launch((3 as Num, 40 as Num))
+	let r = launch((3 as Num, 40 as Num))
+	return try (r.0 + r.1) as ExitCode otherwise panic("out of range")
 end 'second'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return first() + second()
+	return try first.first() + second.second() otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3795,9 +3706,84 @@ end 'main'
 ```
 
 <!-- test: a-generic-function-declared-before-the-body-that-mints-a-tuple-of-an-array-of-a-tuple-compiles -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 A tuple inside an array inside the tuple argument: every layout the instance needs travels with it.
 Returns 43.
+```maxon
+typealias Num = int(0 to 1000)
+
+function launch(x T) uses T returns T where T implements Copyable
+	return x.clone()
+end 'launch'
+
+function main() returns ExitCode
+	let r = launch(([(3 as Num, 1 as Num)], 40 as Num))
+	return try ((r.0.count() as Num) + r.1 + 2) as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+43
+```
+
+<!-- test: a-generic-function-handed-a-tuple-only-another-instance-spells-compiles -->
+`launch`'s instance takes the tuple `wrap`'s instance returns; no body outside an instance writes that tuple.
+Returns 43.
+```maxon
+typealias Num = int(0 to 1000)
+
+function wrap(consumes x T) uses T returns (T, Num)
+	return (x, 40)
+end 'wrap'
+
+function launch(x T) uses T returns T where T implements Copyable
+	return x.clone()
+end 'launch'
+
+function main() returns ExitCode
+	let r = launch(wrap(3 as Num))
+	return try (r.0 + r.1) as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+43
+```
+
+<!-- test: error.a-tuple-element-is-not-read-through-a-type-parameter -->
+A function generic over `T` cannot read the elements of a tuple handed to it as a `T`: the body is written once for every `T`, so `x.0` on it is refused where the digit follows the dot.
+```maxon
+typealias Num = int(0 to 1000)
+
+function launch(x T) uses T returns Num
+	return x.0 + x.1
+end 'launch'
+
+function main() returns ExitCode
+	return try launch((3 as Num, 40 as Num)) as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E3997: specs/tuples/error.a-tuple-element-is-not-read-through-a-type-parameter.maxon:5:11: 'T' is a type parameter, which names no elements, so '.0' cannot read one whatever tuple the function is handed: a tuple's element is read by its position only where the value's own type is the tuple; declare the value with that type (`x (A, B)`) instead of 'T'
+```
+
+<!-- test: error.an-array-in-a-tuple-is-not-read-through-a-type-parameter -->
+The same with a tuple whose first element is an array: `x.0.count()` on a `T` is refused at the same place.
+```maxon
+typealias Num = int(0 to 1000)
+
+function launch(x T) uses T returns Num
+	return x.0.count() as Num + x.1
+end 'launch'
+
+function main() returns ExitCode
+	let xs = [1 as Num, 2 as Num, 3 as Num]
+	return try launch((xs, 40 as Num)) as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E3997: specs/tuples/error.an-array-in-a-tuple-is-not-read-through-a-type-parameter.maxon:5:11: 'T' is a type parameter, which names no elements, so '.0' cannot read one whatever tuple the function is handed: a tuple's element is read by its position only where the value's own type is the tuple; declare the value with that type (`x (A, B)`) instead of 'T'
+```
+
+<!-- test: error.a-tuple-of-an-array-of-a-tuple-is-not-read-through-a-type-parameter -->
+A tuple inside an array inside the tuple argument: `x.0` on a `T` is refused at the same place whatever the tuple holds.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -3806,21 +3792,19 @@ function launch(x T) uses T returns Num
 end 'launch'
 
 function main() returns ExitCode
-	return launch(([(3 as Num, 1 as Num)], 40 as Num))
+	return try launch(([(3 as Num, 1 as Num)], 40 as Num)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-43
+```maxoncstderr
+error E3997: specs/tuples/error.a-tuple-of-an-array-of-a-tuple-is-not-read-through-a-type-parameter.maxon:5:11: 'T' is a type parameter, which names no elements, so '.0' cannot read one whatever tuple the function is handed: a tuple's element is read by its position only where the value's own type is the tuple; declare the value with that type (`x (A, B)`) instead of 'T'
 ```
 
-<!-- test: a-generic-function-handed-a-tuple-only-another-instance-spells-compiles -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
-`launch`'s instance takes the tuple `wrap`'s instance returns; no body outside an instance writes that tuple.
-Returns 43.
+<!-- test: error.a-tuple-from-a-generic-function-is-not-read-through-a-type-parameter -->
+A generic function handed the tuple another generic function returns still cannot read its elements through `T`: `x.0` on a `T` is refused where the digit follows the dot.
 ```maxon
 typealias Num = int(0 to 1000)
 
-function wrap(x T) uses T returns (T, Num)
+function wrap(consumes x T) uses T returns (T, Num)
 	return (x, 40)
 end 'wrap'
 
@@ -3829,15 +3813,14 @@ function launch(x T) uses T returns Num
 end 'launch'
 
 function main() returns ExitCode
-	return launch(wrap(3 as Num))
+	return try launch(wrap(3 as Num)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```exitcode
-43
+```maxoncstderr
+error E3997: specs/tuples/error.a-tuple-from-a-generic-function-is-not-read-through-a-type-parameter.maxon:9:11: 'T' is a type parameter, which names no elements, so '.0' cannot read one whatever tuple the function is handed: a tuple's element is read by its position only where the value's own type is the tuple; declare the value with that type (`x (A, B)`) instead of 'T'
 ```
 
 <!-- test: error.a-function-value-into-a-tuple-element-names-the-element -->
-<!-- skip: language difference: where maxon's place for a diagnostic is not the offending token, minimaxon reports it at the token, so the function value put into a tuple element is refused at the element here and at the value in maxon, for this form alone (docs/DIFFERENCES.md: where maxon's place for a diagnostic is not the offending token) -->
 A function value stored into a tuple element of a scalar alias is refused naming the element in source terms, the way a struct field names itself.
 ```maxon
 typealias Wide = int(0 to 1000)
@@ -3854,7 +3837,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:10:8: cannot assign a value of type 'function' to element 0 of tuple (Wide, Wide), which holds 'Wide': a function value is only usable where a function type declared with 'typealias' is expected
+error E3005: specs/tuples/error.a-function-value-into-a-tuple-element-names-the-element.maxon:10:4: cannot assign a value of type 'function' to element 0 of tuple (Wide, Wide), which holds 'Wide': a function value is only usable where a function type declared with 'typealias' is expected
 ```
 
 <!-- test: error.a-tuple-pushed-into-an-array-of-words-names-the-tuple-type -->
@@ -4118,9 +4101,8 @@ end 'main'
 7
 ```
 
-<!-- test: a-pair-from-a-function-holding-standing-calls-allocates-only-for-a-throwing-forwarder -->
-<!-- MmTrace -->
-`twin` returns a pair built from two calls to `churn`, which is too large to be spliced, so `twin` is a real function with calls standing in it. Its result is read out of the two return registers at the loop in `main` and forwarded out of `checkedTwin`, whose throwing return cannot carry a pair in registers: `checkedTwin` builds a record from the two registers it receives. The loop runs a thousand times and the trace holds one record per checked call, two in all, and nothing else, so `twin` is not held to the heap convention by the one caller that needs a record.
+<!-- test: a-pair-from-a-function-holding-standing-calls-allocates-nothing-even-for-a-throwing-forwarder -->
+`twin` returns a pair built from two calls to `churn`, which is too large to be spliced, so `twin` is a real function with calls standing in it. A tuple of words with nothing to drop is held in place: the callee writes it into an area of its caller's frame, so `twin` called from the loop in `main`, and forwarded out of `checkedTwin` whose return throws, allocates nothing. The loop runs a thousand times and the count around all of `main`'s calls is 0. Returns 63.
 ```maxon
 typealias Word = bits(64)
 
@@ -4160,6 +4142,7 @@ function checkedTwin(a Word, b Word) returns WordPair throws PairError
 end 'checkedTwin'
 
 function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
 	var lo = 1 as Word
 	var hi = 2 as Word
 	for _ in 0 upto 1000 'rounds'
@@ -4169,24 +4152,19 @@ function main() returns ExitCode
 	end 'rounds'
 	let (p, q) = try checkedTwin(hi, b: lo) otherwise panic("unreachable")
 	let (r, s) = try checkedTwin(lo, b: hi) otherwise panic("unreachable")
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter only rises")
+	if allocs != 0 'allocs'
+		return 1
+	end 'allocs'
 	return ((p xor q xor r xor s) and 127) as ExitCode
 end 'main'
 ```
 ```exitcode
 63
 ```
-```mm-trace
-mm_alloc __Tuple2.Word.Word #1 size=16
-mm_alloc __Tuple2.Word.Word #2 size=16
-mm_decref __Tuple2.Word.Word #2 rc=0
-mm_free __Tuple2.Word.Word #2
-mm_decref __Tuple2.Word.Word #1 rc=0
-mm_free __Tuple2.Word.Word #1
-```
 
 <!-- test: a-rebuilt-pair-with-a-bool-half-reads-back-the-same-bool -->
-<!-- MmTrace -->
-`flagged` holds standing calls, so it is a real function whose pair rides the two return registers: the loop's first call reads the halves out and drops the box. The second call passes its result to `inspect`, which takes the tuple as a record, so that one site builds the record from the two registers it receives. The bool half is stored into the record's eight-byte slot and read back through the bool load, so a stale upper byte in the register would flip `inspect`'s branch. The trace holds one record per loop round and nothing else.
+`flagged` holds standing calls, so it is a real function whose pair of a bool and a word is held in place: the callee writes it into an area of its caller's frame. The loop's first call reads the halves out. The second call passes its result to `inspect`, which takes the tuple as a borrowed argument, the address of the caller's words. The bool half is stored beside the word and read back through the bool load, so a stale upper byte would flip `inspect`'s branch. The count around the rounds is 0. Returns 27.
 ```maxon
 typealias Word = bits(64)
 
@@ -4243,6 +4221,7 @@ function inspect(t Flagged, k Word) returns Word
 end 'inspect'
 
 function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
 	var tally = 0 as Word
 	for round in 0 upto 4 'rounds'
 		let (up, word) = flagged(tally, b: round as Word)
@@ -4252,33 +4231,19 @@ function main() returns ExitCode
 		tally = tally xor inspect(flagged(word, b: tally), k: round as Word)
 	end 'rounds'
 	tally = tally xor inspect(flagged(tally, b: 7), k: 9)
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter only rises")
+	if allocs != 0 'allocs'
+		return 1
+	end 'allocs'
 	return (tally and 127) as ExitCode
 end 'main'
 ```
 ```exitcode
 27
 ```
-```mm-trace
-mm_alloc __Tuple2.bool.Word #1 size=16
-mm_decref __Tuple2.bool.Word #1 rc=0
-mm_free __Tuple2.bool.Word #1
-mm_alloc __Tuple2.bool.Word #2 size=16
-mm_decref __Tuple2.bool.Word #2 rc=0
-mm_free __Tuple2.bool.Word #2
-mm_alloc __Tuple2.bool.Word #3 size=16
-mm_decref __Tuple2.bool.Word #3 rc=0
-mm_free __Tuple2.bool.Word #3
-mm_alloc __Tuple2.bool.Word #4 size=16
-mm_decref __Tuple2.bool.Word #4 rc=0
-mm_free __Tuple2.bool.Word #4
-mm_alloc __Tuple2.bool.Word #5 size=16
-mm_decref __Tuple2.bool.Word #5 rc=0
-mm_free __Tuple2.bool.Word #5
-```
 
 <!-- test: a-rebuilt-pair-with-a-managed-half-releases-the-half-with-the-record -->
-<!-- MmTrace -->
-The same shape with a String half. `named` returns its pair in registers because the first site reads out the halves and releases the string through the cascade; the second site passes the result to `describe`, which takes the tuple as a record, so that site builds one from the two registers. The record owns the string, and releasing the record releases it: the trace pairs every string record with a free.
+`named` returns a tuple whose String half is longer than 15 bytes, so that it has a box of its own. A site that destructures the result reads both halves out and allocates only the string; a site that passes the result to `describe`, which takes the tuple as a record, builds a record that owns the string, and releasing the record releases the string. The count around `main`'s work is eight, five strings and three records, and each is freed. Returns 77.
 ```maxon
 typealias Word = bits(64)
 
@@ -4303,7 +4268,7 @@ end 'churn'
 function named(a Word, b Word) returns Named
 	let first = churn(a) xor ((a shl 3) + (b shr 5)) xor ((a shr 7) + (b shl 11)) xor ((a shl 13) + (b shr 17))
 	let second = churn(b shr 8) xor ((b shl 3) + (a shr 5)) xor ((b shr 7) + (a shl 11)) xor ((b shl 13) + (a shr 17))
-	return ("n{first and 255}", first xor second)
+	return ("label-of-the-word-{first and 255}", first xor second)
 end 'named'
 
 function describe(t Named, k Word) returns Word
@@ -4328,6 +4293,8 @@ function describe(t Named, k Word) returns Word
 end 'describe'
 
 function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
+	let freesBefore = HeapStats.threadFrees()
 	var tally = 0 as Word
 	for round in 0 upto 2 'rounds'
 		let (label, word) = named(tally, b: round as Word)
@@ -4335,63 +4302,23 @@ function main() returns ExitCode
 		tally = tally xor describe(named(word, b: tally), k: round as Word)
 	end 'rounds'
 	tally = tally xor describe(named(tally, b: 7), k: 9)
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter only rises")
+	let frees = try HeapStats.threadFrees() - freesBefore otherwise panic("a counter only rises")
+	if allocs != 8 'allocs'
+		return 1
+	end 'allocs'
+	if frees != allocs 'frees'
+		return 2
+	end 'frees'
 	return (tally and 127) as ExitCode
 end 'main'
 ```
 ```exitcode
-3
-```
-```mm-trace
-mm_alloc InterpolationScratch #1 size=20
-mm_alloc StringRecord #2 size=60
-mm_decref InterpolationScratch #1 rc=0
-mm_free InterpolationScratch #1
-mm_alloc StringRecord #3 size=60
-mm_alloc InterpolationScratch #4 size=20
-mm_alloc StringRecord #5 size=60
-mm_decref InterpolationScratch #4 rc=0
-mm_free InterpolationScratch #4
-mm_alloc __Tuple2.String.Word #6 size=16
-mm_decref __Tuple2.String.Word #6 rc=0
-mm_decref StringRecord #5 rc=0
-mm_free StringRecord #5
-mm_free __Tuple2.String.Word #6
-mm_decref StringRecord #3 rc=0
-mm_free StringRecord #3
-mm_decref StringRecord #2 rc=0
-mm_free StringRecord #2
-mm_alloc InterpolationScratch #7 size=20
-mm_alloc StringRecord #8 size=60
-mm_decref InterpolationScratch #7 rc=0
-mm_free InterpolationScratch #7
-mm_alloc StringRecord #9 size=60
-mm_alloc InterpolationScratch #10 size=20
-mm_alloc StringRecord #11 size=60
-mm_decref InterpolationScratch #10 rc=0
-mm_free InterpolationScratch #10
-mm_alloc __Tuple2.String.Word #12 size=16
-mm_decref __Tuple2.String.Word #12 rc=0
-mm_decref StringRecord #11 rc=0
-mm_free StringRecord #11
-mm_free __Tuple2.String.Word #12
-mm_decref StringRecord #9 rc=0
-mm_free StringRecord #9
-mm_decref StringRecord #8 rc=0
-mm_free StringRecord #8
-mm_alloc InterpolationScratch #13 size=20
-mm_alloc StringRecord #14 size=61
-mm_decref InterpolationScratch #13 rc=0
-mm_free InterpolationScratch #13
-mm_alloc __Tuple2.String.Word #15 size=16
-mm_decref __Tuple2.String.Word #15 rc=0
-mm_decref StringRecord #14 rc=0
-mm_free StringRecord #14
-mm_free __Tuple2.String.Word #15
+77
 ```
 
-<!-- test: a-caller-on-the-convention-builds-a-record-at-its-one-site-that-needs-one -->
-<!-- MmTrace -->
-`relay` returns its pair in registers: it forwards `twin`'s pair straight out on one path, and the same function passes `twin`'s pair to `inspect` on the other, where the callee takes a record. `relay` stays on the convention and builds the one record at the second site; `main` reads relay's halves out of the registers. The trace holds one record per call that took the second path and no record for the forwarded one.
+<!-- test: a-pair-forwarded-on-one-path-and-lent-on-the-other-allocates-nothing -->
+`relay` returns its pair held in place: it forwards `twin`'s pair out on one path, and on the other lends it to `inspect`, whose tuple parameter is borrowed, the address of the caller's words. Nothing allocates on either path, in `relay` or in `main`, which lends the literal `(p, q)` to `inspect` the same way: the count around `main`'s work is 0. Returns 91.
 ```maxon
 typealias Word = bits(64)
 
@@ -4449,6 +4376,7 @@ function relay(flag Word, a Word, b Word) returns WordPair
 end 'relay'
 
 function main() returns ExitCode
+	let allocsBefore = HeapStats.threadAllocations()
 	var lo = 1 as Word
 	var hi = 2 as Word
 	for round in 0 upto 4 'rounds'
@@ -4458,25 +4386,15 @@ function main() returns ExitCode
 	end 'rounds'
 	let (p, q) = relay(1, a: hi, b: lo)
 	let scratch = inspect((p, q), k: 3)
+	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter only rises")
+	if allocs != 0 'allocs'
+		return 1
+	end 'allocs'
 	return ((lo xor hi xor p xor q xor scratch) and 127) as ExitCode
 end 'main'
 ```
 ```exitcode
 91
-```
-```mm-trace
-mm_alloc __Tuple2.Word.Word #1 size=16
-mm_decref __Tuple2.Word.Word #1 rc=0
-mm_free __Tuple2.Word.Word #1
-mm_alloc __Tuple2.Word.Word #2 size=16
-mm_decref __Tuple2.Word.Word #2 rc=0
-mm_free __Tuple2.Word.Word #2
-mm_alloc __Tuple2.Word.Word #3 size=16
-mm_decref __Tuple2.Word.Word #3 rc=0
-mm_free __Tuple2.Word.Word #3
-mm_alloc __Tuple2.Word.Word #4 size=16
-mm_decref __Tuple2.Word.Word #4 rc=0
-mm_free __Tuple2.Word.Word #4
 ```
 
 <!-- test: a-cast-tuple-literal-read-by-a-call-in-the-return-expression -->
@@ -4653,8 +4571,8 @@ end 'main'
 error E3005: specs/tuples/error.a-tuple-cast-refuses-a-constant-element-outside-its-target.maxon:8:27: Value 200000 is outside the range of 'MyWord' (int(0 to 100000))
 ```
 
-<!-- test: a-tuple-cast-panics-on-an-element-outside-its-target-at-run-time -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- test: a-tuple-cast-fails-on-an-element-outside-its-target-at-run-time -->
+A tuple cast checks each element against its target: the element `launder(200000)` is past `MyWord`, so the cast fails with `overflow` at the cast, and the `print` after it never runs.
 ```maxon
 typealias MyWord = int(0 to 100000)
 
@@ -4667,23 +4585,24 @@ function launder(n Wide) returns Wide
 end 'launder'
 
 function main() returns ExitCode
-	let triple = (1, 2, launder(200000)) as MyTriple
-	print("{triple.2}\n")
+	try 'cast'
+		let triple = (1, 2, launder(200000)) as MyTriple
+		print("{triple.2}\n")
+	end 'cast' otherwise 'failed'
+		print("cast failed\n")
+	end 'failed'
 	return 0
 end 'main'
 ```
 ```exitcode
-2
+0
 ```
-```stderr
-panic at a-tuple-cast-panics-on-an-element-outside-its-target-at-run-time.test:11: Range check failed: value outside typealias 'MyWord'
-Stack trace:
-  in main
-  in mrt_start
+```stdout
+cast failed
 ```
 
-<!-- test: a-nested-tuple-cast-panics-on-an-inner-element-outside-its-target -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- test: a-nested-tuple-cast-fails-on-an-inner-element-outside-its-target -->
+The cast of a nested tuple checks the inner tuple's elements too: `launder(200000)` is past `MyWord` one level down, so the cast fails with `overflow` at the cast.
 ```maxon
 typealias MyWord = int(0 to 100000)
 
@@ -4698,23 +4617,24 @@ function launder(n Wide) returns Wide
 end 'launder'
 
 function main() returns ExitCode
-	let outer = ((1, launder(200000)), 2) as Outer
-	print("{outer.0.1}\n")
+	try 'cast'
+		let outer = ((1, launder(200000)), 2) as Outer
+		print("{outer.0.1}\n")
+	end 'cast' otherwise 'failed'
+		print("cast failed\n")
+	end 'failed'
 	return 0
 end 'main'
 ```
 ```exitcode
-2
+0
 ```
-```stderr
-panic at a-nested-tuple-cast-panics-on-an-inner-element-outside-its-target.test:12: Range check failed: value outside typealias 'MyWord'
-Stack trace:
-  in main
-  in mrt_start
+```stdout
+cast failed
 ```
 
-<!-- test: a-call-result-cast-to-a-narrower-tuple-alias-panics-on-an-element-outside-it -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- test: a-call-result-cast-to-a-narrower-tuple-alias-fails-on-an-element-outside-it -->
+A call result cast to a narrower tuple alias: the first cast holds and prints its element, the second has an element past `MyWord` and fails with `overflow` at the cast.
 ```maxon
 typealias MyWord = int(0 to 100000)
 
@@ -4729,24 +4649,23 @@ function wide(n Wide) returns WideTriple
 end 'wide'
 
 function main() returns ExitCode
-	let fits = wide(3) as MyTriple
-	print("{fits.2}\n")
-	let triple = wide(200000) as MyTriple
-	print("{triple.2}\n")
+	try 'casts'
+		let fits = wide(3) as MyTriple
+		print("{fits.2}\n")
+		let triple = wide(200000) as MyTriple
+		print("{triple.2}\n")
+	end 'casts' otherwise 'failed'
+		print("cast failed\n")
+	end 'failed'
 	return 0
 end 'main'
 ```
 ```stdout
 3
+cast failed
 ```
 ```exitcode
-2
-```
-```stderr
-panic at a-call-result-cast-to-a-narrower-tuple-alias-panics-on-an-element-outside-it.test:14: Range check failed: value outside typealias 'MyWord'
-Stack trace:
-  in main
-  in mrt_start
+0
 ```
 
 <!-- test: a-tuple-cast-from-integer-to-float-elements-converts-each-element -->
@@ -4932,8 +4851,8 @@ end 'main'
 error E3009: specs/tuples/error.a-tuple-cast-refuses-an-enum-element-as-the-scalar-does.maxon:19:12: Cannot cast from enum to int
 ```
 
-<!-- test: a-try-call-result-cast-to-a-narrower-tuple-alias-panics-on-an-element-outside-it -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
+<!-- test: a-try-call-result-cast-to-a-narrower-tuple-alias-fails-on-an-element-outside-it -->
+A `try` call whose result is then cast to a narrower tuple alias: the call does not throw, and the cast of its result fails with `overflow` where `run`'s caller handles it. The inner `try` covers the call's own error; the outer one the cast.
 ```maxon
 typealias MyWord = int(0 to 100000)
 
@@ -4954,26 +4873,23 @@ function wide(n Wide) returns WideTriple throws Err
 	return (1, 2, n)
 end 'wide'
 
-function run() returns MyWord throws Err
-	let triple = try wide(200000) as MyTriple
+function run(n Wide) returns MyWord throws ArithmeticError
+	let triple = try (try wide(n) otherwise panic("wide threw")) as MyTriple
 	return triple.2
 end 'run'
 
 function main() returns ExitCode
-	let last = try run() otherwise 0
-	print("{last}\n")
+	print("{try run(3) otherwise 77}\n")
+	print("{try run(200000) otherwise 77}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-2
+```stdout
+3
+77
 ```
-```stderr
-panic at a-try-call-result-cast-to-a-narrower-tuple-alias-panics-on-an-element-outside-it.test:20: Range check failed: value outside typealias 'MyWord'
-Stack trace:
-  in run
-  in main
-  in mrt_start
+```exitcode
+0
 ```
 
 <!-- test: a-tuple-cast-yields-a-new-tuple-so-a-write-through-the-source-or-the-result-reaches-neither-other -->
@@ -5080,9 +4996,8 @@ end 'main'
 1 2 3
 ```
 
-<!-- test: a-tuple-cast-whose-elements-differ-only-by-brand-shares-its-record -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A cast whose elements all denote the same type, here differing only by the brand of a container, is a retag: the two names share the record.
+<!-- test: error.a-tuple-retag-cast-takes-its-source-so-a-write-through-it-is-refused -->
+A cast whose elements all denote the same type, here differing only by the brand of a container, is a retag: the result is the source's record under another name, so the cast takes the source and a later write through the source is a use of a moved value.
 ```maxon
 typealias Item = int(0 to 1000)
 
@@ -5095,24 +5010,23 @@ typealias XPair = (Xs, Item)
 typealias YPair = (Ys, Item)
 
 function pairOf(n Item) returns XPair
-	let xs = Xs.create(0)
+	var xs = Xs.create(0)
 	xs.push(n)
 	return (xs, n)
 end 'pairOf'
 
 function main() returns ExitCode
-	let source = pairOf(7)
-	let result = source as YPair
+	var source = pairOf(7)
+	var result = source as YPair
 	source.1 = 8
 	result.1 = 9
-	print("{source.1} {result.1}\n")
-	print("{source.0.count()} {result.0.count()}\n")
+	print("{result.1}\n")
+	print("{result.0.count()}\n")
 	return 0
 end 'main'
 ```
-```stdout
-9 9
-1 1
+```maxoncstderr
+error E3102: specs/tuples/error.a-tuple-retag-cast-takes-its-source-so-a-write-through-it-is-refused.maxon:21:2: use of moved value 'source': its ownership moved to a cast; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.a-tuple-cast-between-tuples-of-different-arity-is-refused -->
@@ -5598,9 +5512,8 @@ end 'main'
 error E3005: specs/tuples/error.a-tuple-cast-from-a-frozen-element-needs-a-thaw.maxon:18:22: Cannot cast a value of type 'frozen with Box' to 'Box': a cast does not thaw a frozen value — copy it out with 'thaw(value)' before the cast
 ```
 
-<!-- test: error.a-tuple-cast-refuses-to-freeze-an-element -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A tuple cast keeps each element's capability: changing one would let a write through the other name reach a frozen element, or a frozen element be written.
+<!-- test: error.a-tuple-literal-cast-refuses-to-freeze-an-element -->
+A tuple literal cast to a tuple whose element is frozen is refused at the cast, as a cast of a tuple value is: a cast does not freeze the element the literal holds.
 ```maxon
 typealias Wide = int(0 to 1000)
 
@@ -5612,103 +5525,7 @@ type Box
 	end 'create'
 end 'Box'
 
-typealias Plain = (Box, Wide)
-
-typealias Frozen = (Box, Wide)
-
-function plainOf(n Wide) returns Plain
-	return (Box.create(n), n)
-end 'plainOf'
-
-function main() returns ExitCode
-	let source = plainOf(4)
-	let result = source as Frozen
-	print("{result.1}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3226: <fragment>:16:22: Cannot cast element 0 of a tuple from 'Box' to 'immutable Box': a tuple cast keeps each element's capability; freeze the element (freeze x.clone()) and build the tuple from it
-```
-
-<!-- test: error.a-tuple-cast-refuses-to-thaw-an-element -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-```maxon
-typealias Wide = int(0 to 1000)
-
-type Box
-	export var n as Wide
-
-	static function create(n Wide) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-typealias Plain = (Box, Wide)
-
-typealias Frozen = (Box, Wide)
-
-function frozenOf(n Wide) returns Frozen
-	return (freeze(Box.create(n)), n)
-end 'frozenOf'
-
-function main() returns ExitCode
-	let source = frozenOf(4)
-	let result = source as Plain
-	print("{result.1}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3226: <fragment>:16:22: Cannot cast element 0 of a tuple from 'immutable Box' to 'Box': a tuple cast keeps each element's capability; copy the element (x.clone()) and build the tuple from it
-```
-
-<!-- test: error.a-tuple-cast-refuses-to-freeze-an-element-of-a-nested-tuple -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-```maxon
-typealias Wide = int(0 to 1000)
-
-type Box
-	export var n as Wide
-
-	static function create(n Wide) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-typealias PlainNest = ((Wide, Box), Wide)
-
-typealias FrozenNest = ((Wide, Box), Wide)
-
-function nestOf(n Wide) returns PlainNest
-	return ((n, Box.create(n)), n)
-end 'nestOf'
-
-function main() returns ExitCode
-	let source = nestOf(4)
-	let result = source as FrozenNest
-	print("{result.1}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3226: <fragment>:16:22: Cannot cast element 0.1 of a tuple from 'Box' to 'immutable Box': a tuple cast keeps each element's capability; freeze the element (freeze x.clone()) and build the tuple from it
-```
-
-<!-- test: error.a-tuple-literal-cast-refuses-to-freeze-a-mutable-element -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-```maxon
-typealias Wide = int(0 to 1000)
-
-type Box
-	export var n as Wide
-
-	static function create(n Wide) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-typealias Frozen = (Box, Wide)
+typealias Frozen = (frozen with Box, Wide)
 
 function main() returns ExitCode
 	let b = Box.create(1)
@@ -5718,7 +5535,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3226: <fragment>:12:17: Cannot cast element 0 of a tuple from 'Box' to 'immutable Box': a tuple cast keeps each element's capability; freeze the element (freeze x.clone()) and build the tuple from it
+error E3005: <fragment>:16:17: Cannot cast a value of type 'Box' to 'frozen with Box': a cast does not freeze a value — freeze it with 'freeze(value)' before the cast
 ```
 
 <!-- test: a-tuple-literal-cast-of-a-frozen-element-to-the-immutable-column-is-accepted -->
@@ -5782,31 +5599,6 @@ end 'main'
 ```stdout
 1 2
 7
-```
-
-<!-- test: error.a-tuple-literal-cast-refuses-to-freeze-a-freshly-built-element -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-```maxon
-typealias Wide = int(0 to 1000)
-
-type Box
-	export var n as Wide
-
-	static function create(n Wide) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-typealias Frozen = (Box, Wide)
-
-function main() returns ExitCode
-	let t = (Box.create(1), 2) as Frozen
-	print("{t.1}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3226: <fragment>:11:29: Cannot cast element 0 of a tuple from 'Box' to 'immutable Box': a tuple cast keeps each element's capability; freeze the element (freeze x.clone()) and build the tuple from it
 ```
 
 <!-- test: a-capability-on-a-payload-union-element-with-immutable-payloads-names-the-same-type -->
@@ -5898,19 +5690,18 @@ end 'main'
 ```
 
 <!-- test: error.a-tuple-cast-refuses-to-freeze-a-generic-service-handle-element -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
 ```maxon
 typealias Wide = int(0 to 1000)
 
-type Box uses T
+service Box uses T
 	var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 
-	export function peek() returns T
-		return self.item
+	export function peek() returns T where T implements Copyable
+		return self.item.clone()
 	end 'peek'
 end 'Box'
 
@@ -5918,7 +5709,7 @@ typealias WideBoxHandle = Box.handle with Wide
 
 typealias Plain = (WideBoxHandle, Wide)
 
-typealias Frozen = (WideBoxHandle, Wide)
+typealias Frozen = (frozen with WideBoxHandle, Wide)
 
 function plainOf(n Wide) returns Plain
 	let box = spawn Box.create(n)
@@ -5933,34 +5724,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3226: <fragment>:20:22: Cannot cast element 0 of a tuple from 'WideBoxHandle' to 'immutable WideBoxHandle': a tuple cast keeps each element's capability; freeze the element (freeze x.clone()) and build the tuple from it
-```
-
-<!-- test: error.a-tuple-cast-refuses-to-freeze-a-shared-value-element -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-```maxon
-typealias Wide = int(0 to 1000)
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias FlagCell = SharedValue with Wide
-
-typealias Plain = (FlagCell, Wide)
-
-typealias Frozen = (FlagCell, Wide)
-
-function plainOf(n Wide) returns Plain
-	return (FlagCell.create(n), n)
-end 'plainOf'
-
-function main() returns ExitCode
-	let source = plainOf(4)
-	let result = source as Frozen
-	print("{result.1}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3226: <fragment>:11:22: Cannot cast element 0 of a tuple from 'FlagCell' to 'immutable FlagCell': a tuple cast keeps each element's capability; freeze the element (freeze x.clone()) and build the tuple from it
+error E3005: <fragment>:29:22: Cannot cast a value of type 'Box.handle with Wide' to 'frozen with (Box.handle with Wide)': a cast does not freeze a value — freeze it with 'freeze(value)' before the cast
 ```
 
 <!-- test: a-tuple-cast-moves-a-noncopyable-element-beside-one-it-converts -->

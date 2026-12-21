@@ -1921,7 +1921,7 @@ function buildModuleTable(mutates ms ast.ModuleState, p ast.Project, modID diag.
 	// declared three times is refused twice against that one, and a nested typealias noted only for it, whatever the read order.
 	for i in 0 upto count 'nested'
 		let ord = try i as ast.DeclOrdinal otherwise panic("too many decls")
-		if not later.contains(ord) then noteNestedAlias(ms.parsed, dName: ms.parsed.declAt(i).name(), ord: ord)
+		if not later.contains(ord) then noteNestedMember(ms.parsed, dName: ms.parsed.declAt(i).name(), ord: ord)
 	end 'nested'
 	var owners = ast.StringList.create(0)
 	var refused = ast.OrdinalList.create(0)
@@ -2004,14 +2004,19 @@ function abandonDecl(mutates m ast.ParsedModule, ord ast.DeclOrdinal)
 	end 'decl'
 end 'abandonDecl'
 
-// noteNestedAlias files a typealias that a type's body or an extension declares under its owner.
-function noteNestedAlias(mutates m ast.ParsedModule, dName String, ord ast.DeclOrdinal)
-	if m.declAt(ord as Count).keyword() != "typealias" then return
-	match consumes ast.nestedAliasOwner(dName) 'owner'
-		some(owner) then m.nested.push(ast.NestedAlias.make(owner, member: ast.nestedAliasMember(dName).clone(), ordinal: ord))
-		none then break
-	end 'owner'
-end 'noteNestedAlias'
+// noteNestedMember files a typealias or a static let that a type's body or an extension declares under its owner.
+function noteNestedMember(mutates m ast.ParsedModule, dName String, ord ast.DeclOrdinal)
+	let kind = m.declAt(ord as Count).kind()
+	if kind != ast.DeclKind.aliasDecl and kind != ast.DeclKind.constDecl then return
+	let owner = ast.nestedAliasOwner(dName)
+	if not owner.isSome() then return
+	let member = ast.NestedMember.make(owner.unwrap(), member: ast.nestedAliasMember(dName).clone(), ordinal: ord)
+	if kind == ast.DeclKind.aliasDecl 'alias'
+		m.nestedAliases.push(member)
+	end 'alias' else 'static'
+		m.nestedStatics.push(member)
+	end 'static'
+end 'noteNestedMember'
 
 function pushDuplicateDecl(m ast.ParsedModule, dName String, earlier ast.DeclOrdinal, later ast.DeclOrdinal, modID diag.ModuleID, mutates errs diag.ErrorList)
 	let dOff = m.declAt(later as Count).offset(m.tree)

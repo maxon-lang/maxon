@@ -1,7 +1,7 @@
 ---
 feature: sched-syscall-handoff
 status: experimental
-keywords: [scheduler, green-threads, syscall, blocking, handoff, overlapped, sysmon, file-io, subprocess, procs, MAXON_MAX_PROCS]
+keywords: [scheduler, green-threads, syscall, blocking, handoff, sysmon, file-io, subprocess, procs, MAXON_MAX_PROCS]
 category: system
 ---
 
@@ -9,108 +9,67 @@ category: system
 
 ## Documentation
 
-⚖ **A GREEN THREAD THAT ENTERS A BLOCKING SYSCALL TAKES ITS M WITH IT.** The M is the OS thread the
-scheduler runs a P on, so for as long as the call is inside the kernel that P schedules nothing — and a
-program with more concurrent blocking calls than processors runs them **in batches of `MAXON_MAX_PROCS`,
-serially**, however many green threads are ready. The cure has two halves:
-**overlapped IO**, so the call parks the green thread on a completion rather than parking the OS thread on
-the kernel; and **Go-style P handoff plus a sysmon**, so a call that still blocks has its P taken away and
-given to another M rather than idled.
+⚖ **A GREEN THREAD THAT ENTERS A BLOCKING SYSCALL TAKES ITS M WITH IT.** The M is the OS thread the scheduler runs
+a P on, so for as long as the call is inside the kernel that P schedules nothing, and a program with more
+concurrent blocking calls than processors would run them **in batches of `MAXON_MAX_PROCS`, serially**, however
+many green threads are ready. The cure has two halves: a wait on the event queue (a child's exit, a socket, a pipe)
+**parks the green thread on a completion** rather than parking the OS thread on the kernel; and **Go-style P
+handoff plus a monitor** (`handoffp`, `sysmon`), so a call that still blocks has its P taken away and given to
+another M rather than idled.
 
-⛔⛔ **THE SUBPROCESS PROGRAM BELOW SHOWS NO SUCH COST, AND A TABLE THAT SHOWS A CLIFF IS A COLD-CACHE
-ARTEFACT.** `a-blocking-subprocess-wait-does-not-stall-a-sibling`, run as a standalone binary with
-`MAXON_MAX_PROCS` set per run, takes the same wall time at one, two, four and sixteen processors when it is
-measured WARM and INTERLEAVED. A first-ever run of a freshly-written binary pays a cold file cache, a cold
-`cmd.exe` image and a cold loader, and a program measured once per count in ascending order reads that cost
-as a curve.
+⚠ **THE SUBPROCESS PROGRAM BELOW SHOWS NO SUCH COST, AND A TABLE THAT SHOWS A CLIFF IS A COLD-CACHE ARTEFACT.**
+`a-blocking-subprocess-wait-does-not-stall-a-sibling`, run as a standalone binary with `MAXON_MAX_PROCS` set per
+run, takes the same wall time at one, two, four and sixteen processors when it is measured WARM and INTERLEAVED. A
+first-ever run of a freshly-written binary pays a cold file cache, a cold `cmd.exe` image and a cold loader, and a
+program measured once per count in ascending order reads that cost as a curve. The method is the measurement: one
+warm-up run per cell, DISCARDED; then rounds that each run every processor count once, so that drift lands on all
+counts equally; and a second binary interleaved in the same rounds as the CONTROL. The distribution is BIMODAL
+(one run in four lands in a slow mode at every processor count: it is `cmd.exe` spawn cost, not scheduling), so a
+median is the wrong statistic to quote alone.
 
-⭐ **THE METHOD IS THE MEASUREMENT.** One warm-up run per cell, DISCARDED; then rounds that each run every
-processor count once, so that drift in the machine's state lands on all four counts equally instead of on
-whichever was measured last; and a second binary interleaved in the same rounds as the CONTROL. **A number
-that does not reproduce under a warm interleaved control with a second binary is wrong, however carefully
-it was taken.**
+⇒ A child's wait PARKS the green thread and gives the M back, so this program does not occupy an M at all, and
+eight children at one processor are not serialised.
 
-⚠⚠ **AND A MEDIAN IS THE WRONG STATISTIC TO QUOTE ALONE HERE.** The distribution is BIMODAL: a fast mode and a slow mode several times slower, with roughly
-**one run in four** landing in the slow mode **at every processor count**. It is `cmd.exe` spawn cost, not
-scheduling — the proportion does not move with the count, and it does not move between two different
-compilers either. A sample of one, or of a handful taken in count order, will therefore produce a "curve" of
-any shape you like.
+⭐⭐ **THE CALL THAT DOES HOLD ITS M IS A `stdin` READ**, and that is where this file's subject actually lives.
+`Console.stdin().readLine()` is a plain call in the blocking bracket: a green thread inside it is a green thread
+whose OS thread is in the kernel until a line arrives, holding the processor with it. The cases that carry
+`<!-- stdin: after "..." -->` are driven by that shape, which is the contract with the harness: the reader prints
+a line, pings or signals, then reads; the harness writes one line once the program's stdout shows the line named in
+the marker, and closes the pipe. **Only the harness can release a read that is blocked in the kernel**, so the order
+of the lines holds by construction, with no clock in it. A scheduler that lets the read keep its processor cannot
+run the sentinel until the read returns, the line never appears, the read never returns, and the runner reports the
+case TIMED OUT: **a serialised M shows as a hang that a retake ends**, never as a wrong order a stopwatch decides.
 
-⇒ **EIGHT CHILDREN AT ONE PROCESSOR DO *NOT* COST EIGHT TIMES ONE CHILD, AND THE MECHANISM IS NAMED RATHER
-THAN GUESSED AT — BECAUSE "NO EFFECT HERE" OTHERWISE READS AS "THE EFFECT IS NOT REAL".**
-`__gt_subp_wait_collect` (`SubprocessRuntime.buildSubpWaitCollect`) **IS A POLL LOOP ON THIS WINDOWS LANE AND
-NEVER MAKES AN UNBOUNDED KERNEL CALL.** Each pass asks the child's handle whether it has exited with a
-**ZERO-timeout** `WaitForSingleObject`, peeks each pipe before committing to any read, and — on the one path
-where a pass moved no bytes and the child is still running — sleeps **GREEN**, through
-`__gt_sleep(SubpPollMs)`. That function's own header states it: *"it waits GREEN — a `__gt_sleep` on the
-completion-port lane … — so the whole scheduler runs meanwhile"*.
+⛔⛔ **BUT IT IS NOT A DEADLOCK, AND THIS FILE MUST NOT CLAIM THAT IT IS.** A file read and a child's exit both
+complete on their own: the kernel returns, the M comes back, the P picks up the next green thread. So a program of
+*N* independent blocking calls at *P* processors takes ⌈N/P⌉ batches and **finishes**: it is slower than it should
+be and it is never wedged. **The two programs that make independent calls answer and exit 0 at every
+`MAXON_MAX_PROCS ∈ {1, 2, 4, 16}`.** A shape that really does wedge needs a blocking call that only ANOTHER green
+thread can complete, and that is a different program.
 
-⇒ **the wait PARKS the green thread and GIVES THE M BACK, so this program does not occupy an M at
-all.** The flat wall time is therefore **the correct answer for a program that does not exhibit the effect**,
-not a failure to observe one — eight of these at one processor are not serialised, which is exactly why
-there is no cliff to find.
-
-⭐⭐ **THE CALL THAT DOES HOLD ITS M IS `stdin`, AND THAT IS WHERE THIS FILE'S SUBJECT ACTUALLY LIVES.**
-`Console.stdin().readLine()` reaches `__con_read_stdin` (`ConsoleRuntime.maxon:38`), which is a plain
-synchronous `osReadFile` on the standard-input handle — **no overlapped read, no peek, no park**. A green
-thread inside it is a green thread whose OS thread is in the kernel until a line arrives, holding the
-processor with it. Three of the cases below that carry `<!-- stdin: after "S: sentinel ran" -->` are ONE program
-under three markers, and its shape is the contract with the harness: the reader prints `R: reading`, pings a
-sentinel, then reads; the harness writes one line once the program's stdout shows the sentinel's line
-`S: sentinel ran`, and closes the pipe. **Only the harness can release a read that is blocked in the kernel**,
-so the order `S: sentinel ran`, then `R: read returned` holds by construction, with no clock in it. A scheduler
-that lets the read keep its processor cannot run the sentinel until the read returns, the line never appears,
-the read never returns, and the runner reports the case TIMED OUT: **a serialised M shows as a hang that a
-retake ends**, never as a wrong order a stopwatch decides.
-
-⚠ **THE CLAIM AT THE HEAD OF THIS FILE STANDS, AND THE `stdin` READING IS WHY THAT IS A STATEMENT RATHER
-THAN A HOPE.** A green thread inside a genuinely blocking kernel call takes its M with it, and the `stdin`
-cases are a live example of it. The subprocess program does not *demonstrate* it, because its wait is green.
-Every call that really does block (the standard-input read above, a synchronous read of a slow device) costs
-its processor for the duration, and `handoffp` is what gives that processor to somebody else. **This file
-commits passing cases and no timing evidence**, which is what the paragraph below says the cases are for.
-
-⛔⛔ **BUT IT IS NOT A DEADLOCK, AND THIS FILE MUST NOT CLAIM THAT IT IS.** A file read and a child's exit
-both complete on their own: the kernel returns, the M comes back, the P picks up the next green thread.
-So a program of *N* independent blocking calls at *P* processors takes ⌈N/P⌉ batches and **finishes** —
-it is slower than it should be and it is never wedged. **Both programs below answer and exit 0 at every
-`MAXON_MAX_PROCS ∈ {1, 2, 4, 16}`.** A shape
-that really does wedge needs a blocking call that only ANOTHER green thread can complete — a pipe whose
-writer is itself a green thread on an occupied M — and that is a different program from either of these.
-
-⇒ **what these two cases assert is COMPLETION AND THE ANSWER, not a timing.** Every reply arrives, the
-sentinel that was sent last still replies, and the aggregate is a fixed number. That is deliberately a
-claim a stopwatch cannot make and a flaky box cannot break: the shape these programs describe is the one
-that can regress into a genuine stall (a completion never delivered, a
-P handed off and never handed back, a sysmon that retakes a P from an M that was about to return), and
-each of those is a **hang** here — which the harness reports as a clean per-test failure at 120 s
-(`SpecTestRunner.maxon:728`), not as a slow pass.
+⇒ **what these cases assert is COMPLETION AND THE ANSWER, not a timing.** Every reply arrives, the sentinel that
+was sent last still replies, and the aggregate is a fixed number. That is deliberately a claim a stopwatch cannot
+make and a flaky box cannot break: the shape these programs describe is the one that can regress into a genuine
+stall (a completion never delivered, a P handed off and never handed back, a monitor that retakes a P from an M
+that was about to return), and each of those is a **hang** here, which the harness reports as a clean per-test
+failure rather than as a slow pass.
 
 ### Targets
 
-Every case but one runs on every lane that provides a green-thread substrate, and therefore on every lane
-that has a processor to hand off. The lanes differ only in WHERE the bracket around a blocking call is
-emitted: x64-windows puts both steps inline inside its import shim, and every other lane calls
-`__sched_enter_syscall` / `__sched_exit_syscall` from the instruction selector's one dispatch door. Neither
-placement is visible from a program, which is why the assertions below are written once and read the same on
-every lane.
-
-`a-blocking-subprocess-wait-does-not-stall-a-sibling` is the exception and carries `x64-windows` alone. That
-is a property of its PROGRAM and not of the rule: it spawns `cmd /c exit 0`, which exists on no other lane.
-A POSIX twin of that program would run everywhere the others do.
+`a-blocking-subprocess-wait-does-not-stall-a-sibling` carries `x64-windows` alone. That is a property of its
+PROGRAM and not of the rule: it starts `cmd /c exit 0`, which exists on no other lane. A POSIX twin of that program
+would run everywhere the others do.
 
 ### Counting the brackets
 
-`Scheduler.counters().syscalls` answers how many bracketed kernel calls have been entered by a machine
-holding a processor — exactly the calls a retake can take a processor out of. Every bracketing lane steps it
-where the bracket is entered, before the call is announced. It joins the scheduler-state roster beside
-`Scheduler.counters().retakes`, which counts the retakes themselves: a retake count of 0 says the monitor took
-nothing, while a bracket count of 0 says there was nothing it could have taken.
+`Scheduler.counters().syscalls` answers how many bracketed kernel calls have been entered by a machine holding a
+processor, which is exactly the set of calls a retake can take a processor out of. It joins the scheduler-state
+roster beside `Scheduler.counters().retakes`, which counts the retakes themselves: a retake count of 0 says the
+monitor took nothing, while a bracket count of 0 says there was nothing it could have taken.
 
 ## Tests
 
 <!-- test: more-blocking-file-reads-than-processors-still-finish -->
-<!-- skip: language difference: a type is written from a string literal with no interpolation, which its init takes as valid, where maxon builds the interpolated text at run time (docs/DIFFERENCES.md: A type is written from a string literal with no interpolation) -->
 <!-- procs: 2 -->
 **EIGHT CONCURRENT FILE ROUND-TRIPS ON TWO PROCESSORS.** Every send is posted before any reply is awaited,
 so all eight reads are outstanding at once and there are four times as many of them as there are Ms to
@@ -146,7 +105,7 @@ service Reader
 	end 'create'
 
 	export function roundTrip() returns Integer
-		let path = FilePath from "syscall_handoff_read_{self.id}.txt"
+		let path = try FilePath.from("syscall_handoff_read_{self.id}.txt") otherwise panic("a file name is a valid path")
 		try File.writeText(path, content: payload) otherwise 'w'
 			return 0
 		end 'w'
@@ -183,7 +142,7 @@ function main() returns ExitCode
 	// Post every read before awaiting any of them — this is what makes eight reads CONCURRENT rather
 	// than eight reads one after another, and it is the whole difference between this program and one
 	// that could never see the subject.
-	let replies = ReplyPromiseArray.create(0)
+	var replies = ReplyPromiseArray.create(0)
 	var k = 0 as Integer
 	while k < readerCount 'sendEach'
 		let r = (try readers.get(k as Count) otherwise panic("readers.get OOB at {k} — the loop is bounded by the count the pushes above filled")).handle
@@ -192,13 +151,16 @@ function main() returns ExitCode
 	end 'sendEach'
 	let tailReply = try last.ping() otherwise panic("an open mailbox with room takes the send")
 	var aggregate = 0 as Integer
-	var n = 0 as Integer
-	while n < readerCount 'collect'
-		let p = try replies.get(n as ElementIndex) otherwise panic("replies.get OOB at {n} — the loop is bounded by the count the pushes above filled")
-		aggregate = aggregate + (await p)
-		n = n + 1
+	for p in replies.drain() 'collect'
+		aggregate = try aggregate + (await p) otherwise panic("out of range")
 	end 'collect'
 	let tail = await tailReply
+	for reader in readers.drain() 'stopEach'
+		reader.handle.shutdown()
+		reader.wait()
+	end 'stopEach'
+	last.handle.shutdown()
+	last.wait()
 	print("aggregate={aggregate} last={tail}\n")
 	return 0
 end 'main'
@@ -211,7 +173,6 @@ aggregate=80 last=1
 ```
 
 <!-- test: a-blocking-subprocess-wait-does-not-stall-a-sibling -->
-<!-- skip: language difference: a promise has one owner, which awaits it, so one that a read of a collection only lends is not awaited, where maxon's read hands back the shared promise (docs/SUBSET.md, Coroutines: async and await) -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 <!-- procs: 2 -->
 **THE SAME SHAPE ON THE WAIT THAT COSTS THE MOST.** `Subprocess.run` is the surface the timing paragraph at
@@ -227,6 +188,7 @@ head of this file carries what was withdrawn and why. The assertion here is, and
 `cmd /c exit 0` does no IO, writes nothing and depends on nothing, so the eight are interchangeable and
 their sum is fixed however the scheduler interleaves them.
 ```maxon
+// native-only: foreignProgram
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 typealias Integer = int(i64.min to i64.max)
@@ -248,7 +210,7 @@ service Runner
 
 	export function child() returns Integer
 		let exe = Executable.name("cmd")
-		let argv = StringArray.create(0)
+		var argv = StringArray.create(0)
 		argv.push("/c")
 		argv.push("exit")
 		argv.push("0")
@@ -283,7 +245,7 @@ function main() returns ExitCode
 		i = i + 1
 	end 'spawnEach'
 	let last = spawn Sentinel.create()
-	let replies = ReplyPromiseArray.create(0)
+	var replies = ReplyPromiseArray.create(0)
 	var k = 0 as Integer
 	while k < runnerCount 'sendEach'
 		let r = (try runners.get(k as Count) otherwise panic("runners.get OOB at {k} — the loop is bounded by the count the pushes above filled")).handle
@@ -292,13 +254,16 @@ function main() returns ExitCode
 	end 'sendEach'
 	let tailReply = try last.ping() otherwise panic("an open mailbox with room takes the send")
 	var aggregate = 0 as Integer
-	var n = 0 as Integer
-	while n < runnerCount 'collect'
-		let p = try replies.get(n as ElementIndex) otherwise panic("replies.get OOB at {n} — the loop is bounded by the count the pushes above filled")
-		aggregate = aggregate + (await p)
-		n = n + 1
+	for p in replies.drain() 'collect'
+		aggregate = try aggregate + (await p) otherwise panic("out of range")
 	end 'collect'
 	let tail = await tailReply
+	for runner in runners.drain() 'stopEach'
+		runner.handle.shutdown()
+		runner.wait()
+	end 'stopEach'
+	last.handle.shutdown()
+	last.wait()
 	print("aggregate={aggregate} last={tail}\n")
 	return 0
 end 'main'
@@ -765,12 +730,11 @@ done exited=true
 ```
 
 <!-- test: a-handed-off-processor-leaves-the-wake-gate-working -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 2 -->
 <!-- stdin: after "S: sentinel ran" -->
 ⭐⭐ **A HANDOFF STARTS ITS MACHINE WITHOUT A SPINNING CREDIT, BECAUSE IT RESERVED NONE — Go's
-`startm(pp, false)`.** `wakep` reserves one unit of `__sched_nmspinning` at its gate and hands it to the
-machine it starts; `handoffp` reserves nothing. A `__sched_startm` that handed over or gave back a unit
+`startm(pp, false)`.** `wakep` reserves one unit of the count of spinning machines at its gate and hands it to the
+machine it starts; `handoffp` reserves nothing. A start that handed over or gave back a unit
 the caller never took would leave the count one BELOW the truth, and a count that reads non-zero with
 nobody searching is what every later publish takes for *"somebody is already looking"*: it wakes nobody.
 
@@ -779,7 +743,8 @@ blocks in the kernel holding the other, and the sentinel it pinged sits in that 
 a retake can reach it. The spinner publishes that it is running and `main` holds its own processor until it has,
 so the spare processor's machine has certainly taken the spinner before `main` runs the reader; `main` releases
 the spinner only after the read has returned, which the sentinel's own line makes happen. No clock bounds either
-side.
+side. The two announcements, `started` and `released`, are two words of a `SharedSegment` that `main` publishes and
+the spinner maps in its factory, the one memory a thread that never yields and the thread that must reach it share.
 
 ⇒ **The second half publishes work while `main` runs without yielding**, once every machine but `main`'s has
 parked, and watches the probe's reply with the non-blocking peek (`promise-peek.md`): a working gate starts a
@@ -792,17 +757,21 @@ for `sched-processor.md`'s reason: a sleep would start a machine of its own.
 ⚠ **ONLY A HANDOFF FOLLOWED BY A STRANDED PROBE IS THE FAULT THIS CASE GATES.** On a single-processor host there
 is no spare processor to start and the case passes without having asked the question.
 ```maxon
+// native-only: sharedMemory
 function textOf(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives ""
 	end 'read'
 end 'textOf'
 
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias FlagCell = SharedValue with bool
+let flagsName = "sched-handoff-flags"
+
+let startedWord = 0
+
+let releasedWord = 8
 
 service Reader
 	var id as Integer
@@ -814,7 +783,8 @@ service Reader
 	export function read(sentinel Sentinel.handle) returns Integer
 		print("R: reading\n")
 		try sentinel.ping() otherwise panic("an open mailbox with room takes the send")
-		let line = textOf(try Console.stdin().readLine() otherwise LineOrEnd.ended)
+		var streamReader = Console.stdin()
+		let line = textOf(try streamReader.readLine() otherwise LineOrEnd.ended)
 		print("R: read returned\n")
 		let n = line.count()
 		print("done read={n}\n")
@@ -835,18 +805,17 @@ service Sentinel
 end 'Sentinel'
 
 service Spinner
-	let started as FlagCell
-	let released as FlagCell
+	let flags as SharedSegment
 
-	static function create(started FlagCell, released FlagCell) returns Self
-		return Self{started: started, released: released}
+	static function create() returns Self
+		return Self{flags: try SharedSegment.create(flagsName, bytes: 64) otherwise panic("the flag words cannot be mapped")}
 	end 'create'
 
 	export function spin() returns Integer
-		self.started.publish(true)
+		try self.flags.writeWord(startedWord, value: 1) otherwise panic("the started word is mapped")
 		var turns = 0 as Integer
-		while not self.released.current() 'innerSpin'
-			turns = turns + 1
+		while (try self.flags.readWord(releasedWord) otherwise panic("the released word is mapped")) == 0 'innerSpin'
+			turns = try turns + 1 otherwise panic("out of range")
 		end 'innerSpin'
 		return 1
 	end 'spin'
@@ -865,27 +834,26 @@ service Probe
 end 'Probe'
 
 function main() returns ExitCode
-	let started = FlagCell.create(false)
-	let released = FlagCell.create(false)
-	let spinner = spawn Spinner.create(started.clone(), released: released.clone())
+	let flags = try SharedSegment.create(flagsName, bytes: 64) otherwise panic("the flag words cannot be mapped")
+	let spinner = spawn Spinner.create()
 	let sentinel = spawn Sentinel.create()
 	let reader = spawn Reader.create()
 	let spun = try spinner.spin() otherwise panic("an open mailbox with room takes the send")
 	var claimed = false
 	while not claimed 'claim'
-		claimed = started.current()
+		claimed = (try flags.readWord(startedWord) otherwise panic("the started word is mapped")) == 1
 	end 'claim'
 	let n = try await reader.read(sentinel) otherwise 0
-	released.publish(true)
+	try flags.writeWord(releasedWord, value: 1) otherwise panic("the released word is mapped")
 	let s = await spun
 	var retaken = "no"
 	if Scheduler.counters().retakes > 0 'retaken'
 		retaken = "yes"
 	end 'retaken'
-	let everyButMain = (Scheduler.processorCount() as Integer) - 1
+	let everyButMain = try (Scheduler.processorCount() as Integer) - 1 otherwise panic("out of range")
 	var settled = false
 	while not settled 'settle'
-		settled = (Scheduler.counters().idleProcessors as Integer) == everyButMain
+		settled = (try Scheduler.counters().idleProcessors as Integer otherwise panic("out of range")) == everyButMain
 	end 'settle'
 	let probe = spawn Probe.create()
 	let reply = try probe.answer() otherwise panic("an open mailbox with room takes the send")
@@ -894,7 +862,15 @@ function main() returns ExitCode
 		answered = reply.isComplete()
 	end 'watch'
 	let p = await reply
-	print("retaken={retaken} ran={n + s + p}\n")
+	print("retaken={retaken} ran={try n + s + p otherwise panic("out of range")}\n")
+	probe.handle.shutdown()
+	probe.wait()
+	reader.handle.shutdown()
+	reader.wait()
+	sentinel.handle.shutdown()
+	sentinel.wait()
+	spinner.handle.shutdown()
+	spinner.wait()
 	return 0
 end 'main'
 ```
@@ -965,79 +941,89 @@ done sibling=1 read=5
 ```
 
 <!-- test: a-busy-processor-serves-a-machine-regaining-one -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- stdin: after "S: reader is in the kernel" -->
 `reader` blocks in a `stdin` read, the monitor takes its processor, and the read returns while `main` holds the one
 processor again: `reader`'s machine waits to be handed one. `main` never yields and never idles the processor: each
 turn of its loop sends to two services and awaits both, so every turn schedules a thread from the ring, which the
-monitor reads as a fresh slice, not as one strand holding the processor too long. The wait ends only if the
+monitor reads as a fresh slice, not as one strand holding the processor too long. The stage is a service: `reader` sets it before and after the read and `main` asks for it once per turn. The wait ends only if the
 scheduler hands the processor to the waiting machine on its own, at a schedule; otherwise the case reads a timeout.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias StageCell = SharedValue with Integer
-
 let reading = 1 as Integer
-
 let answered = 2 as Integer
-
 function textOf(read LineOrEnd) returns String
 	return match read 'read'
-		line(text) gives text
+		line(text) gives text.clone()
 		ended gives ""
 	end 'read'
 end 'textOf'
-
+service Stage
+	var value as Integer
+	static function create() returns Self
+		return Self{value: 0}
+	end 'create'
+	export function set(mutates self, next Integer)
+		self.value = next
+	end 'set'
+	export function current() returns Integer
+		return self.value
+	end 'current'
+end 'Stage'
 service Reader
 	var id as Integer
-
 	static function create() returns Self
 		return Self{id: 0}
 	end 'create'
-
-	export function read(stage StageCell) returns Integer
-		stage.publish(reading)
-		let line = textOf(try Console.stdin().readLine() otherwise LineOrEnd.ended)
-		stage.publish(answered)
+	export function read(stage Stage.handle) returns Integer
+		try stage.set(reading) otherwise panic("an open mailbox with room takes the send")
+		var input = Console.stdin()
+		let line = textOf(try input.readLine() otherwise LineOrEnd.ended)
+		try stage.set(answered) otherwise panic("an open mailbox with room takes the send")
 		return line.count()
 	end 'read'
 end 'Reader'
-
 service Worker
 	var id as Integer
-
 	static function create() returns Self
 		return Self{id: 0}
 	end 'create'
-
 	export function work(n Integer) returns Integer
-		return n + 1
+		return try n + 1 otherwise panic("out of range")
 	end 'work'
 end 'Worker'
-
 function scatterGather(first Worker.handle, second Worker.handle) returns Integer
 	let a = try first.work(1) otherwise panic("an open mailbox with room takes the send")
 	let b = try second.work(1) otherwise panic("an open mailbox with room takes the send")
-	return (await a) + (await b)
+	return try (await a) + (await b) otherwise panic("out of range")
 end 'scatterGather'
-
+function stageNow(stage Stage.handle) returns Integer
+	let asked = try stage.current() otherwise panic("an open mailbox with room takes the send")
+	return await asked
+end 'stageNow'
 function main() returns ExitCode
-	let stage = StageCell.create(0 as Integer)
+	let stage = spawn Stage.create()
 	let reader = spawn Reader.create()
-	let answer = try reader.read(stage.clone()) otherwise panic("an open mailbox with room takes the send")
+	let answer = try reader.read(stage.handle) otherwise panic("an open mailbox with room takes the send")
 	let first = spawn Worker.create()
 	let second = spawn Worker.create()
 	var total = 0 as Integer
-	while stage.current() < reading 'untilReading'
-		total = total + scatterGather(first, second: second)
+	while stageNow(stage.handle) < reading 'untilReading'
+		total = try total + scatterGather(first.handle, second: second.handle) otherwise panic("out of range")
 	end 'untilReading'
 	print("S: reader is in the kernel\n")
-	while stage.current() < answered 'untilAnswered'
-		total = total + scatterGather(first, second: second)
+	while stageNow(stage.handle) < answered 'untilAnswered'
+		total = try total + scatterGather(first.handle, second: second.handle) otherwise panic("out of range")
 	end 'untilAnswered'
 	let n = await answer
+	stage.handle.shutdown()
+	stage.wait()
+	reader.handle.shutdown()
+	reader.wait()
+	first.handle.shutdown()
+	first.wait()
+	second.handle.shutdown()
+	second.wait()
 	print("answered {n} worked {total > 0}\n")
 	return 0
 end 'main'

@@ -253,7 +253,7 @@ end 'main'
 ```
 
 <!-- test: range-alias-bounds-scale-too -->
-A float typealias decodes its bounds through the same converter (`parseRangeBound`), so a bound
+A float typealias reads its bounds as float literals, so a bound
 written in scientific notation has to scale correctly as well.
 ```maxon
 typealias Astronomical = float(1.0e-30 to 1.0e30)
@@ -349,11 +349,11 @@ end 'main'
 ```
 
 <!-- test: clamped-exponent-cannot-be-cancelled-into-range -->
-The scanner CLAMPS a runaway `e` exponent — it accumulates through an i64 and `1.0e999999999` would
-otherwise wrap one — and where it clamps is a correctness question, because `decExp` moves the same
-`magnitudeExp` in the opposite direction. The two are not comparable: an exponent reaches 1e9 in nine
-characters, while `decExp` needs one character per digit. So the ceiling is the literal's own LENGTH
-plus the window, never a fixed number. Here a 4000-digit integer part pulls `decExp` up by ~4000 while
+A runaway `e` exponent must not wrap — it grows through an i64 and `1.0e999999999` would
+otherwise wrap one — and where the reader clamps it is a correctness question, because the literal's digits move the magnitude
+in the opposite direction. The two are not comparable: an exponent reaches 1e9 in nine
+characters, while the digits move the magnitude one place per character. So the ceiling is the literal's own LENGTH
+plus the window, never a fixed number. Here a 4000-digit integer part pulls the magnitude up by ~4000 while
 the exponent pulls it down, and the true magnitude is 1e-999995999 — far under half the least
 subnormal, so `0.0` and NOT a diagnostic. A ceiling that the digit run can out-pull reports E2011 on
 a literal that must be accepted.
@@ -371,7 +371,7 @@ end 'main'
 
 <!-- test: error.clamped-exponent-cannot-be-cancelled-out-of-range -->
 The mirror image of the case above, and the direction that fails SILENTLY rather than loudly: ~4000
-leading fractional zeros pull `decExp` down by 4001 while the exponent pulls up, and the true magnitude
+leading fractional zeros pull the magnitude down by 4001 while the exponent pulls up, and the true magnitude
 is 1e999995998 — astronomically past `f64.max`. A ceiling the digit run can out-pull cancels the two
 into the representable window and compiles this to `0.0` with no diagnostic at all.
 ```maxon
@@ -388,26 +388,22 @@ MALFORMED LITERAL TEXT. The cases above are about a magnitude that will not FIT.
 at all.
 
 <!-- test: error.exponent-marker-with-no-digits -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
-`1.5e` is not a number. `__float_bitsFromText` reads a missing exponent as `sciExp = 0`, so an
-exponent-digit loop allowed to match ZERO digits would SILENTLY COMPILE this AS `1.5`, along with
-`1.5E`, `1.5e+` and `1.5e-`. None of the four is accepted. The `e` joins the
-number only if a digit actually follows it (optionally past a sign), so an `e` that is not an
-exponent is an ordinary identifier and the error lands ON it.
+`1.5e` is not a number. An exponent-digit loop allowed to match ZERO digits would SILENTLY COMPILE this AS `1.5`, along with
+`1.5E`, `1.5e+` and `1.5e-`. None of the four is accepted: an exponent marker needs a digit after it (optionally past a sign), so
+the lexer refuses the literal as an incomplete float, where it starts.
 ```maxon
 function main() returns ExitCode
-	let x = 1.5 e
+	let x = 1.5e
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E2001: specs/float-literal-magnitude/error.exponent-marker-with-no-digits.maxon:3:13: unexpected token: 'e'
+error E2001: <fragment>:3:10: incomplete float
 ```
 
 <!-- test: error.two-decimal-points -->
 `1.5.3` is not a number. A float token ends at its fraction, so a second `.` never joins a token
-that already carries one and the error lands on the `3`. A literal the number reader answers
-`malformed` for is a diagnostic (E2068), never a panic.
+that already carries one, so `.3` reads the element `3` of a float, which is no tuple (E3997), and the error lands on the `3`. A literal the number reader answers `malformed` for is a diagnostic (E2068), never a panic.
 ```maxon
 function main() returns ExitCode
 	let x = 1.5.3
@@ -415,5 +411,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: specs/float-literal-magnitude/error.two-decimal-points.maxon:3:14: Expected identifier but got '3'
+error E3997: specs/float-literal-magnitude/error.two-decimal-points.maxon:3:14: 'float' has no element 3: only a tuple's elements are read by their position (`t.0`), and 'float' is not a tuple; read a field by its name
 ```

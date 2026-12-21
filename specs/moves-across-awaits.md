@@ -1,7 +1,7 @@
 ---
 feature: moves-across-awaits
 status: experimental
-keywords: [await, async, unique, move, immutable, borrowed result, send error, map key, set element, E3102, E3197]
+keywords: [await, async, ownership, move, immutable, borrowed result, send error, map key, set element, E3102, E3197]
 category: semantics
 ---
 
@@ -10,11 +10,11 @@ category: semantics
 ## Documentation
 
 An awaited `async` call keeps the capability its function declares for the result: awaiting a call to a function
-that returns `immutable T` yields frozen data, and a write through it is E3197. A `unique` value read out of a
-`match` payload and handed to a parameter the callee keeps leaves its union unreadable (E3102). A `let` bound to a
-call result that is borrowed from a parameter is judged exactly as a `var` bound to it would be. A `Map` key and a
-`Set` element are `immutable` slots without a spelling. A send error rethrown from a function that only borrowed it
-is counted, so it is dropped once.
+that returns `immutable T` yields frozen data, and a write through it is `E3197`. A value read out of a `match`
+payload and handed to a parameter the callee keeps leaves its union unreadable (`E3102`). A `let` is a read-only
+place, so a write through one is `E2013`, and a field borrowed from a parameter is not returned (`E3900`). A `Map`
+key and a `Set` element are `immutable` slots without a spelling. A send error rethrown from a function that only
+borrowed it is counted, so it is dropped once.
 
 ## Tests
 
@@ -132,10 +132,8 @@ end 'main'
 error E3102: specs/moves-across-awaits/a-unique-payload-handed-to-a-consuming-constructor-ends-its-union.maxon:41:68: use of moved value 'slot': its ownership moved to a 'match consumes'
 ```
 
-<!-- test: a-let-bound-to-a-borrowed-call-result-is-written-like-a-var -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`memo` hands back a field of its parameter; the `let` takes the record and writes through it, and the parameter stays writable.
-
+<!-- test: error.a-let-is-not-written-through-and-a-borrowed-field-is-not-returned -->
+`memo` writes a field of its `let` parameter and hands back a field it only borrows; `fill` pushes through a `let` that holds the result. A `let` and a `let` parameter are read-only places, and a borrowed field is not a value the function owns, so each of the four statements is refused.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -159,7 +157,7 @@ type Db
 end 'Db'
 
 function memo(db Db) returns Index
-	db.hits = db.hits + 1
+	db.hits = try db.hits + 1 otherwise panic("out of range")
 	return db.cache
 end 'memo'
 
@@ -176,17 +174,64 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
+```maxoncstderr
+error E2013: <fragment>:24:2: 'db.hits' cannot be changed because 'db' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3900: <fragment>:25:12: 'db.cache' is borrowed, not owned, so it cannot be moved into the return value; use 'db.cache.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: <fragment>:30:8: 'index.items' cannot be changed because 'index' is a let; declare it with 'var'
+error E2013: <fragment>:31:8: 'index.items' cannot be changed because 'index' is a let; declare it with 'var'
+```
+
+<!-- test: a-var-bound-to-a-cloned-call-result-is-written-without-changing-the-parameter -->
+`memo` writes a field of its `mutates` parameter and hands back a copy of a field it only borrows; `fill` pushes through a `var` that holds the copy. The copy is the function's own value, so the pushes land in it and the parameter's own `cache` stays empty, while the write to `hits` reaches the caller.
+```maxon
+typealias Tally = int(0 to u64.max)
+
+typealias TallyArray = Array with Tally
+
+type Index
+	export var items as TallyArray
+
+	static function create() returns Self
+		return Self{items: TallyArray.create(0)}
+	end 'create'
+end 'Index'
+
+type Db
+	export var cache as Index
+	export var hits as Tally
+
+	static function create() returns Self
+		return Self{cache: Index.create(), hits: 0}
+	end 'create'
+end 'Db'
+
+function memo(mutates db Db) returns Index
+	db.hits = try db.hits + 1 otherwise panic("out of range")
+	return db.cache.clone()
+end 'memo'
+
+function fill(mutates db Db) returns Tally
+	var index = memo(db)
+	index.items.push(7)
+	index.items.push(8)
+	return index.items.count()
+end 'fill'
+
+function main() returns ExitCode
+	var db = Db.create()
+	print("{fill(db)} {db.cache.items.count()} {db.hits}\n")
+	return 0
+end 'main'
+```
 ```stdout
-2 2 1
+2 0 1
 ```
 ```exitcode
 0
 ```
 
 <!-- test: a-borrowed-send-error-is-rethrown-without-a-double-drop -->
-<!-- skip: language difference: SendError is a built-in enum whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them, and <Service>.<message>.sendError names that error alone, where maxon names one for every kind (docs/DIFFERENCES.md: Services) -->
-`again` only borrows the send error it throws back; the catcher and the original owner each drop their own reference once.
-
+`again` only borrows the send error it throws back. The send after `shutdown()` is refused with `serviceStopped`; the catcher and the original owner each drop their own reference once.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -205,13 +250,13 @@ service Store
 		return Self{kept: 0}
 	end 'create'
 
-	export function keep(consumes box Box)
+	export function keep(mutates self, consumes box Box)
 		let n = box.n
-		self.kept = self.kept + n
+		self.kept = try self.kept + n otherwise panic("out of range")
 	end 'keep'
 end 'Store'
 
-function again(e Store.keep.sendError) throws Store.keep.sendError
+function again(e SendError) throws SendError
 	throw e
 end 'again'
 
@@ -219,10 +264,12 @@ function main() returns ExitCode
 	let h = spawn Store.create()
 	let first = Box.create(1) as Box
 	let second = Box.create(2) as Box
-	try h.keep(first) otherwise panic("a capacity of one takes the first send")
+	try h.keep(first) otherwise panic("an open mailbox takes the first send")
+	h.handle.shutdown()
 	try h.keep(second) otherwise (e) 'refused'
 		try again(e) otherwise ignore
 	end 'refused'
+	h.wait()
 	return 0
 end 'main'
 ```

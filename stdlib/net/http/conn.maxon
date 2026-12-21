@@ -253,6 +253,7 @@ service Conn implements services.Ends
 			var wire = self.takeWire()
 			let before = self.arrived.count()
 			let got = wire.readInto(self.arrived, most: ReadChunkBytes, opens: self.phase != ConnPhase.lingering, writeDeadlineMs: self.config.writeDeadlineMs)
+			let alerted = wire.alerted
 			self.putWire(wire)
 			if self.arrived.count() > before then self.continueDue = false
 			match got 'read'
@@ -263,6 +264,12 @@ service Conn implements services.Ends
 			self.advance(me)
 			// A connection that waits for an answer deferred reads nothing more until it comes.
 			if self.phase == ConnPhase.closed or self.phase == ConnPhase.deferred then return
+			// A secure link that failed sent its alert: the client may still be sending, and a close with its bytes unread would
+			// reset the alert away before the client reads it.
+			if alerted 'refused'
+				self.linger(me)
+				return
+			end 'refused'
 			if ended 'cutShort'
 				if self.phase != ConnPhase.lingering and self.arrived.count() > self.consumed 'partial'
 					_ = self.answerStatus(StatusCode.badRequest)

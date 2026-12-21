@@ -14,7 +14,7 @@ Internally, List is backed by a `__ManagedList` — a doubly linked list of node
 
 ### Creating a List
 
-Use the `List from` syntax with an array literal or any `Array` value (`List from values`):
+Use the `List from` syntax with an array literal. `List from` takes the literal itself: an `Array` value after `from` is refused (`E3005`).
 
 ```maxon
 let list = List from [1, 2, 3]
@@ -831,23 +831,18 @@ end 'main'
 sum=660
 ```
 
-<!-- test: memory.mutating-the-list-inside-for-in-ends-the-loop -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-### Clearing a list from inside `for … in` ends the walk
-⭐ **`l.clear()` UNDER A LIVE WALK COMPILES.** `l` is a `var`, and `clear` is an ordinary mutating method
-on it; the loop holds its own reference to the list it walks.
-
-⭐ **IT IS SAFE BECAUSE THE NODES ARE REFCOUNTED.** The cursor holds a `+1` on the node it is parked at,
-so `clear()` cannot free it underneath the walk. The observable answer is that the iterator finds no
-successor and the loop simply ends: the first element prints, the `clear()` takes effect, and `count()`
-is 0. **Exit 0, no leak, no fault.**
+<!-- test: memory.mutating-the-list-inside-for-in-is-refused -->
+### Clearing a list from inside `for … in` is refused
+`l.clear()` under a live walk is refused (`E3186`): the loop holds the list it walks and lends its elements while the body
+runs, so the body may not change it. The fix is the one the message names, looping over a copy (`for x in l.clone()`) or
+changing the list after the loop.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
 typealias IntList = List with Int
 
 function main() returns ExitCode
-	let l = IntList.create()
+	var l = IntList.create()
 	l.append(1)
 	l.append(2)
 	l.append(3)
@@ -859,12 +854,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-[1]
-count=0
+```maxoncstderr
+error E3186: <fragment>:13:3: 'l' is borrowed by the enclosing loop over 'l', which lends its elements while the body runs; loop over a copy: 'for x in l.clone()', or change it after the loop
 ```
 
 <!-- test: an-all-scalar-struct-element -->
@@ -932,9 +923,8 @@ end 'main'
 error E3008: specs/list/error.a-list-from-head-another-file-keeps-private-is-refused.maxon:13:10: 'Readings' is not exported from module probe: mark it 'export' to use it from the project root
 ```
 
-<!-- test: from-an-array-variable-keeps-order-and-duplicates -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-An alias head takes any array of its element type as the source of `from`; the list keeps the array's order and its repeats.
+<!-- test: from-an-array-variable-is-refused-for-an-alias-head -->
+An alias head takes an array literal as the source of `from`; an array held in a variable is refused (`E3005`).
 ```maxon
 typealias Code = int(0 to 100)
 
@@ -947,7 +937,6 @@ function main() returns ExitCode
 	codes.push(30)
 	codes.push(10)
 	codes.push(30)
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let list = CodeList from codes
 	print("{list.count()}\n")
 	for item in list 'loop'
@@ -956,33 +945,25 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-3
-30
-10
-30
+```maxoncstderr
+error E3005: <fragment>:13:27: 'List with Code from' takes an array literal: 'List with Code from [a, b]'
 ```
 
-<!-- test: from-a-call-result-infers-the-element -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-A bare `List` head takes its element type from the array a call returns.
+<!-- test: from-a-call-result-is-refused-for-a-bare-head -->
+A bare `List` head takes its element type from an array literal; the array a call returns is refused (`E3005`).
 ```maxon
 typealias Code = int(0 to 100)
 
 typealias Codes = Array with Code
 
 function makeCodes() returns Codes
-	let codes = Codes.create(0)
+	var codes = Codes.create(0)
 	codes.push(8)
 	codes.push(4)
 	return codes
 end 'makeCodes'
 
 function main() returns ExitCode
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let list = List from makeCodes()
 	for item in list 'loop'
 		print("{item}\n")
@@ -990,34 +971,27 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-8
-4
+```maxoncstderr
+error E3005: <fragment>:14:23: 'List from' takes an array literal: 'List from [a, b]'
 ```
 
-<!-- test: error.from-a-source-that-is-not-an-array-is-a-type-mismatch -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-A bare `List` head needs an array to take its element type from; any other value is a type mismatch.
+<!-- test: error.from-a-value-that-is-not-an-array-literal-is-refused -->
+A bare `List` head needs an array literal to take its element type from; any other value, here a `Code`, is refused with the same message as an array value (`E3005`).
 ```maxon
 typealias Code = int(0 to 100)
 
 function main() returns ExitCode
 	let n = 3 as Code
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let list = List from n
 	return list.count()
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:23: argument type mismatch for 'source': expected 'Array', got 'Code'
+error E3005: <fragment>:6:23: 'List from' takes an array literal: 'List from [a, b]'
 ```
 
-<!-- test: from-a-string-array-variable-leaves-the-source-intact -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-`List from <array>` copies each `String` out of an array the program still holds.
+<!-- test: from-a-string-array-variable-is-refused -->
+`List from <array>` over an array of `String` the program holds is refused (`E3005`), whatever the elements are.
 ```maxon
 typealias Names = Array with String
 
@@ -1027,7 +1001,6 @@ function main() returns ExitCode
 	let names = Names.create(0)
 	names.push("a{2}")
 	names.push("b")
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let list = NameList from names
 	names.push("c")
 	for name in list 'each'
@@ -1037,23 +1010,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-a2
-b
-3
+```maxoncstderr
+error E3005: <fragment>:10:27: 'List with String from' takes an array literal: 'List with String from [a, b]'
 ```
 
-<!-- test: from-a-function-declared-later -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-A bare `List` head over a call to a function declared further down the file.
+<!-- test: from-a-call-to-a-function-declared-later-is-refused -->
+A bare `List` head over a call to a function declared further down the file is refused (`E3005`) like any call result.
 ```maxon
 typealias Names = Array with String
 
 function main() returns ExitCode
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let list = List from laterNames()
 	for name in list 'each'
 		print("{name}\n")
@@ -1062,48 +1028,18 @@ function main() returns ExitCode
 end 'main'
 
 function laterNames() returns Names
-	let names = Names.create(0)
+	var names = Names.create(0)
 	names.push("p")
 	names.push("q")
 	return names
 end 'laterNames'
 ```
-```exitcode
-0
-```
-```stdout
-p
-q
+```maxoncstderr
+error E3005: <fragment>:5:23: 'List from' takes an array literal: 'List from [a, b]'
 ```
 
-<!-- test: a-let-list-from-a-string-array-variable -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-A `let` may bind `List from` over a `String` array the program holds in a `var`.
-```maxon
-typealias Names = Array with String
-
-typealias NameList = List with String
-
-function main() returns ExitCode
-	let names = Names.create(0)
-	names.push("a")
-	names.push("b")
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
-	let list = NameList from names
-	print("{list.count()} {names.count()}\n")
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-2 2
-```
-
-<!-- test: a-let-list-from-an-array-of-buffers-a-var-still-writes -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-A `let` may bind `List from` over an array whose elements are byte buffers a `var` still writes: the list holds those same buffers, so the later `push` is seen through the list.
+<!-- test: from-an-array-of-buffers-is-refused -->
+`List from` over an array whose elements are byte buffers is refused (`E3005`), as it is for any array value.
 ```maxon
 typealias Octet = int(0 to 255)
 
@@ -1118,20 +1054,19 @@ function main() returns ExitCode
 	buffer.push(1)
 	let buffers = Buffers.create(0)
 	buffers.push(buffer)
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
 	let list = BufferList from buffers
 	buffer.push(2)
 	let first = try list.first() otherwise return 9
 	return first.count() as ExitCode
 end 'main'
 ```
-```exitcode
-2
+```maxoncstderr
+error E3005: <fragment>:15:29: 'List with (Array with Octet) from' takes an array literal: 'List with (Array with Octet) from [a, b]'
 ```
 
-<!-- test: a-let-list-from-strings-a-var-string-appends-to-afterwards -->
-<!-- skip: 'Type from value' takes an array literal or a string literal in minimaxon, not another value -->
-A `String` is a value: appending to the `var` a list's member was copied from extends that `var` alone, so the `let` list holds nothing that is still written.
+<!-- test: a-list-built-from-strings-keeps-them-when-the-source-var-grows -->
+
+A `String` is a value: growing the `var` that a list member was copied from, by writing it again with a suffix, changes that `var` alone, so the list built from the array holds what the array held.
 ```maxon
 typealias Names = Array with String
 
@@ -1139,11 +1074,13 @@ typealias NameList = List with String
 
 function main() returns ExitCode
 	var name = "a{1}"
-	let names = Names.create(0)
-	names.push(name)
-	// TODO: 'Type from value' takes an array literal or a string literal in minimaxon, not another value
-	let list = NameList from names
-	name.append("z")
+	var names = Names.create(0)
+	names.push(name.clone())
+	var list = NameList.create()
+	for member in names 'copy'
+		list.append(member.clone())
+	end 'copy'
+	name = "{name}z"
 	for item in list 'each'
 		print("{item}\n")
 	end 'each'

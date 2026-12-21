@@ -1,7 +1,8 @@
 // The members maxon's compiler provides by name on its built-in types, as against those its library declares. Maxon refuses
 // a method off such a surface as E2015, naming the roster of the surface (the members it dispatches), and a static off one
 // as E2073; a type that is declared gets E4006 for a method it lacks and E3004 for a static. The words and the rosters are
-// maxon's own, so a roster names what maxon's compiler dispatches, not what this one's library adds.
+// maxon's own, so a roster names what maxon's compiler dispatches, not what this one's library adds, and none of the members
+// that this compiler does not provide, which are refused in words of their own (the unprovided rows of the built-in tables).
 
 enum Surface
 	none
@@ -28,31 +29,71 @@ function surfaceOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Surf
 	return Surface.none
 end 'surfaceOf'
 
-// surfaceTypeName is what a refusal calls the type that has the surface.
-function surfaceTypeName(surface Surface) returns String
-	match surface 'surface'
-		none then panic("a type that has no surface is not named by one")
-		array then return "Array"
-		string then return ast.Primitive.string.word()
-		character then return ast.Primitive.character.word()
-		stringIndex then return "StringIndex"
-		buffer then return "__ManagedMemory"
-		cursor then return "__ManagedMemoryCursor"
-	end 'surface'
+// surfaceTypeName is what a refusal calls the type that has the surface, as the code of the module modIdx writes it.
+function surfaceTypeName(p ast.Project, ms ast.ModuleState, modIdx Count, surface Surface) returns String
+	return ast.typeSpellingIn(p, ms: ms, modIdx: modIdx, t: surfaceOwner(p, surface: surface))
 end 'surfaceTypeName'
 
-// surfaceRoster is the members of the surface as maxon lists them: the ones its compiler dispatches by name.
-function surfaceRoster(surface Surface) returns String
+// surfaceOwner is the type whose members the surface is: the owner that the unprovided rows of the built-in tables name.
+function surfaceOwner(p ast.Project, surface Surface) returns ast.TypeID
 	match surface 'surface'
-		none then panic("a type that has no surface has no roster")
-		array then return "managed/get/set/first/count/push/resize/append/appendMemory"
-		string then return "hash/equals/compare"
-		character then return "bytes/byteLength/asciiValue"
-		stringIndex then return "charIndex/bytePos"
-		buffer then return "length/capacity/get/set/setLength/setByte/byteAt/elementSize/grow/fill/toCString/makeCharFromBytes/append/slice/clear/remove/swap/shiftRight/shiftLeft/createCursor"
-		cursor then return "current/index/advance/retreat/seek/peek"
+		none then panic("a type that has no surface has no owner")
+		array then return p.builtins.arrayOrigin
+		string then return p.builtins.stringTy
+		character then return p.builtins.characterTy
+		stringIndex then return p.builtins.stringIndexTy
+		buffer then return p.builtins.managedMemoryOrigin
+		cursor then return p.builtins.managedMemoryCursorOrigin
 	end 'surface'
+end 'surfaceOwner'
+
+// unprovidedWords are the words that refuse the member of the surface that maxon provides and this compiler deliberately does
+// not (the unprovided rows of the built-in tables), with what to write instead, or none for any other member. isStatic says
+// whether the member is written after the type, as a static is.
+function unprovidedWords(p ast.Project, ms ast.ModuleState, modIdx Count, surface Surface, member String, isStatic bool) returns Option with String
+	if surface == Surface.none then return Option.none
+	match consumes ast.unprovidedMember(p.builtins, owner: surfaceOwner(p, surface: surface), name: member) 'row'
+		some(row) then return Option.some(unprovidedText(surfaceTypeName(p, ms: ms, modIdx: modIdx, surface: surface), member: member, row: row, isStatic: isStatic))
+		none then break
+	end 'row'
+	return Option.none
+end 'unprovidedWords'
+
+// unprovidedText is what refuses the member of the type typeName that its row of the unprovided members names.
+function unprovidedText(typeName String, member String, row ast.Unprovided, isStatic bool) returns String
+	if isStatic then return diag.staticNotProvided(typeName, member: member, why: row.why, instead: row.instead)
+	return diag.memberNotProvided(typeName, member: member, why: row.why, instead: row.instead)
+end 'unprovidedText'
+
+// surfaceRoster is the members that a call on a value of type t, written in the module of c, is served: each name that finds a
+// method the module can name (the type's own, built-in or the library's, and what the extensions it sees add), and the deep
+// copy, which every receiver is served before its surface is asked (callOnValue). It is computed, so that no refusal offers a
+// member that another refuses and none that is served is left out, a view of the type (an array's `managed`) among them where the
+// module is of a library tier, which alone reads one. The members that maxon lists and this compiler does not
+// provide are refused by their rows (unprovidedWords).
+function surfaceRoster(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	var served = ast.MethodNames.create(0)
+	for name in ast.methodNameCandidates(p, ms: ms, from: c.modID, t: t) 'candidates'
+		if isNamedByModule(c, p: p, ms: ms, t: t, name: name) then served.push(name.clone())
+	end 'candidates'
+	if checksLibraryTier(c, p: p) 'views'
+		for view in p.builtins.views 'each'
+			if readMemberOf(p, ms: ms, t: t, member: view.name).isView() then served.push(view.name.clone())
+		end 'each'
+	end 'views'
+	if not served.contains(cloneMethod) then served.push(cloneMethod.clone())
+	served.sort()
+	return served.joined(separator: "/")
 end 'surfaceRoster'
+
+// isNamedByModule is whether a call of the method of that name on a value of type t finds an instance method that the module of c can name.
+function isNamedByModule(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
+	return match consumes ast.methodLookup(p, ms: ms, from: c.modID, t: t, name: name) 'lookup'
+		found(fid) gives ast.funcVisibleFrom(p, ms: ms, f: fid, from: c.modID) and not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isStatic
+		ambiguous(_, _) gives true
+		absent gives false
+	end 'lookup'
+end 'isNamedByModule'
 
 // isPrimitiveReceiver is whether t is a number or a bool, whose methods maxon's compiler supplies alone.
 function isPrimitiveReceiver(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
@@ -86,12 +127,16 @@ function refuseMissingMethod(c Checker, p ast.Project, ms ast.ModuleState, call 
 	let surface = surfaceOf(p, ms: ms, t: content)
 	var code = diag.errInvalidFieldAccess
 	var msg = diag.noMethodNamed(declaredNameOfType(p, ms: ms, t: content), method: name)
+	let unprovided = unprovidedWords(p, ms: ms, modIdx: c.modIdx, surface: surface, member: name, isStatic: false)
 	if surface == Surface.string and isLibraryOnlyStringMethod(name) 'unexported'
 		code = diag.errNotExported
 		msg = diag.functionNotExported("String.{name}")
-	end 'unexported' else if surface != Surface.none 'surfaced'
+	end 'unexported' else if unprovided.isSome() 'unprovided'
 		code = diag.errUnsupportedFeature
-		msg = diag.memberOffSurface(surfaceTypeName(surface), member: name, roster: surfaceRoster(surface))
+		msg = unprovided.unwrap()
+	end 'unprovided' else if surface != Surface.none 'surfaced'
+		code = diag.errUnsupportedFeature
+		msg = diag.memberOffSurface(surfaceTypeName(p, ms: ms, modIdx: c.modIdx, surface: surface), member: name, roster: surfaceRoster(c, p: p, ms: ms, t: content))
 	end 'surfaced' else if isPrimitiveReceiver(p, ms: ms, t: content) 'primitive'
 		code = diag.errUnsupportedFeature
 		msg = diag.primitiveReceiverNoMethod(primitiveFamilyName(p, ms: ms, t: content), method: name)
@@ -101,7 +146,6 @@ function refuseMissingMethod(c Checker, p ast.Project, ms ast.ModuleState, call 
 	end 'function'
 	var refusal = diag.CompileError.atSite(code, message: msg, site: diag.Site.make(c.modID, offset: off))
 	refusal.fix = fix
-	refusal.cause = diag.rawSurfaceCause("{nameOfType(p, ms: ms, t: receiver)}.{name}")
 	errs.push(refusal)
 	return ast.noType
 end 'refuseMissingMethod'
@@ -111,26 +155,67 @@ end 'refuseMissingMethod'
 // character, a string index) or a number or a bool named by its keyword (`int`, not a typealias of it, which a type of its
 // own may declare under another scope), or a type whose name maxon's compiler owns. Any other type the library declares has
 // the library's statics alone, and a static it lacks is E3004; there are no words for it.
-function missingStaticWords(p ast.Project, ms ast.ModuleState, t ast.TypeID, spelled String, member String) returns Option with String
+function missingStaticWords(p ast.Project, ms ast.ModuleState, modIdx Count, t ast.TypeID, spelled String, member String) returns Option with String
 	let surface = surfaceOf(p, ms: ms, t: t)
+	let unprovided = unprovidedWords(p, ms: ms, modIdx: modIdx, surface: surface, member: member, isStatic: true)
+	if unprovided.isSome() then return unprovided
 	match surface 'surface'
 		none then break
-		array then return Option.some(diag.noArrayStatic(member))
-		buffer then return Option.some(diag.noBufferStatic(member))
-		cursor then return Option.some(diag.noCursorStatic(member))
+		array then return Option.some(diag.noArrayStatic(surfaceTypeName(p, ms: ms, modIdx: modIdx, surface: surface), member: member, roster: staticRoster(p, ms: ms, surface: surface)))
+		buffer then return Option.some(diag.noBufferStatic(surfaceTypeName(p, ms: ms, modIdx: modIdx, surface: surface), member: member, roster: staticRoster(p, ms: ms, surface: surface)))
+		cursor then return Option.some(diag.noCursorStatic(surfaceTypeName(p, ms: ms, modIdx: modIdx, surface: surface), member: member))
 		string or
 		character or
-		stringIndex then return Option.some(diag.noOwnedStatic(surfaceTypeName(surface), member: member))
+		stringIndex then return Option.some(ownedStaticWords(p, ms: ms, t: t, typeName: surfaceTypeName(p, ms: ms, modIdx: modIdx, surface: surface), member: member))
 	end 'surface'
 	if isPrimitiveReceiver(p, ms: ms, t: t) and spelled == primitiveFamilyName(p, ms: ms, t: t) 'primitive'
 		return Option.some(diag.noPrimitiveStatic(spelled, member: member))
 	end 'primitive'
 	let declared = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).name.clone()
 	if isCompilerOwnedTypeName(declared) and not declaredByProgram(p, ms: ms, t: t) 'owned'
-		return Option.some(diag.noOwnedStatic(declared, member: member))
+		return Option.some(ownedStaticWords(p, ms: ms, t: t, typeName: declared, member: member))
 	end 'owned'
 	return Option.none
 end 'missingStaticWords'
+
+// ownedStaticWords refuses the static member of the compiler's own type t, spelled typeName, where no declaration gives it one.
+// A type of the same name that the module being checked declares is not what the bare name means, which the refusal says.
+function ownedStaticWords(p ast.Project, ms ast.ModuleState, t ast.TypeID, typeName String, member String) returns String
+	let origin = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t))
+	let besideOwn = match consumes ast.declarationNamed(p, module: ms.module, name: origin.name) 'own'
+		some(ref) gives ast.declIsType(p, ref: ref) and not (origin.hasDecl and origin.decl.module == ref.module and origin.decl.ordinal == ref.ordinal)
+		none gives false
+	end 'own'
+	if besideOwn then return diag.noOwnedStaticBesideOwn(typeName, member: member)
+	return diag.noOwnedStatic(typeName, member: member)
+end 'ownedStaticWords'
+
+// staticRoster is the statics that the compiler provides on the type of the surface, each as a call writes it: the static rows of
+// the built-in tables, so that a refusal offers what the tables give. The form of `Array.create` that its argument count picks
+// (arrayCreateZeroedFunc) is no listed method of the type, so it is added by its function.
+function staticRoster(p ast.Project, ms ast.ModuleState, surface Surface) returns String
+	let owner = surfaceOwner(p, surface: surface)
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: owner)
+	var written = ast.MethodNames.create(0)
+	for i in 0 upto entry.methods.count() 'each'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.methodAt(i).func).isStatic then written.push(staticCallText(p, ms: ms, name: entry.methodAt(i).name, f: entry.methodAt(i).func))
+	end 'each'
+	if surface == Surface.array then written.push(staticCallText(p, ms: ms, name: "create", f: p.builtins.arrayCreateZeroedFunc))
+	written.sort()
+	let last = try written.pop() otherwise panic("a surface that names statics has one")
+	if written.count() == 0 then return last
+	return "{written.joined(separator: ", ")} and {last}"
+end 'staticRoster'
+
+// staticCallText is the static f, named name, as a call of it is written, with its parameters' names.
+function staticCallText(p ast.Project, ms ast.ModuleState, name String, f ast.FuncID) returns String
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	var labels = ast.MethodNames.create(0)
+	for k in 0 upto entry.params.count() 'params'
+		labels.push(entry.params.get(k).name.clone())
+	end 'params'
+	return "`{name}({labels.joined(separator: ", ")})`"
+end 'staticCallText'
 
 // isCompilerOwnedTypeName is whether maxon's compiler owns the type name, which no program of maxon's declares, so a static
 // that nothing declares on it is refused at the call (E2073) where any other type's is a call of an undefined function (E3004):
@@ -179,13 +264,12 @@ end 'refuseStaticOfNamedType'
 // refuseMissingStatic refuses the static `member` written after the type t at off, in the words that maxon refuses it with
 // (E2073), and says whether it did: the type has none to refuse it with where the library declares it.
 function refuseMissingStatic(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, spelled String, member String, called bool, mutates errs diag.ErrorList) returns bool
-	let words = missingStaticWords(p, ms: ms, t: t, spelled: spelled, member: member)
+	let words = missingStaticWords(p, ms: ms, modIdx: c.modIdx, t: t, spelled: spelled, member: member)
 	if not words.isSome() then return false
 	var refusal = diag.CompileError.atSite(diag.errUnknownStaticMember, message: words.unwrap(), site: diag.Site.make(c.modID, offset: off))
 	if called 'call'
 		// A call may name a function that a library module adds to the type, which the fix of the call writes.
 		refusal.fix = libraryNamingFix(c, p: p, name: member)
-		refusal.cause = diag.rawSurfaceCause("{nameOfType(p, ms: ms, t: t)}.{member}")
 	end 'call'
 	errs.push(refusal)
 	return true

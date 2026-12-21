@@ -1,7 +1,7 @@
 ---
 feature: regions-convert
 status: experimental
-keywords: [function type, interface, conformer, closure, mutable self, mutable function, may yield, conversion]
+keywords: [function type, interface, conformer, closure, mutates self, mutates captures, frozen, conversion]
 category: semantics
 ---
 
@@ -9,59 +9,20 @@ category: semantics
 
 ## Documentation
 
-A function type and an interface requirement are read-only and never wait or yield unless declared
-otherwise. A closure, function value or conformer converts to one only if each unmarked parameter (and
-`self`, and each capture) is read and not written, and it neither waits nor yields. A requirement whose
-conformers write the receiver is declared `mutable self`; a function type whose callee writes a parameter
-declares `mutable T`; a function type whose closures write what they captured is a `mutable function(…)`,
-and a value of it cannot be called through frozen or read-only data. Every fact is local to the declaration,
-so separately compiled libraries stay sound.
+A function type and an interface requirement carry the conventions of their parameters: a function whose parameter is
+`mutates` or `consumes` does not convert to a function type that declares it plain, and the other way round, whatever the
+callee does with it (`E3005`). A closure writes what it captured only where its function type is `mutates captures`; a
+write elsewhere is `E3210`, and a value of a `mutates captures` type cannot be called through frozen or read-only data
+(`E3197`). Frozen data is another type than plain data, so a frozen argument at a plain parameter, or an assignment of
+frozen data to a plain variable, is `E3005`. A function type promises nothing about waiting: a function that awaits
+converts to it. A requirement whose conformers write the receiver is declared `mutates self`, and a requirement that
+takes an argument `consumes` moves the caller's value into the call. Every fact is local to the declaration, so
+separately compiled libraries stay sound.
 
 ## Tests
 
-<!-- test: closure-writing-param-to-plain-function-type-refused -->
-<!-- skip: language difference: a closure's purity and capabilities are not checked beyond its writes, and a write to what it borrows is E3210's write rule or a let's (docs/DIFFERENCES.md: A closure's purity and capabilities are not checked beyond its writes) -->
-`advance` writes its parameter, and `Look` declares no `mutable` there, so a caller holding the argument read-only would be written through.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-typealias Look = function(Counter) returns Tally
-
-type Counter
-	var n as Tally
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	function bump() returns Tally
-		self.n = self.n + 1
-		return self.n
-	end 'bump'
-end 'Counter'
-
-function advance(counter Counter) returns Tally
-	return counter.bump()
-end 'advance'
-
-function apply(look Look, counter Counter) returns Tally
-	return look(counter)
-end 'apply'
-
-function main() returns ExitCode
-	var counter = Counter.create()
-	let n = apply(advance, counter: counter)
-	print("{n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3210: <fragment>:28:16: function value for 'Look' writes its parameter 'counter', but 'Look' does not declare it `mutable`
-```
-
 <!-- test: conformer-writing-receiver-needs-mutable-self -->
-`Bag.grow` writes its receiver, and `Grows.grow` is read-only unless declared `mutable self`.
+`Bag.grow` writes its receiver, and `Grows.grow` is read-only unless declared `mutates self`.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -98,11 +59,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: <fragment>:15:11: 'Bag.grow' writes its receiver, but 'Grows.grow' does not declare `mutable self`
+error E3210: specs/regions-convert/conformer-writing-receiver-needs-mutable-self.maxon:15:11: 'Bag.grow' writes its receiver, but 'Grows.grow' does not declare `mutates self`
 ```
 
 <!-- test: mutable-function-type-accepts-writer -->
-`Tallier` is a `mutable function`, so a closure that writes the record it captured converts to it, and the running total survives between the two calls.
+`Tallier` is a `mutates captures` function type, so a closure that writes the record it captured converts to it, and the running total survives between the two calls.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -142,9 +103,8 @@ end 'main'
 10
 ```
 
-<!-- test: yielding-closure-to-function-type-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`slow` awaits a coroutine, and a function type never yields, so a call through `Step` inside a `modify` block could not be proven safe.
+<!-- test: a-function-that-awaits-converts-to-a-function-type -->
+`slow` awaits a coroutine, and a function type promises nothing about waiting, so `slow` converts to `Step` and the call through it returns what the coroutine answered.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -153,7 +113,7 @@ typealias Step = function(Tally) returns Tally
 
 function work(n Tally) returns Tally
 	sleep(1)
-	return n + 1
+	return try n + 1 otherwise panic("out of range")
 end 'work'
 
 function slow(n Tally) returns Tally
@@ -171,13 +131,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3210: <fragment>:20:16: function value for 'Step' may yield (it awaits a coroutine at line 12), but a function type never waits or yields
+```stdout
+2
+```
+```exitcode
+0
 ```
 
-<!-- test: mutable-function-called-through-frozen -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `mutable function` may write what it captured, so it cannot be called through frozen data.
+<!-- test: mutates-captures-function-called-through-frozen -->
+A function of a `mutates captures` type may write what it captured, so it cannot be called through frozen data.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -188,7 +150,7 @@ type Holder
 	export var tallier as Tallier
 
 	static function create() returns Self
-		return Self{tallier: function(n Tally) gives n + 1}
+		return Self{tallier: function(n Tally) gives try n + 1 otherwise panic("out of range")}
 	end 'create'
 end 'Holder'
 
@@ -201,12 +163,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3211: <fragment>:14:23: 'Tallier' mutates captures and cannot be called through immutable data
+error E3197: <fragment>:15:16: calling 'holder.tallier' changes the state its closure holds, since 'Tallier' mutates captures, so it needs a place that may be changed: 'holder.tallier' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
 ```
 
-<!-- test: frozen-argument-to-a-mutable-function-parameter-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`Edit` declares its parameter `mutable`, so the call `edit(pinned)` with a frozen box is refused where it is written.
+<!-- test: frozen-argument-to-a-mutates-function-parameter-refused -->
+`Edit` declares its parameter `mutates`, so the call `edit(pinned)` with a frozen box is refused where it is written: frozen data is not the plain type the parameter takes.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -222,7 +183,7 @@ type Box
 end 'Box'
 
 function bump(mutates b Box)
-	b.n = b.n + 1
+	b.n = try b.n + 1 otherwise panic("out of range")
 end 'bump'
 
 function run(edit Edit)
@@ -236,12 +197,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:19:6: 'Edit' takes `mutable` parameter; 'pinned' is immutable
+error E3197: specs/regions-convert/frozen-argument-to-a-mutates-function-parameter-refused.maxon:20:7: the mutates parameter '1' of 'Edit' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
-<!-- test: isolated-requirement-parameter-refuses-a-mutable-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`Sink.take` declares `items` isolated, so `spare`, a mutable array of this region, cannot be passed to it.
+<!-- test: a-local-array-handed-to-a-consumes-requirement-parameter-is-moved -->
+`Sink.take` declares `items` `consumes`, so `spare` moves into the call and the read of it afterwards is refused.
 
 ```maxon
 typealias LineArray = Array with String
@@ -257,35 +217,30 @@ type Counter implements Sink
 		return Self{total: 0}
 	end 'create'
 
-	function take(consumes items LineArray)
-		self.total = self.total + items.count()
+	function take(mutates self, consumes items LineArray)
+		self.total = try self.total + items.count() otherwise panic("out of range")
 	end 'take'
-
-	function size() returns Count
-		return self.total
-	end 'size'
 end 'Counter'
 
-function feed(sink Sink)
+function feed(consumes sink Sink)
+	var target = sink
 	var spare = LineArray.create(0)
 	spare.push("a")
-	sink.take(spare)
+	target.take(spare)
+	print("{spare.count()}\n")
 end 'feed'
 
 function main() returns ExitCode
-	var counter = Counter.create()
-	feed(counter)
-	print("{counter.size()}\n")
+	feed(Counter.create())
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:27:7: 'spare' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3102: <fragment>:25:10: use of moved value 'spare': its ownership moved to parameter 'items'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: isolated-function-type-parameter-refuses-a-mutable-argument -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`Take` declares its parameter isolated, so `spare`, a mutable array of this region, cannot be passed through it.
+<!-- test: a-function-with-a-consumes-parameter-does-not-fit-a-plain-function-type -->
+`count` takes its array `consumes`, and `Take` declares a plain parameter, so `count` is not a `Take`: the convention of a parameter is part of the function type.
 
 ```maxon
 typealias LineArray = Array with String
@@ -308,45 +263,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3200: <fragment>:12:6: 'spare' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3005: <fragment>:17:2: argument type mismatch for 'take': expected 'fn(Array with String)', got 'fn(consumes Array with String)'
 ```
 
-<!-- test: alias-capability-reaches-the-call-whichever-declaration-comes-first -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`IsoBox` is declared after `consume` and names an `isolated` box, so `consume(spare)` with a mutable local is refused as if the parameter were written `isolated Box`.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function consume(box IsoBox) returns Tally
-	return box.n
-end 'consume'
-
-typealias IsoBox = Box
-
-function main() returns ExitCode
-	let spare = Box.create(1)
-	print("{spare.n}\n")
-	let n = consume(spare)
-	print("{n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:21:18: 'spare' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: closure-writing-a-capture-runs-when-called-directly -->
-<!-- skip: language difference: a closure writes what it captured only where its function type mutates captures (docs/DIFFERENCES.md: Function values) -->
-A closure whose body writes what it captured has an inferred `mutable function` type, so calling `bump` directly needs no cast and writes the `e` it captured.
+<!-- test: closure-writing-a-capture-needs-a-mutates-captures-type -->
+A closure whose body writes what it captured is refused where its type does not declare `mutates captures`; a `let` bound to it has the plain type the closure is inferred at.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -360,27 +281,23 @@ type Box
 end 'Box'
 
 function touch(mutates box Box) returns Tally
-	box.n = box.n + 1
+	box.n = try box.n + 1 otherwise panic("out of range")
 	return box.n
 end 'touch'
 
 function main() returns ExitCode
-	let e = Box.create(0)
+	var e = Box.create(0)
 	let bump = function() gives touch(e)
 	print("{bump()}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-1
+```maxoncstderr
+error E3210: <fragment>:19:36: function value for 'fn() returns Tally' writes data it captured, but 'fn() returns Tally' does not declare `mutates captures`
 ```
 
-<!-- test: plain-closure-capturing-a-variable-the-back-edge-assigns-frozen-data-is-refused -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-Each trip builds `bump` over `e`, and `e = pinned` hands the next trip frozen data, so the plain closure would write the frozen box.
+<!-- test: a-variable-the-back-edge-assigns-frozen-data-is-refused-whatever-closure-captures-it -->
+Each trip builds `bump` over `e`, and `e = pinned` hands the next trip frozen data: frozen data is another type than the plain `Box` that `e` holds, so the assignment is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -394,7 +311,7 @@ type Box
 end 'Box'
 
 function touch(mutates box Box) returns Tally
-	box.n = box.n + 1
+	box.n = try box.n + 1 otherwise panic("out of range")
 	return box.n
 end 'touch'
 
@@ -404,9 +321,9 @@ function edit(pinned frozen with Box, rounds Tally) returns Tally
 	var sum = 0 as Tally
 	while i < rounds 'again'
 		let bump = function() gives touch(e)
-		sum = sum + bump()
+		sum = try sum + bump() otherwise panic("out of range")
 		e = pinned
-		i = i + 1
+		i = try i + 1 otherwise panic("out of range")
 	end 'again'
 	return sum
 end 'edit'
@@ -418,12 +335,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:23:37: cannot write 'e' through the closure that captures it: 'e' is read-only, as it joins immutable and mutable data
+error E3005: <fragment>:24:3: cannot assign a value of type 'frozen with Box' to variable 'e', which holds 'Box'
 ```
 
-<!-- test: mutable-function-closure-writing-frozen-data-it-captured-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`Bump` is a `mutable function`, but `e` holds frozen data, so the closure would write through it.
+<!-- test: mutates-captures-closure-writing-frozen-data-it-captured-is-refused -->
+`Bump` is a `mutates captures` type, but `e` holds frozen data, which `touch` cannot take where it takes a plain `Box`, so the closure is refused where it writes through it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -439,11 +355,11 @@ type Box
 end 'Box'
 
 function touch(mutates box Box) returns Tally
-	box.n = box.n + 1
+	box.n = try box.n + 1 otherwise panic("out of range")
 	return box.n
 end 'touch'
 
-function call(bump Bump) returns Tally
+function call(mutates bump Bump) returns Tally
 	return bump()
 end 'call'
 
@@ -454,58 +370,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:24:15: 'call' writes 'bump' (line 19: it is a function value of 'Bump', which declares `mutates captures`, called here); the closure at <fragment>:24:15 is immutable
-error E3197: <fragment>:24:38: cannot write 'e' through the closure that captures it: 'e' is immutable
-```
-
-<!-- test: mutable-function-closure-capturing-a-variable-the-back-edge-assigns-frozen-data-is-refused -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The closure is a `mutable function`, but `e = pinned` hands the next trip frozen data, so at the loop header `e` joins immutable and mutable data and the closure's write through it is refused.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-typealias Bump = function() returns Tally mutates captures
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function touch(mutates box Box) returns Tally
-	box.n = box.n + 1
-	return box.n
-end 'touch'
-
-function edit(pinned frozen with Box, rounds Tally) returns Tally
-	var e = Box.create(0)
-	var i = 0 as Tally
-	var sum = 0 as Tally
-	while i < rounds 'again'
-		let bump = (function() gives touch(e)) as Bump
-		sum = sum + bump()
-		e = pinned
-		i = i + 1
-	end 'again'
-	return sum
-end 'edit'
-
-function main() returns ExitCode
-	let pinned = freeze(Box.create(1))
-	print("{edit(pinned, rounds: 2)}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:24:38: cannot write 'e' through the closure that captures it: 'e' is read-only, as it joins immutable and mutable data
+error E3197: specs/regions-convert/mutates-captures-closure-writing-frozen-data-it-captured-is-refused.maxon:25:38: the mutates parameter 'box' of 'touch' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
 <!-- test: conformer-leaving-an-isolated-requirement-parameter-unmarked-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A call through `Sink.take` hands the caller's region over, so a conformer that does not declare its parameter `isolated` would never release it.
+A conformer that leaves the requirement's `mutates self` and `consumes` parameter unmarked does not conform, and the refusal prints what differs.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -538,23 +407,20 @@ type Counter implements Sink
 	end 'size'
 end 'Counter'
 
-function feed(sink Sink)
-	sink.take(Box.create(3))
-end 'feed'
-
 function main() returns ExitCode
 	var counter = Counter.create()
-	feed(counter)
+	counter.take(Box.create(3))
 	print("{counter.size()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3210: <fragment>:23:11: 'Counter.take' takes its parameter 'box' without `isolated`, but 'Sink.take' declares it `isolated`
+error E3016: specs/regions-convert/conformer-leaving-an-isolated-requirement-parameter-unmarked-is-refused.maxon:16:6: Partial interface implementation: type 'Counter' has 1 method(s) with wrong signature:
+  - take(box Box) returns void (expected take(mutates self, consumes box Box) returns void)
 ```
 
 <!-- test: mutable-function-alias-declared-in-an-extension-is-called-with-two-arguments -->
-`Joiner` is a `mutable function` alias declared inside an extension, and `join(first, second)` calls it with two arguments through the alias's function type like any other function value.
+`Joiner` is a `mutates captures` function alias declared inside an extension, and `join(first, second)` calls it with two arguments through the alias's function type like any other function value.
 
 ```maxon
 extension Array
@@ -577,49 +443,4 @@ end 'main'
 ```
 ```stdout
 lessThan
-```
-
-<!-- test: function-value-storing-its-parameter-to-plain-function-type-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`adopt` keeps `box` in the `Holder` it returns, so its result holds data reached from its read-only parameter, and `Keep` promises nothing about what a result shares with its argument.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-typealias Keep = function(Box) returns Holder
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Holder
-	export var held as Box
-
-	static function build(item Box) returns Self
-		return Self{held: item}
-	end 'build'
-end 'Holder'
-
-function adopt(box Box) returns Holder
-	return Holder.build(box)
-end 'adopt'
-
-function apply(keep Keep, box Box) returns Holder
-	return keep(box)
-end 'apply'
-
-function main() returns ExitCode
-	var box = Box.create(1)
-	let other = freeze(Box.create(2))
-	let h = apply(adopt, box: box)
-	print("{h.held.n} {other.n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3210: <fragment>:32:16: function value for 'Keep' returns data reached from its read-only parameter 'box', which 'Keep' does not allow
 ```

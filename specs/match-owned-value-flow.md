@@ -25,15 +25,11 @@ A `match` handles two owned heap values whose lifetime the arms decide:
     managed payload a binding arm moved out (`text(s) gives s`) — is owned by nothing
     else, so ownership TRANSFERS and the value is dropped neither on the arm's edge
     nor in the post-match drain.
-  - A value an IMMUTABLE binding declared outside the arm still owns is CO-OWNED:
-    the arm's edge takes a SECOND reference and the binding keeps the
-    one it already owed, so the source stays readable after the merge and each holder
-    releases its own. A **mutable** source still moves — a `var` can be written through
-    afterwards, so a second name for its value could watch it change (`moves.md`'s
-    boundary).
-  - A BORROWED give is promoted so the phi is uniformly owned: a `String` is copied,
-    and a non-text aggregate — which has no copy — is increfed, so the merge is CORRECT
-    on either arm rather than refused on both (see
+  - A value a binding declared outside the arm still owns, `let` or `var`, MOVES into
+    the result: a value has one owner, so the binding is not readable after the match
+    (E3102), and the arm gives `.clone()` of it to keep it.
+  - A value BORROWED from elsewhere (a field of a borrowed parameter) is given as its
+    `.clone()`, so the phi is uniformly owned on every arm (see
     `match-borrowed-aggregate-give-co-owned`).
 
 Every case below is leak-free (a leak is exit 101) and crash-free (a double-free is
@@ -371,52 +367,10 @@ typealias Integer = int(i64.min to i64.max)
 error E3004: specs/match-owned-value-flow/gives-owned-string-arm-undeclared-call.maxon:5:17: call to undefined function 'undefinedThing'
 ```
 
-<!-- test: gives-immutable-binding-is-co-owned -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-⭐⭐ **AN ARM GIVING AN IMMUTABLE BINDING'S OWN VALUE CO-OWNS IT, IT DOES NOT MOVE IT.**
-The two constructs share one door (`Parser.settleArmGive`), so this is the ternary case's twin and the
-reason the rule is written down once: `let u = t` from an immutable `t` ALIASES at a rebind, and a
-`gives` arm reading the same `t` co-owns it the same way — one rule, whichever construct the read
-stands in. The phi still owns its value outright; it simply takes a SECOND reference
-rather than stealing the binding's, which is what `try … otherwise <binding>` does
-(`Parser.transferFallbackToPhi`). Both bindings are read after the merge, and each box is released
-exactly once — a move here would double-free and an unbalanced incref would leak (exit 101).
-```maxon
-enum Pick
-	first
-	second
-end 'Pick'
-
-function choose(tag String, p Pick) returns String
-	let a = "A {tag} padded out long enough to be a real heap allocation"
-	let b = "B {tag} padded out long enough to be a real heap allocation"
-	let chosen = match p 'k'
-		first gives a
-		second gives b
-	end 'k'
-	return "{chosen} | {a} | {b}"
-end 'choose'
-
-function main() returns ExitCode
-	print(choose("x", p: Pick.first))
-	print("\n")
-	print(choose("y", p: Pick.second))
-	print("\n")
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-```stdout
-A x padded out long enough to be a real heap allocation | A x padded out long enough to be a real heap allocation | B x padded out long enough to be a real heap allocation
-B y padded out long enough to be a real heap allocation | A y padded out long enough to be a real heap allocation | B y padded out long enough to be a real heap allocation
-```
-
 <!-- test: error.gives-mutable-binding-still-moves -->
-The control for the case above, in this construct: a `var` source can be written through after the
-merge, so a second name for its value could watch it change and the arm MOVES it. Without it the co-owning arm could be widened to
-every source and no case in this file would notice.
+A `gives` arm that names a binding of the enclosing function MOVES its value into the result, so the
+binding is not readable after the match, whether it is a `let` or a `var`: a second name for the value
+could watch it change, and a value has one owner. Reading `t` after the match is E3102.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

@@ -1,30 +1,28 @@
 ---
 feature: settled-results-through-merges
 status: experimental
-keywords: [let, capability, result, merge, rebind, immutable parameter, consumed argument, mixed getter, E3197, E3207, E3209]
+keywords: [let, result, rebind, frozen, copy, getter, module let, static let, ternary, match, E3005, E2028, E2013]
 category: semantics
 ---
 
-# A result that settles after parsing stays writable through a copy, a merge and a frozen argument
+# A call result is written as the copy it is, and a frozen result is not joined with plain data
 
 ## Documentation
 
-A call result is judged read-only or writable once every body has been read, by which of the callee's
-parameters the result can hold. An argument handed to a parameter declared `immutable` is not one of them: the
-callee cannot hand it back, so passing frozen data there never makes the result read-only.
+A call result is a value its caller owns. A function that hands back a parameter's data, a field of its receiver, a
+`static let` or a module `let` hands back a copy, so the caller writes the result and the constant, the holder or the
+frozen value it came from keeps its contents. That holds wherever the author carries the result: through a function or a
+method that forwards it, into a `var` that is rebound, into a field of a record, into a `mutates` parameter, across a
+branch or a loop beside a parameter or a plain local, and out of a map miss that falls back to a constant.
 
-That judgement follows the result wherever the author carries it: into the copy a callee that keeps its
-parameter receives, into the copy a `return` hands back, and into a variable that is rebound across a branch or
-a loop beside a parameter or a plain local. A `match` or ternary that gives a parameter beside frozen data
-fits an `immutable` result, because the parameter is frozen by the result.
+A result that is frozen has the type `frozen with T`, and a result that is plain has the type `T`. A `return`, a ternary
+or a `match` that joins the two is refused (E3005, E2028), so a function declares one or the other: a getter that returns
+only frozen data declares `frozen with T`, and a getter that gives the caller data to write returns a `.clone()` or a
+`thaw(...)` of the frozen data. An argument handed to a parameter of type `frozen with T` is frozen data already: mutable
+data is refused (E3005) rather than frozen by the call.
 
-A function whose return paths mix frozen data (its own, such as an `immutable` field, a module `let` or a
-`static let`) with writable or fresh data is a mixed getter, and its result is read-only for every caller,
-whatever the receiver or the arguments are: writing through it is **E3197**, passing it to a `mutable`
-parameter is **E3207**, and moving it into an `isolated` position is **E3200**. A single `return` whose
-`if … else`, ternary or `match` joins frozen and writable data counts as mixed too, and a function that
-returns a mixed result unchanged is mixed. Declare the getter `returns immutable` when every path is frozen,
-or return a `.clone()` of the frozen path when the caller must write.
+A `mutates captures` function value is called through a place that may change, so a `let` binding of the result of a
+function that returns one is refused (E2013).
 
 ## Tests
 
@@ -169,10 +167,8 @@ end 'main'
 1
 ```
 
-<!-- test: a-binding-rebound-beside-a-parameter-is-writable-through-a-callee -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
-`current` is the parameter `head` on the way in and a fresh block on each pass; `append` writes it either way.
-
+<!-- test: a-binding-rebound-beside-a-consumed-parameter-is-writable-through-a-callee -->
+`current` is the consumed parameter `head` on the way in and a fresh block on each pass; `append` writes it either way, and the writes of the last block stay in it.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -180,15 +176,15 @@ typealias BlockArray = Array with Block
 
 type Block
 	export let id as Count
-	export let label as frozen with ByteArray
+	export let label as ByteArray
 	export var hits as Count
 
-	static function create(id Count, label frozen with ByteArray) returns Block
+	static function create(id Count, consumes label ByteArray) returns Block
 		return Self{id: id, label: label, hits: 0}
 	end 'create'
 
-	function touch()
-		self.hits = self.hits + 1
+	function touch(mutates self)
+		self.hits = try self.hits + 1 otherwise panic("out of range")
 	end 'touch'
 end 'Block'
 
@@ -199,13 +195,13 @@ type Module
 		return Self{blocks: BlockArray.create(0, zeroed: false)}
 	end 'create'
 
-	function add(label frozen with ByteArray) returns Block
-		let made = Block.create(self.blocks.count() as Count, label: label)
-		self.blocks.push(made)
+	function add(mutates self, label ByteArray) returns Block
+		let made = Block.create(try self.blocks.count() as Count otherwise panic("out of range"), label: label.clone())
+		self.blocks.push(made.clone())
 		return made
 	end 'add'
 
-	function append(block Block)
+	function append(mutates block Block)
 		block.touch()
 	end 'append'
 end 'Module'
@@ -217,7 +213,7 @@ type Pass
 		return Self{module: Module.create()}
 	end 'create'
 
-	function cascade(head Block, rounds Count)
+	function cascade(mutates self, consumes head Block, rounds Count) returns Count
 		var current = head
 		for i in 0 upto rounds 'eachRound'
 			self.module.append(current)
@@ -228,28 +224,26 @@ type Pass
 				current = next
 			end 'advance'
 		end 'eachRound'
+		return current.hits
 	end 'cascade'
 end 'Pass'
 
 function main() returns ExitCode
-	let pass = Pass.create()
+	var pass = Pass.create()
 	let head = pass.module.add(b"head")
-	pass.cascade(head, rounds: 3)
-	print("{head.hits}\n")
+	print("{pass.cascade(head, rounds: 2)}\n")
 	return 0
 end 'main'
+```
+```stdout
+2
 ```
 ```exitcode
 0
 ```
-```stdout
-1
-```
 
-<!-- test: a-field-is-written-through-a-binding-rebound-beside-a-parameter -->
-<!-- skip: language difference: a value has one owner, so where maxon's two names share one record by a reference count and each sees the other's writes, the converted program's .clone(), which fix writes where the names would overlap, is a copy that changes alone (docs/DIFFERENCES.md: A value has one owner) -->
-The same rebinding, written through directly rather than handed to a callee.
-
+<!-- test: a-field-is-written-through-a-binding-rebound-beside-a-consumed-parameter -->
+The same rebinding, written through directly rather than handed to a callee: the last block keeps the second write.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -257,12 +251,16 @@ typealias BlockArray = Array with Block
 
 type Block
 	export let id as Count
-	export let label as frozen with ByteArray
+	export let label as ByteArray
 	export var hits as Count
 
-	static function create(id Count, label frozen with ByteArray) returns Block
+	static function create(id Count, consumes label ByteArray) returns Block
 		return Self{id: id, label: label, hits: 0}
 	end 'create'
+
+	function touch(mutates self)
+		self.hits = try self.hits + 1 otherwise panic("out of range")
+	end 'touch'
 end 'Block'
 
 type Module
@@ -272,11 +270,15 @@ type Module
 		return Self{blocks: BlockArray.create(0, zeroed: false)}
 	end 'create'
 
-	function add(label frozen with ByteArray) returns Block
-		let made = Block.create(self.blocks.count() as Count, label: label)
-		self.blocks.push(made)
+	function add(mutates self, label ByteArray) returns Block
+		let made = Block.create(try self.blocks.count() as Count otherwise panic("out of range"), label: label.clone())
+		self.blocks.push(made.clone())
 		return made
 	end 'add'
+
+	function append(mutates block Block)
+		block.touch()
+	end 'append'
 end 'Module'
 
 type Pass
@@ -286,7 +288,7 @@ type Pass
 		return Self{module: Module.create()}
 	end 'create'
 
-	function mark(head Block, rounds Count)
+	function mark(mutates self, consumes head Block, rounds Count) returns Count
 		var current = head
 		for i in 0 upto rounds 'eachRound'
 			current.hits = 5
@@ -297,60 +299,59 @@ type Pass
 				current = next
 			end 'advance'
 		end 'eachRound'
+		return current.hits
 	end 'mark'
 end 'Pass'
 
 function main() returns ExitCode
-	let pass = Pass.create()
+	var pass = Pass.create()
 	let head = pass.module.add(b"head")
-	pass.mark(head, rounds: 3)
-	print("{head.hits}\n")
+	print("{pass.mark(head, rounds: 2)}\n")
 	return 0
 end 'main'
+```
+```stdout
+6
 ```
 ```exitcode
 0
 ```
-```stdout
-5
-```
 
-<!-- test: a-ternary-beside-an-immutable-field-read-does-not-freeze-its-holder -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types, where maxon gives the joined value the read-only side (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-`joined.alias` is read out of an `immutable` slot, so choosing it beside another frozen value asks nothing of
-`joined` itself, and a `var` holding a fresh `Join` can be handed to `step` on every pass.
-
+<!-- test: a-ternary-beside-a-frozen-field-read-does-not-freeze-its-holder -->
+`joined.alias` is read out of a frozen field, so choosing a copy of it beside another frozen value asks nothing of `joined` itself, and a `var` holding a fresh `Join` can be handed to `step` on every pass.
 ```maxon
 type Join
 	export let alias as frozen with ByteArray
 
-	static function create(alias frozen with ByteArray) returns Self
+	static function create(consumes alias frozen with ByteArray) returns Self
 		return Self{alias: alias}
 	end 'create'
 end 'Join'
 
 function longer(left frozen with ByteArray, right frozen with ByteArray) returns frozen with ByteArray
-	return left if left.count() > right.count() else right
+	return left.clone() if left.count() > right.count() else right.clone()
 end 'longer'
 
 function step(joined Join, baseline frozen with ByteArray, give frozen with ByteArray) returns Join
-	return Join.create(longer(baseline if joined.alias.isEmpty() else joined.alias, right: give))
+	return Join.create(longer(baseline.clone() if joined.alias.isEmpty() else joined.alias.clone(), right: give))
 end 'step'
 
 function main() returns ExitCode
-	var joined = Join.create(b"")
+	var joined = Join.create(freeze(b"".clone()))
+	let baseline = freeze(b"ab".clone())
+	let give = freeze(b"abc".clone())
 	for _ in 0 upto 3 'eachPass'
-		joined = step(joined, baseline: b"ab", give: b"abc")
+		joined = step(joined, baseline: baseline, give: give)
 	end 'eachPass'
 	print("{joined.alias.count()}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
 ```stdout
 3
+```
+```exitcode
+0
 ```
 
 <!-- test: a-ternary-of-a-parameter-and-a-constant-fits-an-immutable-result -->
@@ -372,40 +373,38 @@ end 'main'
 7
 ```
 
-<!-- test: a-match-giving-a-parameter-and-a-constant-fits-an-immutable-result -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types, where maxon gives the joined value the read-only side (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
+<!-- test: a-match-giving-a-frozen-parameter-and-a-constant-fits-a-frozen-result -->
+`pick` gives its frozen parameter on one arm and a frozen constant on the other, and both fit the frozen result.
 ```maxon
-function pick(name ByteArray) returns frozen with ByteArray
+function pick(name frozen with ByteArray) returns frozen with ByteArray
 	return match name.count() > 3 'sel'
-		true gives name
-		default gives b"default"
+		true gives name.clone()
+		default gives freeze(b"default".clone())
 	end 'sel'
 end 'pick'
 
 function main() returns ExitCode
-	let picked = pick(b"ab")
+	let picked = pick(freeze(b"ab".clone()))
 	print("{picked.count()}\n")
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
 ```stdout
 7
 ```
+```exitcode
+0
+```
 
-<!-- test: error.an-immutable-result-choosing-a-parameter-or-a-constant-refuses-mutable-data -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`pick` may hand back `name` itself, and its result is `immutable`, so the caller's `live` has to be frozen: otherwise the result would change when `live` does.
-
+<!-- test: error.a-frozen-result-choosing-a-parameter-or-a-constant-refuses-mutable-data -->
+`pick` may hand back `name`'s data, and its result is frozen, so its parameter is `frozen with ByteArray`: the caller's mutable `live` is refused rather than frozen implicitly.
 ```maxon
-function pick(name ByteArray, long bool) returns frozen with ByteArray
-	return name if long else b"default"
+function pick(name frozen with ByteArray, long bool) returns frozen with ByteArray
+	return name.clone() if long else freeze(b"default".clone())
 end 'pick'
 
 function main() returns ExitCode
-	let live = ByteArray.create(4)
+	var live = ByteArray.create(4)
 	let picked = pick(live, long: true)
 	live.push(1)
 	print("{picked.count()}\n")
@@ -413,24 +412,22 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:8:20: 'pick' needs 'name' frozen (line 3: `return name if long else b"default"`); 'live' is mutable. Freeze it first
+error E3005: <fragment>:8:15: argument type mismatch for 'name': expected 'frozen with (Array with Byte)', got 'ByteArray'
 ```
 
-<!-- test: error.an-immutable-result-rebinding-a-parameter-in-a-loop-refuses-mutable-data -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- test: error.a-frozen-result-rebinding-a-parameter-in-a-loop-refuses-mutable-data -->
 The same holds when the choice is a variable rebound in a loop.
-
 ```maxon
-function pick(name ByteArray, rounds Count) returns frozen with ByteArray
-	var chosen = name
+function pick(name frozen with ByteArray, rounds Count) returns frozen with ByteArray
+	var chosen = name.clone()
 	for _ in 0 upto rounds 'rebind'
-		chosen = b"default"
+		chosen = freeze(b"default".clone())
 	end 'rebind'
 	return chosen
 end 'pick'
 
 function main() returns ExitCode
-	let live = ByteArray.create(4)
+	var live = ByteArray.create(4)
 	let picked = pick(live, rounds: 2)
 	live.push(1)
 	print("{picked.count()}\n")
@@ -438,7 +435,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:14:20: 'pick' needs 'name' frozen (line 9: `return chosen`); 'live' is mutable. Freeze it first
+error E3005: <fragment>:12:15: argument type mismatch for 'name': expected 'frozen with (Array with Byte)', got 'ByteArray'
 ```
 
 <!-- test: an-immutable-result-choosing-a-parameter-accepts-frozen-data-through-a-branch-and-a-loop -->
@@ -469,8 +466,7 @@ end 'main'
 ```
 
 <!-- test: a-getter-beside-its-own-frozen-data-is-read-only-for-its-caller -->
-`pick` hands back the frozen `shared` box on one path and the writable `own` box on the other, so its result is read-only to every caller: reading it is accepted, writing through it is refused.
-
+`pick` returns a thawed copy of the frozen `shared` box on one path and a copy of the writable `own` box on the other, so its result is a plain `Box` on both paths and `total` reads it.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -516,8 +512,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-getter-beside-its-own-frozen-data-is-not-writable-for-its-caller -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
+<!-- test: error.a-getter-returning-frozen-data-beside-its-own-writable-data-is-refused -->
+`pick` returns the frozen `shared` on one path and the writable `own` on the other, and declares a plain `Box`: the return of frozen data where a plain `Box` is declared is refused, so no caller holds a result that is writable on one path and frozen on another.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -541,7 +537,7 @@ type Holder
 		if flag 'sharedOne'
 			return self.shared
 		end 'sharedOne'
-		return self.own
+		return self.own.clone()
 	end 'pick'
 end 'Holder'
 
@@ -557,11 +553,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:31:2: cannot write 'n' through 'picked', which is read-only
+error E3005: <fragment>:22:4: Cannot return 'frozen with Box' from function declared to return 'Box'
 ```
 
-<!-- test: a-getter-returning-only-its-own-frozen-data-must-declare-the-result-immutable -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- test: error.a-getter-returning-only-its-own-frozen-data-must-declare-the-result-frozen -->
+`pick` returns only the frozen `shared` and declares a plain `Box`, so the return is refused: the result has to be declared `frozen with Box`.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -592,49 +588,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3209: <fragment>:20:10: a return does not fit the declared result: 'self.shared' is immutable, the result is not `immutable`; declare the result `immutable`
-```
-
-<!-- test: a-getter-beside-its-own-frozen-data-is-not-writable-through-a-local-var -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-The caller's receiver is a local `var`, not a parameter, and the mixed getter's result is still read-only.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Holder
-	let shared as frozen with Box
-	var own as Box
-
-	static function create() returns Self
-		return Self{shared: freeze(Box.create(7)), own: Box.create(1)}
-	end 'create'
-
-	function pick(flag bool) returns Box
-		if flag 'sharedOne'
-			return self.shared
-		end 'sharedOne'
-		return self.own
-	end 'pick'
-end 'Holder'
-
-function main() returns ExitCode
-	var holder = Holder.create()
-	var picked = holder.pick(true)
-	picked.n = 9
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:32:2: cannot write 'n' through 'picked', which is read-only
+error E3005: <fragment>:20:3: Cannot return 'frozen with Box' from function declared to return 'Box'
 ```
 
 <!-- test: a-getter-beside-its-own-frozen-data-is-readable-through-a-local-var -->
@@ -679,8 +633,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-getter-of-only-writable-data-stays-writable-through-a-local-var -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: a-getter-of-only-writable-data-gives-a-writable-copy-through-a-local-var -->
+`mine` returns a copy of the writable `own`, so a `var` holding the result is written and the holder's own box keeps its value.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -700,27 +654,27 @@ type Holder
 	end 'create'
 
 	function mine() returns Box
-		return self.own
+		return self.own.clone()
 	end 'mine'
 end 'Holder'
 
 function main() returns ExitCode
 	let holder = Holder.create()
-	let picked = holder.mine()
+	var picked = holder.mine()
 	picked.n = 9
-	print("{holder.mine().n}\n")
+	print("{picked.n} {holder.mine().n}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-9
+9 1
 ```
 ```exitcode
 0
 ```
 
-<!-- test: a-mixed-getter-result-is-refused-for-a-mutable-parameter-through-a-local-var -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- test: error.a-ternary-of-frozen-and-writable-data-is-refused -->
+A single `return` whose ternary gives frozen data on one arm and writable data on the other: the two arms have different types, so the ternary is refused.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -741,52 +695,7 @@ type Holder
 	end 'create'
 
 	function pick(flag bool) returns Box
-		if flag 'sharedOne'
-			return self.shared
-		end 'sharedOne'
-		return self.own
-	end 'pick'
-end 'Holder'
-
-function reset(mutates box Box)
-	box.n = 0
-end 'reset'
-
-function main() returns ExitCode
-	var holder = Holder.create()
-	reset(holder.pick(true))
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:35:8: 'reset' takes `mutable` 'box' (line 30: `box.n = 0`); 'holder.pick(true)' is read-only
-```
-
-<!-- test: a-ternary-of-frozen-and-writable-data-is-not-writable-for-its-caller -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-A single `return` whose ternary gives frozen data on one arm and writable data on the other.
-
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Holder
-	let shared as frozen with Box
-	var own as Box
-
-	static function create() returns Self
-		return Self{shared: freeze(Box.create(7)), own: Box.create(1)}
-	end 'create'
-
-	function pick(flag bool) returns Box
-		return self.shared if flag else self.own
+		return self.shared if flag else self.own.clone()
 	end 'pick'
 end 'Holder'
 
@@ -802,11 +711,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:27:2: cannot write 'n' through 'picked', which is read-only
+error E2028: <fragment>:21:22: ternary expression type mismatch: true branch is 'frozen with Box' but false branch is 'Box'
 ```
 
-<!-- test: a-match-of-frozen-and-writable-data-is-not-writable-for-its-caller -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
+<!-- test: error.a-match-of-frozen-and-writable-data-is-refused -->
+A `match` whose arms give frozen data and writable data: the arms have different types, so the match is refused.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -829,7 +738,7 @@ type Holder
 	function pick(flag bool) returns Box
 		return match flag 'sel'
 			true gives self.shared
-			default gives self.own
+			default gives self.own.clone()
 		end 'sel'
 	end 'pick'
 end 'Holder'
@@ -846,50 +755,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:30:2: cannot write 'n' through 'picked', which is read-only
+error E3005: <fragment>:21:10: match arms give incompatible types: 'Box' vs 'frozen with Box'
 ```
 
-<!-- test: a-ternary-of-frozen-and-writable-data-is-not-writable-through-a-local-var -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-```maxon
-typealias Tally = int(0 to u64.max)
-
-type Box
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Holder
-	let shared as frozen with Box
-	var own as Box
-
-	static function create() returns Self
-		return Self{shared: freeze(Box.create(7)), own: Box.create(1)}
-	end 'create'
-
-	function pick(flag bool) returns Box
-		return self.shared if flag else self.own
-	end 'pick'
-end 'Holder'
-
-function main() returns ExitCode
-	var holder = Holder.create()
-	var picked = holder.pick(true)
-	picked.n = 9
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:28:2: cannot write 'n' through 'picked', which is read-only
-```
-
-<!-- test: a-result-mixing-a-module-let-array-with-a-fresh-one-is-not-writable-for-its-caller -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`get` hands back image data on one path and a fresh array on the other, so its result is read-only for every caller: the call's arguments are all values, and that does not make the result fresh.
-
+<!-- test: a-result-mixing-a-module-let-array-with-a-fresh-one-is-written-without-changing-the-constant -->
+`get` hands back the module `let` array on one path and a fresh array on the other. The caller writes the result and the constant keeps its four elements.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -905,41 +775,21 @@ function get(fresh bool) returns Digits
 end 'get'
 
 function main() returns ExitCode
-	let d = get(false)
+	var d = get(false)
 	d.push(1)
-	print("{d.count()}\n")
+	print("{d.count()} {Primes.count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:17:4: cannot write 'a container' through 'a call result', which is read-only
+```stdout
+5 4
+```
+```exitcode
+0
 ```
 
-<!-- test: a-ternary-of-a-fresh-array-and-a-module-let-array-is-not-writable-for-its-caller -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-```maxon
-typealias Digit = int(0 to 9)
-
-typealias Digits = Array with Digit
-
-let Primes = Digits from [2, 3, 5, 7]
-
-function get(fresh bool) returns Digits
-	return Digits.create(0) if fresh else Primes
-end 'get'
-
-function main() returns ExitCode
-	let d = get(false)
-	d.push(1)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:13:4: cannot write 'a container' through 'a call result', which is read-only
-```
-
-<!-- test: a-match-arm-giving-a-module-let-array-beside-a-fresh-one-is-not-writable-for-its-caller -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: a-match-arm-giving-a-module-let-array-beside-a-fresh-one-is-written-without-changing-the-constant -->
+A `match` gives the module `let` array on one arm and a fresh array on the other. The caller writes the result and the constant keeps its four elements.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -960,19 +810,21 @@ function get(which Which) returns Digits
 end 'get'
 
 function main() returns ExitCode
-	let d = get(Which.fixed)
+	var d = get(Which.fixed)
 	d.push(1)
+	print("{d.count()} {Primes.count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:21:4: cannot write 'a container' through 'a call result', which is read-only
+```stdout
+5 4
+```
+```exitcode
+0
 ```
 
-<!-- test: a-map-miss-falling-back-to-a-module-let-array-is-not-writable-for-its-caller -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`pick` builds its own map, so every argument it takes is a value; the `otherwise` fallback is the module `let` array, and the result mixes it with the stored one.
-
+<!-- test: a-map-miss-falling-back-to-a-module-let-array-is-written-without-changing-the-constant -->
+`pick` builds its own map; the `otherwise` fallback is the module `let` array. A miss gives a copy of the fallback, which the caller writes while the constant keeps its two elements.
 ```maxon
 typealias Count = int(0 to 1000)
 
@@ -983,25 +835,29 @@ typealias ItemIndex = Map with (Count, Items)
 let Empty = Items from [1, 2]
 
 function pick(k Count) returns Items
-	let index = ItemIndex.create()
-	let stored = Items.create(0)
+	var index = ItemIndex.create()
+	var stored = Items.create(0)
 	stored.push(7)
 	index.upsert(1, value: stored)
-	return try index.get(k) otherwise Empty
+	return (try index.get(k) otherwise Empty).clone()
 end 'pick'
 
 function main() returns ExitCode
-	let mine = pick(9)
+	var mine = pick(9)
 	mine.push(3)
+	print("{mine.count()} {Empty.count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:18:7: cannot write 'a container' through 'a call result', which is read-only
+```stdout
+3 2
+```
+```exitcode
+0
 ```
 
-<!-- test: a-static-let-array-beside-a-fresh-one-is-not-writable-for-its-caller -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: a-static-let-array-beside-a-fresh-one-is-written-without-changing-the-constant -->
+`Table.get` hands back the `static let` array on one path and a fresh array on the other. The caller writes the result and the constant keeps its four elements.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1019,17 +875,21 @@ type Table
 end 'Table'
 
 function main() returns ExitCode
-	let d = Table.get(false)
+	var d = Table.get(false)
 	d.push(1)
+	print("{d.count()} {Table.Primes.count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:19:4: cannot write 'a container' through 'a call result', which is read-only
+```stdout
+5 4
+```
+```exitcode
+0
 ```
 
-<!-- test: a-generic-function-handing-back-a-module-let-array-beside-a-fresh-one-is-not-writable -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: a-generic-function-handing-back-a-module-let-array-beside-a-fresh-one-is-written-without-changing-the-constant -->
+A generic function hands back the module `let` array on one path and a fresh array on the other. The caller writes the result and the constant keeps its four elements.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1045,19 +905,21 @@ function choose(_ T, fresh bool) uses T returns Digits
 end 'choose'
 
 function main() returns ExitCode
-	let d = choose(1, fresh: false)
+	var d = choose(1, fresh: false)
 	d.push(1)
+	print("{d.count()} {Primes.count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:17:4: cannot write 'a container' through 'a call result', which is read-only
+```stdout
+5 4
+```
+```exitcode
+0
 ```
 
-<!-- test: a-function-forwarding-a-mixed-result-is-not-writable-for-its-caller -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-`outer` returns `get`'s result unchanged, so it is as read-only as `get`'s.
-
+<!-- test: a-function-forwarding-a-module-let-array-is-written-without-changing-the-constant -->
+`outer` returns `get`'s result unchanged. The caller writes it and the constant keeps its four elements.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1077,55 +939,21 @@ function outer(fresh bool) returns Digits
 end 'outer'
 
 function main() returns ExitCode
-	let d = outer(false)
+	var d = outer(false)
 	d.push(1)
+	print("{d.count()} {Primes.count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:21:4: cannot write 'a container' through 'a call result', which is read-only
+```stdout
+5 4
+```
+```exitcode
+0
 ```
 
-<!-- test: a-method-forwarding-a-mixed-getter-is-not-writable-for-its-caller -->
-<!-- skip: language difference: frozen and fresh data are different types, so a result that joins them is refused as a type error (E3005), where maxon gives the joined value the read-only side and refuses a write through it (E3197) (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-```maxon
-typealias Digit = int(0 to 9)
-
-typealias Digits = Array with Digit
-
-type Holder
-	let shared as frozen with Digits
-	var own as Digits
-
-	static function create() returns Self
-		return Self{shared: freeze(Digits) from [2, 3], own: Digits.create(0)}
-	end 'create'
-
-	function pick(flag bool) returns Digits
-		if flag 'sharedOne'
-			return self.shared
-		end 'sharedOne'
-		return self.own
-	end 'pick'
-
-	function outer(flag bool) returns Digits
-		return self.pick(flag)
-	end 'outer'
-end 'Holder'
-
-function main() returns ExitCode
-	let holder = Holder.create()
-	let d = holder.outer(false)
-	d.push(1)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:29:4: cannot write 'a container' through 'a call result', which is read-only
-```
-
-<!-- test: a-mixed-result-passed-straight-to-a-writing-function-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
+<!-- test: a-module-let-array-result-handed-to-a-writing-function-is-written-without-changing-the-constant -->
+The result of `get` is bound to a `var` and handed to `writeIt`, which pushes to its `mutates` parameter. The constant keeps its four elements.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1142,16 +970,21 @@ function writeIt(mutates d Digits)
 end 'writeIt'
 
 function main() returns ExitCode
-	writeIt(get(false))
+	var d = get(false)
+	writeIt(d)
+	print("{d.count()} {Primes.count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3207: <fragment>:16:10: 'writeIt' takes `mutable` 'd' (line 12: `d.push(1)`); 'get(false)' is read-only
+```stdout
+5 4
+```
+```exitcode
+0
 ```
 
-<!-- test: a-mixed-result-bound-to-a-var-is-not-writable-for-its-caller -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
+<!-- test: a-module-let-array-result-bound-to-a-var-is-written-and-rebound-without-changing-the-constant -->
+A ternary gives a fresh array or the module `let` array. A `var` bound to the result is written, then rebound to a fresh result. The constant keeps its four elements through both.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1166,18 +999,22 @@ end 'get'
 function main() returns ExitCode
 	var d = get(false)
 	d.push(1)
+	print("{d.count()} {Primes.count()}\n")
 	d = get(true)
+	print("{d.count()} {Primes.count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:13:4: cannot write 'a container' through 'a call result', which is read-only
+```stdout
+5 4
+0 4
+```
+```exitcode
+0
 ```
 
-<!-- test: a-mixed-result-is-not-isolated -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A fresh clean call may become `isolated`; the result of `get` may be image data, so it may not.
-
+<!-- test: a-module-let-array-result-stored-in-a-field-is-written-without-changing-the-constant -->
+The result of `get` is moved into a field of a record, and the field is written. The constant keeps its four elements.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1201,18 +1038,22 @@ function get(fresh bool) returns Digits
 end 'get'
 
 function main() returns ExitCode
-	let b = Box.holding(Digits.create(0))
+	var b = Box.holding(Digits.create(0))
 	b.part = get(false)
+	b.part.push(1)
+	print("{b.part.count()} {Primes.count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3200: <fragment>:25:11: 'get(false)' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; the call hands back read-only data, so pass a copy
+```stdout
+5 4
+```
+```exitcode
+0
 ```
 
 <!-- test: a-mixed-result-is-read-and-a-copy-of-it-is-written -->
-The declaration is accepted: a mixed result is read-only for its callers, not refused where it is declared. Reading it, and writing a copy of it, are accepted.
-
+`get` hands back the module `let` array on one path and a fresh array on the other. The result is read, a copy of it is written, and the constant keeps its four elements.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1242,10 +1083,8 @@ end 'main'
 4 5 4
 ```
 
-<!-- test: a-clean-call-building-its-own-array-stays-writable-and-isolated -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`build` takes only values and hands back an array it built, so the caller writes it and may move it into an `isolated` field.
-
+<!-- test: a-call-building-its-own-array-gives-a-writable-array-that-can-be-stored-in-a-field -->
+`build` takes only values and hands back an array it built, so the caller writes it and may store it in a field of a record and write it there.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1260,33 +1099,30 @@ type Box
 end 'Box'
 
 function build(extra Digit) returns Digits
-	let made = Digits.create(0)
+	var made = Digits.create(0)
 	made.push(extra)
 	return made
 end 'build'
 
 function main() returns ExitCode
-	let d = build(4)
+	var d = build(4)
 	d.push(5)
-	let b = Box.holding(Digits.create(0))
+	var b = Box.holding(Digits.create(0))
 	b.part = build(6)
-	// TODO: modify blocks are not supported in minimaxon
-	modify b.part 'edit'
-		b.part.push(7)
-	end 'edit'
-	print("{d.count()}\n")
+	b.part.push(7)
+	print("{d.count()} {b.part.count()}\n")
 	return 0
 end 'main'
+```
+```stdout
+2 2
 ```
 ```exitcode
 0
 ```
-```stdout
-2
-```
 
-<!-- test: a-static-let-record-beside-a-fresh-one-is-not-writable-for-its-caller -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
+<!-- test: a-static-let-record-beside-a-fresh-one-is-written-without-changing-the-constant -->
+`Box.get` hands back the `static let` record on one path and a fresh record on the other. The caller writes the result and the constant keeps its value.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -1307,19 +1143,21 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	let b = Box.get(false)
+	var b = Box.get(false)
 	b.n = 9
+	print("{b.n} {Box.Shared.n}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:24:2: cannot write 'n' through 'b', which is read-only
+```stdout
+9 7
+```
+```exitcode
+0
 ```
 
-<!-- test: a-method-of-a-fresh-receiver-handing-back-a-module-let-array-is-not-writable-for-its-caller -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The receiver is a fresh value, so nothing about the call makes its result read-only except what `get` hands back.
-
+<!-- test: a-method-of-a-fresh-receiver-handing-back-a-module-let-array-is-written-without-changing-the-constant -->
+The receiver is a fresh value; `get` hands back the module `let` array on one path. The caller writes the result and the constant keeps its four elements.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1343,19 +1181,21 @@ type Source
 end 'Source'
 
 function main() returns ExitCode
-	let d = Source.create().get(false)
+	var d = Source.create().get(false)
 	d.push(1)
+	print("{d.count()} {Primes.count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:25:4: cannot write 'a container' through 'a call result', which is read-only
+```stdout
+5 4
+```
+```exitcode
+0
 ```
 
-<!-- test: a-closure-built-by-a-clean-call-stays-callable-through-a-var-rebound-to-a-copy -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`relay` returns the closure `make` builds, so the closure is fresh on every path and a caller that calls it, rebinds a `var` to it or calls the `var` is calling writable data.
-
+<!-- test: a-closure-built-by-a-call-keeps-its-own-state-through-a-var-rebound-to-a-fresh-one -->
+`relay` returns the closure `make` builds. A `var` holding it is called twice, rebound to a fresh result, and called again: each closure counts from its own state.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -1368,8 +1208,8 @@ type Total
 		return Self{n: 0}
 	end 'create'
 
-	function bump() returns Tally
-		self.n = self.n + 1
+	function bump(mutates self) returns Tally
+		self.n = try self.n + 1 otherwise panic("out of range")
 		return self.n
 	end 'bump'
 end 'Total'
@@ -1384,26 +1224,24 @@ function relay() returns Bump
 end 'relay'
 
 function main() returns ExitCode
-	let b = relay()
 	var h = relay()
-	h = b
-	let first = b()
+	let first = h()
 	let second = h()
-	print("{first} {second}\n")
+	h = relay()
+	let third = h()
+	print("{first} {second} {third}\n")
 	return 0
 end 'main'
+```
+```stdout
+1 2 1
 ```
 ```exitcode
 0
 ```
-```stdout
-1 2
-```
 
-<!-- test: a-result-mixing-a-module-let-closure-with-a-fresh-one-is-not-callable-for-its-caller -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`pick` hands back a module `let` closure on one path and a closure `make` builds on the other, so its result is read-only for every caller and a `mutates captures` function cannot be called through it.
-
+<!-- test: error.a-result-mixing-a-module-let-closure-with-a-fresh-one-is-not-called-through-a-let -->
+`pick` hands back a module `let` closure on one path and a closure `make` builds on the other. A `mutates captures` function cannot be called through a `let` binding of the result.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -1416,8 +1254,8 @@ type Total
 		return Self{n: 0}
 	end 'create'
 
-	function bump() returns Tally
-		self.n = self.n + 1
+	function bump(mutates self) returns Tally
+		self.n = try self.n + 1 otherwise panic("out of range")
 		return self.n
 	end 'bump'
 end 'Total'
@@ -1444,13 +1282,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3211: <fragment>:35:11: 'Bump' mutates captures and cannot be called through read-only data
+error E2013: <fragment>:35:10: calling 'f' changes the state its closure holds, since 'Bump' mutates captures, so it needs a place that may be changed: 'f' cannot be changed because 'f' is a let; declare it with 'var'
 ```
 
-<!-- test: a-conformer-returning-a-receiver-field-through-a-frozen-holder-is-not-writable -->
-<!-- skip: language difference: a frozen value has the type `frozen with T`, so arms, assignments and results that join frozen and fresh data have different types (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-`Shelf.part` hands back a field of its receiver without building a record, and `through` passes that result along from a frozen holder, so the caller holds frozen data.
-
+<!-- test: a-conformer-returning-a-receiver-field-through-a-frozen-holder-gives-a-copy -->
+`Shelf.part` hands back a copy of a field of its receiver, and `through` passes that result along from a frozen holder. The caller writes its copy and the frozen holder's array is unchanged.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1468,7 +1304,7 @@ type Shelf implements Parted
 	end 'create'
 
 	function part() returns Digits
-		return self.items
+		return self.items.clone()
 	end 'part'
 end 'Shelf'
 
@@ -1478,19 +1314,21 @@ end 'through'
 
 function main() returns ExitCode
 	let h = freeze(Shelf.create())
-	let d = through(h)
+	var d = through(h)
 	d.push(1)
+	print("{d.count()} {through(h).count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:28:4: cannot write 'a container' through 'a call result', which is read-only
+```stdout
+1 0
+```
+```exitcode
+0
 ```
 
-<!-- test: a-conformer-reached-through-an-interface-field-of-a-frozen-holder-is-not-writable -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The call dispatches through a witness table, so the caller cannot see which conformer answers, and the holder is frozen all the same.
-
+<!-- test: a-conformer-reached-through-an-interface-field-of-a-frozen-holder-gives-a-copy -->
+The call dispatches through an interface field of a frozen holder, so the caller cannot see which conformer answers. The caller writes its copy and the frozen holder's array is unchanged.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -1508,7 +1346,7 @@ type Shelf implements Parted
 	end 'create'
 
 	function part() returns Digits
-		return self.items
+		return self.items.clone()
 	end 'part'
 end 'Shelf'
 
@@ -1526,13 +1364,17 @@ end 'through'
 
 function main() returns ExitCode
 	let c = freeze(Cabinet.create())
-	let d = through(c)
+	var d = through(c)
 	d.push(1)
+	print("{d.count()} {through(c).count()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3197: <fragment>:36:4: cannot write 'a container' through 'a call result', which is read-only
+```stdout
+1 0
+```
+```exitcode
+0
 ```
 
 <!-- test: a-conformer-declared-mutable-self-reached-through-a-frozen-holder-is-not-writable -->
@@ -1574,79 +1416,4 @@ end 'main'
 ```
 ```maxoncstderr
 error E3197: specs/settled-results-through-merges/a-conformer-declared-mutable-self-reached-through-a-frozen-holder-is-not-writable.maxon:32:12: 'c.parted' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
-```
-
-<!-- test: a-method-relaying-a-mixed-getter-with-fixed-arguments-is-not-writable-for-its-caller -->
-<!-- skip: language difference: frozen and fresh data are different types, so a result that joins them is refused as a type error (E3005), where maxon gives the joined value the read-only side and refuses a write through it (E3197) (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-`relay` names no flag of its own, so nothing about its call tells the caller that `pick` may hand back the frozen `shared` array.
-
-```maxon
-typealias Digit = int(0 to 9)
-
-typealias Digits = Array with Digit
-
-type Holder
-	let shared as frozen with Digits
-	var own as Digits
-
-	static function create() returns Self
-		return Self{shared: freeze(Digits) from [2, 3], own: Digits.create(0)}
-	end 'create'
-
-	function pick(flag bool) returns Digits
-		if flag 'sharedOne'
-			return self.shared
-		end 'sharedOne'
-		return self.own
-	end 'pick'
-
-	function relay() returns Digits
-		return self.pick(true)
-	end 'relay'
-end 'Holder'
-
-function main() returns ExitCode
-	let holder = Holder.create()
-	let d = holder.relay()
-	d.push(1)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:29:4: cannot write 'a container' through 'a call result', which is read-only
-```
-
-<!-- test: a-mixed-getter-called-on-a-fresh-receiver-is-not-writable-for-its-caller -->
-<!-- skip: language difference: frozen and fresh data are different types, so a result that joins them is refused as a type error (E3005), where maxon gives the joined value the read-only side and refuses a write through it (E3197) (docs/DIFFERENCES.md: Frozen and fresh data are different types) -->
-`Holder.create()` is a clean call, so nothing it was handed is read-only, and the result of `pick` is read-only because `pick` itself may return the frozen `shared` array.
-
-```maxon
-typealias Digit = int(0 to 9)
-
-typealias Digits = Array with Digit
-
-type Holder
-	let shared as frozen with Digits
-	var own as Digits
-
-	static function create() returns Self
-		return Self{shared: freeze(Digits) from [2, 3], own: Digits.create(0)}
-	end 'create'
-
-	function pick(flag bool) returns Digits
-		if flag 'sharedOne'
-			return self.shared
-		end 'sharedOne'
-		return self.own
-	end 'pick'
-end 'Holder'
-
-function main() returns ExitCode
-	let d = Holder.create().pick(true)
-	d.push(1)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:24:4: cannot write 'a container' through 'a call result', which is read-only
 ```

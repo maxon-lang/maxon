@@ -7,13 +7,18 @@ category: optimization
 
 # Stack Promotion for Structs
 
-Tests of the escape analysis that promotes eligible structs to stack allocation. Each case pins its
-exit code; `specs/stack-promotion-escape.md` pins that an escaping struct is not promoted.
+## Documentation
+
+A record that does not outlive its function may live in the function's frame, and a record that does outlive it is
+heap storage. Each case pins its exit code, and the cases that count allocations pin the counts; `specs/stack-promotion-escape.md`
+pins the routes by which a record leaves its function.
+
+## Tests
 
 ## Tests
 
 <!-- test: stack-local-primitive-struct -->
-Simple struct with all-primitive fields, used only locally. Must produce NO mm_alloc for Point.
+A record of two integer fields, built and read in one function: the fields read back as built.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -36,7 +41,7 @@ end 'main'
 ```
 
 <!-- test: stack-local-field-mutation -->
-Stack-promoted struct with field mutation. No heap allocation.
+A record's field written after construction reads back as written.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -60,7 +65,7 @@ end 'main'
 ```
 
 <!-- test: stack-when-aliased -->
-Aliasing (`var b = a`) is safe for stack structs when neither alias escapes.
+A record moved to a second name with `let b = a` reads back through the new name.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -84,7 +89,7 @@ end 'main'
 ```
 
 <!-- test: stack-when-passed-to-readonly-function -->
-Struct passed to a function that only reads it remains stack-allocated.
+A record handed to a function that only reads it reads back as built.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -111,7 +116,7 @@ end 'main'
 ```
 
 <!-- test: heap-when-stored-in-container -->
-Struct pushed into a container must remain heap-allocated (the container stores the pointer).
+A record pushed into an array reads back from the array as built.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -138,7 +143,7 @@ end 'main'
 ```
 
 <!-- test: heap-when-returned -->
-Struct returned from function must remain heap-allocated.
+A record returned from a function reads back as built.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -223,16 +228,15 @@ end 'main'
 0
 ```
 
-<!-- test: a-cell-lent-to-a-coroutine-stays-on-the-heap-until-it-is-drained -->
-<!-- skip: language difference: a green thread's stack is fixed and never moves, so a cell lent to a coroutine stays in its caller's frame and allocates nothing, where maxon's relocating frames keep it on the heap; allocation counts are not part of what a program may rely on across compilers (docs/DIFFERENCES.md: A frame area allocates nothing) -->
-`async` hands the coroutine the caller's own cell for a `mutable` parameter and runs on frames that grow by relocation, so a program with a coroutine keeps every parameter cell on the heap: the one live allocation after the await is the caller's `count`, which holds the coroutine's write.
+<!-- test: a-cell-lent-to-a-coroutine-stays-in-the-callers-frame -->
+`async` hands the coroutine the caller's own cell for a `mutates` parameter. A green thread's stack never moves, so the cell stays in the caller's frame and allocates nothing: no allocation is live after the await, and the coroutine's write is the caller's `count`.
 
 ```maxon
 typealias Count = int(0 to 1000)
 
 function bump(mutates count Count) returns Count
 	Scheduler.yield()
-	count = count + 1
+	count = try count + 1 otherwise panic("out of range")
 	return count
 end 'bump'
 
@@ -241,13 +245,13 @@ function main() returns ExitCode
 	var count = 1 as Count
 	let pending = async bump(count)
 	let result = await pending
-	let live = HeapStats.allocationsLive() - liveBefore
+	let live = try HeapStats.allocationsLive() - liveBefore otherwise panic("out of range")
 	print("{result} {count} {live}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-2 2 1
+2 2 0
 ```
 ```exitcode
 0

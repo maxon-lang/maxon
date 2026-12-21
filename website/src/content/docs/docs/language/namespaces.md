@@ -35,16 +35,15 @@ package, whether a program reaches it or not.
 ## Visibility
 
 A top-level declaration — a function, type, enum, union, interface, typealias, `let` or `var` — written with no
-modifier is visible to every file in its declaring **directory** and in that directory's subdirectories, and to
-no other file. The root directory contains every file, so an unmarked declaration there is visible to the whole
-program. A top-level name is declared once per directory, whatever its visibility: a second declaration of it in
+modifier is visible to every file in its declaring **directory** and to no other file: a subdirectory is a
+module of its own and sees none of it. A top-level name is declared once per directory, whatever its visibility: a second declaration of it in
 one directory is **E3006** (see [Bare Names and Ambiguity](#bare-names-and-ambiguity)). Two modifiers widen
 visibility:
 
 | Modifier | Visible to |
 |----------|------------|
-| *(none)* | files in the declaring directory and its subdirectories |
-| `export` | every file |
+| *(none)* | files in the declaring directory |
+| `export` | files in the tree rooted at the declaring directory's parent (the whole program for a declaration of the project root or of a directory directly under it) |
 | `public` | every file |
 
 The checks for unused declarations (E3219 and E3092) are lint rules: `maxon lint`, the spec runner and the language
@@ -55,25 +54,30 @@ and so does, in the library, a spec case staged in the module (`<!-- tier: stdli
 
 ```text
 project/
-├── main.maxon                 # cannot call helper()
+├── main.maxon                 # cannot call helper(); can call share()
 └── feature/
-    ├── api.maxon              # function helper() — declared here
-    ├── routes.maxon           # can call helper()
+    ├── api.maxon              # function helper() and export function share() — declared here
+    ├── routes.maxon           # can call helper() and share()
     └── internal/
-        └── cache.maxon        # can call helper()
+        └── cache.maxon        # cannot call helper() (mark it `public`); can call share()
 ```
 
-The subtree is decided by directory, segment by segment: `feature2/` is not inside `feature/`, and
-`feature.extra/` is a directory of its own. A file outside the subtree that names an unmarked declaration is
-refused where it writes the name: **E3008** (`function 'helper' is not exported`). Program code and the standard
-library never see each other's unmarked declarations, whatever directories they sit in.
+The reach is decided by directory, segment by segment: `feature2/` is not `feature/`, `feature.extra/` is a
+directory of its own, and so is `feature/internal/`. A file of another directory that names an unmarked
+declaration is refused where it writes the name: **E3008** (`function 'helper' is not exported`). Program code
+and the standard library never see each other's unmarked declarations, whatever directories they sit in.
+
+An `export` reaches the tree rooted at the declaring directory's parent, as Go's `internal/` does: `share()`
+above is visible to `main.maxon`, because `feature/`'s parent is the project root, while an `export` in
+`feature/internal/` reaches `feature/` and every directory below it and not `main.maxon`.
 
 The same modifiers apply to members inside a type, with the same directory rule. An unmarked field is visible
-to every file in its type's declaring directory subtree: a method of another type, a free function and an
+to every file in its type's declaring directory: a method of another type, a free function and an
 `extension` written there all read and write it, and reading or writing it from any other directory is **E3014**
-(`field 'Box.v' is not exported`). An unmarked method or static member is visible the same way, and calling it
-from outside the subtree is **E3008**. A typealias declared inside a type body carries its own modifier the same
-way: unmarked, naming it from outside the subtree — bare or as `Holder.Inner` — is **E3008**. A typealias inside
+(`field 'Box.v' is not exported`), by any spelling: `value.v`, `self.v`, the bare name in an extension or in a closure inside
+one, `self.v = x` in a static function of an extension, and a field that a `Self{...}` literal of an extension gives. An unmarked method or static member is visible the same way, and calling it
+from another directory is **E3008**. A typealias declared inside a type body carries its own modifier the same
+way: unmarked, naming it from another directory — bare or as `Holder.Inner` — is **E3008**. A typealias inside
 an `interface` has the interface's visibility. At most one modifier may be written; combining two is **E2001**
 (`'export' and 'public' cannot be combined`).
 
@@ -118,12 +122,12 @@ export function publicAdd(a Score, b Score) returns Score
 	return try a + b otherwise panic("overflow")
 end 'publicAdd'
 
-function privateHelper(x Score) returns Score // visible to this directory's subtree
+function privateHelper(x Score) returns Score // visible to this directory
 	return try x * 2 otherwise panic("overflow")
 end 'privateHelper'
 ```
 
-Calling `privateHelper` from a file outside the declaring directory's subtree is **E3008** (`function
+Calling `privateHelper` from a file outside the declaring directory is **E3008** (`function
 'privateHelper' is not exported`).
 
 `export` states that **this program uses the declaration from outside its directory.** The entry point, every target a `.maxproj` file declares and every task a
@@ -223,7 +227,7 @@ decides:
    spellings that resolve it (`export.Name` for a declaration at the project root).
 
 Only a declaration the referring file may name is a candidate: an unmarked declaration counts only inside its
-directory's subtree, and the candidate list an error prints names only
+directory, and the candidate list an error prints names only
 visible ones. A bare call or a bare function value takes the type of the declaration it resolves to, and a
 function-backed enum case's function is resolved from the file that declares the enum, whichever file reads
 the case; a case that resolves to no single declaration is reported in that file.

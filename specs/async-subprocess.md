@@ -293,7 +293,6 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-subprocess.posix-children-exiting-in-reverse-order-each-resume-with-their-own-status -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 ⭐ **THREE CHILDREN WHOSE EXITS ARRIVE IN THE OPPOSITE ORDER FROM THEIR SPAWNS.** The first child outlives the
@@ -304,51 +303,59 @@ order is the exit order (`order` steps in base 4 as each task finishes, so the q
 child's 2, then the slow child's 1 read `57`), so a wake that waited for the oldest child instead of the one
 that exited gives a different number too.
 ```maxon
-function record(order OrderCell, digit Integer)
-	while true 'retry'
-		let seen = order.current()
-		if order.publish(seen * 4 + digit, replacing: seen) 'landed'
-			break
-		end 'landed'
-	end 'retry'
-end 'record'
-
-function slow(order OrderCell) returns Integer
+function slow(order OrderCell.handle) returns Integer
 	let code = try __Builtins.runProcess("sleep 0.9; exit 1") otherwise 99
-	record(order, digit: 1)
+	try order.record(1) otherwise panic("the cell is open")
 	return code
 end 'slow'
 
-function middle(order OrderCell) returns Integer
+function middle(order OrderCell.handle) returns Integer
 	let code = try __Builtins.runProcess("sleep 0.5; exit 2") otherwise 99
-	record(order, digit: 2)
+	try order.record(2) otherwise panic("the cell is open")
 	return code
 end 'middle'
 
-function quick(order OrderCell) returns Integer
+function quick(order OrderCell.handle) returns Integer
 	let code = try __Builtins.runProcess("exit 3") otherwise 99
-	record(order, digit: 3)
+	try order.record(3) otherwise panic("the cell is open")
 	return code
 end 'quick'
 
 function main() returns ExitCode
-	let order = OrderCell.create(0 as Integer)
-	let p1 = async slow(order.clone())
-	let p2 = async middle(order.clone())
-	let p3 = async quick(order.clone())
+	let order = spawn OrderCell.create()
+	let p1 = async slow(order.handle.clone())
+	let p2 = async middle(order.handle.clone())
+	let p3 = async quick(order.handle.clone())
 	let r1 = await p1
 	let r2 = await p2
 	let r3 = await p3
+	let seen = try await order.current() otherwise panic("the cell is open")
+	order.handle.shutdown()
+	order.wait()
 	if r1 != 1 or r2 != 2 or r3 != 3 'statuses'
 		return 99
 	end 'statuses'
-	return order.current() as ExitCode
+	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias OrderCell = SharedValue with Integer
+service OrderCell
+	var order as Integer
+
+	static function create() returns OrderCell
+		return OrderCell{order: 0}
+	end 'create'
+
+	@policy Keep
+	export function record(mutates self, digit Integer)
+		self.order = try self.order * 4 + digit otherwise panic("out of range")
+	end 'record'
+
+	export function current() returns Integer
+		return self.order
+	end 'current'
+end 'OrderCell'
 ```
 ```exitcode
 57
@@ -403,13 +410,12 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: async-subprocess.interleave-with-sleep -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A slow child and a short (50 ms) sleeper run concurrently. The child exits only once the sleeper has created a
 flag file, which it does after its timer fires, so the sleeper's timer fires WHILE the child is still running and
 the sleeper resumes FIRST — proving the process wait YIELDS (it is bounded by the earliest timer, not a blocking
-wait on the child). Each records its completion order into a global (`order = order * 10 + tag`), so `21` proves
+wait on the child). Each records its completion order into a service (`order = order * 10 + tag`), so `21` proves
 the sleeper (tag 2) completed before the child thread (tag 1). A wait that blocked the single thread on the child
 would never let the sleeper run, so the child would never see the flag and the runner would report the case TIMED
 OUT; no elapsed time is compared to a threshold, so a slow host cannot reorder the two.
@@ -426,57 +432,64 @@ function clearFlag()
 	end 'present'
 end 'clearFlag'
 
-function record(order OrderCell, digit Integer)
-	while true 'retry'
-		let seen = order.current()
-		if order.publish(seen * 10 + digit, replacing: seen) 'landed'
-			break
-		end 'landed'
-	end 'retry'
-end 'record'
-
-function slow(order OrderCell) returns Integer
+function slow(order OrderCell.handle) returns Integer
 	_ = try __Builtins.runProcess("cmd /c for /l %i in (1,1,100000) do @if exist {flagName} (exit 0) else (ping -n 2 127.0.0.1 >nul)") otherwise 99
-	record(order, digit: 1)
+	try order.record(1) otherwise panic("the cell is open")
 	return 1
 end 'slow'
 
-function fast(order OrderCell) returns Integer
+function fast(order OrderCell.handle) returns Integer
 	sleep(50)
-	record(order, digit: 2)
+	try order.record(2) otherwise panic("the cell is open")
 	try File.writeText(flagPath(), content: "go") otherwise panic("the flag file cannot be written")
 	return 2
 end 'fast'
 
 function main() returns ExitCode
 	clearFlag()
-	let order = OrderCell.create(0 as Integer)
-	let p1 = async slow(order.clone())
-	let p2 = async fast(order.clone())
+	let order = spawn OrderCell.create()
+	let p1 = async slow(order.handle.clone())
+	let p2 = async fast(order.handle.clone())
 	_ = await p1
 	_ = await p2
 	clearFlag()
-	return order.current() as ExitCode
+	let seen = try await order.current() otherwise panic("the cell is open")
+	order.handle.shutdown()
+	order.wait()
+	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias OrderCell = SharedValue with Integer
+service OrderCell
+	var order as Integer
+
+	static function create() returns OrderCell
+		return OrderCell{order: 0}
+	end 'create'
+
+	@policy Keep
+	export function record(mutates self, digit Integer)
+		self.order = try self.order * 10 + digit otherwise panic("out of range")
+	end 'record'
+
+	export function current() returns Integer
+		return self.order
+	end 'current'
+end 'OrderCell'
 ```
 ```exitcode
 21
 ```
 
 <!-- test: async-subprocess.posix-interleave-with-sleep -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 ⭐ **THE CASE THAT PROVES THE PROCESS WAIT YIELDS ON THIS LANE.** A slow child and a short 50 ms sleeper run
 concurrently. The child exits only once the sleeper has created a flag file, which it does after its timer
 fires, so the sleeper's timer fires WHILE the child is still running and the sleeper resumes FIRST — the wait is
 bounded by the earliest timer rather than blocking the single M on the child. Each records its completion order
-into a global (`order = order * 10 + tag`), so `21` proves the sleeper (tag 2) completed before the child thread
+into a service (`order = order * 10 + tag`), so `21` proves the sleeper (tag 2) completed before the child thread
 (tag 1); a wait that blocked would never let the sleeper run, and the runner would report the case TIMED OUT. No
 elapsed time is compared to a threshold, so a slow host cannot reorder the two.
 
@@ -498,43 +511,51 @@ function clearFlag()
 	end 'present'
 end 'clearFlag'
 
-function record(order OrderCell, digit Integer)
-	while true 'retry'
-		let seen = order.current()
-		if order.publish(seen * 10 + digit, replacing: seen) 'landed'
-			break
-		end 'landed'
-	end 'retry'
-end 'record'
-
-function slow(order OrderCell) returns Integer
+function slow(order OrderCell.handle) returns Integer
 	_ = try __Builtins.runProcess("while [ ! -f {flagName} ]; do sleep 0.05; done") otherwise 99
-	record(order, digit: 1)
+	try order.record(1) otherwise panic("the cell is open")
 	return 1
 end 'slow'
 
-function fast(order OrderCell) returns Integer
+function fast(order OrderCell.handle) returns Integer
 	sleep(50)
-	record(order, digit: 2)
+	try order.record(2) otherwise panic("the cell is open")
 	try File.writeText(flagPath(), content: "go") otherwise panic("the flag file cannot be written")
 	return 2
 end 'fast'
 
 function main() returns ExitCode
 	clearFlag()
-	let order = OrderCell.create(0 as Integer)
-	let p1 = async slow(order.clone())
-	let p2 = async fast(order.clone())
+	let order = spawn OrderCell.create()
+	let p1 = async slow(order.handle.clone())
+	let p2 = async fast(order.handle.clone())
 	_ = await p1
 	_ = await p2
 	clearFlag()
-	return order.current() as ExitCode
+	let seen = try await order.current() otherwise panic("the cell is open")
+	order.handle.shutdown()
+	order.wait()
+	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias OrderCell = SharedValue with Integer
+service OrderCell
+	var order as Integer
+
+	static function create() returns OrderCell
+		return OrderCell{order: 0}
+	end 'create'
+
+	@policy Keep
+	export function record(mutates self, digit Integer)
+		self.order = try self.order * 10 + digit otherwise panic("out of range")
+	end 'record'
+
+	export function current() returns Integer
+		return self.order
+	end 'current'
+end 'OrderCell'
 ```
 ```exitcode
 21
@@ -743,13 +764,11 @@ typealias Integer = int(i64.min to i64.max)
 <!-- test: async-subprocess.scratch-reuse-loop -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-Fifty children each exit 1, awaited in turn, summing to 50. The value is that `__gt_process_run`'s OS scratch —
-STARTUPINFOW, PROCESS_INFORMATION, the mutable cmdline copy and the exit-code slot — is REUSED across all fifty
-calls: the three fixed buffers are one-time `__gt_init` allocations and the cmdline copy is a
-grow-on-demand global that allocates once for a constant command length, so the loop stays bounded rather than
-bump-leaking ~150 bytes per call. Reuse is only correct because PROCESS_INFORMATION's `hProcess` is re-zeroed
-before each spawn (the failure sentinel) and the exit-code slot is re-zeroed before each `GetExitCodeProcess`
-(a clean i64 read); the green-thread live-count gate stays clean, so a clean exit proves the reuse leaked nothing.
+Fifty children each exit 1, each started from a green thread of its own and awaited in turn, summing to 50. Each
+`__Builtins.runProcess` is a run of a command line (`rt.os.runCommandLine`): it makes the line's blob, the start's
+request and the run's record, starts the child, parks its green thread on the child's end, and frees all three once
+it holds the exit code, so a run leaves nothing for the next one. Fifty runs in a row hold every one of them to that:
+a run whose child's end never wakes its green thread stops the program short of the fiftieth.
 ```maxon
 function child() returns Integer
 	return try __Builtins.runProcess("cmd /c exit 1") otherwise 99
@@ -829,7 +848,6 @@ end 'main'
 ```
 
 <!-- test: async-subprocess.sixty-five-concurrent-children-all-complete -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐ **SIXTY-FIVE CHILDREN PARKED AT ONCE, AND NOTHING IS FULL.** How many children a program may wait on
@@ -848,90 +866,81 @@ sixty-fifth parks: the program would never hold sixty-five waits open together, 
 exercising the property at all, and would say nothing about the ceiling it exists to deny. A two-second
 child is still running when the last spawn returns, however the spawns interleave with that machine.
 ```maxon
-function tally(done DoneCell)
-	while true 'retry'
-		let seen = done.current()
-		if done.publish(seen + 1, replacing: seen) 'landed'
-			break
-		end 'landed'
-	end 'retry'
-end 'tally'
-
-function child(done DoneCell) returns Integer
+function child(done DoneCell.handle) returns Integer
 	let code = try __Builtins.runProcess("cmd /c ping -n 3 127.0.0.1 >nul") otherwise 99
 	if code == 0 'completed'
-		tally(done)
+		try done.tally() otherwise panic("the cell is open")
 	end 'completed'
 	return code
 end 'child'
 
 function main() returns ExitCode
-	let done = DoneCell.create(0 as Integer)
-	let p00 = async child(done.clone())
-	let p01 = async child(done.clone())
-	let p02 = async child(done.clone())
-	let p03 = async child(done.clone())
-	let p04 = async child(done.clone())
-	let p05 = async child(done.clone())
-	let p06 = async child(done.clone())
-	let p07 = async child(done.clone())
-	let p08 = async child(done.clone())
-	let p09 = async child(done.clone())
-	let p10 = async child(done.clone())
-	let p11 = async child(done.clone())
-	let p12 = async child(done.clone())
-	let p13 = async child(done.clone())
-	let p14 = async child(done.clone())
-	let p15 = async child(done.clone())
-	let p16 = async child(done.clone())
-	let p17 = async child(done.clone())
-	let p18 = async child(done.clone())
-	let p19 = async child(done.clone())
-	let p20 = async child(done.clone())
-	let p21 = async child(done.clone())
-	let p22 = async child(done.clone())
-	let p23 = async child(done.clone())
-	let p24 = async child(done.clone())
-	let p25 = async child(done.clone())
-	let p26 = async child(done.clone())
-	let p27 = async child(done.clone())
-	let p28 = async child(done.clone())
-	let p29 = async child(done.clone())
-	let p30 = async child(done.clone())
-	let p31 = async child(done.clone())
-	let p32 = async child(done.clone())
-	let p33 = async child(done.clone())
-	let p34 = async child(done.clone())
-	let p35 = async child(done.clone())
-	let p36 = async child(done.clone())
-	let p37 = async child(done.clone())
-	let p38 = async child(done.clone())
-	let p39 = async child(done.clone())
-	let p40 = async child(done.clone())
-	let p41 = async child(done.clone())
-	let p42 = async child(done.clone())
-	let p43 = async child(done.clone())
-	let p44 = async child(done.clone())
-	let p45 = async child(done.clone())
-	let p46 = async child(done.clone())
-	let p47 = async child(done.clone())
-	let p48 = async child(done.clone())
-	let p49 = async child(done.clone())
-	let p50 = async child(done.clone())
-	let p51 = async child(done.clone())
-	let p52 = async child(done.clone())
-	let p53 = async child(done.clone())
-	let p54 = async child(done.clone())
-	let p55 = async child(done.clone())
-	let p56 = async child(done.clone())
-	let p57 = async child(done.clone())
-	let p58 = async child(done.clone())
-	let p59 = async child(done.clone())
-	let p60 = async child(done.clone())
-	let p61 = async child(done.clone())
-	let p62 = async child(done.clone())
-	let p63 = async child(done.clone())
-	let p64 = async child(done.clone())
+	let done = spawn DoneCell.create()
+	let p00 = async child(done.handle.clone())
+	let p01 = async child(done.handle.clone())
+	let p02 = async child(done.handle.clone())
+	let p03 = async child(done.handle.clone())
+	let p04 = async child(done.handle.clone())
+	let p05 = async child(done.handle.clone())
+	let p06 = async child(done.handle.clone())
+	let p07 = async child(done.handle.clone())
+	let p08 = async child(done.handle.clone())
+	let p09 = async child(done.handle.clone())
+	let p10 = async child(done.handle.clone())
+	let p11 = async child(done.handle.clone())
+	let p12 = async child(done.handle.clone())
+	let p13 = async child(done.handle.clone())
+	let p14 = async child(done.handle.clone())
+	let p15 = async child(done.handle.clone())
+	let p16 = async child(done.handle.clone())
+	let p17 = async child(done.handle.clone())
+	let p18 = async child(done.handle.clone())
+	let p19 = async child(done.handle.clone())
+	let p20 = async child(done.handle.clone())
+	let p21 = async child(done.handle.clone())
+	let p22 = async child(done.handle.clone())
+	let p23 = async child(done.handle.clone())
+	let p24 = async child(done.handle.clone())
+	let p25 = async child(done.handle.clone())
+	let p26 = async child(done.handle.clone())
+	let p27 = async child(done.handle.clone())
+	let p28 = async child(done.handle.clone())
+	let p29 = async child(done.handle.clone())
+	let p30 = async child(done.handle.clone())
+	let p31 = async child(done.handle.clone())
+	let p32 = async child(done.handle.clone())
+	let p33 = async child(done.handle.clone())
+	let p34 = async child(done.handle.clone())
+	let p35 = async child(done.handle.clone())
+	let p36 = async child(done.handle.clone())
+	let p37 = async child(done.handle.clone())
+	let p38 = async child(done.handle.clone())
+	let p39 = async child(done.handle.clone())
+	let p40 = async child(done.handle.clone())
+	let p41 = async child(done.handle.clone())
+	let p42 = async child(done.handle.clone())
+	let p43 = async child(done.handle.clone())
+	let p44 = async child(done.handle.clone())
+	let p45 = async child(done.handle.clone())
+	let p46 = async child(done.handle.clone())
+	let p47 = async child(done.handle.clone())
+	let p48 = async child(done.handle.clone())
+	let p49 = async child(done.handle.clone())
+	let p50 = async child(done.handle.clone())
+	let p51 = async child(done.handle.clone())
+	let p52 = async child(done.handle.clone())
+	let p53 = async child(done.handle.clone())
+	let p54 = async child(done.handle.clone())
+	let p55 = async child(done.handle.clone())
+	let p56 = async child(done.handle.clone())
+	let p57 = async child(done.handle.clone())
+	let p58 = async child(done.handle.clone())
+	let p59 = async child(done.handle.clone())
+	let p60 = async child(done.handle.clone())
+	let p61 = async child(done.handle.clone())
+	let p62 = async child(done.handle.clone())
+	let p63 = async child(done.handle.clone())
+	let p64 = async child(done.handle.clone())
 	_ = await p00
 	_ = await p01
 	_ = await p02
@@ -997,20 +1006,36 @@ function main() returns ExitCode
 	_ = await p62
 	_ = await p63
 	_ = await p64
-	return done.current() as ExitCode
+	let seen = try await done.current() otherwise panic("the cell is open")
+	done.handle.shutdown()
+	done.wait()
+	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias DoneCell = SharedValue with Integer
+service DoneCell
+	var done as Integer
+
+	static function create() returns DoneCell
+		return DoneCell{done: 0}
+	end 'create'
+
+	@policy Keep
+	export function tally(mutates self)
+		self.done = try self.done + 1 otherwise panic("out of range")
+	end 'tally'
+
+	export function current() returns Integer
+		return self.done
+	end 'current'
+end 'DoneCell'
 ```
 ```exitcode
 65
 ```
 
 <!-- test: async-subprocess.posix-sixty-five-concurrent-children-all-complete -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 `sixty-five-concurrent-children-all-complete`'s subject on the POSIX lanes: sixty-five children parked
@@ -1019,90 +1044,81 @@ completed. `sleep 2` outlives the burst of spawns for the same reason as the Win
 child — a child that exited at once would be reaped by another machine's idle poll before the sixty-fifth
 parked, and the program would never hold sixty-five waits open at the same time.
 ```maxon
-function tally(done DoneCell)
-	while true 'retry'
-		let seen = done.current()
-		if done.publish(seen + 1, replacing: seen) 'landed'
-			break
-		end 'landed'
-	end 'retry'
-end 'tally'
-
-function child(done DoneCell) returns Integer
+function child(done DoneCell.handle) returns Integer
 	let code = try __Builtins.runProcess("sleep 2") otherwise 99
 	if code == 0 'completed'
-		tally(done)
+		try done.tally() otherwise panic("the cell is open")
 	end 'completed'
 	return code
 end 'child'
 
 function main() returns ExitCode
-	let done = DoneCell.create(0 as Integer)
-	let p00 = async child(done.clone())
-	let p01 = async child(done.clone())
-	let p02 = async child(done.clone())
-	let p03 = async child(done.clone())
-	let p04 = async child(done.clone())
-	let p05 = async child(done.clone())
-	let p06 = async child(done.clone())
-	let p07 = async child(done.clone())
-	let p08 = async child(done.clone())
-	let p09 = async child(done.clone())
-	let p10 = async child(done.clone())
-	let p11 = async child(done.clone())
-	let p12 = async child(done.clone())
-	let p13 = async child(done.clone())
-	let p14 = async child(done.clone())
-	let p15 = async child(done.clone())
-	let p16 = async child(done.clone())
-	let p17 = async child(done.clone())
-	let p18 = async child(done.clone())
-	let p19 = async child(done.clone())
-	let p20 = async child(done.clone())
-	let p21 = async child(done.clone())
-	let p22 = async child(done.clone())
-	let p23 = async child(done.clone())
-	let p24 = async child(done.clone())
-	let p25 = async child(done.clone())
-	let p26 = async child(done.clone())
-	let p27 = async child(done.clone())
-	let p28 = async child(done.clone())
-	let p29 = async child(done.clone())
-	let p30 = async child(done.clone())
-	let p31 = async child(done.clone())
-	let p32 = async child(done.clone())
-	let p33 = async child(done.clone())
-	let p34 = async child(done.clone())
-	let p35 = async child(done.clone())
-	let p36 = async child(done.clone())
-	let p37 = async child(done.clone())
-	let p38 = async child(done.clone())
-	let p39 = async child(done.clone())
-	let p40 = async child(done.clone())
-	let p41 = async child(done.clone())
-	let p42 = async child(done.clone())
-	let p43 = async child(done.clone())
-	let p44 = async child(done.clone())
-	let p45 = async child(done.clone())
-	let p46 = async child(done.clone())
-	let p47 = async child(done.clone())
-	let p48 = async child(done.clone())
-	let p49 = async child(done.clone())
-	let p50 = async child(done.clone())
-	let p51 = async child(done.clone())
-	let p52 = async child(done.clone())
-	let p53 = async child(done.clone())
-	let p54 = async child(done.clone())
-	let p55 = async child(done.clone())
-	let p56 = async child(done.clone())
-	let p57 = async child(done.clone())
-	let p58 = async child(done.clone())
-	let p59 = async child(done.clone())
-	let p60 = async child(done.clone())
-	let p61 = async child(done.clone())
-	let p62 = async child(done.clone())
-	let p63 = async child(done.clone())
-	let p64 = async child(done.clone())
+	let done = spawn DoneCell.create()
+	let p00 = async child(done.handle.clone())
+	let p01 = async child(done.handle.clone())
+	let p02 = async child(done.handle.clone())
+	let p03 = async child(done.handle.clone())
+	let p04 = async child(done.handle.clone())
+	let p05 = async child(done.handle.clone())
+	let p06 = async child(done.handle.clone())
+	let p07 = async child(done.handle.clone())
+	let p08 = async child(done.handle.clone())
+	let p09 = async child(done.handle.clone())
+	let p10 = async child(done.handle.clone())
+	let p11 = async child(done.handle.clone())
+	let p12 = async child(done.handle.clone())
+	let p13 = async child(done.handle.clone())
+	let p14 = async child(done.handle.clone())
+	let p15 = async child(done.handle.clone())
+	let p16 = async child(done.handle.clone())
+	let p17 = async child(done.handle.clone())
+	let p18 = async child(done.handle.clone())
+	let p19 = async child(done.handle.clone())
+	let p20 = async child(done.handle.clone())
+	let p21 = async child(done.handle.clone())
+	let p22 = async child(done.handle.clone())
+	let p23 = async child(done.handle.clone())
+	let p24 = async child(done.handle.clone())
+	let p25 = async child(done.handle.clone())
+	let p26 = async child(done.handle.clone())
+	let p27 = async child(done.handle.clone())
+	let p28 = async child(done.handle.clone())
+	let p29 = async child(done.handle.clone())
+	let p30 = async child(done.handle.clone())
+	let p31 = async child(done.handle.clone())
+	let p32 = async child(done.handle.clone())
+	let p33 = async child(done.handle.clone())
+	let p34 = async child(done.handle.clone())
+	let p35 = async child(done.handle.clone())
+	let p36 = async child(done.handle.clone())
+	let p37 = async child(done.handle.clone())
+	let p38 = async child(done.handle.clone())
+	let p39 = async child(done.handle.clone())
+	let p40 = async child(done.handle.clone())
+	let p41 = async child(done.handle.clone())
+	let p42 = async child(done.handle.clone())
+	let p43 = async child(done.handle.clone())
+	let p44 = async child(done.handle.clone())
+	let p45 = async child(done.handle.clone())
+	let p46 = async child(done.handle.clone())
+	let p47 = async child(done.handle.clone())
+	let p48 = async child(done.handle.clone())
+	let p49 = async child(done.handle.clone())
+	let p50 = async child(done.handle.clone())
+	let p51 = async child(done.handle.clone())
+	let p52 = async child(done.handle.clone())
+	let p53 = async child(done.handle.clone())
+	let p54 = async child(done.handle.clone())
+	let p55 = async child(done.handle.clone())
+	let p56 = async child(done.handle.clone())
+	let p57 = async child(done.handle.clone())
+	let p58 = async child(done.handle.clone())
+	let p59 = async child(done.handle.clone())
+	let p60 = async child(done.handle.clone())
+	let p61 = async child(done.handle.clone())
+	let p62 = async child(done.handle.clone())
+	let p63 = async child(done.handle.clone())
+	let p64 = async child(done.handle.clone())
 	_ = await p00
 	_ = await p01
 	_ = await p02
@@ -1168,13 +1184,30 @@ function main() returns ExitCode
 	_ = await p62
 	_ = await p63
 	_ = await p64
-	return done.current() as ExitCode
+	let seen = try await done.current() otherwise panic("the cell is open")
+	done.handle.shutdown()
+	done.wait()
+	return try seen as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias DoneCell = SharedValue with Integer
+service DoneCell
+	var done as Integer
+
+	static function create() returns DoneCell
+		return DoneCell{done: 0}
+	end 'create'
+
+	@policy Keep
+	export function tally(mutates self)
+		self.done = try self.done + 1 otherwise panic("out of range")
+	end 'tally'
+
+	export function current() returns Integer
+		return self.done
+	end 'current'
+end 'DoneCell'
 ```
 ```exitcode
 65

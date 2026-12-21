@@ -7,32 +7,35 @@ category: type-system
 
 # Generic Module with Interface Conformance and Merge
 
+## Documentation
+
+A generic type implements an interface whose requirements return and consume a type parameter of the interface, and an extension method of the interface merges one value into another, element by element.
+
 ## Tests
 
 ### Generic module with merge extension
 
 <!-- test: generic-module-merge -->
-<!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 ```maxon
 typealias Count = int(0 to u64.max) implements ElementIndex
 
 typealias Integer = int(i64.min to i64.max)
 
-interface Mergeable uses Func
+interface Mergeable uses Func where Func implements Copyable
 	function itemCount() returns Count
 	function getItem(index Count) returns Func
-	function pushItem(mutates self, mutates item Func)
+	function pushItem(mutates self, consumes item Func)
 	function opsCount() returns Count
 	function appendOps(mutates self, source Self)
-	function cloneItem(src Func) returns Func
+	function cloneItem(consumes src Func) returns Func
 end 'Mergeable'
 
 extension Mergeable
-	function merge(source Self)
+	function merge(mutates self, source Self)
 		self.appendOps(source)
 		for i in 0 upto source.itemCount() 'eachItem'
 			let src = source.getItem(i)
-			let copy = self.cloneItem(src)
+			let copy = source.cloneItem(src.clone())
 			self.pushItem(copy)
 		end 'eachItem'
 	end 'merge'
@@ -48,7 +51,7 @@ end 'Wrapper'
 
 typealias WrapperArray = Array with Wrapper
 
-type Container uses Op implements Mergeable with Wrapper
+type Container uses Op implements Mergeable with Wrapper where Op implements Copyable
 	typealias OpArray = Array with Op
 	export var ops as OpArray
 	export var items as WrapperArray
@@ -61,8 +64,8 @@ type Container uses Op implements Mergeable with Wrapper
 		return self.ops.count()
 	end 'opsCount'
 
-	function appendOps(source Self)
-		self.ops.append(source.ops)
+	function appendOps(mutates self, source Self)
+		self.ops.append(source.ops.clone())
 	end 'appendOps'
 
 	function itemCount() returns Count
@@ -70,20 +73,20 @@ type Container uses Op implements Mergeable with Wrapper
 	end 'itemCount'
 
 	function getItem(index Count) returns Wrapper
-		return try self.items.get(index) otherwise 'unreachable'
+		return try self.items.get(index).clone() otherwise 'unreachable'
 			panic("getItem: index out of bounds")
 		end 'unreachable'
 	end 'getItem'
 
-	function pushItem(mutates item Wrapper)
+	function pushItem(mutates self, consumes item Wrapper)
 		self.items.push(item)
 	end 'pushItem'
 
-	function cloneItem(src Wrapper) returns Wrapper
+	function cloneItem(consumes src Wrapper) returns Wrapper
 		return Wrapper.create(src.value)
 	end 'cloneItem'
 
-	function pushOp(op Op)
+	function pushOp(mutates self, consumes op Op)
 		self.ops.push(op)
 	end 'pushOp'
 end 'Container'
@@ -93,12 +96,12 @@ typealias IntContainer = Container with Integer
 typealias ExitCode = int(0 to 125)
 
 function main() returns ExitCode
-	let a = IntContainer.create()
+	var a = IntContainer.create()
 	a.pushOp(10)
 	a.pushOp(20)
 	let first = Wrapper.create(99)
 	a.pushItem(first)
-	let b = IntContainer.create()
+	var b = IntContainer.create()
 	b.merge(a)
 	if b.opsCount() == 2 and b.itemCount() == 1 'check'
 		let item = b.getItem(0)

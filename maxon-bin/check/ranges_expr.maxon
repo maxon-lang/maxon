@@ -1377,6 +1377,19 @@ function arithOf(r Ranges, e ast.NodeID) returns borrowed ast.ArithInfo
 	return r.typing.arith.expect(e as Count, what: "arithmetic")
 end 'arithOf'
 
+// namedOperationType is the type that a failed operation names: its own where the program wrote one, and else the alias of an
+// operand, since a result of operands that span a whole word is typed by its span, which no program writes.
+function namedOperationType(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, ty ast.TypeID) returns ast.TypeID
+	if typeIsNamedInt(ms.types, reads: p.types, t: ty) then return ty
+	if ms.tree().kindOf(e) == ast.NodeKind.binaryExpr 'binary'
+		let left = typeOf(r, e: ast.binaryExprL(ms.tree(), id: e))
+		if typeIsNamedInt(ms.types, reads: p.types, t: left) then return left
+		let right = typeOf(r, e: ast.binaryExprR(ms.tree(), id: e))
+		if typeIsNamedInt(ms.types, reads: p.types, t: right) then return right
+	end 'binary'
+	return ty
+end 'namedOperationType'
+
 // rangeResult judges an operation whose exact result has the span exact: it fails where that leaves the word it computes
 // in or the range of its type, and gives the span of the values it can give. known writes the operation with its operands
 // where the analysis knows each to be one value, and is empty elsewhere.
@@ -1391,7 +1404,7 @@ function rangeResult(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 		if not exact.within(word) then f = f.with(ConversionFails.same(ast.failOverflow))
 		f = f.with(spanFails(p, ms: ms, seen: exact.clamp(word), ty: ty, targetReads: r.reads))
 	end 'reached'
-	rangeFail(r, p: p, ms: ms, e: e, fails: f, why: Unchecked.operation(op.clone(), fails: f.here, node: e, ty: ty))
+	rangeFail(r, p: p, ms: ms, e: e, fails: f, why: Unchecked.operation(op.clone(), fails: f.here, node: e, ty: namedOperationType(r, p: p, ms: ms, e: e, ty: ty)))
 	return exact.clamp(held)
 end 'rangeResult'
 
@@ -1724,7 +1737,8 @@ function rangeFallible(mutates r Ranges, p ast.Project, ms ast.ModuleState, site
 	if not r.probing 'judged'
 		let thrown = fnErrorType(r, p: p, ms: ms)
 		if propagates and thrown != err 'otherError'
-			rangeRaiseFixed(r, p: p, ms: ms, node: tryNode, code: diag.errErrorTypeMismatch, msg: diag.propagateMismatch(nameOfType(p, ms: ms, t: err), enclosing: nameOfType(p, ms: ms, t: thrown)), fix: ownTryFix(r.typing, p: p, ms: ms, fn: r.declared, why: why, site: site))
+			let names = clashTypes(p, ms: ms, a: err, b: thrown)
+			rangeRaiseFixed(r, p: p, ms: ms, node: tryNode, code: diag.errErrorTypeMismatch, msg: diag.propagateMismatch(names.first, enclosing: names.second), fix: ownTryFix(r.typing, p: p, ms: ms, fn: r.declared, why: why, site: site))
 			return
 		end 'otherError'
 		if not propagates and not rangeOneError(r, p: p, ms: ms, at: last, site: site, err: err) then return

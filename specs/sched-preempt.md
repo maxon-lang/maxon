@@ -9,64 +9,61 @@ category: system
 
 ## Documentation
 
-Go does not let one goroutine keep a processor indefinitely. Its monitor thread notices a goroutine that
-has run for 10 ms without passing through the scheduler and asks it to stop: it poisons the goroutine's
-stack guard, so the next function prologue's overflow check fails, and `morestack` sees the poison and
-yields instead of growing (`vendor/go/src/runtime/proc.go`, `retake` and `preemptone`;
-`vendor/go/src/runtime/stack.go`, `newstack`). A CPU-bound green thread here is asked the same way, through
-the prologue check its stack growth already uses, and a thread that reaches no prologue is stopped
-asynchronously at any instruction of user or standard-library code outside an async-unsafe range. A spawn, an `async` call, a service send, an `await` or
-`awaitAny`, and a service taking its next message check the request on entry as well, so two services that
-keep readying each other give up the processor too (`specs/sched-runqueue.md`).
+Go does not let one goroutine keep a processor indefinitely. Its monitor thread notices a goroutine that has run
+for 10 ms without passing through the scheduler and asks it to stop: it poisons the goroutine's stack guard, so the
+next function prologue's check fails and the goroutine yields (`vendor/go/src/runtime/proc.go`, `retake` and
+`preemptone`). A CPU-bound green thread here is asked the same way, through the stack guard check of a function
+prologue, and a thread that reaches no prologue is stopped asynchronously at any instruction of user or
+standard-library code outside an async-unsafe range. A service send, an `await` or `awaitAny`, and a service
+taking its next message check the request on entry as well, so two services that keep readying each other give up
+the processor too (`specs/sched-runqueue.md`). A `spawn` is not such a point: runtime code is never stopped.
 
 `Scheduler.counters().preempts` counts the preemption requests green threads have honoured.
 
-A case that measures a bystander starts its CPU-bound work, then puts `main` to sleep for 20 ms before
-sending the bystander its request. With every processor busy, `main`'s own timer can only fire once a
-spinner gives a processor back, so the measurement cannot pass by a queue order that happens to run the
-bystander first.
+A case that measures a bystander starts its CPU-bound work, then puts `main` to sleep for 20 ms before sending the
+bystander its request. With every processor busy, `main`'s own timer can only fire once a spinner gives a processor
+back, so the measurement cannot pass by a queue order that happens to run the bystander first.
 
-⛔⛔ **A SPINNER ENDS WHEN `main` RELEASES IT, AND `main` RELEASES IT ONLY AFTER THE BYSTANDER HAS ANSWERED.**
-No clock and no amount of work bounds a spinner: its loop reads a `SharedValue` flag that `main` publishes once
-the reply has reached it, so the bystander was answered while every spinner was still running by construction,
-and a handover that never comes leaves the spinner holding its processor and the runner reports the case TIMED
-OUT. A budget cannot be written down instead: a handover costs the retake threshold, a monitor lap and a thread
-stop, and on a host whose own scheduler holds the process off a core those stretch without bound while nothing
-about preemption has changed.
+⛔⛔ **A SPINNER ENDS WHEN `main` RELEASES IT, AND `main` RELEASES IT ONLY AFTER THE BYSTANDER HAS ANSWERED.** No
+clock and no amount of work bounds a spinner: it runs until `main` releases it once the reply has reached it, so
+the bystander was answered while every spinner was still running by construction, and a handover that never comes
+leaves the spinner holding its processor and the runner reports the case TIMED OUT. A budget cannot be written down
+instead: a handover costs the retake threshold, a monitor lap and a thread stop, and on a host whose own scheduler
+holds the process off a core those stretch without bound while nothing about preemption has changed.
 
 ## Tests
 
 <!-- test: sched-preempt.a-cpu-bound-service-yields-to-a-bystander -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 **A SERVICE THAT NEVER WAITS DOES NOT HOLD THE ONLY PROCESSOR FOR EVER.** Every iteration of the spinner passes a
 function prologue, so a preemption request reaches it within one sysmon period. The spinner stops only when
-`main` publishes the release, which it does after the bystander's reply, so the reply is an event inside the
-spinner's run and no wall-clock budget the host's own load can exhaust decides it.
+`main` writes the release word of a `SharedSegment` the spinner mapped in its factory, which it does after the
+bystander's reply, so the reply is an event inside the spinner's run and no wall-clock budget the host's own load
+can exhaust decides it.
 ```maxon
+// native-only: sharedMemory
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ReleaseCell = SharedValue with bool
+let releaseName = "sched-preempt-spinner"
 
 // Recursive, so it is never inlined and every iteration passes a function prologue.
 function step(acc Integer, depth Integer) returns Integer
 	if depth == 0 'leaf'
-		return (acc * 31 + 7) mod 1000003
+		return try (acc * 31 + 7) mod 1000003 otherwise panic("out of range")
 	end 'leaf'
-	return step((acc * 17 + depth) mod 1000003, depth: depth - 1)
+	return step(try (acc * 17 + depth) mod 1000003 otherwise panic("out of range"), depth: try depth - 1 otherwise panic("out of range"))
 end 'step'
 
 service Spinner
-	let released as ReleaseCell
+	let release as SharedSegment
 
-	static function create(released ReleaseCell) returns Self
-		return Self{released: released}
+	static function create() returns Self
+		return Self{release: try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")}
 	end 'create'
 
 	export function spin() returns Integer
 		var acc = 0 as Integer
-		while not self.released.current() 'innerSpin'
+		while (try self.release.readWord(0) otherwise panic("the release word is mapped")) == 0 'innerSpin'
 			var i = 0 as Integer
 			while i < 1000 'burst'
 				acc = step(acc, depth: 4)
@@ -90,15 +87,19 @@ service Bystander
 end 'Bystander'
 
 function main() returns ExitCode
-	let released = ReleaseCell.create(false)
-	let s = spawn Spinner.create(released.clone())
+	let release = try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")
+	let s = spawn Spinner.create()
 	let b = spawn Bystander.create()
 	let spun = try s.spin() otherwise panic("an open mailbox with room takes the send")
 	sleep(20)
 	let p = try await b.ping() otherwise 0
-	released.publish(true)
+	try release.writeWord(0, value: 1) otherwise panic("the release word is mapped")
 	let q = await spun
 	print("ping={p} spun={q > 0} preempted={Scheduler.counters().preempts > 0}\n")
+	s.handle.shutdown()
+	s.wait()
+	b.handle.shutdown()
+	b.wait()
 	return 0
 end 'main'
 ```
@@ -110,19 +111,19 @@ ping=1 spun=true preempted=true
 ```
 
 <!-- test: sched-preempt.preemption-inside-deep-recursion-is-sound -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 **A PREEMPTION CAN LAND ANYWHERE IN A 20,000-FRAME RECURSION**, including at a prologue whose stack must also
 grow. Every pass recomputes a value that flows through every frame and compares it with the first pass, so
 a frame a preemption corrupted shows up as `wrong` above zero. The recurser runs at least `churnRounds` passes
-and then until `main` releases it, which `main` does only after the bystander's reply, so the reply is an event
-inside the churn and no wall-clock budget the host's own load can exhaust decides it. The floor is PASSES and not
-the clock, so a busy host does not quietly buy the corruption check fewer of them.
+and then until `main` writes the release word of a `SharedSegment` it mapped in its factory, which `main` does only
+after the bystander's reply, so the reply is an event inside the churn and no wall-clock budget the host's own load
+can exhaust decides it. The floor is PASSES and not the clock, so a busy host does not quietly buy the corruption
+check fewer of them.
 ```maxon
+// native-only: sharedMemory
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ReleaseCell = SharedValue with bool
+let releaseName = "sched-preempt-recurser"
 
 let churnRounds = 3000
 
@@ -130,25 +131,25 @@ function down(n Integer, acc Integer) returns Integer
 	if n == 0 'bottom'
 		return acc
 	end 'bottom'
-	return down(n - 1, acc: (acc * 31 + n) mod 1000003)
+	return down(try n - 1 otherwise panic("out of range"), acc: try (acc * 31 + n) mod 1000003 otherwise panic("out of range"))
 end 'down'
 
 service Recurser
-	let released as ReleaseCell
+	let release as SharedSegment
 
-	static function create(released ReleaseCell) returns Self
-		return Self{released: released}
+	static function create() returns Self
+		return Self{release: try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")}
 	end 'create'
 
 	export function churn(rounds Integer) returns Integer
 		let expected = down(20000, acc: 1)
 		var wrong = 0 as Integer
 		var r = 0 as Integer
-		while r < rounds or not self.released.current() 'innerChurn'
+		while r < rounds or (try self.release.readWord(0) otherwise panic("the release word is mapped")) == 0 'innerChurn'
 			if down(20000, acc: 1) != expected 'differs'
-				wrong = wrong + 1
+				wrong = try wrong + 1 otherwise panic("out of range")
 			end 'differs'
-			r = r + 1
+			r = try r + 1 otherwise panic("out of range")
 		end 'innerChurn'
 		return wrong
 	end 'churn'
@@ -167,15 +168,19 @@ service Bystander
 end 'Bystander'
 
 function main() returns ExitCode
-	let released = ReleaseCell.create(false)
-	let r = spawn Recurser.create(released.clone())
+	let release = try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")
+	let r = spawn Recurser.create()
 	let b = spawn Bystander.create()
 	let churned = try r.churn(churnRounds) otherwise panic("an open mailbox with room takes the send")
 	sleep(20)
 	let p = try await b.ping() otherwise 0
-	released.publish(true)
+	try release.writeWord(0, value: 1) otherwise panic("the release word is mapped")
 	let wrong = await churned
 	print("ping={p} wrong={wrong}\n")
+	r.handle.shutdown()
+	r.wait()
+	b.handle.shutdown()
+	b.wait()
 	return 0
 end 'main'
 ```
@@ -187,13 +192,13 @@ ping=1 wrong=0
 ```
 
 <!-- test: sched-preempt.as-many-spinners-as-processors-cannot-starve-another -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 4 -->
 **EVERY PROCESSOR BUSY WITH A SPINNER, AND `main` AND ONE MORE SERVICE STILL GET A TURN.** No processor is ever
-idle, so only a preemption hands one over. Every spinner stops only when `main` publishes the release, which it
-does after the bystander's reply, so the bystander was answered while every processor was still busy by
-construction, and a handover that never comes is a TIMEOUT.
+idle, so only a preemption hands one over. Every spinner maps the one release word in its factory and stops only
+when `main` writes it, which `main` does after the bystander's reply, so the bystander was answered while every
+processor was still busy by construction, and a handover that never comes is a TIMEOUT.
 ```maxon
+// native-only: sharedMemory
 typealias Integer = int(i64.min to i64.max)
 
 typealias SpinnerHandleArray = Array with Spinner.owner
@@ -202,27 +207,26 @@ typealias ReplyPromise = Promise with Integer
 
 typealias ReplyPromiseArray = Array with ReplyPromise
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ReleaseCell = SharedValue with bool
+let releaseName = "sched-preempt-spinners"
 
 // Recursive, so it is never inlined and every iteration passes a function prologue.
 function step(acc Integer, depth Integer) returns Integer
 	if depth == 0 'leaf'
-		return (acc * 31 + 7) mod 1000003
+		return try (acc * 31 + 7) mod 1000003 otherwise panic("out of range")
 	end 'leaf'
-	return step((acc * 17 + depth) mod 1000003, depth: depth - 1)
+	return step(try (acc * 17 + depth) mod 1000003 otherwise panic("out of range"), depth: try depth - 1 otherwise panic("out of range"))
 end 'step'
 
 service Spinner
-	let released as ReleaseCell
+	let release as SharedSegment
 
-	static function create(released ReleaseCell) returns Self
-		return Self{released: released}
+	static function create() returns Self
+		return Self{release: try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")}
 	end 'create'
 
 	export function spin() returns Integer
 		var acc = 0 as Integer
-		while not self.released.current() 'innerSpin'
+		while (try self.release.readWord(0) otherwise panic("the release word is mapped")) == 0 'innerSpin'
 			var i = 0 as Integer
 			while i < 1000 'burst'
 				acc = step(acc, depth: 4)
@@ -246,16 +250,16 @@ service Bystander
 end 'Bystander'
 
 function main() returns ExitCode
-	let released = ReleaseCell.create(false)
+	let release = try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")
 	var spinners = SpinnerHandleArray.create(0)
 	var i = 0 as Count
 	while i < Scheduler.processorCount() 'spawnEach'
-		let spinner = spawn Spinner.create(released.clone())
+		let spinner = spawn Spinner.create()
 		spinners.push(spinner)
 		i = i + 1
 	end 'spawnEach'
 	let b = spawn Bystander.create()
-	let spun = ReplyPromiseArray.create(0)
+	var spun = ReplyPromiseArray.create(0)
 	var k = 0 as Count
 	while k < spinners.count() 'sendEach'
 		let s = (try spinners.get(k as Count) otherwise panic("spinners.get out of range at {k}: bounded by the pushes above")).handle
@@ -264,16 +268,22 @@ function main() returns ExitCode
 	end 'sendEach'
 	sleep(20)
 	let p = try await b.ping() otherwise 0
-	released.publish(true)
+	try release.writeWord(0, value: 1) otherwise panic("the release word is mapped")
 	var ran = 0 as Count
 	while spun.count() > 0 'collect'
-		let r = try spun.pop() otherwise panic("spun.pop on a non-empty array")
+		let r = spun.pop()
 		let q = await r
 		if q > 0 'spun'
-			ran = ran + 1
+			ran = try ran + 1 otherwise panic("out of range")
 		end 'spun'
 	end 'collect'
 	print("spinners={ran == spinners.count()} ping={p}\n")
+	for owner in spinners.drain() 'endSpinners'
+		owner.handle.shutdown()
+		owner.wait()
+	end 'endSpinners'
+	b.handle.shutdown()
+	b.wait()
 	return 0
 end 'main'
 ```
@@ -285,7 +295,6 @@ spinners=true ping=1
 ```
 
 <!-- test: sched-preempt.a-preempted-coroutine-resumes-before-its-strand-does-anything-else -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 **A PREEMPTION TAKES THE PROCESSOR, NEVER THE TURN.** A coroutine gives up its green thread only where it
 waits (`async` is a coroutine, not a thread), so its owner and its siblings may observe what it wrote only
@@ -299,19 +308,21 @@ cores put the first request 330 to 965 ms after the spin began, and a fixed 150 
 at all in 57 of 60 runs). The wait has no bound, so a preemption that never comes leaves `busy` spinning and the
 runner reports the case TIMED OUT. One ATTEMPT owns its disturbance: a host that holds the
 process off a core for most of those 30 ms leaves `busy` still at its own `sleep(1)` when `main`'s
-deadline comes due, `__gt_timer_check` fires what is due in `(deadline, seq)` order, and
-`__gt_ready_locked` puts a woken OWNER at the FRONT of its strand queue and a woken coroutine at the
-back — so `main` runs ahead of a `busy` that has not started and reads 0, having exercised nothing.
+deadline comes due, and the timers fire what is due in deadline order, so `main` runs ahead of a `busy` that has
+not started and reads 0, having exercised nothing.
 `seenByOwner == 0 and seenBySibling == 2` is that trace and nothing else, so an attempt matching it is
 discarded and retried; a 1 in either reading is the regression this case exists for, reaches the print
 and reddens the pinned line, so the retry is not a tolerance. `seenBySibling` is never the 0: `nap` is
 enqueued behind `busy` at its `async`, holds the later of the two deadlines so pop-min wakes `busy`
 first, and `busy` never waits once started. `attemptCap` is a time budget, every attempt paying the
-full spin, and exhausting it prints its own non-matching line and exits 3. `preempted` is set by `busy`
-itself from `Scheduler.counters().preempts` read against a baseline taken once the deadlines are due: the
+full spin, and exhausting it prints its own non-matching line and exits 3. `preempted` is the word `busy`
+itself sets from `Scheduler.counters().preempts` read against a baseline taken once the deadlines are due: the
 counter is process-global and monotonic, so a baseline taken any earlier would count a preemption that
-came before `main` and `nap` were runnable, which exercises nothing.
+came before `main` and `nap` were runnable, which exercises nothing. The phase and the preemption flag are two
+words of one `SharedSegment` that `main` publishes and each coroutine maps by name: the one memory a coroutine
+that never waits and its siblings share.
 ```maxon
+// native-only: sharedMemory
 typealias Integer = int(i64.min to i64.max)
 
 let attemptCap = 8
@@ -320,70 +331,74 @@ let spinFloorMs = 150
 
 let deadlinesDueMs = 35
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias PhaseCell = SharedValue with Integer
+let cellsName = "sched-preempt-cells"
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias HonouredCell = SharedValue with bool
+let phaseWord = 0
+
+let honouredWord = 8
 
 // Recursive, so it is never inlined and every iteration passes a function prologue.
 function step(acc Integer, depth Integer) returns Integer
 	if depth == 0 'leaf'
-		return (acc * 31 + 7) mod 1000003
+		return try (acc * 31 + 7) mod 1000003 otherwise panic("out of range")
 	end 'leaf'
-	return step((acc * 17 + depth) mod 1000003, depth: depth - 1)
+	return step(try (acc * 17 + depth) mod 1000003 otherwise panic("out of range"), depth: try depth - 1 otherwise panic("out of range"))
 end 'step'
 
-function busy(phase PhaseCell, honoured HonouredCell) returns Integer
+function busy() returns Integer
+	let cells = try SharedSegment.create(cellsName, bytes: 64) otherwise panic("the cells cannot be mapped")
 	sleep(1)
-	phase.publish(1 as Integer)
+	try cells.writeWord(phaseWord, value: 1) otherwise panic("the phase word is mapped")
 	let start = Clock.nowMs()
 	var acc = 0 as Integer
 	var elapsed = 0 as Integer
 	var baseline = Scheduler.counters().preempts
 	var baselined = false
-	while elapsed < spinFloorMs or not honoured.current() 'spin'
+	while elapsed < spinFloorMs or (try cells.readWord(honouredWord) otherwise panic("the honoured word is mapped")) == 0 'spin'
 		var i = 0 as Integer
 		while i < 1000 'burst'
 			acc = step(acc, depth: 4)
 			i = i + 1
 		end 'burst'
-		elapsed = Clock.elapsedMs(start) as Integer
+		elapsed = try Clock.elapsedMs(start) as Integer otherwise panic("out of range")
 		if elapsed >= deadlinesDueMs 'deadlinesDue'
 			let now = Scheduler.counters().preempts
 			if not baselined 'firstLook'
 				baseline = now
 				baselined = true
 			end 'firstLook' else if now > baseline 'honouredAfterDue'
-				honoured.publish(true)
+				try cells.writeWord(honouredWord, value: 1) otherwise panic("the honoured word is mapped")
 			end 'honouredAfterDue'
 		end 'deadlinesDue'
 	end 'spin'
-	phase.publish(2 as Integer)
+	try cells.writeWord(phaseWord, value: 2) otherwise panic("the phase word is mapped")
 	return acc mod 2 + 1
 end 'busy'
 
-function nap(phase PhaseCell) returns Integer
+function nap() returns Integer
+	let cells = try SharedSegment.create(cellsName, bytes: 64) otherwise panic("the cells cannot be mapped")
 	sleep(30)
-	return phase.current()
+	return try cells.readWord(phaseWord) otherwise panic("the phase word is mapped")
 end 'nap'
 
 function main() returns ExitCode
 	var tries = 0 as Integer
 	while tries < attemptCap 'attempts'
 		tries = tries + 1
-		let phase = PhaseCell.create(0 as Integer)
-		let honoured = HonouredCell.create(false)
-		let a = async busy(phase.clone(), honoured: honoured.clone())
-		let b = async nap(phase.clone())
+		let cells = try SharedSegment.create(cellsName, bytes: 64) otherwise panic("the cells cannot be mapped")
+		try cells.writeWord(phaseWord, value: 0) otherwise panic("the phase word is mapped")
+		try cells.writeWord(honouredWord, value: 0) otherwise panic("the honoured word is mapped")
+		let a = async busy()
+		let b = async nap()
 		sleep(30)
-		let seenByOwner = phase.current()
+		let seenByOwner = try cells.readWord(phaseWord) otherwise panic("the phase word is mapped")
 		let q = await a
 		let seenBySibling = await b
 		if seenByOwner == 0 and seenBySibling == 2 'neverStarted'
 			continue
 		end 'neverStarted'
-		print("owner={seenByOwner} sibling={seenBySibling} busy={q > 0} preempted={honoured.current()}\n")
+		let honoured = (try cells.readWord(honouredWord) otherwise panic("the honoured word is mapped")) == 1
+		print("owner={seenByOwner} sibling={seenBySibling} busy={q > 0} preempted={honoured}\n")
 		return 0
 	end 'attempts'
 	print("busy had not started in {attemptCap} attempts\n")
@@ -485,40 +500,39 @@ wrong=0 preempted=true
 ```
 
 <!-- test: sched-preempt.a-call-free-loop-is-preempted-anyway -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 **A LOOP THAT CALLS NOTHING STILL GIVES UP ITS PROCESSOR.** A request written into the stack guard is read
 only by a function that reserves a frame, so this spinner never reads one; the thread has to be stopped where
 it is instead. `main` sleeps before sending the bystander its request, so the bystander cannot answer early by
-some queue order, and the spinner stops only when `main` publishes the release after the bystander's reply, so
-the reply is an event inside the spin rather than a race against a wall-clock budget. The one call the spinner
-makes is the release read, once per `chunkSteps` steps: it is `__shv_current`, a runtime function that reserves
-no frame a stack guard is read in, so it is no prologue a request could be taken at.
+some queue order, and the spinner stops only when `main` writes the release word after the bystander's reply, so
+the reply is an event inside the spin rather than a race against a wall-clock budget. The one thing the spinner
+reads outside its arithmetic is that release word, once per `chunkSteps` steps, and `readWord` is a plain load the
+compiler inlines into the loop, so the body enters no function at all and no prologue could take a request.
 ```maxon
+// native-only: sharedMemory
 typealias Integer = int(i64.min to i64.max)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ReleaseCell = SharedValue with bool
+let releaseName = "sched-preempt-call-free"
 
 let chunkSteps = 1000000
 
 service Spinner
-	let released as ReleaseCell
+	let release as SharedSegment
 
-	static function create(released ReleaseCell) returns Self
-		return Self{released: released}
+	static function create() returns Self
+		return Self{release: try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")}
 	end 'create'
 
-	// ⛔ NO CALL BUT THE RELEASE READ IN THE LOOP, which is the whole point: a poisoned stack guard is read by
-	// a function that reserves a frame, and this body never enters one.
+	// ⛔ NO CALL IN THE LOOP, which is the whole point: the release read inlines to a load, and a poisoned
+	// stack guard is read by a function that reserves a frame, which this body never enters.
 	export function spin() returns Integer
 		var acc = 0 as Integer
 		var i = 0 as Integer
-		while not self.released.current() 'innerSpin'
+		while (try self.release.readWord(0) otherwise panic("the release word is mapped")) == 0 'innerSpin'
 			var k = 0 as Integer
 			while k < chunkSteps 'chunk'
-				acc = (acc * 31 + i) mod 1000003
-				i = i + 1
+				acc = try (acc * 31 + i) mod 1000003 otherwise panic("out of range")
+				i = try i + 1 otherwise panic("out of range")
 				k = k + 1
 			end 'chunk'
 		end 'innerSpin'
@@ -539,15 +553,19 @@ service Bystander
 end 'Bystander'
 
 function main() returns ExitCode
-	let released = ReleaseCell.create(false)
-	let s = spawn Spinner.create(released.clone())
+	let release = try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")
+	let s = spawn Spinner.create()
 	let b = spawn Bystander.create()
 	let spun = try s.spin() otherwise panic("an open mailbox with room takes the send")
 	sleep(20)
 	let p = try await b.ping() otherwise 0
-	released.publish(true)
+	try release.writeWord(0, value: 1) otherwise panic("the release word is mapped")
 	let q = await spun
 	print("ping={p} spun={q > 0} preempted={Scheduler.counters().preempts > 0}\n")
+	s.handle.shutdown()
+	s.wait()
+	b.handle.shutdown()
+	b.wait()
 	return 0
 end 'main'
 ```
@@ -559,14 +577,14 @@ ping=1 spun=true preempted=true
 ```
 
 <!-- test: sched-preempt.every-processor-in-a-call-free-loop-still-yields -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 4 -->
 **ONE CALL-FREE SPINNER PER PROCESSOR, AND A FIFTH SERVICE STILL GETS A TURN.** No processor is ever idle and
-no spinner ever reaches a prologue, so only stopping a thread where it runs hands one over. Every spinner stops
-only when `main` publishes the release, which it does after the bystander's reply, so the bystander was answered
-while every processor was still busy by construction, and a handover that never comes is a TIMEOUT. The one call
-a spinner makes is the release read, as in the previous case.
+no spinner ever reaches a prologue, so only stopping a thread where it runs hands one over. Every spinner maps the
+one release word in its factory and stops only when `main` writes it, which `main` does after the bystander's
+reply, so the bystander was answered while every processor was still busy by construction, and a handover that never
+comes is a TIMEOUT. The one thing a spinner reads outside its arithmetic is the release word, as in the previous case.
 ```maxon
+// native-only: sharedMemory
 typealias Integer = int(i64.min to i64.max)
 
 typealias SpinnerHandleArray = Array with Spinner.owner
@@ -575,28 +593,27 @@ typealias ReplyPromise = Promise with Integer
 
 typealias ReplyPromiseArray = Array with ReplyPromise
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ReleaseCell = SharedValue with bool
+let releaseName = "sched-preempt-each"
 
 let chunkSteps = 1000000
 
 service Spinner
-	let released as ReleaseCell
+	let release as SharedSegment
 
-	static function create(released ReleaseCell) returns Self
-		return Self{released: released}
+	static function create() returns Self
+		return Self{release: try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")}
 	end 'create'
 
-	// ⛔ NO CALL BUT THE RELEASE READ IN THE LOOP, which is the whole point: a poisoned stack guard is read by
-	// a function that reserves a frame, and this body never enters one.
+	// ⛔ NO CALL IN THE LOOP, which is the whole point: the release read inlines to a load, and a poisoned
+	// stack guard is read by a function that reserves a frame, which this body never enters.
 	export function spin() returns Integer
 		var acc = 0 as Integer
 		var i = 0 as Integer
-		while not self.released.current() 'innerSpin'
+		while (try self.release.readWord(0) otherwise panic("the release word is mapped")) == 0 'innerSpin'
 			var k = 0 as Integer
 			while k < chunkSteps 'chunk'
-				acc = (acc * 31 + i) mod 1000003
-				i = i + 1
+				acc = try (acc * 31 + i) mod 1000003 otherwise panic("out of range")
+				i = try i + 1 otherwise panic("out of range")
 				k = k + 1
 			end 'chunk'
 		end 'innerSpin'
@@ -617,16 +634,16 @@ service Bystander
 end 'Bystander'
 
 function main() returns ExitCode
-	let released = ReleaseCell.create(false)
+	let release = try SharedSegment.create(releaseName, bytes: 64) otherwise panic("the release word cannot be mapped")
 	var spinners = SpinnerHandleArray.create(0)
 	var i = 0 as Count
 	while i < Scheduler.processorCount() 'spawnEach'
-		let spinner = spawn Spinner.create(released.clone())
+		let spinner = spawn Spinner.create()
 		spinners.push(spinner)
 		i = i + 1
 	end 'spawnEach'
 	let b = spawn Bystander.create()
-	let spun = ReplyPromiseArray.create(0)
+	var spun = ReplyPromiseArray.create(0)
 	var k = 0 as Count
 	while k < spinners.count() 'sendEach'
 		let s = (try spinners.get(k as Count) otherwise panic("spinners.get out of range at {k}: bounded by the pushes above")).handle
@@ -635,16 +652,22 @@ function main() returns ExitCode
 	end 'sendEach'
 	sleep(20)
 	let p = try await b.ping() otherwise 0
-	released.publish(true)
+	try release.writeWord(0, value: 1) otherwise panic("the release word is mapped")
 	var ran = 0 as Count
 	while spun.count() > 0 'collect'
-		let r = try spun.pop() otherwise panic("spun.pop on a non-empty array")
+		let r = spun.pop()
 		let q = await r
 		if q > 0 'spun'
-			ran = ran + 1
+			ran = try ran + 1 otherwise panic("out of range")
 		end 'spun'
 	end 'collect'
 	print("spinners={ran == spinners.count()} ping={p}\n")
+	for owner in spinners.drain() 'endSpinners'
+		owner.handle.shutdown()
+		owner.wait()
+	end 'endSpinners'
+	b.handle.shutdown()
+	b.wait()
 	return 0
 end 'main'
 ```
@@ -980,25 +1003,25 @@ first=1 sum=6
 0
 ```
 
-<!-- test: sched-preempt.a-loop-that-only-spawns-is-preempted-at-a-spawn -->
-<!-- skip: scheduler difference: a spawn is not a preemption point, since runtime code is never stopped, so the loop is preempted only where timing happens to stop it elsewhere and the test passes by chance (docs/DIFFERENCES.md: the scheduler's preemption and wake points) -->
+<!-- test: sched-preempt.a-loop-that-only-spawns-is-preempted-before-its-first-await -->
 <!-- procs: 1 -->
-**A `main` THAT ONLY SPAWNS AND SENDS IS ASKED TO YIELD AT A `spawn`.** A spawn is a preemption point, as
-Go's `newproc` is: it is not `nosplit`, so a pending request lands at the next `go` statement. The loop below
-spends its time in the spawn and the send, so without that point no spawned service runs at one processor
-until `main` parks in its first `await`. 100,000 spawns take far longer than the monitor's 10 ms on any host,
-so the counters are read once, right after the loop and before the first `await`: `preempted` is a request
-`main` honoured inside the loop, and `ran` is a record given back — a service whose handle `main` dropped
-answers its one message and exits. Each is a single boolean, never a count, so a fast or a slow host prints
-the same line; `sum` checks every reply was produced.
+**A `main` THAT ONLY SPAWNS AND SENDS IS STILL ASKED TO YIELD, THOUGH A `spawn` IS NOT WHERE.** Runtime code is never
+stopped, so the request lands in the loop's own code between one spawn and the next, and until it does no spawned
+service runs at one processor: `main` has not parked. The loop spawns and sends until a preemption has been
+honoured, so the hold is the preemption itself and neither a count nor a clock: a loop that is never preempted keeps
+spawning until the runner reports the case TIMED OUT. The counters are read once, right after the loop and before the
+first `await`: `ran` says a service ran while `main` was still spawning, which only a yield of the one processor
+allowed, and `sum` checks that every reply was produced. Each is a single boolean, never a count, so a fast or a slow
+host prints the same line.
 ```maxon
+// native-only: scheduler
 typealias Integer = int(i64.min to i64.max)
 
 typealias ReplyPromise = Promise with Integer
 
 typealias ReplyPromiseArray = Array with ReplyPromise
 
-let spawnCount = 100000
+typealias OwnerArray = Array with Doubler.owner
 
 service Doubler
 	var index as Integer
@@ -1008,28 +1031,38 @@ service Doubler
 	end 'create'
 
 	export function doubled() returns Integer
-		return self.index * 2
+		return try self.index * 2 otherwise panic("out of range")
 	end 'doubled'
 end 'Doubler'
 
 function main() returns ExitCode
 	var replies = ReplyPromiseArray.create(0)
-	replies.reserve(spawnCount)
-	for index in 0 upto spawnCount 'spawnDoublers'
-		let doubler = spawn Doubler.create(index as Integer)
+	var owners = OwnerArray.create(0)
+	var spawned = 0 as Integer
+	while Scheduler.counters().preempts == 0 'spawnDoublers'
+		let doubler = spawn Doubler.create(spawned)
 		replies.push(try doubler.doubled() otherwise panic("a fresh doubler takes its only message"))
+		owners.push(doubler)
+		spawned = try spawned + 1 otherwise panic("out of range")
 	end 'spawnDoublers'
+
 	let afterSpawns = Scheduler.counters()
 	var sum = 0 as Integer
 	for reply in replies.drain() 'awaitDoublers'
-		sum = sum + (await reply)
+		sum = try sum + (await reply) otherwise panic("out of range")
 	end 'awaitDoublers'
-	print("preempted={afterSpawns.preempts > 0} ran={afterSpawns.recycledThreads > 0} sum={sum}\n")
+
+	let expected = try spawned * (spawned - 1) otherwise panic("out of range")
+	print("preempted={afterSpawns.preempts > 0} ran={afterSpawns.recycledThreads > 0} sum={sum == expected}\n")
+	for owner in owners.drain() 'endDoublers'
+		owner.handle.shutdown()
+		owner.wait()
+	end 'endDoublers'
 	return 0
 end 'main'
 ```
 ```stdout
-preempted=true ran=true sum=9999900000
+preempted=true ran=true sum=true
 ```
 ```exitcode
 0

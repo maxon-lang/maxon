@@ -1,18 +1,19 @@
 ---
 feature: regions-tied
 status: experimental
-keywords: [async, promise, tied, await, drain, mutable isolated, for, iterator]
+keywords: [async, promise, tied, await, drain, mutates, for, iterator]
 category: semantics
 ---
 
-# Tied promises and the B-era rulings no stage named
+# Tied promises and the parameters that lend
 
 ## Documentation
 
-An `async` call that takes mutable data produces a tied promise: it lives in a local, is awaited
+An `async` call that is given a place to read or write produces a tied promise: it lives in a local, is awaited
 unconditionally before the function returns, and is never returned, held in a field or container, captured,
-sent, or passed to a parameter the callee keeps. A `mutable isolated` parameter may be opened, swapped or
-replaced in the callee but never moved out or aliased. The array a `for` drains is read-only in the loop body.
+sent, or passed to a parameter the callee keeps. A `mutates` parameter may be read, written and handed on to
+another `mutates` parameter in the callee but never moved out or aliased. The array a `for` loop walks, or that
+`.drain()` drains, is borrowed by the loop and cannot be changed in its body.
 
 ## Tests
 
@@ -159,9 +160,8 @@ end 'main'
 error E3212: specs/regions-tied/a-tied-promise-held-in-a-field-is-refused.maxon:30:24: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
-<!-- test: a-mutable-isolated-parameter-moved-out-of-the-callee-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `mutable isolated` parameter is by reference, so the callee may not move it out: the caller's variable would name a region another owner holds.
+<!-- test: a-mutates-parameter-moved-out-of-the-callee-is-refused -->
+A `mutates` parameter lends the caller's variable, so the callee may not move it out into its result: the caller's variable would be left without its value.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -179,44 +179,39 @@ function takeOut(mutates box Box) returns Box
 end 'takeOut'
 
 function main() returns ExitCode
-	var box = Box.create(1) as Box
+	var box = Box.create(1)
 	let taken = takeOut(box)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3202: <fragment>:13:2: a `mutable isolated` parameter is by reference: the callee may open, swap or replace it but never move it out, alias it, store it or pass it on, because the caller's variable would then name a region another owner holds
+error E3900: <fragment>:13:9: 'box' is borrowed, not owned, so it cannot be moved into the return value; use 'box.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-for-loop-over-a-plain-array-may-push-to-it -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-A `for` over a plain array that the loop pushes to is accepted; the iterator holds its buffer and re-checks the count.
+<!-- test: a-push-in-a-conditional-to-the-array-a-for-loop-walks-is-refused -->
+A `for` over an array holds the array while the body runs, so a push to it inside a conditional of the body is refused.
 
 ```maxon
 typealias LineArray = Array with String
 
 function main() returns ExitCode
-	let items = LineArray.create(0)
+	var items = LineArray.create(0)
 	items.push("a")
 	for item in items 'each'
 		if items.count() < 3 'grow'
-			items.push(item)
+			items.push(item.clone())
 		end 'grow'
 	end 'each'
 	print("{items.count()}\n")
 	return 0
 end 'main'
 ```
-```stdout
-3
-```
-```exitcode
-0
+```maxoncstderr
+error E3186: <fragment>:9:4: 'items' is borrowed by the enclosing loop over 'items', which lends its elements while the body runs; loop over a copy: 'for x in items.clone()', or change it after the loop
 ```
 
-<!-- test: the-array-a-for-loop-drains-is-read-only-in-the-body -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-`for` drains `pending`, moving each promise out, so a push to `pending` inside the body writes the array the loop is draining.
+<!-- test: a-push-to-the-array-a-drain-loop-walks-is-refused -->
+`pending.drain()` moves each promise out of `pending` while the body runs, so a push to `pending` inside the body is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -233,7 +228,7 @@ end 'tick'
 function main() returns ExitCode
 	var pending = PromiseArray.create(0)
 	pending.push(async tick())
-	for p in pending 'drain'
+	for p in pending.drain() 'drain'
 		pending.push(async tick())
 		let n = await p
 		print("{n}\n")
@@ -242,7 +237,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:16:11: cannot write through a read-only value while 'drain' drains it
+error E3186: <fragment>:17:3: 'pending' is drained by the enclosing loop over 'pending.drain()', which moves its elements out while the body runs, so 'pending' cannot be used here; use it after the loop
 ```
 
 <!-- test: a-tied-promise-awaited-before-the-function-returns-is-accepted -->
@@ -385,9 +380,8 @@ end 'main'
 error E3212: specs/regions-tied/a-tied-promise-pushed-into-an-array-is-refused.maxon:25:15: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
-<!-- test: a-conditional-await-does-not-drain-a-tied-promise -->
-<!-- skip: language difference: a let parameter is a read-only place, so the converted callee takes the row as mutates, and the caller's read of it while the coroutine holds it is E3102 before the exit that maxon refuses (docs/DIFFERENCES.md: a let is read-only) -->
-The `await` runs in one `cond` arm only, so on the other path the function returns with the coroutine still holding `row`.
+<!-- test: a-conditional-await-of-a-tied-promise-is-refused -->
+The `await` runs in one arm of an `if` only, so on the other path the function returns with the coroutine still holding `row`; the condition's read of `row` while the coroutine holds it is refused too.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -400,14 +394,14 @@ type Row
 	end 'create'
 end 'Row'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	sleep(1)
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
 function main() returns ExitCode
-	let row = Row.create(1)
+	var row = Row.create(1)
 	let later = async bump(row)
 	if row.n > 5 'sometimes'
 		let n = await later
@@ -417,12 +411,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:22:2: this exit leaves the tied promise of the `async` call at 20:20 neither awaited nor cancelled: `await` it or call `.cancel()` on it before this exit
+error E3102: <fragment>:21:5: use of moved value 'row': it is lent to the coroutine of the `async` call at 20:14 until that promise is awaited or cancelled
+error E3212: <fragment>:25:2: this exit leaves 'later' neither awaited nor cancelled, and the coroutine of the `async` call at 20:14 still holds the data it was given: `await later` or call `later.cancel()` before this exit
 ```
 
 <!-- test: a-function-that-writes-the-drained-array-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`grow` pushes to the array `drain` is draining, so the call inside the body is refused.
+`grow` pushes to the array `pending.drain()` is draining, so handing it the array inside the body is refused.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -436,14 +430,14 @@ function tick() returns Tally
 	return 1
 end 'tick'
 
-function grow(items PromiseArray)
+function grow(mutates items PromiseArray)
 	items.push(async tick())
 end 'grow'
 
 function main() returns ExitCode
 	var pending = PromiseArray.create(0)
 	pending.push(async tick())
-	for p in pending 'drain'
+	for p in pending.drain() 'drain'
 		grow(pending)
 		let n = await p
 		print("{n}\n")
@@ -452,12 +446,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:20:8: 'grow' needs a writable parameter 'items' at line 12; 'pending' is read-only while 'drain' is open
+error E3186: <fragment>:21:8: 'pending' is drained by the enclosing loop over 'pending.drain()', which moves its elements out while the body runs, so 'pending' cannot be used here; use it after the loop
 ```
 
 <!-- test: clearing-the-drained-array-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The body clears the array it drains, which is a write the loop does not allow.
+The body clears the array `pending.drain()` is draining, which the loop does not allow.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -474,7 +467,7 @@ end 'tick'
 function main() returns ExitCode
 	var pending = PromiseArray.create(0)
 	pending.push(async tick())
-	for p in pending 'drain'
+	for p in pending.drain() 'drain'
 		pending.clear()
 		let n = await p
 		print("{n}\n")
@@ -483,12 +476,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3207: <fragment>:16:3: 'clear' needs a writable receiver at line 306; 'pending' is read-only while 'drain' is open
+error E3186: <fragment>:17:3: 'pending' is drained by the enclosing loop over 'pending.drain()', which moves its elements out while the body runs, so 'pending' cannot be used here; use it after the loop
 ```
 
-<!-- test: a-mutable-isolated-parameter-aliased-by-a-let-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `mutable isolated` parameter is by reference, so binding it to a second name aliases a region the caller still owns.
+<!-- test: a-mutates-parameter-bound-to-a-let-is-refused -->
+A `mutates` parameter lends the caller's variable, so binding it to a second name would move it out of the caller's variable.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -507,18 +499,17 @@ function alias(mutates box Box) returns Tally
 end 'alias'
 
 function main() returns ExitCode
-	var box = Box.create(1) as Box
+	var box = Box.create(1)
 	print("{alias(box)}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3202: <fragment>:13:14: a `mutable isolated` parameter is by reference: the callee may open, swap or replace it but never move it out, alias it, store it or pass it on, because the caller's variable would then name a region another owner holds
+error E3900: <fragment>:13:14: 'box' is borrowed, not owned, so it cannot be moved into variable 'other'; use 'box.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-mutable-isolated-parameter-pushed-into-an-array-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Pushing the `mutable isolated` parameter into an array moves it out of the caller's variable.
+<!-- test: a-mutates-parameter-pushed-into-an-array-is-refused -->
+Pushing a `mutates` parameter into an array would move it out of the caller's variable.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -533,24 +524,23 @@ end 'Box'
 
 typealias BoxArray = Array with Box
 
-function stash(mutates box Box, all BoxArray)
+function stash(mutates box Box, mutates all BoxArray)
 	all.push(box)
 end 'stash'
 
 function main() returns ExitCode
-	var box = Box.create(1) as Box
+	var box = Box.create(1)
 	var all = BoxArray.create(0)
 	stash(box, all: all)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3202: <fragment>:15:11: a `mutable isolated` parameter is by reference: the callee may open, swap or replace it but never move it out, alias it, store it or pass it on, because the caller's variable would then name a region another owner holds
+error E3900: <fragment>:15:11: 'box' is borrowed, not owned, so it cannot be moved into parameter 'value'; use 'box.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-mutable-isolated-parameter-passed-to-a-keeping-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-`adopt` takes its `isolated` parameter by move, so handing it the caller's by-reference region would give two owners.
+<!-- test: a-mutates-parameter-passed-to-a-consuming-parameter-is-refused -->
+`adopt` takes its parameter `consumes`, so handing it the `mutates` parameter of `relay` would move it out of the caller's variable.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -572,18 +562,17 @@ function relay(mutates box Box) returns Tally
 end 'relay'
 
 function main() returns ExitCode
-	var box = Box.create(1) as Box
+	var box = Box.create(1)
 	print("{relay(box)}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3202: <fragment>:17:15: a `mutable isolated` parameter is by reference: the callee may open, swap or replace it but never move it out, alias it, store it or pass it on, because the caller's variable would then name a region another owner holds
+error E3900: <fragment>:17:15: 'box' is borrowed, not owned, so it cannot be moved into parameter 'box'; use 'box.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-mutable-isolated-parameter-stored-in-a-field-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-Storing the `mutable isolated` parameter in a field leaves the caller's variable naming a region the field now owns.
+<!-- test: a-mutates-parameter-stored-in-a-field-is-refused -->
+Storing a `mutates` parameter in a field would move it out of the caller's variable.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -603,55 +592,24 @@ type Shelf
 		return Self{held: Box.create(0)}
 	end 'create'
 
-	function keep(mutates box Box)
+	function keep(mutates self, mutates box Box)
 		self.held = box
 	end 'keep'
 end 'Shelf'
 
 function main() returns ExitCode
 	var shelf = Shelf.create()
-	var box = Box.create(1) as Box
+	var box = Box.create(1)
 	shelf.keep(box)
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3202: <fragment>:20:15: a `mutable isolated` parameter is by reference: the callee may open, swap or replace it but never move it out, alias it, store it or pass it on, because the caller's variable would then name a region another owner holds
-```
-
-<!-- test: the-array-a-for-loop-drains-is-read-only-for-unique-elements -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-`for` moves each `Ticket` out of `tickets`, so a push to `tickets` inside the body writes the array being drained.
-
-```maxon
-typealias Serial = int(0 to u64.max)
-
-type Ticket is noncopyable
-	export var serial as Serial
-
-	static function create(serial Serial) returns Self
-		return Self{serial: serial}
-	end 'create'
-end 'Ticket'
-
-typealias TicketArray = Array with Ticket
-
-function main() returns ExitCode
-	var tickets = TicketArray.create(0)
-	tickets.push(Ticket.create(1))
-	for ticket in tickets 'drain'
-		tickets.push(Ticket.create(2))
-		print("{ticket.serial}\n")
-	end 'drain'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3197: <fragment>:19:11: cannot write through a read-only value while 'drain' drains it
+error E3900: <fragment>:20:15: 'box' is borrowed, not owned, so it cannot be moved into field 'held'; use 'box.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-mutable-isolated-parameter-relayed-to-a-mutable-isolated-parameter-is-accepted -->
-Passing the by-reference region on to another `mutable isolated` parameter lends it again; nothing is moved out, aliased or kept.
+Passing a `mutates` parameter on to another `mutates` parameter lends it again; nothing is moved out, aliased or kept.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -686,7 +644,7 @@ end 'main'
 ```
 
 <!-- test: a-mutable-isolated-method-parameter-relayed-to-the-same-method-is-accepted -->
-A method's `mutable isolated` parameter lends the caller's region again to the next call, including its own recursion; nothing is moved out, aliased or kept.
+A method's `mutates` parameter lends the caller's variable again to the next call, including its own recursion; nothing is moved out, aliased or kept.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -724,9 +682,8 @@ end 'main'
 0
 ```
 
-<!-- test: a-mutable-isolated-method-parameter-passed-to-an-isolated-method-parameter-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A method parameter that is not by reference takes the region, so the caller's variable would then name a region another owner holds.
+<!-- test: a-mutates-method-parameter-passed-to-a-consuming-method-parameter-is-refused -->
+A method's `consumes` parameter takes its value, so handing it a `mutates` parameter would move it out of the caller's variable.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -747,7 +704,7 @@ type Desk
 	end 'create'
 
 	function adopt(consumes box Box) returns Tally
-		return box.n + self.floor
+		return try box.n + self.floor otherwise panic("out of range")
 	end 'adopt'
 
 	function relay(mutates box Box) returns Tally
@@ -757,18 +714,17 @@ end 'Desk'
 
 function main() returns ExitCode
 	let desk = Desk.create(1)
-	var box = Box.create(1) as Box
+	var box = Box.create(1)
 	print("{desk.relay(box)}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3202: <fragment>:24:21: a `mutable isolated` parameter is by reference: the callee may open, swap or replace it but never move it out, alias it, store it or pass it on, because the caller's variable would then name a region another owner holds
+error E3900: <fragment>:24:21: 'box' is borrowed, not owned, so it cannot be moved into parameter 'box'; use 'box.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: a-tied-promise-may-live-in-a-local-while-the-caller-keeps-using-the-shared-data -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-Sharing is legal in locals: the caller keeps using `row`, cancels the promise before it returns early on one path, and awaits it on the other.
+<!-- test: a-read-of-the-lent-record-before-the-await-is-refused -->
+The coroutine holds `row` until its promise is awaited or cancelled, so the caller's read of `row.n` between the `async` call and the `await` is refused, though one path cancels the promise and the other awaits it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -781,14 +737,14 @@ type Row
 	end 'create'
 end 'Row'
 
-function bump(row Row) returns Tally
+function bump(mutates row Row) returns Tally
 	sleep(1)
-	row.n = row.n + 1
+	row.n = try row.n + 1 otherwise panic("out of range")
 	return row.n
 end 'bump'
 
 function main() returns ExitCode
-	let row = Row.create(1)
+	var row = Row.create(1)
 	let later = async bump(row)
 	let before = row.n
 	if before > 100 'tooBig'
@@ -800,11 +756,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-2
-```
-```exitcode
-0
+```maxoncstderr
+error E3102: <fragment>:21:15: use of moved value 'row': it is lent to the coroutine of the `async` call at 20:14 until that promise is awaited or cancelled
 ```
 
 <!-- test: a-local-whose-last-use-is-the-async-argument-is-still-tied -->
@@ -1255,9 +1208,8 @@ end 'main'
 error E3212: specs/regions-tied/an-async-over-a-construction-that-embeds-the-callers-mutable-local-is-tied.maxon:35:13: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
-<!-- test: an-async-over-a-shared-value-clone-is-untied -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-A `SharedValue` is the designed way to hand a coroutine a cell both sides read, so a second holder passed to `async` does not tie the promise and the promise may be stored.
+<!-- test: an-async-over-a-clone-given-to-a-consuming-parameter-is-untied -->
+The coroutine owns a clone of the cell the caller keeps, so the promise holds nothing of the caller's data and may be stored.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1266,23 +1218,28 @@ typealias TallyPromise = Promise with Tally
 
 typealias TallyPromises = Array with TallyPromise
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias Cell = SharedValue with Tally
+type Cell
+	export var value as Tally
+
+	static function create(value Tally) returns Self
+		return Self{value: value}
+	end 'create'
+end 'Cell'
 
 typealias Cells = Array with Cell
 
-function drain(spoke Cell) returns Tally
+function drain(consumes spoke Cell) returns Tally
 	sleep(1)
-	return spoke.current()
+	return spoke.value
 end 'drain'
 
 function main() returns ExitCode
-	let cells = Cells.create(0)
+	var cells = Cells.create(0)
 	let five = 5 as Tally
 	cells.push(Cell.create(five))
-	let wakes = TallyPromises.create(0)
-	wakes.push(async drain((try cells.get(0) otherwise panic("main: one cell was pushed")).clone()))
-	let woken = try wakes.pop() otherwise panic("main: one promise was pushed")
+	var wakes = TallyPromises.create(0)
+	wakes.push(async drain(cells.get(0).clone()))
+	let woken = wakes.pop()
 	let n = await woken
 	print("{n}\n")
 	return 0
@@ -1295,9 +1252,8 @@ end 'main'
 0
 ```
 
-<!-- test: an-async-over-a-reader-taken-from-a-field-is-tied -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-`take` is a method of `slot.child`, which the caller can still reach and write, so the `Reader` it builds is not a clean input: the promise is tied and may not be stored in `wakes`.
+<!-- test: an-async-over-a-reader-built-by-a-method-of-a-field-is-untied -->
+`take` is a method of `slot.child`, but the `Reader` it returns is a fresh value that the coroutine owns, so the promise holds nothing of `slot` and may be stored in `wakes`.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -1347,97 +1303,17 @@ function main() returns ExitCode
 	var slot = Slot.create()
 	var wakes = TallyPromises.create(0)
 	wakes.push(async drain(slot.child.take()))
-	let woken = try wakes.pop() otherwise panic("main: one promise was pushed")
+	let woken = wakes.pop()
 	let n = await woken
 	print("{n}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3212: <fragment>:46:8: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+```stdout
+4
 ```
-
-<!-- test: cancelling-a-joined-tied-promise-reports-the-borrow-alone -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`settle` cancels the join of two tied promises, which is refused as a borrow of a promise no frame owns. The refused body is unknown, so no wait is reported about the call to `settle` inside the window.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-type Row
-	export var n as Tally
-
-	static function create(n Tally) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Row'
-
-type Holder
-	export var row as Row
-
-	static function create() returns Self
-		return Self{row: Row.create(0)}
-	end 'create'
-end 'Holder'
-
-function bump(row Row) returns Tally
-	sleep(1)
-	row.n = row.n + 1
-	return row.n
-end 'bump'
-
-function settle(row Row, flag bool)
-	let first = async bump(row)
-	let second = async bump(row)
-	let chosen = first if flag else second
-	chosen.cancel()
-end 'settle'
-
-function main() returns ExitCode
-	var holder = Holder.create()
-	// TODO: modify blocks are not supported in minimaxon
-	modify holder.row 'window'
-		settle(holder.row, flag: true)
-	end 'window'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3141: <fragment>:31:9: a promise cannot be borrowed through 'cancel': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. No frame owns this one: either the slot it was read from has already been consumed by another read of it, or it reached here through a branch or loop join — and a merge has no single slot to empty, because the paths can name different ones. Consume each read once, and do it before the paths join
-```
-
-<!-- test: a-function-with-an-abandoned-body-called-inside-a-modify-window-reports-only-the-syntax-error -->
-<!-- skip: modify blocks are not supported in minimaxon -->
-`settle` is abandoned at its syntax error, so whether it waits is unknown: the call to it inside the window is not
-reported as one that may wait. `other` is an independent error and stays reported.
-
-```maxon
-typealias Tally = int(0 to 1024)
-
-typealias LineArray = Array with String
-
-function settle(n Tally) returns Tally
-	let total = n +)
-	return total
-end 'settle'
-
-function other(n Tally) returns Tally
-	return n + "x"
-end 'other'
-
-function main() returns ExitCode
-	let batch = LineArray.create(0) as LineArray
-	// TODO: modify blocks are not supported in minimaxon
-	modify batch 'window'
-		let n = settle(3)
-		batch.push("{n}")
-	end 'window'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E2004: <fragment>:6:18: Expected expression but got ')'
-error E2004: <fragment>:11:11: Cannot operate on Tally and String
+```exitcode
+0
 ```
 
 <!-- test: a-generic-callee-given-to-async-ties-its-promise -->
@@ -1478,7 +1354,7 @@ error E3212: specs/regions-tied/a-generic-callee-given-to-async-ties-its-promise
 ```
 
 <!-- test: an-isolated-two-field-reader-handed-to-a-coroutine-stays-untied -->
-`Reader.create` declares `returns isolated` and `drain` takes it as an `isolated` parameter, which moves it, so the coroutine holds nothing the caller can write whatever the record's layout, and the promise may be stored.
+`drain` takes the `Reader` at a `consumes` parameter, which moves it, so the coroutine holds nothing the caller can write whatever the record's layout, and the promise may be stored.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1524,15 +1400,14 @@ end 'main'
 ```
 
 <!-- test: overwriting-a-tied-promise-in-a-loop-without-an-await-is-refused -->
-<!-- skip: language difference: a tied promise is bound by the declaration of a local that ends inside the scope of what it borrows, so the assignment of one to a variable declared before it is E3212 beside the overwrite that maxon refuses (docs/DIFFERENCES.md: A tied promise is bound by the declaration of a local) -->
-The assignment drops the promise the loop header carries, so every overwrite of an unawaited tied promise is refused as an exit is.
+The assignment drops the promise the loop header carries, so every overwrite of an unawaited tied promise is refused as an exit is, and the assignment of a tied promise to a variable declared before it is refused beside it.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function bump(mutates n Tally, k Tally) returns Tally
 	sleep(5)
-	n = n + 1
+	n = try n + 1 otherwise panic("out of range")
 	return k
 end 'bump'
 
@@ -1541,7 +1416,7 @@ function run(mutates a Tally, mutates b Tally) returns Tally
 	var lap = 0 as Tally
 	while lap < 2 'laps'
 		promise = async bump(b, k: 2)
-		lap = lap + 1
+		lap = try lap + 1 otherwise panic("out of range")
 	end 'laps'
 	let k = await promise
 	return k
@@ -1556,19 +1431,19 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3212: <fragment>:16:3: this exit leaves the tied promise of the `async` call at 12:22 neither awaited nor cancelled: `await` it or call `.cancel()` on it before this exit
+error E3212: <fragment>:14:3: this exit leaves 'promise' neither awaited nor cancelled, and the coroutine of the `async` call at 11:16 still holds the data it was given: `await promise` or call `promise.cancel()` before this exit
+error E3212: <fragment>:14:13: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
 
-<!-- test: a-tied-promise-reassigned-through-a-branch-is-awaited-after-the-join -->
-<!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-The promise `await` reads is the join of the two the branch chose, and it is the one the scope's drop reaches too.
+<!-- test: a-tied-promise-reassigned-through-a-branch-is-refused -->
+The assignment of a tied promise to a variable declared before it is refused, though the branch cancels the promise it replaces and the `await` after the join reads the one the branch chose.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
 
 function bump(mutates n Tally, k Tally) returns Tally
 	sleep(5)
-	n = n + 1
+	n = try n + 1 otherwise panic("out of range")
 	return k
 end 'bump'
 
@@ -1590,9 +1465,55 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```stdout
-5 7 2
+```maxoncstderr
+error E3212: <fragment>:14:13: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```
-```exitcode
-0
+
+<!-- test: cancelling-the-join-of-two-tied-promises-is-refused -->
+Cancelling `chosen`, the join of two promises tied to mutable data, cancels neither `first` nor `second`, so each is dropped while its coroutine still holds the data it was given.
+
+```maxon
+typealias Tally = int(0 to 1024)
+
+type Row
+	export var n as Tally
+
+	static function create(n Tally) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Row'
+
+type Holder
+	export var row as Row
+
+	static function create() returns Self
+		return Self{row: Row.create(0)}
+	end 'create'
+end 'Holder'
+
+function bump(mutates row Row) returns Tally
+	sleep(1)
+	row.n = try row.n + 1 otherwise panic("out of range")
+	return row.n
+end 'bump'
+
+function settle(mutates row Row, mutates spare Row, flag bool)
+	let first = async bump(row)
+	let second = async bump(spare)
+	let chosen = first if flag else second
+	chosen.cancel()
+end 'settle'
+
+function main() returns ExitCode
+	var holder = Holder.create()
+	var spare = Row.create(0)
+	settle(holder.row, spare: spare, flag: true)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3212: specs/regions-tied/cancelling-the-join-of-two-tied-promises-is-refused.maxon:27:2: this exit leaves 'first' neither awaited nor cancelled, and the coroutine of the `async` call at 27:14 still holds the data it was given: `await first` or call `first.cancel()` before this exit
+error E3212: specs/regions-tied/cancelling-the-join-of-two-tied-promises-is-refused.maxon:28:2: this exit leaves 'second' neither awaited nor cancelled, and the coroutine of the `async` call at 28:15 still holds the data it was given: `await second` or call `second.cancel()` before this exit
+error E3212: specs/regions-tied/cancelling-the-join-of-two-tied-promises-is-refused.maxon:29:15: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
+error E3212: specs/regions-tied/cancelling-the-join-of-two-tied-promises-is-refused.maxon:29:34: the promise of this `async` call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data
 ```

@@ -111,7 +111,6 @@ end 'main'
 ```
 
 <!-- test: a-local-array-of-generic-instances-over-a-promise-reclaims-an-unawaited-element -->
-<!-- skip: language difference: a read of an element lends it, so a generic body that hands out an element it reads copies it with .clone(), which bounds its type parameter Copyable and refuses a promise, where maxon moves the promise out at run time (docs/DIFFERENCES.md: A read of an element lends it) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -120,7 +119,7 @@ typealias IntPromise = Promise with Integer
 type Box uses Item
 	var item as Item
 
-	static function wrap(item Item) returns Self
+	static function wrap(consumes item Item) returns Self
 		return Self{item: item}
 	end 'wrap'
 end 'Box'
@@ -135,7 +134,7 @@ function work(n Integer) returns Integer
 end 'work'
 
 function main() returns ExitCode
-	let held = PromiseBoxArray.create(0)
+	var held = PromiseBoxArray.create(0)
 	held.push(PromiseBox.wrap(async work(1)))
 	held.clear()
 	return 0

@@ -133,15 +133,11 @@ end 'main'
 ```
 
 <!-- test: fused-compare-is-highest-value -->
-A fused compare — one whose boolean is consumed only as the EFLAGS a `jcc` reads, never
-out of a register — leaves NO trace among the target ops: it is neither an operand nor a
-def there. So when it is the function's HIGHEST-numbered value, `scanFunctionValueCount`
-(which counts target operands) sizes the value-class column one short of it, and recording
-that boolean's class must not run off the end — a backend panic on a valid program. This pins the
-shape: both `if` branches return an already-bound value (`a`, `b`), so nothing is minted
-after the `a < b` compare and the compare IS the top id. With `a = 7`, `b = 3`, `7 < 3` is
-false, so it falls through to `return a` and exits 7. See `setValueClass` in
-StdToX64Conversion — the column GROWS to cover every defined id.
+A compare whose boolean is consumed only by the branch that follows it, never out of a register, is the function's
+highest-numbered value when nothing is created after it. This pins the shape: both `if` branches return an
+already-bound value (`a`, `b`), so nothing is created after the `a < b` compare and the compare IS the top id,
+which the code generator must still cover. With `a = 7`, `b = 3`, `7 < 3` is
+false, so it falls through to `return a` and exits 7.
 ```maxon
 function main() returns ExitCode
 	let a = 7
@@ -160,17 +156,12 @@ end 'main'
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⚠ **A WINDOWS-LANE READING.** `return 4000000000` is E3005 on every other target —
 `ExitCode` is `int(0 to 255)` there — so those lanes cannot express this program, which is what the
-`unsupported-targets:` restriction says. It cannot be re-pinned on wasm through any other type, and the reason it
-cannot (plus the array-element route that looks like a substitute and measurably is not) is stated once,
-in `exit-code-range.md`'s *"What the narrowing costs the other lanes"*.
+`unsupported-targets:` restriction says.
 
 ⭐⭐ **A COMPARE AGAINST A LITERAL IS A DIFFERENT INSTRUCTION, AND IT MUST NOT BE A DIFFERENT
-QUESTION.** `foldConstOperands` rewrites `e > 100` into the immediate form, and the immediate form
-must carry the compare's operand TYPE, because a backend that does not keep every value in a 64-bit
-register would otherwise re-derive the width from the left operand. `ExitCode` is a **u32**
-(`valueTagToStdType`), so on `wasm32-wasi` it lives in an `i32`, and a re-derived width makes this a
-32-bit SIGNED compare of a number whose top bit is set — x64 printing `gt` and wasm printing `le` for the
-same source and the same value.
+QUESTION.** `e > 100` compares with an immediate, and the immediate form must carry the compare's operand TYPE.
+`ExitCode` is an unsigned 32-bit value here, so a width taken from anywhere else would make this a 32-bit SIGNED
+compare of a number whose top bit is set: `gt` is the answer, and `le` the wrong one.
 
 The companion is the SAME comparison against a non-constant, which never folds: printing both is the
 assertion, because a fix that widened only one of the two forms leaves the
@@ -369,7 +360,7 @@ A folded constant that FITS the signed domain does not veto the unsigned reading
 would answer **false** for a `big` of `u64.max`. The declaration is evidence because an `int(...)` alias is
 a checked QUANTITY: a value that arrived from a signed domain and is negative is refused at that alias's own
 door rather than arriving intact, whatever its upper bound. So a zero-low-bound declaration cannot be
-carrying a sentinel (`Map.findSlot` THROWS rather than encoding a miss), and `100` — which says nothing
+carrying a sentinel (an absent key throws rather than answering `-1`), and `100` — which says nothing
 about which reading its author meant — does not override it.
 
 ```maxon
@@ -427,13 +418,12 @@ end 'main'
 
 
 <!-- test: a-value-outside-a-narrowed-alias-never-reaches-a-comparison -->
-<!-- skip: language difference: a cast that can fail fails into the try around it, where maxon's cast panics, so the try's fallback runs where maxon aborts (docs/DIFFERENCES.md: try x as T is the checked cast of any value) -->
 The other half of the sentinel rule: a value that would contradict a non-negative declaration cannot
 ARRIVE. `stdlib`'s
-`ElementIndex = int(0 to i64.max)` is narrow enough to be guarded, so a laundered `-1` is refused at
-`Array.get`'s own door — uncatchably, and before any comparison inside `Array` reads it. The
-`otherwise` arm is written and does not run, which is the proof this is the range guard rather than
-either `ArrayError`.
+`ElementIndex = int(0 to i64.max)` is narrow enough to be checked, so a laundered `-1` fails at its own cast
+to `ElementIndex`, before `Array.get` and any comparison inside `Array` reads it. The
+`otherwise 99` arm of `get` is written and does not run, which is the proof this is the range check of the
+cast rather than an `ArrayError`.
 
 This is the load-bearing dependency of the rule above, pinned live in this file by name so that
 widening `ElementIndex` reddens the comparison spec and not only the array one.
@@ -447,7 +437,8 @@ end 'launder'
 
 function main() returns ExitCode
 	let arr = [10, 20, 30]
-	let val = try arr.get(launder(-1) as ElementIndex) otherwise 99
+	let index = try launder(-1) as ElementIndex otherwise panic("out of range")
+	let val = try arr.get(index) otherwise 99
 	return val
 end 'main'
 ```
@@ -455,7 +446,7 @@ end 'main'
 2
 ```
 ```stderr
-panic at a-value-outside-a-narrowed-alias-never-reaches-a-comparison.test:10: Range check failed: value outside typealias 'ElementIndex'
+panic at a-value-outside-a-narrowed-alias-never-reaches-a-comparison.test:10: out of range
 Stack trace:
   in main
   in mrt_start

@@ -11,19 +11,16 @@ category: type-system
 
 ### Overview
 
-When a ranged typealias is declared inside a generic type, each concrete instantiation gets a nominally distinct copy. This prevents accidentally mixing values from different instances (e.g., passing an index from one pool to a different pool).
+A `typealias` declared in the body of a type, or in an `extension` of it, is a member of the type, named
+`Type.name`. A ranged typealias that a type without type parameters declares is a type of its own, as a top-level
+one is. A ranged typealias declared in a generic type, or in an extension of one, is refused (`E2015`): each instance
+of the type would have a type of its own, which the compiler does not implement, so a ranged alias is declared outside the type.
 
 ### Syntax
 
-Declare a ranged typealias inside a generic type body:
-
 ```text
 type Container uses T
-	export typealias Idx = int(0 to u64.max)
-
-	export function push(item T) returns Idx
-		// ...
-	end 'push'
+	export typealias Idx = int(0 to u64.max)   // E2015: declare Idx outside the type
 
 	export function get(index Idx) returns T
 		// ...
@@ -31,34 +28,16 @@ type Container uses T
 end 'Container'
 ```
 
-When instantiated:
+A type that declares one member of a name, in its body or in any of its extensions, cannot declare a second of that
+name (`E3061` for two aliases, as the cases below show), and an extension may spell a member that the type or another
+extension declares.
 
-```text
-typealias FooContainer = Container with Foo
-typealias BarContainer = Container with Bar
+### Where a member is named
 
-// FooContainer.Idx and BarContainer.Idx are distinct types
-let fooIdx = fooContainer.push(myFoo)   // returns FooContainer.Idx
-fooContainer.get(fooIdx)                // OK
-barContainer.get(fooIdx)                // ERROR: type mismatch
-```
+A typealias of an instance or of a function type that a type without type parameters declares is also the bare name of
+that type in every file of its module. A ranged or tuple one, and one of a generic type, an interface or an extension,
+has no bare name outside the type and is named `Type.name`.
 
-### Explicit Conversion
-
-Use `as` to convert between compatible per-instance aliases (same base type and range):
-
-```text
-let barIdx = fooIdx as BarContainer.Idx
-barContainer.get(barIdx)  // OK after explicit conversion
-```
-
-### Construction
-
-Cast a value into the per-instance type with `as`:
-
-```text
-let idx = 0 as FooContainer.Idx
-```
 
 ## Tests
 
@@ -1215,6 +1194,93 @@ end 'main'
 error E3061: specs/per-instance-typealias/error.two-extensions-declare-different-instances-of-one-member.maxon:33:19: Duplicate typealias 'Items': `Seq.Items` is already declared by an `extension` in a.maxon
 ```
 
+<!-- test: error.two-conditional-extensions-declare-one-member -->
+Two CONDITIONAL extensions of one interface each declare `Items`, and each is withheld from the conformer the other
+reaches. A typealias of an extension belongs to every type that implements the interface, so the second declaration
+is a duplicate whatever the `where` clauses say.
+```maxon
+// --- file: seq.maxon
+interface Seq uses Item
+	function first() returns Item
+end 'Seq'
+
+// --- file: items.maxon
+enum Flag
+	up
+	down
+end 'Flag'
+
+type Rank implements Comparable
+	var level as Level
+
+	static function create(level Level) returns Self
+		return Self{level: level}
+	end 'create'
+
+	function compare(other Rank) returns Ordering
+		return self.level.compare(other.level)
+	end 'compare'
+end 'Rank'
+
+typealias Level = int(0 to 9)
+
+type Flagged implements Seq with Flag
+	var flag as Flag
+
+	static function create(flag Flag) returns Self
+		return Self{flag: flag}
+	end 'create'
+
+	function first() returns Flag
+		return self.flag
+	end 'first'
+end 'Flagged'
+
+type Ranked implements Seq with Rank
+	var rank as Rank
+
+	static function create(rank Rank) returns Self
+		return Self{rank: rank}
+	end 'create'
+
+	function first() returns Rank
+		return self.rank
+	end 'first'
+end 'Ranked'
+
+// --- file: a.maxon
+extension Seq where Item implements Hashable
+	typealias Items = Array with Item
+
+	function hashedItems() returns Items
+		return Items.create(0)
+	end 'hashedItems'
+end 'Seq'
+
+// --- file: b.maxon
+extension Seq where Item implements Comparable
+	typealias Items = List with Item
+
+	function rankedItems() returns Items
+		return Items.create()
+	end 'rankedItems'
+end 'Seq'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	let flagged = Flagged.create(Flag.up)
+	let ranked = Ranked.create(Rank.create(2))
+	let hashed = flagged.hashedItems()
+	hashed.push(flagged.first())
+	let listed = ranked.rankedItems()
+	listed.append(ranked.first())
+	return (hashed.count() + listed.count()) as ExitCode
+end 'main'
+```
+```maxoncstderr
+error E3061: <fragment>:62:12: Duplicate typealias 'Items': `Seq.Items` is already declared by an `extension` in a.maxon
+```
+
 ### Two extensions in two files declare the SAME instance of one member
 
 <!-- test: error.two-extensions-declare-the-same-instance-of-one-member -->
@@ -1571,94 +1637,6 @@ end 'main'
 ```
 ```exitcode
 3
-```
-
-<!-- test: conditional-extensions-withheld-from-a-conformer-declare-one-member -->
-<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so two conditional extensions of one interface cannot declare one name (E3061), where maxon gives each conformer the extensions that reach it (docs/DIFFERENCES.md: extension) -->
-Two CONDITIONAL extensions declaring `Items`, each withheld from the conformer the other reaches: a
-withheld extension gives its conformer no members, so `Flagged.Items` and `Ranked.Items` each have ONE
-declaration.
-```maxon
-// --- file: seq.maxon
-interface Seq uses Item
-	function first() returns Item
-end 'Seq'
-
-// --- file: items.maxon
-enum Flag
-	up
-	down
-end 'Flag'
-
-type Rank implements Comparable
-	var level as Level
-
-	static function create(level Level) returns Self
-		return Self{level: level}
-	end 'create'
-
-	function compare(other Rank) returns Ordering
-		return self.level.compare(other.level)
-	end 'compare'
-end 'Rank'
-
-typealias Level = int(0 to 9)
-
-type Flagged implements Seq with Flag
-	var flag as Flag
-
-	static function create(flag Flag) returns Self
-		return Self{flag: flag}
-	end 'create'
-
-	function first() returns Flag
-		return self.flag
-	end 'first'
-end 'Flagged'
-
-type Ranked implements Seq with Rank
-	var rank as Rank
-
-	static function create(rank Rank) returns Self
-		return Self{rank: rank}
-	end 'create'
-
-	function first() returns Rank
-		return self.rank
-	end 'first'
-end 'Ranked'
-
-// --- file: a.maxon
-extension Seq where Item implements Hashable
-	typealias Items = Array with Item
-
-	function hashedItems() returns Items
-		return Items.create(0)
-	end 'hashedItems'
-end 'Seq'
-
-// --- file: b.maxon
-extension Seq where Item implements Comparable
-	typealias Items = List with Item
-
-	function rankedItems() returns Items
-		return Items.create()
-	end 'rankedItems'
-end 'Seq'
-
-// --- file: main.maxon
-function main() returns ExitCode
-	let flagged = Flagged.create(Flag.up)
-	let ranked = Ranked.create(Rank.create(2))
-	let hashed = flagged.hashedItems()
-	hashed.push(flagged.first())
-	let listed = ranked.rankedItems()
-	listed.append(ranked.first())
-	return (hashed.count() + listed.count()) as ExitCode
-end 'main'
-```
-```exitcode
-2
 ```
 
 ## A body declares each nested typealias ONCE
@@ -2106,10 +2084,9 @@ error E3061: <fragment>:3:12: Duplicate typealias 'ElementArray': `List.ElementA
 
 ### An interface extension's member is a default the conformer's own declaration overrides
 
-<!-- test: an-interface-extension-generic-member-yields-to-the-conformers-own -->
-<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (docs/DIFFERENCES.md: extension) -->
+<!-- test: an-interface-extension-generic-member-is-the-extensions-own-for-every-conformer -->
 `Box` declares `Items` over a `List`, and `extension Seq` declares it over an `Array`. The extension's
-`items`, compiled for `Box`, returns `Box`'s `List`.
+`items`, compiled for `Box`, returns the extension's `Array`: `push` is its method.
 ```maxon
 typealias Digit = int(0 to 9)
 
@@ -2134,23 +2111,22 @@ extension Seq
 	typealias Items = Array with Item
 
 	function items() returns Items
-		return Items.create()
+		return Items.create(0)
 	end 'items'
 end 'Seq'
 
 function main() returns ExitCode
 	let box = Box.create(3)
-	let xs = box.items()
-	xs.prepend(box.first())
-	return xs.count() as ExitCode
+	var xs = box.items()
+	xs.push(box.first())
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 1
 ```
 
-<!-- test: an-interface-extension-generic-member-yields-to-the-conformers-own-in-any-file-order -->
-<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (docs/DIFFERENCES.md: extension) -->
+<!-- test: an-interface-extension-generic-member-is-the-extensions-own-in-any-file-order -->
 The extension sits in a file that sorts before the type's. A second extension declares a different member,
 which the conformer still receives.
 ```maxon
@@ -2165,7 +2141,7 @@ extension Seq
 	typealias Items = Array with Item
 
 	function items() returns Items
-		return Items.create()
+		return Items.create(0)
 	end 'items'
 end 'Seq'
 
@@ -2195,19 +2171,19 @@ end 'Seq'
 // --- file: main.maxon
 function main() returns ExitCode
 	let box = Box.create(3)
-	let xs = box.items()
-	xs.prepend(box.first())
-	let ys = box.wrapped()
+	var xs = box.items()
+	xs.push(box.first())
+	var ys = box.wrapped()
 	ys.push(box.n)
-	return (xs.count() + ys.count()) as ExitCode
+	return try (xs.count() + ys.count()) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
 2
 ```
 
-<!-- test: an-interface-extension-function-member-yields-to-the-conformers-own -->
-<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (docs/DIFFERENCES.md: extension) -->
+<!-- test: an-interface-extension-function-member-is-the-extensions-own-for-every-conformer -->
+A function-typed `Op` that `Box` declares beside the `Op` of `extension Seq`: `apply`, compiled for `Box`, takes the extension's, a function of two arguments.
 ```maxon
 typealias Number = int(0 to 9)
 
@@ -2228,25 +2204,25 @@ type Box implements Seq with Number
 	end 'first'
 end 'Box'
 
-extension Seq
+extension Seq where Item implements Droppable
 	typealias Op = function(Item, Item) returns Item
 
 	function apply(op Op) returns Item
-		return op(first())
+		return op(first(), first())
 	end 'apply'
 end 'Seq'
 
 function main() returns ExitCode
 	let box = Box.create(4)
-	return box.apply(function(a) gives a + 1) as ExitCode
+	return box.apply(function(a, b) gives b) as ExitCode
 end 'main'
 ```
 ```exitcode
-5
+4
 ```
 
-<!-- test: an-interface-extension-tuple-member-yields-to-the-conformers-own -->
-<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (docs/DIFFERENCES.md: extension) -->
+<!-- test: an-interface-extension-tuple-member-is-the-extensions-own-for-every-conformer -->
+A tuple `Pair` that `Box` declares beside the `Pair` of `extension Seq`: `pair`, compiled for `Box`, returns the extension's, a tuple of three.
 ```maxon
 typealias Number = int(0 to 9)
 
@@ -2271,24 +2247,23 @@ extension Seq
 	typealias Pair = (Item, Item, Item)
 
 	function pair() returns Pair
-		return (first(), first())
+		return (first(), first(), first())
 	end 'pair'
 end 'Seq'
 
 function main() returns ExitCode
 	let box = Box.create(4)
 	let pair = box.pair()
-	return (pair.0 + pair.1) as ExitCode
+	return (pair.0 + pair.1 + pair.2) as ExitCode
 end 'main'
 ```
 ```exitcode
-8
+12
 ```
 
-<!-- test: error.an-interface-extension-ranged-member-yields-to-the-conformers-own -->
-<!-- skip: language difference: a typealias of an extension of an interface is the extension's for every conformer, so it does not give way to a typealias of that name that a conformer declares in its own body, where maxon's copy of the extension for that conformer reads the conformer's (docs/DIFFERENCES.md: extension) -->
-`Box.Idx` is `int(0 to 9)`, so the extension's `widen`, compiled for `Box`, refuses the `50` that the
-extension's own `int(0 to 99)` would take.
+<!-- test: an-interface-extension-ranged-member-is-the-extensions-own-for-every-conformer -->
+`Box` declares an `Idx` of its own, `int(0 to 9)`, and the extension's `widen` still takes the extension's `int(0 to 99)`:
+a typealias of an extension of an interface is the extension's for every conformer, so `50` is taken and handed back.
 ```maxon
 typealias Number = int(0 to 9)
 
@@ -2322,8 +2297,8 @@ function main() returns ExitCode
 	return box.widen(50) as ExitCode
 end 'main'
 ```
-```maxoncstderr
-error E3005: <fragment>:31:13: Value 50 is outside the range of 'Idx' (int(0 to 9))
+```exitcode
+50
 ```
 
 <!-- test: a-conformer-without-its-own-member-receives-the-interface-extensions -->
@@ -2783,7 +2758,7 @@ A `type` that takes no parameters has exactly one instance, so a `typealias` wri
 denotes one type for the whole program. Without a name that can be written from outside, the member
 would be unspellable and so would every signature built on it: no other file could declare a variable, a
 parameter or a return of a type a method of that type hands back. A GENERIC type's member is the opposite case: `Bag = Array with T` means a different type
-per instantiation (`wrong-instance-error`), so it has no single meaning a file-scope name could carry,
+per instantiation, so it has no single meaning a file-scope name could carry,
 and it keeps only its `<Type>.<member>` key.
 
 ⚠ **The FUNCTION form and the generic-instance form both have a file-scope name.** A nested
@@ -2968,14 +2943,13 @@ error E3011: specs/per-instance-typealias/error.generic-type-member-generic-alia
 
 ### Two plain types in two directories may declare one member name, exactly as two file-scope aliases may
 
-<!-- test: crossfile-plain-type-member-aliases-of-one-name-stay-directory-scoped -->
-<!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
+<!-- test: crossfile-plain-type-member-aliases-of-one-name-stay-module-scoped -->
 `crossfile-generic-alias-same-name-still-legal`'s rule, reached through the nested form: the bare key a
-member files is the same registry a file-scope `typealias` files, so a name two directories disagree
-about is settled the same way — each file reads its own directory's declaration.
+member files is the same registry a file-scope `typealias` files, so a name two modules disagree
+about is settled the same way: each file reads its own module's declaration.
 ```maxon
 // --- file: a.maxon
-export typealias Num = int(0 to 200)
+public typealias Num = int(0 to 200)
 
 type HolderA
 	typealias Bag = Array with Num
@@ -2987,34 +2961,36 @@ type HolderA
 end 'HolderA'
 
 function fromA() returns Num
-	let b = Bag.create(0)
+	var b = Bag.create(0)
 	b.push(20)
-	return try b.get(0) otherwise 0
+	return b.get(0)
 end 'fromA'
 
 // --- file: b/b.maxon
+public typealias Num = int(0 to 200)
+
 export type HolderB
 	typealias Bag = Array with String
 	export var w as String
 
-	export static function create(w String) returns HolderB
+	export static function create(consumes w String) returns HolderB
 		return HolderB{w: w}
 	end 'create'
 end 'HolderB'
 
 export function fromB() returns Num
-	let b = Bag.create(0)
+	var b = Bag.create(0)
 	b.push("xx")
-	let first = try b.get(0) otherwise ""
-	return first.count() as Num
+	let first = b.get(0)
+	return try first.count() as Num otherwise panic("out of range")
 end 'fromB'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let a = HolderA.create(1)
-	let b = HolderB.create("y")
-	if a.v == 1 and b.w.count() == 1 'constructed'
-		return (fromA() + fromB()) as ExitCode
+	let ha = HolderA.create(1)
+	let hb = b.HolderB.create("y")
+	if ha.v == 1 and hb.w.count() == 1 'constructed'
+		return try (fromA() as ExitCode) + (b.fromB() as ExitCode) otherwise panic("out of range")
 	end 'constructed'
 	return 1
 end 'main'
@@ -3057,9 +3033,8 @@ end 'main'
 ```
 
 <!-- test: a-cast-to-a-nested-ranged-alias-is-range-checked -->
-<!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ```maxon
-typealias Integer = int(i64.min to i64.max)
+typealias Integer = int(0 to 1000)
 
 type Holder
 	typealias Small = int(0 to 10)
@@ -3070,7 +3045,7 @@ type Holder
 	end 'create'
 
 	function narrow(n Integer) returns Integer
-		let small = n as Small
+		let small = try n as Small otherwise panic("does not fit")
 		return small
 	end 'narrow'
 end 'Holder'
@@ -3085,7 +3060,7 @@ end 'main'
 2
 ```
 ```stderr
-panic at a-cast-to-a-nested-ranged-alias-is-range-checked.test:14: Range check failed: value outside typealias 'Small'
+panic at a-cast-to-a-nested-ranged-alias-is-range-checked.test:13: does not fit
 Stack trace:
   in Holder.narrow
   in main

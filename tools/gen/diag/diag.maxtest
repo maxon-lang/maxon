@@ -18,13 +18,6 @@ function messagesProblem(src String) returns String
 	panic("the messages was accepted, where a test expects a refusal: it holds {taken.count()} messages")
 end 'messagesProblem'
 
-function skipsProblem(src String) returns String
-	let taken = try parseSkips(src, codes: twoCodes()) otherwise (error) 'refused'
-		return error.text()
-	end 'refused'
-	panic("the skips was accepted, where a test expects a refusal: it holds {taken.count()} rows")
-end 'skipsProblem'
-
 function code(constant String, number String, maxon String) returns CodeRow
 	return CodeRow.make(constant.clone(), code: number.clone(), maxon: tsv.optionalCell(maxon), halts: true, meaning: "m", lint: false)
 end 'code'
@@ -34,12 +27,6 @@ function oneCode() returns CodeRows
 	codes.push(code("ErrA", number: "E2001", maxon: tsv.noneCell))
 	return codes
 end 'oneCode'
-
-function twoCodes() returns CodeRows
-	var codes = oneCode()
-	codes.push(code("ErrB", number: "E2002", maxon: tsv.noneCell))
-	return codes
-end 'twoCodes'
 
 test 'the code table refuses a bad row and reads a good one'
 	Expect.contains(codesProblem("ErrA\tE2001\t-\tm\n"), needle: "6 tab-separated columns", message: "columns")
@@ -131,69 +118,3 @@ test 'the code table is held to maxon registry'
 	Expect.contains(registryProblem("ErrA", number: "E1002", maxon: tsv.noneCell), needle: "is maxon's lexerUnterminatedString", message: "number is used")
 	Expect.contains(registryProblemOf(CodeRows.create(0), registry: "nothing here"), needle: "has no error code cases", message: "no cases")
 end 'the code table is held to maxon registry'
-
-let declared = "code\tE3223\tmeaning\n"
-
-test 'the skip table refuses a bad row and reads a good one'
-	Expect.contains(skipsProblem("other\tErrA\tErrB\tr\n"), needle: ":1: \"other\" is none of its column's words: write code, skip, expect, run, first, test, manual, deadline, target or cause", message: "kind")
-	Expect.contains(skipsProblem("skip\tErrA\tErrB\n"), needle: ":1: a skip row has 4 tab-separated columns, found 3", message: "columns")
-	Expect.contains(skipsProblem("code\t3223\tm\n"), needle: "not a code", message: "code")
-	Expect.contains(skipsProblem("code\tE2001\tm\n"), needle: "name its constant", message: "in the table")
-	Expect.contains(skipsProblem("{declared}{declared}"), needle: "declared twice", message: "twice")
-	Expect.contains(skipsProblem("code\tE3223\t\n"), needle: "no meaning", message: "no meaning")
-	Expect.contains(skipsProblem("skip\tErrC\tErrB\tr\n"), needle: "neither a constant", message: "unknown")
-	Expect.contains(skipsProblem("skip\tE3223\tErrB\tr\n"), needle: "neither a constant", message: "undeclared")
-	Expect.contains(skipsProblem("{declared}skip\tErrA\tE3223\tr\n"), needle: "neither a constant", message: "reported")
-	Expect.contains(skipsProblem("skip\tErrA\tErrB\t\n"), needle: "reason is empty", message: "reason")
-	Expect.contains(skipsProblem("skip\tErrA\tErrB\tsay \"x\"\n"), needle: "reason is empty", message: "quote")
-	Expect.contains(skipsProblem("# only a comment\n"), needle: "no skip rows", message: "empty")
-	Expect.contains(skipsProblem("{declared}run\tE3223\tr\n"), needle: "neither a constant", message: "run maxon")
-	Expect.contains(skipsProblem("cause\tNoMain\tr\n"), needle: "not the name of a case", message: "cause name")
-	Expect.contains(skipsProblem("cause\tnoMain\tr\ncause\tnoMain\ts\n"), needle: "named twice", message: "cause twice")
-	Expect.contains(skipsProblem("test\ta.txt\tone-test\tr\n"), needle: "not the name of a spec file", message: "test file")
-	Expect.contains(skipsProblem("test\tspecs/a.md\tone-test\tr\n"), needle: "not the name of a spec file", message: "test path")
-	Expect.contains(skipsProblem("test\ta.md\t\tr\n"), needle: "test's name is empty", message: "test name")
-	Expect.contains(skipsProblem("test\ta.md\tone-test\tr\ntest\ta.md\tone-test\ts\n"), needle: "named twice", message: "test twice")
-	Expect.contains(skipsProblem("test\ta.md\tone-test\t\n"), needle: "reason is empty", message: "test reason")
-	Expect.contains(skipsProblem("manual\ta.txt\tone-test\tr\n"), needle: "not the name of a spec file", message: "manual file")
-	Expect.contains(skipsProblem("manual\ta.md\tone-test\tr\nmanual\ta.md\tone-test\ts\n"), needle: "named twice", message: "manual twice")
-	Expect.contains(skipsProblem("manual\ta.md\t*\tr\n"), needle: "only a deadline row", message: "manual every")
-	Expect.contains(skipsProblem("deadline\ta.md\t*\tr\ndeadline\ta.md\t*\ts\n"), needle: "named twice", message: "deadline twice")
-	for text in ["{declared}skip\tErrA,E3223\tErrB\tr\n", "{declared}expect\tErrA,E3223\tr\n", "run\tErrB\tr\n", "first\tErrB\tr\n", "cause\tnoMain\tr\n", "test\ta.md\tone-test\tr\n", "manual\ta.md\tone-test\tr\n", "test\ta.md\tone-test\tr\nmanual\ta.md\tone-test\ts\n", "manual\ta.md\tone-test\tr\ndeadline\ta.md\tone-test\ts\n", "deadline\ta.md\tone-test\tr\n", "deadline\ta.md\t*\tr\n", "manual\ta.md\tone-test\tr\ndeadline\ta.md\t*\ts\n"] 'accepted'
-		let taken = try parseSkips(text, codes: twoCodes()) otherwise (error) 'refused'
-			panic("{output.quoted(text)} is refused: {error.text()}")
-		end 'refused'
-		if taken.count() == 0 then panic("{output.quoted(text)} is accepted and read as no row")
-	end 'accepted'
-end 'the skip table refuses a bad row and reads a good one'
-
-test 'the skip table pairs every expected code with every reported one'
-	let src = "code\tE3223\tm\nskip\tErrA,E3223\tErrA,ErrB\twhy\nexpect\tE3223\tso\nrun\tErrB\tthus\nfirst\tErrA\tsince\ntest\ta.md\tone-test\tsince\nmanual\tb.md\tslow\tlong\ndeadline\td.md\t*\tpowershell\ncause\tnoMain\tbecause\n"
-	let text = emitSkips(try parseSkips(src, codes: twoCodes()) otherwise panic("a table of the test is refused"))
-	var wants = StringArray.create(0)
-	wants.push("CodeSkip.make(diag.errA.clone(), reported: diag.errA.clone(), line: \"<!-- skip: why -->\\n\")")
-	wants.push("CodeSkip.make(diag.errA.clone(), reported: diag.errB.clone(), line: \"<!-- skip: why -->\\n\")")
-	wants.push("CodeSkip.make(\"E3223\", reported: diag.errA.clone(), line: \"<!-- skip: why -->\\n\")")
-	wants.push("CodeSkip.make(\"E3223\", reported: diag.errB.clone(), line: \"<!-- skip: why -->\\n\")")
-	wants.push("CodeSkip.expecting(\"E3223\", line: \"<!-- skip: so -->\\n\")")
-	wants.push("CodeSkip.refusing(diag.errB.clone(), line: \"<!-- skip: thus -->\\n\")")
-	wants.push("CodeSkip.reportingFirst(diag.errA.clone(), line: \"<!-- skip: since -->\\n\")")
-	wants.push("CodeSkip.naming(\"a.md\", test: \"one-test\", line: \"<!-- skip: since -->\\n\")")
-	wants.push("CodeSkip.byHand(\"b.md\", test: \"slow\", line: \"<!-- manual: long -->\\n\")")
-	wants.push("CodeSkip.slowTool(\"d.md\", test: \"*\", line: \"<!-- deadline: powershell -->\\n\")")
-	wants.push("CodeSkip.causing(diag.ErrorCause.noMain, line: \"<!-- skip: because -->\\n\")")
-	for want in wants 'wants'
-		if not text.contains(want) then panic("the generated table lacks {want}:\n{text}")
-	end 'wants'
-end 'the skip table pairs every expected code with every reported one'
-
-test 'the skip table is pushed by parts of 64 rows that codeSkipTable calls in order'
-	var src = ""
-	for i in 0 upto 65 'rows'
-		src = "{src}test\ta.md\tt{i}\tr\n"
-	end 'rows'
-	let text = emitSkips(try parseSkips(src, codes: twoCodes()) otherwise panic("a table of the test is refused"))
-	if not text.contains("\tcodeSkipPart0(skips)\n\tcodeSkipPart1(skips)\n\treturn skips\n") then panic("codeSkipTable:\n{text}")
-	if not text.contains("// codeSkipPart1 pushes the rows 64 to 64 of codeSkipTable.\nfunction codeSkipPart1(mutates skips CodeSkips)\n\tskips.push(CodeSkip.naming(\"a.md\", test: \"t64\"") then panic("the second part:\n{text}")
-	if text.contains("codeSkipPart2") then panic("a third part of no rows:\n{text}")
-end 'the skip table is pushed by parts of 64 rows that codeSkipTable calls in order'

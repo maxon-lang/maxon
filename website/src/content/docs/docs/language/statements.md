@@ -30,8 +30,10 @@ anywhere, and `fmt` writes the normal form:
 `fmt` turns `add(`, `1,`, `b: 2` and `)` on four lines into `add(1, b: 2)`, and a comment between them into a `//`
 comment after the line.
 
-A block handler inside brackets, as in an argument, is not supported: its statements are one per line, which the joined
-lines do not keep, so the block's value is bound on a line of its own. The condition of a `#if` is written on one line.
+A `match` expression or a block handler inside brackets, as in an argument, keeps its lines: the break after the label that
+ends its header opens a block whose arms or statements stand one per line, one tab deeper than the code line the statement
+starts on, and whose closing `end` stands at that indentation and goes on in the brackets (`f(match a 'm'`, the arms,
+`end 'm', 2)`). The condition of a `#if` is written on one line.
 
 ## Expression Statements
 

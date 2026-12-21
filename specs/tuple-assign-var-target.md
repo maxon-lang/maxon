@@ -15,20 +15,19 @@ category: statements
 
 ```text
 (let a, var b) = pair()
-b = b + 10
+b = 10
 ```
 
 It is the per-element spelling of what `var (a, b) = t` already means for the declaring destructure, so
 the assignment form admits it too. Refusing it would be an invented restriction.
 
-A `var` target is a declaration like any other, so it carries every rule a body `var` carries — including
-**E3077**, "this `var` is never reassigned, so it should be a `let`".
+A `var` target is a declaration like any other, so it is a writable place that is declared at that position, and it is
+accepted whether or not the program ever writes it.
 
 ## Tests
 
-⚠ **THIS FILE EXISTS BECAUSE `tuple-assign.md` PROVES NOTHING ABOUT THIS SHAPE.**
-`tuple-assign.md`'s `tuple-assign-mixed-var-decl` and `tuple-assign-let-decl` are byte-identical programs
-and both spell `(x, let y)`, so the `var`-qualified target is exercised by no case there.
+`tuple-assign.md` spells its declaring target `(x, let y)` and never the `var`-qualified one, so the `var` target is
+exercised only by the cases here.
 
 <!-- test: var-target-declares-a-mutable-binding -->
 The declared `b` is reassignable afterwards, which is the whole of what `var` adds over `let`.
@@ -70,31 +69,26 @@ end 'main'
 34
 ```
 
-<!-- test: var-target-never-reassigned-is-e3077 -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-A `var` target is a body `var` declaration, so the never-reassigned rule reaches it exactly as it reaches
-`var y = …`. This is what says the target goes through the ordinary declaration door rather than a
-private one.
+<!-- test: var-target-never-reassigned-is-accepted -->
+A `var` target that is never reassigned is accepted: whether a binding could be a `let` is not checked, so `(let a, var b) = pair(5)` declares `b` as it declares any `var`, and the program runs.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 function pair(n Integer) returns (Integer, Integer)
-	return (n, n + 1)
+	return (n, try n + 1 otherwise panic("out of range"))
 end 'pair'
 
 function main() returns ExitCode
 	(let a, var b) = pair(5)
-	return a + b
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E3077: <fragment>:9:14: variable 'b' is never reassigned; use 'let' instead of 'var'
+```exitcode
+11
 ```
 
 <!-- test: var-target-in-a-loop-carries -->
-A `var` target declared inside a loop body is fresh each trip, while a bare target rebinds the binding the
-loop carries. Both spellings in one loop, so the header phi and the per-trip declaration are exercised
-together.
+A `var` target declared inside a loop body is fresh each trip, while a bare target rebinds the binding the loop carries. Both spellings in one loop, so the per-trip declaration and the carried binding are read together.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

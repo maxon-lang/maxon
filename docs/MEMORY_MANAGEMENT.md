@@ -65,7 +65,7 @@ A value of a record, union, `String` or type-parameter type has one owner. Every
 | Frozen values | One heap value with one count, however many threads hold it |
 | Services | A record owned by the runtime, reached through handles |
 
-The heap is a page heap with per-thread size classes, in the manner of Go's. `HeapStats` (module `heap`) reports the allocations made, freed and live and their bytes, for the running thread and for the process.
+The heap is a page heap with per-thread size classes, in the manner of Go's. `HeapStats` (module `heap`) reports the allocations made, freed and live and their bytes, for the calling green thread and for the process.
 
 ## Ownership Rules
 

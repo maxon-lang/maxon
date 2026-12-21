@@ -1,6 +1,6 @@
 ---
 feature: view-binding
-keywords: [view, let, binding, alias, await, E2013, E3102, E3207]
+keywords: [view, let, binding, clone, await, E2013, E3102, E3005]
 category: semantics
 ---
 
@@ -8,21 +8,23 @@ category: semantics
 
 ## Documentation
 
-`view` begins no binding: `view x = e` is a parse error, as any stray word in that position is. A name bound by `let` is
-never reassigned (`E2013`), and data written through another name, including by another coroutine across an `await`, is
-seen through it. Writing through a `let`, storing it, handing it to a parameter, returning it and capturing it in a closure
-are all legal.
+`view` begins no binding: `view x = e` is a parse error, as any stray word in that position is. A name bound by `let`
+is never reassigned (`E2013`), and a `let` is a read-only place: a write through one, or handing one to a `mutates`
+parameter, is `E2013` as well.
 
-A `let` of a record local moves it (`E3102` where the local is returned afterwards). Sending a `let` to a service is `E3207`
-where the message takes `immutable` data and `E3200` where it takes `isolated` data.
+Binding a record with `let` moves it (`E3102` where the source is used afterwards), so a copy of it, `clone()`, is
+what a program keeps beside the original. A copy does not see a later write to its source, including a write by
+another coroutine across an `await`. Storing a `let` in a field or an array, handing it to a parameter that keeps it,
+returning it and capturing it in a closure are all legal.
+
+A mutable `Box` is not a `frozen with Box`: a message that takes frozen data refuses it (`E3005`).
 
 `view` is an ordinary name: it stays usable as a variable or parameter name.
 
 ## Tests
 
-<!-- test: view-binding.a-let-sees-a-write-through-the-var-it-names -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`v` names the record `h.box` holds, so the write through `h` is read back through `v`.
+<!-- test: view-binding.a-let-of-a-clone-does-not-see-a-write-through-the-var-it-was-copied-from -->
+`v` is a copy of the record `h.box` holds, so the write through `h` is not seen through `v`.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -39,20 +41,20 @@ type Holder
 	export var box as Box
 
 	static function create(box Box) returns Self
-		return Self{box: box}
+		return Self{box: box.clone()}
 	end 'create'
 end 'Holder'
 
 function main() returns ExitCode
-	let h = Holder.create(Box.create(1))
-	let v = h.box
+	var h = Holder.create(Box.create(1))
+	let v = h.box.clone()
 	h.box.n = 5
 	print("{v.n}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-5
+1
 ```
 ```exitcode
 0
@@ -82,9 +84,8 @@ end 'main'
 0
 ```
 
-<!-- test: view-binding.a-let-live-across-an-await-sees-the-coroutines-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The coroutine `bump` writes the record `v` names while `main` waits, and the read after the `await` sees it.
+<!-- test: view-binding.a-clone-live-across-an-await-does-not-see-the-coroutines-write -->
+The coroutine `bump` writes the record `holder.box` holds while `main` waits. `v` is a copy taken before the `async` call, so it still reads 1 after the `await`, and the owner reads the coroutine's 5.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -101,35 +102,33 @@ type Holder
 	export var box as Box
 
 	static function create(box Box) returns Self
-		return Self{box: box}
+		return Self{box: box.clone()}
 	end 'create'
 end 'Holder'
 
-function bump(box Box) returns Count
-	sleep(1)
+function bump(mutates box Box) returns Count
 	box.n = 5
 	return 1
 end 'bump'
 
 function main() returns ExitCode
-	let holder = Holder.create(Box.create(1))
-	let v = holder.box
+	var holder = Holder.create(Box.create(1))
+	let v = holder.box.clone()
 	let task = async bump(holder.box)
 	let r = await task
-	print("{v.n} {r}\n")
+	print("{v.n} {holder.box.n} {r}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-5 1
+1 5 1
 ```
 ```exitcode
 0
 ```
 
-<!-- test: view-binding.a-write-through-a-let-is-legal -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-A `let` may be written through; the write lands in the record `h.box` names.
+<!-- test: view-binding.error.a-write-through-a-let-is-refused -->
+A write through a `let` is refused: `h` is a `let`, so the record it names is a read-only place and `h.box.n = 3` is an `E2013`.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -146,24 +145,19 @@ type Holder
 	export var box as Box
 
 	static function create(box Box) returns Self
-		return Self{box: box}
+		return Self{box: box.clone()}
 	end 'create'
 end 'Holder'
 
 function main() returns ExitCode
 	let h = Holder.create(Box.create(1))
 	h.box.n = 3
-	let v = h.box
-	v.n = 2
 	print("{h.box.n}\n")
 	return 0
 end 'main'
 ```
-```stdout
-2
-```
-```exitcode
-0
+```maxoncstderr
+error E2013: <fragment>:22:2: 'h.box.n' cannot be changed because 'h' is a let; declare it with 'var'
 ```
 
 <!-- test: view-binding.a-let-stored-into-a-field-or-pushed-is-legal -->
@@ -340,9 +334,8 @@ end 'main'
 0
 ```
 
-<!-- test: view-binding.a-let-handed-to-a-function-that-writes-its-parameter-is-legal -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-`bump` writes its parameter, and a `let` may be handed to it.
+<!-- test: view-binding.error.a-let-handed-to-a-function-that-writes-its-parameter-is-refused -->
+`bump` writes its parameter, so it takes it `mutates`, and a `let` cannot be handed to one: `v` is a `let` and the call is an `E2013` at the argument.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -359,28 +352,25 @@ type Holder
 	export var box as Box
 
 	static function create(box Box) returns Self
-		return Self{box: box}
+		return Self{box: box.clone()}
 	end 'create'
 end 'Holder'
 
-function bump(b Box)
+function bump(mutates b Box)
 	b.n = 9
 end 'bump'
 
 function main() returns ExitCode
-	let h = Holder.create(Box.create(1))
+	var h = Holder.create(Box.create(1))
 	h.box.n = 3
 	let v = h.box
 	bump(v)
-	print("{h.box.n}\n")
+	print("{v.n}\n")
 	return 0
 end 'main'
 ```
-```stdout
-9
-```
-```exitcode
-0
+```maxoncstderr
+error E2013: <fragment>:28:7: 'v' cannot be changed because 'v' is a let; declare it with 'var'
 ```
 
 <!-- test: view-binding.a-let-stored-into-a-let-field-is-legal -->
@@ -510,9 +500,7 @@ end 'main'
 ```
 
 <!-- test: view-binding.error.a-let-sent-to-a-service-is-refused -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-A `let` names data its own green thread may write, so it is mutable data of its region: it cannot be frozen for a
-message that takes `immutable` data, and it cannot be given away to one that takes `isolated` data.
+A `let` of a `Box` is a plain `Box`, and the message `keep` takes a `frozen with Box`: the argument is refused as a type mismatch, so mutable data cannot be sent to a service that asks for frozen data.
 
 ```maxon
 type Box
@@ -527,7 +515,7 @@ type Holder
 	export var box as Box
 
 	static function create(box Box) returns Self
-		return Self{box: box}
+		return Self{box: box.clone()}
 	end 'create'
 end 'Holder'
 
@@ -538,8 +526,8 @@ service Store
 		return Self{seen: 0}
 	end 'create'
 
-	export function keep(p frozen with Box) returns Integer
-		self.seen = self.seen + 1
+	export function keep(mutates self, p frozen with Box) returns Integer
+		self.seen = try self.seen + 1 otherwise panic("out of range")
 		return p.n
 	end 'keep'
 end 'Store'
@@ -556,11 +544,10 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3207: <fragment>:36:27: 'keep' takes `immutable` 'p'; 'v' is mutable. Freeze it first
+error E3005: <fragment>:36:22: argument type mismatch for 'p': expected 'frozen with Box', got 'Box'
 ```
 
 <!-- test: view-binding.error.a-heap-annotated-view-is-refused -->
-<!-- skip: language difference: maxon's @heap, which puts a binding's record on the heap, is not taken, since every record is a box and where a value lies is the compiler's choice, so no attribute stands on a binding and maxon's refusals of @heap are not made (docs/DIFFERENCES.md: maxon's @heap is not taken) -->
 `@heap` places a binding's own record on the heap, and must be followed by `var` or `let`, not `view`.
 
 ```maxon
@@ -581,7 +568,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: <fragment>:13:2: @heap must be followed by 'var' or 'let'
+error E2010: <fragment>:13:7: Expected '=', 'and' or the end of the line but got 'b'
 ```
 
 <!-- test: view-binding.error.a-view-field-is-refused -->
@@ -609,7 +596,6 @@ error E2010: specs/view-binding/view-binding.error.a-view-field-is-refused.maxon
 ```
 
 <!-- test: view-binding.error.a-module-level-view-is-refused -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 A module-level `view` is not a declaration: `view` is no keyword.
 
 ```maxon
@@ -623,7 +609,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: <fragment>:4:1: Expected function declaration, got 'view'
+error E2010: <fragment>:4:1: Expected a declaration but got 'view'
 error E2004: <fragment>:7:10: Undefined variable 'limit'
 ```
 
@@ -704,7 +690,6 @@ error E2013: <fragment>:6:2: 'n' is a let and cannot be reassigned
 ```
 
 <!-- test: view-binding.error.a-view-binding-in-a-function-is-refused -->
-<!-- skip: language difference: a syntax error is the grammar's, refused where it stops as Expected X but got Y under minimaxon's own code, where maxon's parser picks another code or reads the form and a later pass refuses it (docs/DIFFERENCES.md: A syntax error is the grammar's) -->
 A local `view` is not a declaration: `view` is no keyword, so the line is refused as any stray word is.
 
 ```maxon
@@ -717,5 +702,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2001: <fragment>:5:2: unexpected token: 'view'
+error E2010: <fragment>:5:7: Expected '=', 'and' or the end of the line but got 'n'
 ```

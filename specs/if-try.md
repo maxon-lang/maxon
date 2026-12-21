@@ -485,11 +485,9 @@ end 'main'
 7
 ```
 
-<!-- test: error.if-try-redundant-contains-get -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-Pattern `if x.contains(k) ... try x.get(k) otherwise ...` performs two lookups when one
-suffices via `if let`/`if var`. Flagged as a compile-time error to push users toward the
-single-lookup form.
+<!-- test: if-try-contains-then-get-is-accepted -->
+A `contains` followed by a `get` of the same key does two lookups where `if let` does one, and nothing refuses it:
+the program is accepted and runs.
 
 ```maxon
 typealias StrMap = Map with (String, String)
@@ -505,15 +503,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3087: specs/if-try/error.if-try-redundant-contains-get.maxon:8:7: redundant 'Map.contains' followed by 'Map.get' on 'm': use 'if let v = try m.get(key)' (or 'if var') instead — performs one lookup instead of two
+```exitcode
+0
+```
+```stdout
+v
 ```
 
-<!-- test: error.if-try-redundant-contains-get-field-receiver -->
-<!-- skip: language difference: style rules are not checked, since the generated code does not depend on them (docs/DIFFERENCES.md: It checks only the rules that the generated code depends on) -->
-The double-lookup lint matches receivers structurally, so field-access chains
-(e.g. `holder.cache.contains(k)` paired with `holder.cache.get(k)`) are flagged
-the same as bare-local receivers.
+<!-- test: if-try-contains-then-get-on-a-field-receiver-is-accepted -->
+The same pair on a field-access receiver (`holder.cache.contains(k)` with `holder.cache.get(k)`) is accepted too, and
+the lookup of a key it does not hold answers "missing".
 
 ```maxon
 typealias StrMap = Map with (String, String)
@@ -529,7 +528,7 @@ end 'Holder'
 function lookup(holder Holder, key String) returns String
 	if holder.cache.contains(key) 'has'
 		let v = try holder.cache.get(key) otherwise panic("nope")
-		return v
+		return v.clone()
 	end 'has'
 	return "missing"
 end 'lookup'
@@ -541,12 +540,14 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3087: specs/if-try/error.if-try-redundant-contains-get-field-receiver.maxon:13:18: redundant 'Map.contains' followed by 'Map.get' on 'holder.cache': use 'if let v = try holder.cache.get(key)' (or 'if var') instead — performs one lookup instead of two
+```exitcode
+0
+```
+```stdout
+missing
 ```
 
 <!-- test: error.if-try-non-throwing -->
-<!-- skip: language difference: a try that covers nothing that can fail is E3944 whatever it covers (a call that does not throw, a try block, an operation or an access the range analysis proves), where maxon names two of those with E3055 and E3083 (docs/DIFFERENCES.md: A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count) -->
 Using `if try` with a non-throwing function is a compile-time error.
 
 ```maxon
@@ -565,7 +566,26 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3055: specs/if-try/error.if-try-non-throwing.maxon:10:5: try requires a throwing function: 'noThrow' does not throw'
+error E3124: <fragment>:10:5: 'if try' discards the result of 'noThrow': only a call that returns nothing may be tested bare — bind the result with 'if let name = try ...', or discard it with 'if let _ = try ...'
+```
+
+<!-- test: error.if-try-on-a-call-that-cannot-fail-and-returns-nothing -->
+An `if try` on a call that cannot fail and returns nothing is refused, E3944: its else would never run.
+
+```maxon
+function noThrow()
+	print("quiet\n")
+end 'noThrow'
+
+function main() returns ExitCode
+	if try noThrow() 'check'
+		return 1
+	end 'check'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3944: <fragment>:7:2: 'noThrow()' cannot fail here, so the 'else' of this 'if try' never runs; call it without 'try' and write the block that follows, which 'fix' does not do for you
 ```
 
 <!-- test: if-try-binding-struct-multiple-managed-fields -->
