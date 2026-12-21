@@ -20,6 +20,38 @@ release's version as its heading when the release is cut.
   roots hold), DSA and any other key algorithm, where such a certificate failed with `X509Error.unsupportedAlgorithm`. Checking a
   signature by such a key refuses with `X509VerifyError.unsupportedAlgorithm`.
   Fix: a `match` over `X509KeyAlgorithm` names the new case.
+- A promise whose result or error cannot be dropped, because it has a destructor, holds a value that has one, or is the
+  owner of a service, is not cancelled (`E3017`: `cancel()` bounds both `Droppable`), and not dropped with what holds
+  it, assigned over or, as a message's reply, discarded with `_ =` (`E3919`, and `E3017` where a `Droppable` bound meets
+  one: `Array.clear`, `Map.upsert`, `Slots.put`), where 0.6.0 compiled them and lost the value with its destructor never
+  run. An `async` call takes no such promise, nothing that holds one and no owner of a service (`E2015`), and an owner
+  meets no `Droppable` bound (`E3017`). A caught error that holds an owner is not dropped unnamed (`E3919`), and a type
+  that holds one does not implement an interface that extends `Droppable` (`E3919`).
+  Fix: `await` the promise and end the value it gives; take each promise out of an array or a `Slots`, await it, and end
+  the empty collection with `dropEmpty()`; pass a service's `.handle` in place of its owner; name a caught error that
+  holds an owner, `otherwise (e)`, and end the owner with `match consumes e`.
+- A built-in method meets a requirement of an interface only where every instance could call it directly: one whose row
+  bounds the type's parameters (`Promise`'s `cancel`, as `Array`'s `clear`), or that is checked where it is called
+  (`awaitAny`, `readWord64` and the other word reads and writes), is `E3016` at the conformance, and a raw member such
+  as `requestCancel` is `E3185` there, as its call is. A built-in `equals`, `contains` or `containsSequence` meets one
+  only where the conformance's conditions give the elements what the library's method asks (`E3016`). 0.6.0 compiled
+  each, and a call through the interface lost a promise's value, or read and wrote an array's pointers as words.
+  Fix: wrap the type in one of your own whose method calls the built-in one; declare an elementwise conformance with the
+  `where` the message names.
+- A type argument that must implement an interface that extends `Copyable` or `Droppable` has that capability itself,
+  and every capability in a conformance's `where` is held by the instance that uses it, at a bound, an interface value
+  or a widened one (`E3017`), where 0.6.0 took it from a conditional conformance and copied or dropped a value that has
+  a destructor, holds an owner or is `noncopyable`. A method added under a capability bound meets a requirement only
+  where the conformance's conditions give that capability (`E3016`).
+  Fix: end the value instead of passing it where it would be copied or dropped, or declare the conformance with the
+  `where` the method needs.
+- An extension of `Promise` may not add a method named `requestCancel`, nor one of `Slots` a method named `dropEmpty`:
+  the library declares both (`E3006`).
+  Fix: rename the method.
+- The state of a generic service at an instance whose type argument is the owner of a service, as a `Cell with Quiet.owner`
+  that holds an `Array with T`, is not dropped when the service stops (`E3956`), where 0.6.0 compiled it and dropped the
+  owners it held unended.
+  Fix: declare the service `implements Ends` and end each owner in its `finish`.
 - A send to a generic service of a message that takes a value that cannot be dropped gives the arguments back when it fails,
   as a send to a service with no type parameters does, where it failed with `SendError` and dropped them unended: its error
   is the message's own, whose case `serviceStopped` holds them, and a `try` that drops it (`otherwise ignore`, a value) or a
@@ -585,7 +617,8 @@ release's version as its heading when the release is cut.
 - A cancel reaches the coroutines the cancelled coroutine waits on: when it is parked in an `await` or an `awaitAny`, or
   enters one after its cancel, each coroutine it waits on there is cancelled too, and so on down the chain, so their sleeps
   and event-queue waits end early, where under 0.6.0 they ran to their natural end. The `await` still returns the coroutine's
-  result, and the `awaitAny` the index of one that finished.
+  result, and the `awaitAny` the index of one that finished: a coroutine that had not started when the cancel reached it
+  runs its function too.
   Fix: start and await a coroutine that must finish outside the coroutine that may be cancelled, or send its work to a
   service, whose message runs on whatever cancels the awaiter of its reply.
 - A message, a finish or a `spawn` factory that waits on another party through a call it does not write as one is E3221, as

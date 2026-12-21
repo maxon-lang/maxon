@@ -85,6 +85,40 @@ end 'main'
 error E3212: specs/regions-tied/a-tied-promise-never-awaited-is-refused.maxon:22:2: this exit leaves 'later' neither awaited nor cancelled, and the coroutine of the `async` call at 20:14 still holds the data it was given: `await later` or call `later.cancel()` before this exit
 ```
 
+<!-- test: a-tied-promise-of-a-value-with-a-destructor-is-refused-without-advice-to-cancel-it -->
+A cancel would drop the `Token` that `later` gives, which only its destructor ends, so the message names the await alone.
+
+```maxon
+typealias Tally = int(0 to u64.max)
+
+type Token
+	var id as Tally
+
+	static function make(id Tally) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function close(destructs self)
+		print("closed {self.id}\n")
+	end 'close'
+end 'Token'
+
+function open(name String) returns Token
+	print("{name}\n")
+	return Token.make(1)
+end 'open'
+
+function main() returns ExitCode
+	let name = "a name"
+	let later = async open(name)
+	print("started\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3212: <fragment>:25:2: this exit leaves 'later' neither awaited nor cancelled, and the coroutine of the `async` call at 23:14 still holds the data it was given: `await later` and end the value it gives before this exit
+```
+
 <!-- test: a-tied-promise-held-in-a-field-is-refused -->
 A tied promise lives only in a local, so storing it in a field is refused.
 

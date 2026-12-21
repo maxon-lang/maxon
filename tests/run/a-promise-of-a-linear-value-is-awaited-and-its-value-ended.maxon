@@ -1,0 +1,120 @@
+// A promise whose result or error only a destructor ends is awaited wherever it is held, and its value ended; a cancel, a drop
+// and a discarded reply stay legal where what they drop is Droppable.
+//> made 1
+//> closed 1
+//> made 2
+//> closed 2
+//> made 3
+//> closed 3
+//> made 4
+//> closed 4
+//> from the error
+//> made 3
+//> closed 3
+//> the droppable ones were dropped
+typealias Digit = int(0 to 99)
+
+type Token
+	var id as Digit
+
+	static function make(id Digit) returns Self
+		print("made {id}\n")
+		return Self{id: id}
+	end 'make'
+
+	function close(destructs self)
+		print("closed {self.id}\n")
+	end 'close'
+end 'Token'
+
+union Lost implements Error
+	holding(token Token)
+end 'Lost'
+
+function open(id Digit) returns Token
+	return Token.make(id)
+end 'open'
+
+typealias Opening = Promise with Token
+
+typealias Openings = Array with Opening
+
+type Held
+	var opening as Opening
+
+	static function of(consumes opening Opening) returns Self
+		return Self{opening: opening}
+	end 'of'
+end 'Held'
+
+service Factory
+	var id as Digit
+
+	static function create() returns Self
+		return Self{id: 3}
+	end 'create'
+
+	export function open() returns Token
+		return Token.make(self.id)
+	end 'open'
+
+	export function total() returns Digit
+		return self.id
+	end 'total'
+end 'Factory'
+
+typealias Counts = Array with Promise with Digit
+
+function fail(id Digit) returns Digit throws Lost
+	if id > 0 then throw Lost.holding(Token.make(id))
+	return id
+end 'fail'
+
+function seven() returns Digit
+	return 7
+end 'seven'
+
+function stop(consumes work Promise with T) uses T where T implements Droppable
+	work.cancel()
+end 'stop'
+
+function dropsHeld()
+	var counts = Counts.create(0)
+	counts.push(async seven())
+end 'dropsHeld'
+
+// endsFailure awaits a coroutine that fails and ends the value its error holds.
+function endsFailure(consumes failing Promise with (Digit, Lost))
+	_ = try await failing otherwise (e) 'failed'
+		match consumes e 'e'
+			holding(token) then token.close()
+		end 'e'
+		print("from the error\n")
+		return
+	end 'failed'
+end 'endsFailure'
+
+function main() returns ExitCode
+	let opening = async open(1)
+	(await opening).close()
+	let held = Held.of(async open(2))
+	let inside = held.opening
+	(await inside).close()
+	var openings = Openings.create(0)
+	openings.push(async open(3))
+	for each in openings.drain() 'each'
+		(await each).close()
+	end 'each'
+	openings.dropEmpty()
+	endsFailure(async fail(4))
+	let factory = spawn Factory.create()
+	let asked = try factory.open() otherwise panic("sent")
+	(await asked).close()
+	_ = try factory.total() otherwise panic("sent")
+	factory.handle.shutdown()
+	factory.wait()
+	stop(async seven())
+	dropsHeld()
+	print("the droppable ones were dropped\n")
+	return 0
+end 'main'

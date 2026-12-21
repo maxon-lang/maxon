@@ -70,6 +70,7 @@ function expectMinIdleDelay(firstStart InstantMs, secondStart InstantMs, label S
 	session.openHttpClient(1 as ClientId, token: "tok-a", nowMs: firstStart)
 	session.openHttpClient(2 as ClientId, token: "tok-b", nowMs: secondStart)
 	expectIdleDelay(session, timeoutMs: IdleProbeTimeoutMs, nowMs: IdleProbeNowMs, expectedMs: IdleExpectedMinDelayMs, label: label)
+	session.events.dropEmpty()
 end 'expectMinIdleDelay'
 
 function takeHttpArrival(consumes event SessionEvent) returns HttpArrival
@@ -179,6 +180,7 @@ test 'receive distinguishes immediate replies from notifications and tracks clie
 	session.endClient(first)
 	if session.hasClient(first) then panic("endClient left the ended client in the session")
 	if not session.hasClient(second) then panic("endClient removed another client from the session")
+	session.events.dropEmpty()
 end 'receive distinguishes immediate replies from notifications and tracks clients'
 
 test 'finishOutput suppresses abandoned or cancelled calls and keeps timed-out answers on late cancel'
@@ -196,6 +198,7 @@ test 'finishOutput suppresses abandoned or cancelled calls and keeps timed-out a
 	session.cancel(CallOwner.of(2 as ClientId, id: jsonrpc.RequestId.number(30)))
 	if session.takeCancelled().count() != 1 then panic("cancel of a running call must record a cancellation")
 	assertFinishOutcome(session, key: 2, expectAnswer: false, what: "cancelled running call")
+	session.events.dropEmpty()
 end 'finishOutput suppresses abandoned or cancelled calls and keeps timed-out answers on late cancel'
 
 test 'parseMcpOptions validates http port, host spellings, bounds and http-only flags'
@@ -259,6 +262,7 @@ test 'http head and DELETE admission checks apply in ruled order and first failu
 	assertDeleteRefused(emptySession, status: 403, snippet: "Origin", facts: makeFacts(method: HttpMethod.delete, target: "/other", origins: ["http://evil.example:8080"]))
 	assertDeleteRefused(emptySession, status: 400, snippet: "repeated MCP-Protocol-Version", facts: makeFacts(method: HttpMethod.delete, target: "/other", protocolVersions: [ProtocolVersion, ProtocolVersion]))
 	assertDeleteRefused(emptySession, status: 400, snippet: "MCP-Protocol-Version", facts: makeFacts(method: HttpMethod.delete, sessionIds: ["unknown-session"], protocolVersions: ["1999-01-01"]))
+	emptySession.events.dropEmpty()
 end 'http head and DELETE admission checks apply in ruled order and first failure decides'
 
 test 'http post route, media type, body and protocol version checks apply in ruled order'
@@ -300,6 +304,8 @@ test 'idleTimerDelayMs picks the minimum idle deadline, ignores busy sessions an
 	var pastDue = unitSession()
 	pastDue.openHttpClient(1 as ClientId, token: "expired-tok", nowMs: IdleEarlyStartMs)
 	expectIdleDelay(pastDue, timeoutMs: IdleProbeTimeoutMs, nowMs: IdlePastDueNowMs, expectedMs: MinIdleTimerDelayMs, label: "past-due clamp")
+	session.events.dropEmpty()
+	pastDue.events.dropEmpty()
 end 'idleTimerDelayMs picks the minimum idle deadline, ignores busy sessions and clamps past-due'
 
 let IdleTestTimeoutMs = 40 as DurationMs
@@ -340,6 +346,7 @@ test 'http idle timer fires through serveOvers step without arrival, disarms whe
 	end 'closeBusy'
 	let closing = transport.closeForShutdown()
 	session.abandonAll()
+	session.events.dropEmpty()
 	closing.finish(false)
 	match problem 'check'
 		some(reason) then panic("{reason}")

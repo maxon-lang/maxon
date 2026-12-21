@@ -909,7 +909,6 @@ function checkOwnership(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let checker = exchange(c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
 	let found = exchange(errs, value: diag.ErrorList.create(0))
 	var o = Ownership.make(checker, errs: found)
-	o.c.ownersLinear = true
 	var isDeclared = BoolIntMap.new()
 	for i in 0 upto functions.count() 'mark'
 		isDeclared.insert(functions.get(i) as Count, value: true)
@@ -935,7 +934,6 @@ function checkOwnership(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'functions'
 	errs = exchange(o.errs, value: diag.ErrorList.create(0))
 	if not o.c.reportsAll then diag.dropProvisionalBeside(errs)
-	o.c.ownersLinear = false
 	c = exchange(o.c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
 end 'checkOwnership'
 
@@ -1111,24 +1109,29 @@ end 'oblige'
 function requireDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, t ast.TypeID, d OwnDrop)
 	if not ast.isManagedType(ms.types, reads: p.types, t: t) then return
 	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) 'promise'
-		promiseDropped(o, p: p, ms: ms, site: site, holder: ast.noLocal, name: d.name, d: d, s: OwnState.clean())
+		promiseDropped(o, p: p, ms: ms, site: site, t: t, holder: ast.noLocal, name: d.name, d: d, s: OwnState.clean())
 		return
 	end 'promise'
-	let l = lacksCap(o.c, p: p, ms: ms, need: ast.CapNeed.droppable, t: t)
+	requirePartDroppable(o, p: p, ms: ms, site: site, t: t, d: d)
+end 'requireDroppable'
+
+// requirePartDroppable is E3919 for a value of type t that its holder or an assignment over it drops: a promise there is
+// cancelled, where one that nothing holds is must-use (requireDroppable).
+function requirePartDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, t ast.TypeID, d OwnDrop)
+	let l = partLacks(o.c, p: p, ms: ms, need: ast.CapNeed.droppable, t: t)
 	if l.missing 'lacking'
 		let why = lackWhyText(p, ms: ms, info: l, capName: "Droppable")
-		if lacksOnlyByOwners(o, p: p, ms: ms, t: t) and not ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinOwner) 'holder'
-			holderDropped(o, p: p, site: site, msg: "{d.text()}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({why}); end the owners it holds, or move it on")
+		if lacksOnlyByOwners(o.c, p: p, ms: ms, t: t) and not ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinOwner) 'holder'
+			holderDropped(o, p: p, site: site, msg: "{d.text()}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({why}); {endingAdvice(p, ms: ms, from: o.c.modID, t: t, info: l, otherwise: "end the owners it holds, or move it on")}")
 			return
 		end 'holder'
-		if lacksOnlyByOwners(o, p: p, ms: ms, t: t) 'owner'
-			ownerDropped(o, p: p, site: site, msg: "{d.text()}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({why}); end the owner with 'wait()', 'shutdown()' or 'stopNow()', or move it on")
+		if lacksOnlyByOwners(o.c, p: p, ms: ms, t: t) 'owner'
+			ownerDropped(o, p: p, site: site, msg: "{d.text()}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({why}); {endingAdvice(p, ms: ms, from: o.c.modID, t: t, info: l, otherwise: "end the owner with 'wait()', 'shutdown()' or 'stopNow()', or move it on")}")
 			return
 		end 'owner'
-		let fix = lackFixText(p, ms: ms, info: l, capName: "Droppable")
 		var change = lackBoundFix(p, ms: ms, fn: o.fn, info: l, capName: "Droppable")
 		if not change.isSome() then change = endingFixFor(o, p: p, ms: ms, site: site, t: t, d: d)
-		var msg = "{d.text()}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({why}); {fix}, or end it with one of its destructors or move it on"
+		var msg = undroppableText(p, ms: ms, from: o.c.modID, what: d.text(), t: t, info: l)
 		if not change.isSome() and exitsInArm(ms.tree(), site: site) then msg = "{msg}; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value"
 		// maxon finds a drop of what cannot be dropped in its semantic check, as it does a dropped promise.
 		var err = diag.CompileError.atSite(diag.errNotDroppable, message: msg, site: diag.Site.make(o.c.modID, offset: site))
@@ -1136,7 +1139,7 @@ function requireDroppable(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		err.provisional = true
 		report(o, err: err)
 	end 'lacking'
-end 'requireDroppable'
+end 'requirePartDroppable'
 
 // exitsInArm is whether the exit at site is the statement of a match arm, after its `then`, where neither fix nor a block can
 // put the call that ends a value before it: an arm holds one statement. A single-line if, which the ending fix makes a block,
@@ -1248,7 +1251,7 @@ function endingOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	var partType = ast.noType
 	for f in ast.typeEntry(ms.types, reads: p.types, t: orig).fields.clone() 'fields'
 		let fTy = ast.fieldType(ms.types, reads: p.types, owner: t, index: f.index)
-		if ast.isManagedType(ms.types, reads: p.types, t: fTy) and lacksCap(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: fTy).missing 'linear'
+		if ast.isManagedType(ms.types, reads: p.types, t: fTy) and partLacks(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: fTy).missing 'linear'
 			parts.push(f.name.clone())
 			partType = fTy
 		end 'linear'
@@ -1404,11 +1407,11 @@ function aroundLoop(consumes s OwnState) returns OwnState
 end 'aroundLoop'
 
 // disagreeWhole is E3919 for a local that holds nothing on one path only; fact is that path's.
-function disagreeWhole(mutates o Ownership, p ast.Project, ms ast.ModuleState, ob OwnObliged, fact OwnFact)
+function disagreeWhole(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, ob OwnObliged, fact OwnFact)
 	let name = o.c.typing.localAt(ob.local as Count).name.clone()
 	let tName = nameOfType(p, ms: ms, t: o.c.typing.localAt(ob.local as Count).ty)
 	if isPromiseLocal(o, p: p, ms: ms, l: ob.local) 'promise'
-		promiseDropped(o, p: p, ms: ms, site: fact.site, holder: ast.noLocal, name: name, d: OwnDrop.make(OwnDropKind.dropOtherPath, name: name.clone()), s: OwnState.clean())
+		promiseDropped(o, p: p, ms: ms, site: fact.site, t: o.c.typing.localAt(ob.local as Count).ty, holder: ast.noLocal, name: name, d: OwnDrop.make(OwnDropKind.dropOtherPath, name: name.clone()), s: OwnState.clean())
 		return
 	end 'promise'
 	if fact.kind == OwnFactKind.factMoved and isOwnerLocal(o, p: p, ms: ms, l: ob.local) 'owner'

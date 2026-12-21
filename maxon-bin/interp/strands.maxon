@@ -248,16 +248,16 @@ function execAsync(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 end 'execAsync'
 
 // beginCoroutine makes the first frame of a coroutine, with the arguments its async call gave; one whose promise was
-// cancelled before it started never calls its function, and drops what the function was given to own.
+// ended before it started never calls its function, and drops what the function was given to own.
 function beginCoroutine(mutates vm Vm, t Count, row Count) throws Halt
 	let callee = vm.threadAt(t).name
-	if vm.promises.cancelledAt(row) 'cancelled'
+	if vm.promises.unwantedAt(row) 'unwanted'
 		for i in 0 upto vm.threadAt(t).startR.count() 'owned'
 			let r = vm.threadAt(t).startRAt(i)
 			if r > 0 and ownsArgument(vm.prog, callee: callee, i: i) then try drop(vm, o: r as Count)
 		end 'owned'
 		return
-	end 'cancelled'
+	end 'unwanted'
 	try vm.promises.started.set(row, value: true) otherwise panic("Promises.started: an index past the end")
 	clearArguments(vm)
 	for i in 0 upto vm.threadAt(t).startN.count() 'args'
@@ -323,14 +323,14 @@ function registerWaiter(mutates vm Vm, row Count)
 end 'registerWaiter'
 
 // parkAwait parks the thread that runs in an await or an awaitAny of the promises at rows, none finished, at the instruction
-// that runs, as the runtime's awaitPromises: a coroutine whose promise was cancelled cancels each coroutine among them first,
-// and one whose promise was not is parked so that its cancel readies it (cancelPromise), its entry, run again, cancelling them
-// then. A reply and a stop watch are no coroutine, and are left as they are.
+// that runs, as the runtime's awaitPromises: a coroutine whose promise was cancelled asks each coroutine among them to end
+// early first, and one whose promise was not is parked so that its cancel readies it (endCoroutineWaits), its entry, run again, asking
+// them then. A reply and a stop watch are no coroutine, and are left as they are.
 function parkAwait(mutates vm Vm, rows project.CountList, reason ParkKind, subject Count)
 	let own = vm.threadAt(vm.cur).promise
 	if own != 0 and vm.promises.cancelledAt(own) 'cascade'
 		for row in rows 'each'
-			if vm.promises.threadAt(row) != 0 then cancelPromise(vm, row: row)
+			endCoroutineWaits(vm, row: row)
 		end 'each'
 	end 'cascade' else 'cancellable'
 		vm.threadAt(vm.cur).awaits = true
@@ -339,19 +339,27 @@ function parkAwait(mutates vm Vm, rows project.CountList, reason ParkKind, subje
 	checkAwaitHeld(vm, rows: rows)
 end 'parkAwait'
 
-// cancelPromise marks a promise cancelled: its coroutine does not start a function that has not started, and the sleep it is
-// in ends now, and so does an await or an awaitAny it is parked in, for it to cancel what it waits on (parkAwait), and a wait
-// on a socket or in a next of an interrupt watch, which fail as the runtime's eventCancelled ends them. A reply is marked too,
-// and its message runs on. A second cancel finds every wait ended already.
+// cancelPromise ends a promise with nobody to take what it gives: its coroutine does not start a function that has not
+// started, and its waits end (endCoroutineWaits). A watch of a service's stop is given at once, and a reply's message runs on.
 function cancelPromise(mutates vm Vm, row Count)
-	try vm.promises.cancelled.set(row, value: true) otherwise panic("Promises.cancelled: an index past the end")
+	try vm.promises.unwanted.set(row, value: true) otherwise panic("Promises.unwanted: an index past the end")
 	if vm.promises.watchAt(row) != 0 and not vm.promises.finishedAt(row) then unwatch(vm, row: row)
+	endCoroutineWaits(vm, row: row)
+end 'cancelPromise'
+
+// endCoroutineWaits marks a promise's coroutine cancelled, as the runtime's endCoroutineWaits does: the sleep it is in ends now, and so does an
+// await or an awaitAny it is parked in, for it to ask what it waits on to end early (parkAwait), and a wait on a socket or in
+// a next of an interrupt watch, which fail as the runtime's eventCancelled ends them. A reply and a stop watch are no
+// coroutine, and are left as they are. A second cancel finds every wait ended already.
+function endCoroutineWaits(mutates vm Vm, row Count)
 	let t = vm.promises.threadAt(row)
-	if t == 0 or socketWaitCancelled(vm, t: t) or watchWaitCancelled(vm, t: t) then return
+	if t == 0 then return
+	try vm.promises.cancelled.set(row, value: true) otherwise panic("Promises.cancelled: an index past the end")
+	if socketWaitCancelled(vm, t: t) or watchWaitCancelled(vm, t: t) then return
 	if vm.threadAt(t).wakeAt > vm.clockNanos then vm.threadAt(t).wakeAt = vm.clockNanos
 	if t == vm.quiescer then answerQuiescer(vm)
 	if vm.threadAt(t).awaits then readyThread(vm, t: t)
-end 'cancelPromise'
+end 'endCoroutineWaits'
 
 // dropOutcome drops what a finished promise's function or message gave that no await took: its value and its error.
 function dropOutcome(mutates vm Vm, row Count) throws Halt
@@ -484,6 +492,11 @@ function entryAsyncCancel(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Hal
 	let row = vm.h.oDataAt(o)
 	cancelPromise(vm, row: row)
 end 'entryAsyncCancel'
+
+function entryAsyncRequestCancel(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let o = try promiseArg(vm, f: f, x: x, what: "a cancel request")
+	endCoroutineWaits(vm, row: vm.h.oDataAt(o))
+end 'entryAsyncRequestCancel'
 
 function entryAsyncComplete(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = try promiseOrHandleArg(vm, f: f, x: x, what: "isComplete")

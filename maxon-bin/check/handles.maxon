@@ -214,10 +214,25 @@ function callInterfaceSend(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	let kept = replies and c.discardedSend != call
 	info.replyKept = kept
 	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: info, names: ParamNames.declared(sig), receivers: sendReceivers, argsChecked: false, sends: true, errs: errs) then return ast.noType
-	if not kept then return p.builtins.voidTy
-	c.partyWaitNow = true
-	return replyPromise(c, p: p, ms: ms, call: call, reply: at.result, thrown: at.thrown, errs: errs)
+	if not replies then return p.builtins.voidTy
+	return replyGiven(c, p: p, ms: ms, call: call, reply: at.result, thrown: at.thrown, kept: kept, errs: errs)
 end 'callInterfaceSend'
+
+// replyGiven is the type of a send that replies: the promise of its reply where the sender keeps it, and nothing where a
+// discard drops it, which drops what the message answers as a cancel of the promise would (partLacks).
+function replyGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, reply ast.TypeID, thrown ast.TypeID, kept bool, mutates errs diag.ErrorList) returns ast.TypeID
+	let promise = replyPromise(c, p: p, ms: ms, call: call, reply: reply, thrown: thrown, errs: errs)
+	if kept 'kept'
+		c.partyWaitNow = true
+		return promise
+	end 'kept'
+	let lacking = partLacks(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: promise)
+	if lacking.missing 'undroppable'
+		checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errNotDroppable, msg: undroppableText(p, ms: ms, from: c.modID, what: "this discard drops the reply of the message", t: promise, info: lacking), fix: lackBoundFix(p, ms: ms, fn: c.boundedFn, info: lacking, capName: "Droppable"), errs: errs)
+		return ast.noType
+	end 'undroppable'
+	return p.builtins.voidTy
+end 'replyGiven'
 
 // replyPromise is the promise of a reply of the type reply that fails with thrown, or with nothing where it is none.
 function replyPromise(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, reply ast.TypeID, thrown ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID

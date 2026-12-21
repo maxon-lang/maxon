@@ -265,7 +265,7 @@ end 'requireBoxConforms'
 // being put in a value of the interface it is held at, which must be able to hold it.
 function requireWidened(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, mutates errs diag.ErrorList)
 	match consumes ast.widening(p, ms: ms, from: c.modID, t: box.src, iface: box.iface) 'widened'
-		some(w) then requireHoldable(c, p: p, ms: ms, at: box.off, fn: box.rootFn, widening: w, errs: errs)
+		some(w) then requireHoldable(c, p: p, ms: ms, box: box, widening: w, errs: errs)
 		none then refuseWidening(c, p: p, ms: ms, box: box, errs: errs)
 	end 'widened'
 end 'requireWidened'
@@ -298,13 +298,16 @@ function refuseDisagreement(mutates c Checker, p ast.Project, ms ast.ModuleState
 	checkFail(c.modID, off: box.off, code: diag.errWideningBindingDisagrees, msg: "cannot widen '{typeName}' to the existential type '{declName}' with its associated type '{name}' bound to '{nameOfType(p, ms: ms, t: claimed)}' — '{typeName}' binds '{name}' to '{nameOfType(p, ms: ms, t: binding)}'. A dispatch through this value is emitted against the binding the site claims and would reach an impl written for the other one. Write the binding the conformer declares, or widen a conformer that binds '{name}' to '{nameOfType(p, ms: ms, t: claimed)}'", errs: errs)
 end 'refuseDisagreement'
 
-function requireHoldable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at diag.U32, fn ast.FuncID, widening ast.Widening, mutates errs diag.ErrorList)
+// requireHoldable checks the value of box, widened by widening: the conditions of the conformance it is widened by, and each
+// value its methods give for a held associated type, which is put in a value of the interface it is held at.
+function requireHoldable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, widening ast.Widening, mutates errs diag.ErrorList)
+	requireParamConditions(c, p: p, ms: ms, off: box.off, arg: box.src, conditions: widening.source.conditions, inFn: box.rootFn, errs: errs)
 	for i in 0 upto widening.from.count() 'each'
 		let from = widening.from.get(i)
 		let heldAt = try widening.heldAt.get(i) otherwise panic("check: a widening's interfaces past their count")
-		if from != ast.noType and not holdable(c, p: p, ms: ms, at: at, src: from, iface: heldAt, fn: fn, errs: errs) 'refused'
-			return
-		end 'refused'
+		if from == ast.noType then continue 'each'
+		if not holdable(c, p: p, ms: ms, at: box.off, src: from, iface: heldAt, fn: box.rootFn, errs: errs) then return
+		requireBoxConforms(c, p: p, ms: ms, box: PendingBox.make(box.off, src: from, iface: heldAt, withinFn: box.withinFn, rootFn: box.rootFn, code: box.code.clone(), refusal: box.refusal.clone()), errs: errs)
 	end 'each'
 end 'requireHoldable'
 

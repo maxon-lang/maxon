@@ -4943,8 +4943,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   finishes, never where its burst ends, so async code is never interleaved with itself while separate strands (main, each
   behaviour) are. A wait (an await, `awaitAny`, a sleep, the wait of a drop that cancelled a promise) parks the thread at its
   instruction, which runs again once the thread is readied and holds its strand. A promise is an object whose contents are
-  a row of the Vm: what the coroutine's function or the message's handler gave, which the await takes, and its cancel,
-  which keeps a coroutine that has not started from calling its function and ends the sleep it is in. A service is a record
+  a row of the Vm: what the coroutine's function or the message's handler gave, which the await takes, its cancel, which
+  ends the sleep it is in, and whether it was ended with nobody to take what it gives, which keeps a coroutine that has not
+  started from calling its function. A service is a record
   with the runtime's gate (capacity, the messages sent and not started, closed), and its messages are behaviours. Time is a
   **simulated clock**: it moves by 1000 ns at each reading and by 1000 ns every 1000 steps of the run, so time passes with
   work as on a machine whose instruction takes about a nanosecond, and a sleeper wakes while another thread spins; a sleep
@@ -6523,7 +6524,7 @@ trap on any thread writes its line, the stack of every green thread and exits wi
   what it returned. The green thread holds eight argument words (`greenArgWords`); a call that passes more writes every word
   into an argument image, which it allocates through the heap's uncounted doors as a behaviour's record is, and whose
   address the green thread's first argument word holds (`backend.CoroutineArgs`), and the thunk frees the image once it has
-  read the last word, after the call or, for a coroutine cancelled before it started, after the drop of what the function
+  read the last word, after the call or, for a coroutine whose promise was ended before it started (`greenUnwantedOffset`), after the drop of what the function
   was given to own. The tests of `tests/runtime/` that start
 with `green-` hold the scheduler to many green threads ping-ponging, a busy loop stopped for another, a loop in the runtime's calls (the clock, allocation) giving way
 about once a slice, the float state
@@ -6698,7 +6699,7 @@ differs from Maxon" in the same change. A change to the syntax touches many prog
   be read, has its error printed, and the run goes on with the other programs and exits 1.
 - **`maxon rewrite --owners <path>...`** writes the ends of the owners of services that the programs under the paths
   (found as `--services` finds them, a directory's files of tests among its program's, and refused as there) leave unended. It is `fix` with the owner analysis's findings reported
-  (`Options.reportsOwners`): the ownership pass holds a `T.owner` as a value that cannot be dropped (`Checker.ownersLinear`)
+  (`Options.reportsOwners`): the ownership pass holds a `T.owner` as a value that cannot be dropped, as every check does (`CapNeed.droppable`)
   and finds every exit of a scope that leaves a local holding one (a block's end, a `return`, a `break` or `continue`, a
   `throw`, a handler `otherwise return ...`), what it would decide as `E3919`, and the fix of each writes, in the reverse
   order of binding, `x.handle.shutdown()` and `x.wait()` in a task, or `x.shutdown()` in a service's own code (a message, a

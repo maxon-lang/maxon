@@ -4517,7 +4517,8 @@ end 'main'
 panic at main.maxon:5: processValue: negative input, got -3
 ```
 
-The line is all the program prints: there is no trace of the calls. A recursion that outgrows its thread's stack stops
+The line is all the program prints: there is no trace of the calls. A panic ends the process at once, and a value still alive
+is not ended: no destructor runs and nothing is dropped. A recursion that outgrows its thread's stack stops
 with `panic: stack overflow at rip=0x<address> diag_base=0x<address>`, the stack of every green thread and exit code 2 on every native target: `diag_base` is
 where the program's code starts in memory, against which `maxon debug --symbolize` maps `rip` to its line. A range failure, a negative shift count and
 `i64.min / -1` are not panics: they are `ArithmeticError` failures covered by `try` (see [Range Checks](#range-checks)).
@@ -5437,6 +5438,9 @@ scope, overwriting it, or leaving on a path that does none of these is **E3213**
 error E3213: this drops 'later', which was never awaited, cancelled, stored or returned: `await later`, call `later.cancel()`, store it or return it
 ```
 
+Where the promise's result or error cannot be dropped, as a value with a destructor cannot, the message names the await
+alone, since the cancel is refused.
+
 A closure that captures a promise is **E3141**: the coroutine belongs to the green thread that started it.
 
 **A promise whose call lent anything is tied** to what it borrows. It is bound by the declaration of a local, and it
@@ -5455,7 +5459,11 @@ and values it consumes, gives an untied promise, which may be returned and store
 
 A promise can be held by an array, a map, a record, a tuple or a union's payload when its type is named (`Promise with
 T`, `Promise with (T, E)`). Its holder owns the coroutine: dropping the holder cancels every promise it holds, and a
-store into a promise field drops what the field held. A promise leaves an array only by a call that removes it: `pop`,
+store into a promise field drops what the field held, so each needs promises whose result and error can be dropped
+(**E3919**, or **E3017** where a type parameter's `Droppable` bound asks it). A record, a tuple or a union that holds
+other promises is taken apart, and each promise awaited and its value ended. An array, a `List`, a `SlotMap` or a
+`Slots` of them is emptied in the same way and then ended with `dropEmpty()`. A `Map` takes only values that can be
+dropped (**E3017**). A promise leaves an array only by a call that removes it: `pop`,
 `remove(at)`, `swapRemove(at)` or `drain()`. A read such as `get(i)`, `first()` or the variable of a `for` lends the
 element, so awaiting it is **E3901**, whose message names those calls. `Slots with T`, a library collection, keeps
 promises at stable indices and gives one back with `take(at)`.
@@ -5498,6 +5506,14 @@ holds a promise is not put in an interface value (**E3919**) and never crosses t
 promise held in a container or a field cancels it the same way; a container cancels all of its promises before it
 waits for any, so none that has not started starts.
 
+A cancel takes nothing from the coroutine, so it is only for a promise whose result and error can be dropped. Where one has
+a destructor, holds a value that has one, or is the owner of a service, the cancel is **E3017**, since `cancel()` bounds
+the result and the error `Droppable`; the drop of such a promise in a local is **E3213** whatever it gives, and its drop
+as a part of what holds it and a discarded reply (`_ = try h.message()`) are **E3919**: await the promise and end the
+value it gives. For the same reason `cancel()` meets a requirement of an interface only for a conformance whose `where`
+gives those bounds (`extension Promise implements Stops where T implements Droppable, E implements Droppable`), else
+**E3016**: a call through the interface would cancel a promise of any result.
+
 - A coroutine that has **not started** never runs, and what it was given to own is dropped.
 - A coroutine that has **already started** is not torn down where it stands. It is marked, and its waits end early: a
   `sleep` it is in or makes ends at once after a yield, and so does a wait on the event queue, such as a socket or pipe
@@ -5507,7 +5523,8 @@ waits for any, so none that has not started starts.
   ended by that code.
 - The cancel reaches the coroutines the cancelled one waits on. When it is parked in an `await` or an `awaitAny`, or
   enters one after the cancel, each coroutine it waits on there is cancelled too, and so on down the chain: their waits
-  end early and they run to the end of their own code. The `await` returns that coroutine's result, and the `awaitAny`
+  end early and they run to the end of their own code, one that had not started included, since the `await` still takes
+  what it gives. The `await` returns that coroutine's result, and the `awaitAny`
   gives the index of one that finished, as each does without a cancel. A coroutine that must finish whatever happens is
   awaited outside the coroutine that may be cancelled. A service's message runs on whatever cancels its reply's awaiter.
 - The cancel then drops what the coroutine returned, a value or an error.

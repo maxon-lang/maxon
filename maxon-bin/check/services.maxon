@@ -140,9 +140,8 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		// The send runs the instances of its type's generic policies, which are found where the send is (ir.notePolicies).
 		recordUse(c, call: call)
 	end 'policies'
-	if not kept then return p.builtins.voidTy
-	c.partyWaitNow = true
-	return replyPromise(c, p: p, ms: ms, call: call, reply: reply, thrown: ast.awaitErrorOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)), errs: errs)
+	if not replies then return p.builtins.voidTy
+	return replyGiven(c, p: p, ms: ms, call: call, reply: reply, thrown: ast.awaitErrorOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)), kept: kept, errs: errs)
 end 'callSend'
 
 // callOwner types a call through the owner of a service: one of its ends, wait, shutdown and stopNow, each of which consumes
@@ -808,10 +807,11 @@ end 'requireMessages'
 function requireEnds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
 	if ast.ends(p, tt: ms.types, reads: p.types, nt: state) then return
 	let lacking = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: state)
-	if not lacking.missing 'droppable'
+	if not lacking.missing then return
+	if lacksOnlyByOwners(c, p: p, ms: ms, t: state) 'owners'
 		stateOwnersUnended(c, p: p, ms: ms, td: td, state: state, errs: errs)
 		return
-	end 'droppable'
+	end 'owners'
 	let stateName = nameOfType(p, ms: ms, t: state)
 	let why = lackWhyText(p, ms: ms, info: lacking, capName: "Droppable")
 	let msg = "the state of the service '{stateName}' cannot be dropped ({why}), so the service cannot end it when it stops: declare '{serviceKeyword} {stateName} implements Ends' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there"

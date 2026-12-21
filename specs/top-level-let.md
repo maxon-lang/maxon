@@ -1347,7 +1347,6 @@ error E3220: <fragment>:2:15: the initializer of 'numbers' calls 'Array.clone': 
 ```
 
 <!-- test: error.a-module-let-cloning-a-map-literal-is-a-call -->
-<!-- skip: language difference: a constant may call a literal factory, and E3220 names what it may call (docs/DIFFERENCES.md: Raw values) -->
 The `clone` of a map is the compiler's own copy of the container rather than a function a file declares, and it
 is a call all the same: the program is refused (E3220).
 ```maxon
@@ -1360,7 +1359,90 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3220: <fragment>:4:14: the initializer of 'ledger' calls 'Map.clone': a module-level or static `let` initializer calls nothing, so write a literal, or build the value where it is used
+error E3220: specs/top-level-let/error.a-module-let-cloning-a-map-literal-is-a-call.maxon:4:14: the initializer of 'ledger' calls 'Map.clone': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
+```
+
+<!-- test: error.a-static-let-cloning-a-map-literal-is-a-call -->
+A `static let` of a type is refused as a module-level `let` is: the map literal it clones is the receiver of a call (E3220).
+```maxon
+typealias Tally = int(0 to 1000)
+
+type Ledger
+	static let entries = ["a": 1 as Tally].clone()
+end 'Ledger'
+
+function main() returns ExitCode
+	return Ledger.entries.count() as ExitCode
+end 'main'
+```
+```maxoncstderr
+error E3220: specs/top-level-let/error.a-static-let-cloning-a-map-literal-is-a-call.maxon:5:23: the initializer of 'Ledger.entries' calls 'Map.clone': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
+```
+
+<!-- test: error.an-enum-raw-value-cloning-a-map-literal-is-a-call -->
+A raw value of an enum calls nothing but a literal factory, so the `clone` of a map literal is refused (E3220).
+```maxon
+typealias Tally = int(0 to 1000)
+
+enum Ledger
+	first = ["a": 1 as Tally].clone()
+end 'Ledger'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3220: specs/top-level-let/error.an-enum-raw-value-cloning-a-map-literal-is-a-call.maxon:5:10: the initializer of 'Ledger.first' calls 'Map.clone': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
+```
+
+<!-- test: error.a-module-let-tuple-cloning-a-map-literal-is-a-call -->
+The refused call is not the whole initializer but one element of a tuple, written after another (E3220).
+```maxon
+typealias Tally = int(0 to 1000)
+
+let pair = (1 as Tally, ["a": 2 as Tally].clone())
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3220: specs/top-level-let/error.a-module-let-tuple-cloning-a-map-literal-is-a-call.maxon:4:25: the initializer of 'pair' calls 'Map.clone': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
+```
+
+<!-- test: error.a-module-let-cloning-the-result-of-a-call-is-one-call-refused -->
+The receiver of the refused `clone` is itself a call. The refusal names the receiver's type once and says nothing more of the
+inner call (E3220).
+```maxon
+function label() returns String
+	return "a"
+end 'label'
+
+let copy = label().clone()
+
+function main() returns ExitCode
+	return copy.byteLength() as ExitCode
+end 'main'
+```
+```maxoncstderr
+error E3220: specs/top-level-let/error.a-module-let-cloning-the-result-of-a-call-is-one-call-refused.maxon:6:12: the initializer of 'copy' calls 'String.clone': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
+```
+
+<!-- test: error.a-module-let-cloning-a-receiver-that-does-not-type-reports-the-receiver-alone -->
+A receiver that has an error of its own is refused for that error, once, as it is in a function body; the call is not
+worded by a type it has not got.
+```maxon
+typealias Tally = int(0 to 1000)
+
+let span = (1 as Tally to 3 as Tally).clone()
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/top-level-let/error.a-module-let-cloning-a-receiver-that-does-not-type-reports-the-receiver-alone.maxon:4:13: argument type mismatch for 'start': expected 'RangeBound', got 'Tally' — 'RangeBound' does not hold every value of 'Tally': cast it with 'as RangeBound', which fails or converts a value outside 'RangeBound', or give it a type that 'RangeBound' holds
 ```
 
 <!-- test: error.a-module-let-slicing-an-array-literal-is-a-call -->

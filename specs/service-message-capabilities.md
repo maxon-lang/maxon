@@ -756,7 +756,12 @@ function main() returns ExitCode
 		return 2
 	end 'acceptorEnded'
 	var out = try TcpClient.connect("127.0.0.1", port: port) otherwise 'refused3x23'
-		pending.cancel()
+		var late = try await pending otherwise 'noConnection'
+			acceptor.handle.shutdown()
+			acceptor.wait()
+			return 3
+		end 'noConnection'
+		try late.close() otherwise ignore
 		acceptor.handle.shutdown()
 		acceptor.wait()
 		return 3

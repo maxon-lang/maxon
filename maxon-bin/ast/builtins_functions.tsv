@@ -27,6 +27,10 @@
 #     runtimeOnly    only the runtime module may call it (E3152): a raw operation with no runtime between it and the machine.
 #     diverges       a call never comes back: it ends the process. It is the one source of that fact for a built-in, as
 #                    check.inferDiverging is for a function of a program, and a call of the row ends its block as a panic does.
+#     atCall         the checker judges a call by what its receiver is, where the call is made: a stop asked of a service that
+#                    cannot stop now, a wait in a service's own code, the end of an owner the owner analysis follows. Like
+#                    checked, runtimeOnly, needsAvx2, constant= and on=, it is a fact that a call through a bound never shows,
+#                    so a method of such a row meets no requirement of an interface (E3016).
 #     needsAvx2      a call needs the function it stands in to be at level avx2 (E3982): the 256-bit vector operations, whose
 #                    instructions fault on a processor without AVX2.
 #     constant=n:least..last   argument n of a raw row must be a constant from least to last, and constant=n:a,b,c one of the
@@ -523,34 +527,34 @@ function	Scheduler	counters	static	-	SchedulerCounters	-	SchedulerCounters	-	-
 function	Scheduler	quiesce	static	-	Count	-	SchedulerQuiesce	entry=SchedQuiesce	-
 # shutdown is maxon's: the service's mailbox closes, so every later send fails with serviceStopped, and the messages
 # queued already run. It always succeeds.
-function	Service	shutdown	-	-	-	-	ServiceShutdown	-	-
+function	Service	shutdown	-	-	-	-	ServiceShutdown	atCall	-
 # stopNow ends a service whose type implements StopsNow at once: its mailbox closes as at shutdown, and the messages
 # queued are not handled: each drops what it holds, and the await of its reply fails with serviceStopped.
-function	Service	stopNow	-	-	-	-	ServiceStopNow	-	-
+function	Service	stopNow	-	-	-	-	ServiceStopNow	atCall	-
 # stopped is a promise of no value that the end of the service completes: once its mailbox is closed and its last message
 # has ended, or once it is freed. The checker gives the call its promise's type, which no row can name.
-function	Service	stopped	-	-	-	-	ServiceStopped	-	-
+function	Service	stopped	-	-	-	-	ServiceStopped	atCall	-
 # post makes a message to post to the service later, `h.post(T.Message.kind(...))`, a value of the service's own message
 # union whose kind gives no reply: the library's PostedMessage, whose record holds a hold on the service, which every
 # source of a posted message takes (notifyStopped, a socket's readiness). The checker types its argument and its result,
 # which no row can name.
-function	Service	post	-	-	-	-	ServicePost	-	-
+function	Service	post	-	-	-	-	ServicePost	atCall	-
 # notifyStopped tells a service by a message once the service ends: `h.notifyStopped(watcher.post(m))` posts m to the
 # service it was made for, as the runtime posts a message (docs/SUBSET.md, "Stops"). The checker types its argument, the library's
 # PostedMessage, which no row can name.
-function	Service	notifyStopped	-	-	-	-	ServiceNotifyStopped	-	-
+function	Service	notifyStopped	-	-	-	-	ServiceNotifyStopped	atCall	-
 # mostQueued is the most messages the service has had queued at once, as its slowed sends counted them: exact once that
 # passed a turn's worth, so a test holds backpressure to its bound without timing it.
 function	Service	mostQueued	-	-	Count	-	ServiceMostQueued	-	-
 raw	a service's queue length is read	let the runtime's backpressure bound it	-
 # wait, shutdown and stopNow end an owner, which each consumes: wait waits until the service has ended, however it ends,
 # shutdown closes its mailbox as a handle's does, so the messages queued still run, and stopNow ends it at once.
-function	ServiceOwner	wait	consumes	-	-	-	ServiceOwnerWait	-	-
-function	ServiceOwner	shutdown	consumes	-	-	-	ServiceOwnerShutdown	-	-
-function	ServiceOwner	stopNow	consumes	-	-	-	ServiceOwnerStopNow	-	-
+function	ServiceOwner	wait	consumes	-	-	-	ServiceOwnerWait	atCall	-
+function	ServiceOwner	shutdown	consumes	-	-	-	ServiceOwnerShutdown	atCall	-
+function	ServiceOwner	stopNow	consumes	-	-	-	ServiceOwnerStopNow	atCall	-
 # cancel is maxon's: it consumes the promise; a coroutine that has not started never runs, and one that has runs on with
 # each sleep it is in or makes ending at once, and the cancel waits for it to finish and drops what it gave.
-function	Promise	cancel	consumes	-	-	-	PromiseCancel	-	-
+function	Promise	cancel	consumes	-	-	-	PromiseCancel	bound=T:Droppable bound=E:Droppable	-
 # answer is maxon's: it consumes the Reply and completes its sender's await with the value, which never waits.
 function	Reply	answer	consumes	consumes value T	-	-	ReplyAnswer	-	-
 # replyLater is what `reply.later()` in a message calls, at the message's reply type: the message's own reply, taken
@@ -561,6 +565,10 @@ function	-	replyLater	-	-	Reply with T	-	ReplyLater	generic=T field=ReplyLater	-
 function	Array	awaitAny	-	-	ElementIndex	-	ArrayAwaitAny	checked entry=AsyncAwaitAny	-
 # isComplete is maxon's: whether the coroutine or the reply has finished, which neither waits nor consumes the promise.
 function	Promise	isComplete	-	-	Bool	-	PromiseIsComplete	entry=AsyncComplete	-
+# requestCancel asks the coroutine to end early, as a cancel does, and neither waits nor consumes the promise, whose await
+# gives what the function did.
+function	Promise	requestCancel	-	-	-	-	PromiseRequestCancel	entry=AsyncRequestCancel	-
+raw	a coroutine is asked to end early while its promise is kept	await the promise and end the value it gives	-
 function	CollectedOutput	exitCode	-	-	ExitCode	-	CollectedOutputExitCode	-	-
 function	CollectedOutput	succeeded	-	-	Bool	-	CollectedOutputSucceeded	-	-
 family	WordRead

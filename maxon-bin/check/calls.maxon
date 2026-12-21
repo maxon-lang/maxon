@@ -117,23 +117,37 @@ function refuseConstantCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		return
 	end 'noReceiver'
 	var scratch = diag.ErrorList.create(0)
-	c.allowCalls = true
-	startUses(c, node: call, inField: false)
-	let t = typeCall(c, p: p, ms: ms, call: call, errs: scratch)
-	c.hasUses = false
-	c.allowCalls = false
+	let t = typeCallAllowed(c, p: p, ms: ms, call: call, errs: scratch)
 	if scratch.count() == 0 and t != ast.noType and isConstantResult(p, ms: ms, t: t) 'scalar'
 		let name = ast.nameExprName(ms.tree(), id: callee).clone() if ms.tree().kindOf(callee) == ast.NodeKind.nameExpr else ast.memberExprName(ms.tree(), id: callee).clone()
 		checkFail(c.modID, off: ms.tree().reportStartOf(call), code: diag.errNonConstantInitializer, msg: diag.constantCallNotConstant(name), errs: errs)
 		return
 	end 'scalar'
-	if refusesCallee(scratch) 'callee'
+	if refusesCallee(scratch) or leavesReceiverUntyped(c, ms: ms, callee: callee, found: scratch) 'callee'
 		errs.push((try scratch.get(0) otherwise panic("scratch: index out of range")).clone())
 		return
 	end 'callee'
-	let written = refusedCallee(c, p: p, ms: ms, call: call, callee: callee, errs: errs)
+	let written = refusedCallee(c, p: p, ms: ms, call: call, callee: callee)
 	checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: call), code: diag.errModuleLetCallsFunction, msg: "the initializer of '{c.constName}' calls '{written}': a raw value calls nothing but a static `create`-style function whose body is one `return Self\{...\}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used", errs: errs)
 end 'refuseConstantCall'
+
+// typeCallAllowed types a call in the initializer of a constant as a body types it, to say what it is before it is refused. The
+// rest of the initializer goes on being recorded after the refusal.
+function typeCallAllowed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let wasRecording = c.hasUses
+	let node = c.usesNode
+	let inField = c.usesField
+	let outer = exchange(c.recorded, value: ast.NodeIDList.create(0))
+	c.allowCalls = true
+	startUses(c, node: call, inField: false)
+	let t = typeCall(c, p: p, ms: ms, call: call, errs: errs)
+	c.allowCalls = false
+	c.hasUses = wasRecording
+	c.usesNode = node
+	c.usesField = inField
+	c.recorded = outer
+	return t
+end 'typeCallAllowed'
 
 // refusesCallee is whether the first error of typing a call is that it names no function that the module sees, or a static
 // that a type whose statics maxon's compiler owns lacks, which maxon reports before what a constant may call.
@@ -141,6 +155,14 @@ function refusesCallee(found diag.ErrorList) returns bool
 	let first = try found.get(0) otherwise return false
 	return first.code == diag.errUnknownFunction or first.code == diag.errNotExported or first.code == diag.errUnknownStaticMember
 end 'refusesCallee'
+
+// leavesReceiverUntyped is whether typing a call written `receiver.method(...)` failed for the receiver, a value that is no name:
+// its own error is the one to report, since the call cannot be worded by a type it does not have.
+function leavesReceiverUntyped(c Checker, ms ast.ModuleState, callee ast.NodeID, found diag.ErrorList) returns bool
+	if found.count() == 0 or ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
+	let obj = ast.memberExprObj(ms.tree(), id: callee)
+	return ms.tree().kindOf(obj) != ast.NodeKind.nameExpr and ast.nodeType(c.typing, node: obj) == ast.noType
+end 'leavesReceiverUntyped'
 
 // isConstantResult is whether a value of type t is a number, an enum or a bool, which a constant may hold.
 function isConstantResult(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
@@ -349,7 +371,7 @@ end 'refuseInstanceMethodWithoutReceiver'
 // refusedCallee is the name of what a constant's initializer calls, as maxon's E3220 names it: a static of a type by the type it
 // is declared on (`Map.create` for `StrMap.create` of `typealias StrMap = Map with (String, Count)`), and anything else as
 // written.
-function refusedCallee(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee ast.NodeID, mutates errs diag.ErrorList) returns String
+function refusedCallee(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee ast.NodeID) returns String
 	if c.typing.calls.has(call as Count) 'typed'
 		let info = (try c.typing.calls.get(call as Count) otherwise panic("table: no value was recorded for the key"))
 		if info.kind == ast.CallKind.callStatic and info.fn != ast.noFunc 'static'
@@ -360,16 +382,17 @@ function refusedCallee(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 			end 'owned'
 		end 'static'
 	end 'typed'
-	return writtenCallee(c, p: p, ms: ms, callee: callee, errs: errs)
+	return writtenCallee(c, p: p, ms: ms, callee: callee)
 end 'refusedCallee'
 
-// writtenCallee is a callee as a message names it: a function by its name, a method by the name of its type and its own.
-function writtenCallee(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, callee ast.NodeID, mutates errs diag.ErrorList) returns String
+// writtenCallee is a callee as a message names it: a function by its name, a method by the name of its type and its own, the
+// type being the one that typing the call gave its receiver.
+function writtenCallee(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID) returns String
 	if ms.tree().kindOf(callee) == ast.NodeKind.nameExpr then return ast.nameExprName(ms.tree(), id: callee).clone()
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
 	let method = ast.memberExprName(ms.tree(), id: callee).clone()
 	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr then return "{ast.nameExprName(ms.tree(), id: obj)}.{method}"
-	let t = checkExpr(c, p: p, ms: ms, e: obj, errs: errs)
+	let t = ast.nodeType(c.typing, node: obj)
 	if t == ast.noType then return method
 	return "{declaredNameOfType(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: t))}.{method}"
 end 'writtenCallee'

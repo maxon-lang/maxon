@@ -684,7 +684,7 @@ The compiler reports it as:
 
 ### E3016 — `semanticPartialInterfaceImpl`
 
-A type says it implements an interface but lacks or mismatches a member, or meets a requirement of a conditional conformance with a method that an extension adds under a `where` that neither the conformance's conditions nor the declaration of the type parameter gives: an instance that meets the conditions would have no such method. Declare the conformance with that `where`, or add the method in the extension that declares it.
+A type says it implements an interface but lacks or mismatches a member, or meets a requirement of a conditional conformance with a method that an extension adds under a `where` that neither the conformance's conditions nor the declaration of the type parameter gives: an instance that meets the conditions would have no such method; or meets one with a built-in or library method whose bounds on the type's parameters (a promise's cancel, the awaitAny of Slots) or, for an elementwise one (equals, contains), on its elements the conformance's conditions do not give: a call through the interface sees the requirement alone; or with a built-in method checked where it is called (the awaitAny of an array, the word reads and writes), which a call through the interface skips. Declare the conformance with that `where`, add the method in the extension that declares it, or wrap a built-in type in one of your own whose method calls the built-in one.
 
 The compiler reports it as:
 
@@ -694,7 +694,7 @@ The compiler reports it as:
 
 ### E3017 — `semanticWhereConstraintViolation`
 
-A type argument does not meet the bound its type parameter declares where that is decided: at the call that binds it; for a type argument of a generic type that implements the bound's interface, where that conformance is decided, which carries a conformance for each bound of the type's declaration and each condition of a conditional conformance, from the module that binds the type argument; and at a call of a method on an instance of a generic type, which carries one for each bound of the type's declaration from the module of the call. A conformance the deciding module does not see, or a type parameter whose bounds do not say it, is refused there, in a generic body whether anything calls it or not: declare an extension that adds the conformance in that module, or the conformance in the module that declares the type or the interface, or add the bound.
+A type argument does not meet the bound its type parameter declares where that is decided: at the call that binds it; for a type argument of a generic type that implements the bound's interface, where that conformance is decided, which carries a conformance for each bound of the type's declaration and each condition of a conditional conformance, from the module that binds the type argument; and at a call of a method on an instance of a generic type, which carries one for each bound of the type's declaration from the module of the call. A conformance the deciding module does not see, or a type parameter whose bounds do not say it, is refused there, in a generic body whether anything calls it or not: declare an extension that adds the conformance in that module, or the conformance in the module that declares the type or the interface, or add the bound. A type argument for an interface that extends Copyable or Droppable, and an instance that uses a conformance whose `where` names one, must have that capability itself, whatever a conditional conformance says: end the value instead of passing it where it would be copied or dropped.
 
 ### E3018 — `semanticUnknownField`
 
@@ -1262,7 +1262,7 @@ The promise of an async call that was lent the caller's data is used for more th
 The compiler reports it as:
 
 - `the promise of this 'async' call is tied to the mutable data it was given: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on, because the coroutine still holds the caller's data`
-- `this exit leaves '{name}' neither awaited nor cancelled, and the coroutine of the 'async' call at {line}:{column} still holds the data it was given: 'await {name}' or call '{name}.cancel()' before this exit`
+- `this exit leaves '{name}' neither awaited nor cancelled, and the coroutine of the 'async' call at {line}:{column} still holds the data it was given: {ends} before this exit`
 
 ### E3213 — `semanticPromiseDropped`
 
@@ -1270,8 +1270,9 @@ A promise is dropped without being awaited.
 
 The compiler reports it as:
 
-- `this drops '{name}', which was never awaited, cancelled, stored or returned: 'await {name}', call '{name}.cancel()', store it or return it`
-- `this drops a promise that was never awaited, cancelled, stored or returned: 'await' it, call '.cancel()' on it, store it or return it`
+- `this drops '{name}', which was never awaited, cancelled, stored or returned: {ends}, store it or return it`
+- `this drops a promise that was never awaited, cancelled, stored or returned: {ends}, store it or return it`
+- `a walk of '{name}.drain()' that ends early drops the promises it has not reached: walk it to its end, or take them out one at a time with '{name}.pop()', which may stop early and leaves the rest in '{name}'`
 
 ### E3215 — `semanticRegionBoundRefused`
 
@@ -1387,7 +1388,7 @@ A value of a type that is not Copyable is copied.
 
 ### E3919 — `notDroppable`
 
-A value of a type that is not Droppable is dropped without a destructor.
+A value of a type that is not Droppable is dropped without a destructor, or a promise whose result or error is not Droppable is dropped or assigned over as a part of a value that holds it, or discarded as a reply: await it and end the value it gives. Such a promise in a local is E3213, and a cancel of one E3017, the bounds of cancel().
 
 ### E3920 — `destructorMisuse`
 

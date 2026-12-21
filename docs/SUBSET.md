@@ -1795,6 +1795,30 @@ conformance binds the associated type to a type of its own choosing (`implements
 met by the conformance the module of the conformance sees, `E3017` there where it sees none, and every call of the method
 uses that one.
 
+A built-in method meets a requirement only where every instance of the type that the conformance holds for could call it
+directly from the module that declares the conformance, since a call through a bound is checked against the requirement
+alone. One whose row bounds the type's parameters (`Promise`'s `cancel`, `Array`'s `clear`) meets one only where the
+conformance's conditions give those bounds (`extension Promise implements Stops where T implements Droppable, E implements
+Droppable`), as a library method whose `where` bounds them does (`Slots`' `awaitAny`), else `E3016`, whose message names
+the `where` to declare (`conditionsImply`). One that the checker judges where it is called, on its element or its
+arguments (`awaitAny`, for an array of promises alone, and the word reads and writes, for a byte array alone: the
+generated `intrinsicJudgedAtCall`, from the facts `checked`, `constant=`, `needsAvx2`, `on=`, `runtimeOnly` and
+`atCall`), is `E3016` whatever the conditions, whose message says to wrap the type in one of the program's own whose
+method calls it (`refusesBuiltInWitness`). Outside the library tiers a raw member that meets one is
+`E3185` at the conformance, in the words of its call, and a hidden one `E3008` (`rawDoorOf` decides both, for the call
+too). The built-in elementwise methods (`equals`, `contains`, `containsSequence`) compare the elements by their own
+`equals`, so one meets a requirement only where the conformance's conditions give the elements the bounds of the
+library's method of its name (`extension Array implements Equatable where Element implements Equatable`), else `E3016`.
+
+A capability is judged on the value, never taken from a conformance. A type argument that must implement an interface
+that extends `Copyable` or `Droppable` has that capability itself, judged on its own parts (a field with a destructor,
+the owner of a service, a promise whose result or error cannot be dropped, a `noncopyable` type) whatever conditional
+conformance says its type implements the interface, `E3017` where it lacks it, with the capability's text; a frozen
+value has both. Each capability in a conformance's `where` (`extension Box implements Named where T implements
+Copyable`) is held by the instance that uses the conformance, at a bound, an interface value and a widened value alike
+(`E3017`), and a method added under a capability bound meets a requirement only where the conformance's conditions or
+the type parameter's declaration give that capability, `Copyable` giving `Droppable` (else `E3016`).
+
 Inside a type's methods, and in an extension's, a bare call `helper(...)` names the method `helper` of the enclosing type, as
 a bare field name names a field: an instance method is called on `self`, a static one on the type, and either outranks a
 function of the same name. A static method has no `self`, so a bare call of an instance method in it, and a call of one
@@ -2087,15 +2111,17 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   `Slots.from(values)` makes a slot for each value of an array, every one filled, with no bound, which is how slots of values
   that cannot be dropped are filled. `isEmpty(at)` is whether a slot holds nothing, as a slot past the last
   does. `put(at, value: v)` fills an empty slot and refuses a full one (`full`), dropping `v` where it refuses, so it is
-  `where T implements Droppable`, which a promise meets as a type argument (its drop cancels it): a Slots of promises has
-  `put`, a refused promise is cancelled, and a slot whose promise was taken stays empty.
+  `where T implements Droppable`, which a promise meets as a type argument where its result and its error are `Droppable`
+  (its drop cancels it): a Slots of such promises has `put`, a refused promise is cancelled, and a slot whose promise was
+  taken stays empty.
   `awaitAny()` (`where T implements Awaitable`) waits until a slot's promise has finished and gives that slot's index, as an
   array's `awaitAny` does, through the same `rt.async.awaitAny` (`__SlotArray.awaitAny`): it consumes none, and skips an
   empty slot, so a loop takes the slots in the order their promises finish. `take(at)` moves a value out and leaves its slot
   empty, the one door by which a value leaves its slot, and `drain()` moves every value out, in the order of their slots, into
   an `Array with T` (walked with `for v in values.drain()`), leaving every slot empty. `get(at)` lends the value, which stays
   in its slot, so moving what it lends is `E3900`. `replace(at, value: v)` puts a value in a slot and drops what it held, so
-  it is `where T implements Droppable`, and drops `v` where it refuses. Each misuse is a `SlotError` the caller handles,
+  it is `where T implements Droppable`, and drops `v` where it refuses. `dropEmpty()` ends slots that hold nothing, and
+  panics where one holds a value: it is how slots of values that cannot be dropped end. Each other misuse is a `SlotError` the caller handles,
   never an abort: `empty` (a take or a get of an empty slot, so a second take of a slot is a handled failure), `full` and
   `outOfRange` past the last slot.
 - **The Map is the library's** (`stdlib/collections/map/Map.maxon`), on the design of Go's map: `Map with (K, V)` where `K implements Hashable and Equatable`,
@@ -2711,7 +2737,8 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
 - Refused as maxon refuses them (`E2015`): `async` of what is not a call, of a method of a value, of a built-in of the raw
   surface (`__Builtins.*`), of a
   function that returns a float (and, minimaxon's, one that gives a `consumes` parameter a value that is not
-  `Droppable`, a promise aside, which a cancel before the start would have to drop). An async call passes any number of
+  `Droppable`, which a cancel before the start would have to drop: a promise is held to what it gives, and the owner of a
+  service is refused). An async call passes any number of
   arguments: a coroutine holds eight argument words, a String passed by value taking two and every other argument one,
   the count a FixedArray static takes and the area of a result held in place one each (`ast.coroutineWords`, of the
   instance the call starts), and a call that passes more puts every word in an argument image that the coroutine's
@@ -2747,7 +2774,11 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   it on or assigning it to a variable declared before it is `E3212`, and so is any drop of it unawaited (an exit, an assignment over it), as maxon's. A
   closure that captures a promise is `E3141` (once: neither its tie nor its drop is refused again): the coroutine belongs
   to its strand.
-- **`p.cancel()`** consumes the promise as an await does, so it ends what a tied one borrows: the coroutine is marked
+- **`p.cancel()`** consumes the promise as an await does, so it ends what a tied one borrows, and it takes nothing: the
+  promise's result and its error must be `Droppable`, the bounds of its row, else it is `E3017`, and the program awaits
+  the promise and ends the value instead. The drop of a promise that a value holds, an assignment over one and a
+  discarded reply (`_ = try h.message()`) are held to the same rule, `E3919`, decided in one place (`partLacks`); a
+  promise in a local is awaited, cancelled, stored or returned whatever it gives (`E3213`). The coroutine is marked
   (`rt.async.cancel`), so its thunk does not start a function that has not started, dropping what the function was given
   to own, and a sleep it is in or makes ends at once after a yield (`expireSleep` moves its timer to now), and so does a
   wait on the event queue it is parked in or makes, a read or a write of a pipe, a socket or a child's stream, an accept
@@ -2762,12 +2793,16 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   is made again (`openPathBytes`, as Go's `os.OpenFile` on macOS, golang.org/issue/11180), so a writer that opens, writes,
   closes and exits between the signal and the retry leaves the retried open of the reader waiting for a writer that
   will not come, as Go's does. The cancel then waits for the coroutine
-  as an await does and drops what its function gave, a value or an error. `p.isComplete()` is whether the
+  as an await does and drops what its function gave, a value or an error. **Only the end of a promise keeps a function from
+  starting**: a coroutine that a cancelled one awaits is marked too (`rt.async.requestCancel`), but it starts, has its waits
+  end at once, and gives the await its own value or error. `p.isComplete()` is whether the
   coroutine or the reply has finished (`rt.async.complete`), which neither waits nor consumes the promise. `p.inner` is
   maxon's raw green-thread handle of a promise, which only the library tiers read (`E3185` elsewhere, in maxon's words,
   naming `isComplete()` and `await`): a `Count` that is never 0, one for each promise, and the same wherever the promise
   moves, its green thread's address (`rt.async.handle`, the promise's own word; the interpreter gives the promise's object).
-  It reads the promise in place, so it neither waits nor consumes it.
+  It reads the promise in place, so it neither waits nor consumes it. `p.requestCancel()`, which only the library tiers call
+  (`E3185`), marks the coroutine as a cancelled one's await does, waits for nothing and leaves the promise to be awaited: the
+  library's dial ends its losing racer so, and closes the connection that the racer made all the same.
   So every coroutine ends before the frames that lent it anything do, and its borrows are those frames' own.
 - **In the IR** an async call is one instruction, `%p = async f(%a, %b)`, whose arguments are lowered as the call's
   would be; the backend makes the coroutine with the address of the function's thunk (`async <f>`, written in each unit
@@ -2780,9 +2815,10 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   a coroutine is a thread that runs only while it holds its strand, and a sleep parks its thread on a timer of the
   interpreter's clock.
 - **Promises in containers and fields.** A promise held by an array, a map, a record, a tuple or a union's payload is
-  dropped with its holder, which cancels it (`partLacks`: a promise part is `Droppable`, a promise of its own in a local is
+  dropped with its holder, which cancels it (`partLacks`: a promise part is `Droppable` where its result and its error are, a promise of its own in a local is
   must-use); a store into a promise field drops what the field held. A type argument is judged at its parameter's
-  `Droppable` bound as such a part, as maxon judges it, so a `Map with (K, Promise with T)` holds promises as values: its
+  `Droppable` bound as such a part, as maxon judges it, and the owner of a service does not meet the bound (`E3017`), so a
+  `Map with (K, Promise with T)` holds promises of `Droppable` values: its
   drop and its `remove(key)` cancel what they drop, and a read of one out of it lends it, so an await of what `get(key)`
   gives is `E3141`. A promise leaves an array only by a door that removes
   it, `pop`, `remove(at)`, `swapRemove(at)` or `drain()`, or is kept in a `Slots` and taken with `take(at)`: an await of

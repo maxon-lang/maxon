@@ -1,0 +1,51 @@
+// tier: stdlib/net/net
+// Both racers of a dial connect, and the one that lost is retired (stdlib/net/net/dial.maxon): the connection it made is closed,
+// as Go's racer closes its own once dialParallel has returned, so of the listener's two connections one ends and the other
+// carries what the winner sends.
+//> ended: 1, read from the winner: 1
+function loopback4() returns ByteArrays
+	var address = ByteArray.create(0)
+	address.push(127)
+	address.push(0)
+	address.push(0)
+	address.push(1)
+	var addresses = ByteArrays.create(0)
+	addresses.push(address)
+	return addresses
+end 'loopback4'
+
+// readOnce is how many bytes the next read of a connection of the listener gives, 0 at its end; it closes the connection.
+function readOnce(mutates listener TcpListener) returns Count
+	var server = try listener.accept() otherwise panic("a racer's connection was not accepted")
+	let got = try server.readSome(1) otherwise panic("the read of a racer's connection failed")
+	try server.close() otherwise ignore
+	return got.count()
+end 'readOnce'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let port = listener.port()
+	var racing = DialPromises.create(0)
+	racing.push(async dialSerial(loopback4(), port: port, started: Clock.nowMs(), deadlineMs: NoDeadlineMs, startAfterMs: 0))
+	racing.push(async dialSerial(loopback4(), port: port, started: Clock.nowMs(), deadlineMs: NoDeadlineMs, startAfterMs: 0))
+	let first = racing.awaitAny()
+	let winner = try await (try racing.remove(first) otherwise panic("the racer that finished")) otherwise panic("the first racer did not connect")
+	_ = racing.awaitAny()
+	retire(try racing.pop() otherwise panic("the racer that lost"))
+	racing.dropEmpty()
+	var client = TcpClient.adopt(winner)
+	_ = try client.send("w") otherwise panic("the winner's connection is closed")
+	var ended = 0 as Count
+	var read = 0 as Count
+	for _ in 0 upto 2 'connections'
+		if readOnce(listener) == 0 'closed'
+			ended = ended + 1
+		end 'closed' else 'sent'
+			read = read + 1
+		end 'sent'
+	end 'connections'
+	print("ended: {ended}, read from the winner: {read}\n")
+	try client.close() otherwise ignore
+	try listener.close() otherwise ignore
+	return 0
+end 'main'

@@ -1,0 +1,50 @@
+// A type that holds the owner of a service is refused where it says it implements an interface that extends Droppable, which
+// lets generic code give it to an async call whose cancel drops it.
+// expect-error: E3919 at 26:6
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+interface Droppy extends Droppable
+	function ends(consumes self)
+end 'Droppy'
+
+type Crew implements Droppy
+	var worker as Quiet.owner
+
+	static function make(consumes worker Quiet.owner) returns Self
+		return Self{worker: worker}
+	end 'make'
+
+	function ends(consumes self)
+		self.worker.shutdown()
+	end 'ends'
+end 'Crew'
+
+function run(consumes v T) uses T where T implements Droppy
+	v.ends()
+end 'run'
+
+function go(consumes v T) uses T where T implements Droppy
+	let p = async run(v)
+	p.cancel()
+end 'go'
+
+function main() returns ExitCode
+	go(Crew.make(spawn Quiet.create()))
+	return 0
+end 'main'

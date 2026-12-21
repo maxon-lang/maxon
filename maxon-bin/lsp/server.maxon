@@ -84,6 +84,7 @@ export function serve(consumes compiler Compiler, relayed bool) returns ExitCode
 	// Every way a session ends comes here: its checks message the record until stopWork has taken in their ends, and the record's
 	// wait never returns until it is shut down.
 	session.stopWork()
+	session.sources.dropEmpty()
 	records.handle.shutdown()
 	jsonrpc.endInput(input)
 	records.wait()
@@ -309,8 +310,8 @@ type ProjectEntry
 		end 'held'
 	end 'readPlaces'
 
-	// begin takes the checker for a check of the files, the project's texts as they are now.
-	function begin(mutates self, consumes files project.SourceFiles, records DiskRecords.handle) returns PendingCheck
+	// begin takes the checker for a check of the files, the project's texts as they are now, which request stops.
+	function begin(mutates self, consumes files project.SourceFiles, request projectfile.StopRequest.handle, records DiskRecords.handle) returns PendingCheck
 		version = table.successor(version)
 		due = false
 		if load == FirstLoad.notBegun then load = FirstLoad.running
@@ -318,8 +319,7 @@ type ProjectEntry
 			some(held) gives held
 			none panic("ProjectEntry.begin: a check began while another holds the checker")
 		end 'held'
-		let request = spawn projectfile.StopRequest.create()
-		stop = Option.some(request.handle)
+		stop = Option.some(request.clone())
 		return PendingCheck.make(ident, checker: taken, files: files, version: version, stop: request, records: records)
 	end 'begin'
 
@@ -344,11 +344,11 @@ type PendingCheck
 	var checker as Checker
 	var files as project.SourceFiles
 	var version as Count
-	var stop as projectfile.StopRequest.owner
+	var stop as projectfile.StopRequest.handle
 	var records as DiskRecords.handle
 
-	static function make(ident ProjectIdent, consumes checker Checker, consumes files project.SourceFiles, version Count, consumes stop projectfile.StopRequest.owner, records DiskRecords.handle) returns PendingCheck
-		return PendingCheck{ident: ident, checker: checker, files: files, version: version, stop: stop, records: records.clone()}
+	static function make(ident ProjectIdent, consumes checker Checker, consumes files project.SourceFiles, version Count, stop projectfile.StopRequest.handle, records DiskRecords.handle) returns PendingCheck
+		return PendingCheck{ident: ident, checker: checker, files: files, version: version, stop: stop.clone(), records: records.clone()}
 	end 'make'
 end 'PendingCheck'
 
@@ -375,11 +375,11 @@ type PendingRun
 	var resolver as Resolver
 	var baseline as RunBaseline
 	var start as RunStart
-	var stop as projectfile.StopRequest.owner
+	var stop as projectfile.StopRequest.handle
 	var records as DiskRecords.handle
 
-	static function make(ident ProjectIdent, consumes path String, consumes targets projectfile.DeclaredTargets, consumes resolver Resolver, consumes baseline RunBaseline, consumes start RunStart, consumes stop projectfile.StopRequest.owner, records DiskRecords.handle) returns PendingRun
-		return PendingRun{ident: ident, path: path, targets: targets, resolver: resolver, baseline: baseline, start: start, stop: stop, records: records.clone()}
+	static function make(ident ProjectIdent, consumes path String, consumes targets projectfile.DeclaredTargets, consumes resolver Resolver, consumes baseline RunBaseline, consumes start RunStart, stop projectfile.StopRequest.handle, records DiskRecords.handle) returns PendingRun
+		return PendingRun{ident: ident, path: path, targets: targets, resolver: resolver, baseline: baseline, start: start, stop: stop.clone(), records: records.clone()}
 	end 'make'
 end 'PendingRun'
 
@@ -419,14 +419,19 @@ union SessionEvent
 	generated(id jsonrpc.RequestId, answer IrAnswer)
 end 'SessionEvent'
 
-// EventSource is what an event awaited comes from, by the place of its promise among the session's events; a generate holds
-// the request that stops it.
+// EventSource is what an event awaited comes from, by the place of its promise among the session's events; each
+// but the client's holds the request that stops its work, which takeEvent ends.
 union EventSource
 	client
-	check
-	run
-	generate(stop projectfile.StopRequest.handle)
+	check(stop projectfile.StopRequest.owner)
+	run(stop projectfile.StopRequest.owner)
+	generate(stop projectfile.StopRequest.owner)
 end 'EventSource'
+
+function endRequest(consumes stop projectfile.StopRequest.owner)
+	stop.handle.shutdown()
+	stop.wait()
+end 'endRequest'
 
 // ParkedOn is what a parked request's answer is of: the document it names, at the text it had when the request came (its
 // arrival), which a change or a close outdates; or the session's projects as a whole, which nothing outdates.
@@ -455,11 +460,9 @@ union Readiness
 end 'Readiness'
 
 // generatedEvent runs the generate the request id asks for beside the session, which waits for its compile's service.
-function generatedEvent(consumes id jsonrpc.RequestId, consumes path String, consumes text String, consumes settings projectfile.Settings, serial Count, consumes generator Generator, consumes stop projectfile.StopRequest.owner) returns SessionEvent
-	var request = stop
-	let answer = generator.generate(path, text: text, settings: settings, serial: serial, stop: request.handle)
-	request.handle.shutdown()
-	request.wait()
+function generatedEvent(consumes id jsonrpc.RequestId, consumes path String, consumes text String, consumes settings projectfile.Settings, serial Count, consumes generator Generator, consumes stop projectfile.StopRequest.handle) returns SessionEvent
+	let answer = generator.generate(path, text: text, settings: settings, serial: serial, stop: stop)
+	stop.shutdown()
 	return SessionEvent.generated(id, answer: answer)
 end 'generatedEvent'
 
@@ -468,15 +471,14 @@ function resolvedEvent(consumes pending PendingRun) returns SessionEvent
 	var held = pending
 	var outcomes = TargetOutcomes.create(0)
 	for target in held.targets 'targets'
-		if projectfile.isRequested(held.stop.handle) then break 'targets'
-		match consumes held.resolver.resolve(held.path, target: target.name, stop: held.stop.handle, start: held.start) 'resolution'
+		if projectfile.isRequested(held.stop) then break 'targets'
+		match consumes held.resolver.resolve(held.path, target: target.name, stop: held.stop, start: held.start) 'resolution'
 			resolved(resolution) then outcomes.push(TargetOutcome.make(target.offset, resolution: resolution))
 			stopped then break 'targets'
 		end 'resolution'
 	end 'targets'
-	let stopped = projectfile.isRequested(held.stop.handle)
-	held.stop.handle.shutdown()
-	held.stop.wait()
+	let stopped = projectfile.isRequested(held.stop)
+	held.stop.shutdown()
 	if stopped 'stopped'
 		_ = await (try held.records.takeStarted(held.ident as Count) otherwise panic("resolvedEvent: the record of the disk ended before the run"))
 		return SessionEvent.resolved(held.ident, ending: ProjectRunEnd.stopped)
@@ -521,10 +523,10 @@ end 'clientEvent'
 // coroutines run meanwhile.
 function checkedEvent(consumes pending PendingCheck) returns SessionEvent
 	var held = pending
-	let answer = held.checker.check(exchange(held.files, value: project.SourceFiles.disk()), version: held.version, stop: held.stop.handle, records: held.records)
-	// The compile's watches of the request hold the project's service until the request ends, so it ends with its check.
-	held.stop.handle.shutdown()
-	held.stop.wait()
+	let answer = held.checker.check(exchange(held.files, value: project.SourceFiles.disk()), version: held.version, stop: held.stop, records: held.records)
+	// The compile's watches of the request hold the project's service until the request ends, so the check shuts it down, and the
+	// session waits for its end (takeEvent).
+	held.stop.shutdown()
 	return match consumes answer 'answer'
 		checked(snapshot) gives SessionEvent.checkEnded(held.ident, ending: CheckEnd.checked(held.checker, snapshot: snapshot))
 		stopped gives SessionEvent.checkEnded(held.ident, ending: CheckEnd.stopped(held.checker))
@@ -861,8 +863,8 @@ type Session
 		if at >= projectFiles.count() then panic("Session.beginRun: a baseline's read dropped a project file")
 		let request = spawn projectfile.StopRequest.create()
 		projectFiles.get(at).run = Option.some(ProjectFileRun.running(ident as Count, stop: request.handle))
-		events.push(async resolvedEvent(PendingRun.make(ident, path: path.clone(), targets: targets, resolver: compiler.resolver(), baseline: baseline, start: start, stop: request, records: records)))
-		sources.push(EventSource.run)
+		events.push(async resolvedEvent(PendingRun.make(ident, path: path.clone(), targets: targets, resolver: compiler.resolver(), baseline: baseline, start: start, stop: request.handle, records: records)))
+		sources.push(EventSource.run(request))
 		self.announceLoads()
 	end 'beginRun'
 
@@ -1339,9 +1341,15 @@ type Session
 	end 'nextEvent'
 
 	function takeEvent(mutates self, at Count) returns SessionEvent
-		_ = try sources.remove(at) otherwise panic("Session.takeEvent: an event past the session's")
+		let source = try sources.remove(at) otherwise panic("Session.takeEvent: an event past the session's")
 		let pending = try events.remove(at) otherwise panic("Session.takeEvent: an event past the session's")
 		let taken = await pending
+		match consumes source 'source'
+			check(stop) then endRequest(stop)
+			run(stop) then endRequest(stop)
+			generate(stop) then endRequest(stop)
+			client then break 'source'
+		end 'source'
 		places = project.Places.new()
 		climbs = Climbs.create(0)
 		eventNumber = table.successor(eventNumber)
@@ -1364,10 +1372,11 @@ type Session
 	// beside the session, as an event it awaits.
 	function startCheck(mutates self, at Count, consumes buffers project.SourceFileList)
 		if at >= projects.count() then panic("Session.startCheck: no project is at the place")
-		let pending = projects.get(at).begin(project.SourceFiles.overDisk(buffers), records: records)
+		let request = spawn projectfile.StopRequest.create()
+		let pending = projects.get(at).begin(project.SourceFiles.overDisk(buffers), request: request.handle, records: records)
 		self.announceLoadOf(at)
 		events.push(async checkedEvent(pending))
-		sources.push(EventSource.check)
+		sources.push(EventSource.check(request))
 	end 'startCheck'
 
 	// endCheck gives the project ident back the checker of its check that ended, and is the project's place where what that
@@ -1578,9 +1587,8 @@ type Session
 	function startGenerate(mutates self, consumes id jsonrpc.RequestId, consumes path String, consumes text String, consumes settings projectfile.Settings)
 		let serial = self.newIdent()
 		let request = spawn projectfile.StopRequest.create()
-		let stop = request.handle.clone()
-		events.push(async generatedEvent(id, path: path, text: text, settings: settings, serial: serial as Count, generator: compiler.generator(), stop: request))
-		sources.push(EventSource.generate(stop))
+		events.push(async generatedEvent(id, path: path, text: text, settings: settings, serial: serial as Count, generator: compiler.generator(), stop: request.handle.clone()))
+		sources.push(EventSource.generate(request))
 	end 'startGenerate'
 
 	// generateUnder begins the generate the request call asks for, of the text of the file at path compiled with the settings of
@@ -1635,7 +1643,7 @@ type Session
 	function askGeneratesToStop(mutates self)
 		for source in sources 'sources'
 			match source 'source'
-				generate(stop) then stop.shutdown()
+				generate(stop) then stop.handle.shutdown()
 				client or
 				check or
 				run then continue 'sources'

@@ -165,24 +165,19 @@ function dialParallel(consumes primaries ByteArrays, consumes fallbacks ByteArra
 			end 'primary'
 		end 'lost'
 	end 'race'
+	racing.dropEmpty()
 	match consumes primaryFailure 'failure'
 		some(e) then throw dialFailure(e)
 		none then panic("dialParallel: both racers failed and the primaries' gave no error")
 	end 'failure'
 end 'dialParallel'
 
-// retire ends a racer that lost: one that has finished is awaited and the connection it made closed, as Go's racer closes its
-// connection once dialParallel has returned, and one still dialing is cancelled. A cancelled racer never finishes with a
-// connection: the runtime's socketConnect fails at once in a cancelled coroutine and ends a parked connect at the cancel, and
-// dialSerial waits nowhere between a connect and its return. That must hold, since the cancel's drop of what the racer gave
-// closes no socket.
+// retire ends a racer that lost: it is asked to end its dial early, and a connection that it made all the same is closed, as
+// Go's racer closes its own once dialParallel has returned (startRacer in net/dial.go).
 function retire(consumes racer DialPromise)
-	if racer.isComplete() 'finished'
-		let socket = try await racer otherwise return
-		try socket.close() otherwise ignore
-		return
-	end 'finished'
-	racer.cancel()
+	racer.requestCancel()
+	let socket = try await racer otherwise return
+	try socket.close() otherwise ignore
 end 'retire'
 
 // dialSerial is Go's sysDialer.dialSerial: each address in turn until one connects, each connect given its partial deadline,

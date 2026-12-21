@@ -527,7 +527,8 @@
   coroutine reads, kept alive by reference counts. The spec tests that write such a variable while the call is pending are skipped with that reason. A tied
   promise is any whose call lent a place, not only mutable data, and it may not be assigned to a variable declared before
   it. An async call passes nothing that is not `Droppable` to be owned by the coroutine (`E2015`: a `consumes` parameter, a temporary or a managed default at a `let` one), where maxon refuses
-  only a float result. `p.cancel()` waits for a coroutine that has started, as maxon's does for a tied
+  only a float result. A promise whose result or error is not `Droppable` is not cancelled (`E3017`), dropped or overwritten
+  as a part of what holds it, or discarded as a reply (`E3919`, `E3017` at a bound), where maxon's cancel and its drop lose the value. `p.cancel()` waits for a coroutine that has started, as maxon's does for a tied
   promise, where maxon's returns at once for any other and lets the coroutine run on behind it: what the coroutine prints
   after its cancel comes before what the caller prints after it. So does the drop of a promise in a container, which
   cancels it as `p.cancel()` does, where maxon's returns at once; an array's or a record's drop cancels all of its
@@ -535,7 +536,8 @@
   containers a coroutine that has not started may start while the drop waits for one before it that has. A cancel
   reaches the coroutines the cancelled one waits on in an `await` or an `awaitAny`, parked there or entered after the
   cancel, and on down the chain, as a Go context cancels the contexts derived from it, where maxon's leaves them to run to
-  their natural end. A value
+  their natural end; one of them that has not started still runs its function, as a goroutine started under a cancelled
+  context does. A value
   that holds a promise is not put in an interface value (`E3919`), where maxon walks its conformers at the doors that
   share it.
 - **A value bound to its green thread reaches no other, a coroutine's and a closure's included.** A type the library marks as
@@ -657,6 +659,9 @@
   trails off is the parser's generic `E2010`, and a default on a closure parameter has no syntax. A discard parameter `_`,
   defaulted or not, is maxon's: it binds nothing (a read of `_` is `E2004`), takes its argument by its place or by the label
   `_:`, which names the first `_` (`ParamFlag.discard`), where a built-in's `_` takes it by its place alone.
+- **`E2025` of `return ... and fallthrough` is reported at the arm's statement.** maxon reports it at the `and`; here it is the
+  column of the `return` that the `and` follows (`1 then return 10 and fallthrough` is refused at `return`), since the arm is the
+  statement and `and fallthrough` its ending (see "Default parameter values, static fields, default throws and fallthrough" in SUBSET.md).
 - Values that hold a borrow (see "Borrowing values" in SUBSET.md) are minimaxon's: maxon's cursor retains its buffer by a reference
   count, so a cursor, an iterator and a record that holds one go anywhere, where here they borrow what they were made from and
   stay in its scope. An iterator that escapes, returned past the collection it walks, stored in a field of a value that may
@@ -925,6 +930,20 @@
 - **`min` and `max` of two integers are an integer** of the operands' alias, or of the exact range of the result (see
   "Floats"), where maxon promotes both to floats and gives a float, so that the integers need no `trunc` and no cast back. A
   float on either side is maxon's float function.
+- **An operation takes its type from where its result goes, and has no alias of its own.** maxon types `+`, `-`, `*`, `/`, `mod`
+  and unary `-` by their operands' alias, so `v + w` of two `VarId` values that goes into a `BlockId` field is `E3005` at the
+  operation. Here the operation is of the type that its place expects, with the result checked there, and the operands need not fit
+  it (`x = x + 1` of a `Score` fails above its maximum); where no place expects a type (the initialiser of a `let`, an operand of
+  another operator, a comparison) the result is an anonymous range, the exact interval of the operation, which goes into an alias
+  that holds all of it and is `E3005` at the place where it does not (see "Integers" in SUBSET.md). A `var` and a constant bound
+  to arithmetic keep the operands' alias, as maxon's do.
+- **An integer beside a float converts to the float.** maxon refuses one in `+ - * /` or a comparison (`E3005`, `cannot compare int
+  with float`); here the integer is its double, and an integer constant where a float is expected is its double too. Two different
+  float aliases are still `E3005`, and a float never becomes an integer implicitly (`E3009`; see "Floats" in SUBSET.md).
+- **`byteAt(index)` of a `String` is public, and `byteAtOrPanic(index)` is `byteAt(index)`.** maxon's corpus leaves both
+  unexported, so a call from a program is `E3008` (`function 'String.byteAt' is not exported`); here `byteAt` is an operation of
+  every program, with `byteLength()` and `sliceBytes(start, endPos: end)`, and `byteAtOrPanic` is `byteAt` under the name that
+  maxon's library calls it by (see "Text" in SUBSET.md).
 - **Text and number basics the library adds** (all public, each with a test in `tests/run/`): `splitOn(chars)` of a String
   (`stdlib/text/characterset`), the pieces between runs of the clusters a `CharacterSet` holds, white space and newlines
   when it is left out, none empty; `repeated(count)` and `countOccurrences(needle)` of a String (`stdlib/text/string`), the
@@ -1709,12 +1728,17 @@
   (maxon's `TerminalRuntime.maxon`), a gap rather than a decision, which this runtime has not, reading the environment from
   the words the process started with, which a change of the environment publishes again.
 - No alias subtyping (an alias implementing another), characters, region capabilities (`isolated` and `immutable` of a
-  local, a payload or a receiver, and `modify`), static fields, default parameters. The memory model of [docs/regions.md](docs/regions.md) is implemented: owned
+  local, a payload or a receiver, the `modify` block and the `merge` expression), static fields, default parameters. The memory model of [docs/regions.md](docs/regions.md) is implemented: owned
   values, the primitives and frozen values (see "Ownership" in SUBSET.md, "Primitives" and "Immutable values" in SUBSET.md), with an
   interpreter that runs all of it and a native backend that runs all but the list. `freeze` is a function here, and a
   frozen value is a type, `frozen with T`, where Maxon recovers immutability from facts about a value's history.
-  The grammar has none of the rest, so each is a syntax error. Maxon's codes for the rules of its regions (`E3196`,
-  `E3198` to `E3203`, `E3205` to `E3209`, `E3211`, `E3214`) are not raised, and the spec tests that expect one
+  The grammar has none of the rest, so each is a syntax error. A `modify x 'l'` block, which opens an `isolated` local, parameter or field for
+  its statements and holds them to the rules of that window, has nothing to open here: its statements are ordinary code, written in
+  its place with neither the `modify` line nor the `end` of it. `merge x`, which hands an isolated value over to the region
+  that a statement opens, is `x`: the move is what it did.
+  Maxon's codes for the rules of its regions (`E3196`,
+  `E3198` to `E3203`, `E3204` (a variable reassigned while a window holds what it names), `E3205` to `E3209`, `E3211`, `E3214`,
+  `E3226` (a tuple cast that changes the capability of an element)) are not raised, and the spec tests that expect one
   are skipped with that reason.
 - **A value has one owner** (see "Ownership" in SUBSET.md): binding a place (`let b = a`), storing it, returning it and passing it
   to `consumes` or into an interface value move it, and using the old name afterwards is `E3102`, where maxon's names
@@ -1960,9 +1984,9 @@
   reads the local there and refuses the spawn of a value (`E3134`).
 - It checks only the rules that the generated code depends on. The style rules are left out: an unused
   name (`E3012`) or typealias (`E3062`), a `var` that is never reassigned (`E3077`), a label naming the innermost block (`E2048`),
-  an unneeded cast (`E3010`, so a cast to the type a value has is accepted), self-assignment (`E3067`, whose other half, a discard of a value that already exists, is checked, see "A discard takes a value something made"), a duplicate pattern or a one-value range pattern
+  an unneeded cast (`E3010`, so a cast to the type a value has is accepted), self-assignment (`E3067`, whose other half, a discard of a value that already exists, is checked, see "A discard takes a value something made"), a literal (an integer or a string) matched twice, where the first arm wins, or a one-value range pattern
   (`E2027`), all bindings discarded (`E3081`), a `contains` before a `get` of the same key (`E3087`) and a comparison of an
-  enum's accessor (`E3097`). maxon's lint rules (`E3064`, `E3065`, `E3092`, `E3219`) are `lint`'s, as maxon's are: `build`,
+  enum's accessor (`E3097`). A case or a Bool that a `match` names twice is refused, `E3006` (`case 'red' is matched twice`). maxon's lint rules (`E3064`, `E3065`, `E3092`, `E3219`) are `lint`'s, as maxon's are: `build`,
   `check` and `fix` leave them out, and `lint`, the spec runner and the language server check them (their tier in
   `maxon-bin/diag/codes.tsv`). A local `let` or `var` that nothing reads is `E3219` here, with a message of its own, where maxon
   reports it as the style rule `E3012`. Its repair is maxon's, chosen as a discard of the value is judged: `lint --fix` deletes the

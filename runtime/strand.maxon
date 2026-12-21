@@ -158,12 +158,12 @@ function awaitPromises(array Count, promise Count, reason Count) returns Count
 	panic("awaitPromises's loop left without a return")
 end 'awaitPromises'
 
-// cancelAwaited cancels each coroutine among the promises an await or an awaitAny waits on. A reply's cell and a stop watch
-// are no coroutine: a reply's message runs on whatever its cancel, and a watch's cancel would give it at once.
+// cancelAwaited asks each coroutine among the promises an await or an awaitAny waits on to end early (asyncRequestCancel): the
+// await that waits still takes what each gives.
 function cancelAwaited(array Count, promise Count)
 	for i in 0 upto awaitedCount(array) 'each'
 		let p = awaitedAt(array, promise: promise, index: i)
-		if p != noGreen and not isCell(p) then asyncCancel(p)
+		if p != noGreen then asyncRequestCancel(p)
 	end 'each'
 end 'cancelAwaited'
 
@@ -180,21 +180,42 @@ end 'asyncTake'
 // cancelled is a coroutine's greenCancelOffset once its promise is cancelled.
 let cancelled = 1 as Count
 
-// asyncCancel is the first half of a promise's cancel, which the compiled code follows with an await of it: the coroutine is
-// marked cancelled, so its thunk does not start a function that has not started, and a sleep or a wait on an event
-// entry it is in ends at once, as do the ones it makes after, and so does its wait in quiesce, and its wait in an await or an
-// awaitAny, whose selector the exchange takes from the cancel word, wakes for it to cancel what it waits on (awaitPromises).
-// A reply's cell is marked too, and changes nothing: its message runs on. A watch of a service's stop is taken off the
-// watchers and given at once (unwatch). A second cancel of a promise finds the word cancelled and every wait ended already.
+// unwanted is a coroutine's greenUnwantedOffset once its promise was ended with nobody to take what it gives.
+let unwanted = 1 as Count
+
+// asyncCancel is the first half of a promise's cancel, which the compiled code follows with an await of it that drops what it
+// gives: the coroutine's thunk does not start a function that has not started, and its waits end (endCoroutineWaits). The unwanted word
+// is written before the mark, so that a coroutine that sees the one sees the other. Go has no such half: a goroutine whose
+// context is done runs on (context.go, cancelCtx.cancel), where a promise that is ended owns its coroutine alone. A reply's
+// cell is marked too, and changes nothing: its message runs on. A watch of a service's stop is taken off the watchers and
+// given at once (unwatch).
 function asyncCancel(promise Count)
+	__Raw.storeWord(promise, offset: greenUnwantedOffset, value: unwanted)
+	endCoroutineWaits(promise)
+	if isWatch(promise) then unwatch(promise)
+end 'asyncCancel'
+
+// asyncRequestCancel asks the coroutine of a promise that is still awaited to end early, as Go's cancelCtx.cancel (context.go)
+// marks a context done and leaves its goroutine to be waited for: one that has not started still runs its function, as a
+// goroutine started under a cancelled context does (propagateCancel), since its await takes what that gives. A reply's
+// cell and a stop watch are no coroutine: the message runs on, and the watch is given when its service stops.
+function asyncRequestCancel(promise Count)
+	if isCell(promise) then return
+	endCoroutineWaits(promise)
+end 'asyncRequestCancel'
+
+// endCoroutineWaits marks a promise's coroutine cancelled: a sleep or a wait on an event entry it is in ends at once, as do the ones it
+// makes after, and so does its wait in quiesce, and its wait in an await or an awaitAny, whose selector the exchange takes
+// from the cancel word, wakes for it to ask what it waits on to end early (awaitPromises). A second cancel of a promise finds
+// the word cancelled and every wait ended already.
+function endCoroutineWaits(promise Count)
 	let context = __Raw.threadContext()
 	let waiter = __Raw.atomicExchange(promise, offset: greenCancelOffset, value: cancelled)
 	if isSelector(waiter) then wakeWaiter(context, waiter: waiter)
 	expireSleep(context, g: promise)
 	cancelEventWait(context, g: promise)
 	cancelQuiesce(context, g: promise)
-	if isWatch(promise) then unwatch(promise)
-end 'asyncCancel'
+end 'endCoroutineWaits'
 
 // asyncComplete is whether the coroutine or the reply of a promise has finished, which its finish publishes by the exchange
 // of greenFinished into its waiter.

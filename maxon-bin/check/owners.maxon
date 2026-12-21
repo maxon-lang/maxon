@@ -1,5 +1,5 @@
-// The owner analysis of the ownership pass. The owner of a service, `T.owner`, is a value that cannot be dropped there
-// (Checker.ownersLinear): a scope that holds one ends it, by `o.wait()`, `o.shutdown()` or `o.stopNow()`, or moves it on.
+// The owner analysis of the ownership pass. The owner of a service, `T.owner`, is a value that cannot be dropped: a scope that
+// holds one ends it, by `o.wait()`, `o.shutdown()` or `o.stopNow()`, or moves it on.
 // What the pass finds of an owner that is not ended is E3919, with the fix that writes the ends: `maxon fix`,
 // `maxon rewrite --owners` and the fix of the spec tests make those fixes.
 //
@@ -21,17 +21,14 @@ let tryWord = "try"
 
 // isOwnerLocal is whether the local holds the owner of a service, which the owner analysis requires ended.
 function isOwnerLocal(o Ownership, p ast.Project, ms ast.ModuleState, l ast.LocalID) returns bool
-	return o.c.ownersLinear and ast.hasTypeKind(ms.types, reads: p.types, t: o.c.typing.localAt(l as Count).ty, kind: ast.TypeKind.builtinOwner)
+	return ast.hasTypeKind(ms.types, reads: p.types, t: o.c.typing.localAt(l as Count).ty, kind: ast.TypeKind.builtinOwner)
 end 'isOwnerLocal'
 
-// lacksOnlyByOwners is whether a value of type t, which the pass cannot drop, could be dropped but for the owners of services
-// it is or holds: what is found of its drop is a finding of the owner analysis.
-function lacksOnlyByOwners(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
-	if not o.c.ownersLinear then return false
-	o.c.ownersLinear = false
-	let lacking = lacksCap(o.c, p: p, ms: ms, need: ast.CapNeed.droppable, t: t).missing
-	o.c.ownersLinear = true
-	return not lacking
+// lacksOnlyByOwners is whether a value of type t cannot be dropped, and could be but for the owners of services it is or
+// holds: what is found of its drop is a finding of the owner analysis.
+function lacksOnlyByOwners(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+	if not lacksCap(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: t).missing then return false
+	return not lacksCap(c, p: p, ms: ms, need: ast.CapNeed.droppableButOwners, t: t).missing
 end 'lacksOnlyByOwners'
 
 // reportsOwnersHere is whether the findings of the module being checked are reported: those E3919 decides, linear (an owner
@@ -121,7 +118,7 @@ end 'isOwnerArrayType'
 
 // isOwnerArrayLocal is whether the local holds an array of owners of services, which the owner analysis requires walked out.
 function isOwnerArrayLocal(o Ownership, p ast.Project, ms ast.ModuleState, l ast.LocalID) returns bool
-	return o.c.ownersLinear and isOwnerArrayType(p, ms: ms, t: o.c.typing.localAt(l as Count).ty)
+	return isOwnerArrayType(p, ms: ms, t: o.c.typing.localAt(l as Count).ty)
 end 'isOwnerArrayLocal'
 
 // ownerEndsOf adds the ends of the owner of type ty named name, each line after indent.
@@ -464,7 +461,6 @@ end 'bindingOffered'
 // rewrite ends it nowhere: its holder would hold it, a field of an owned value or an element, which only that holder's
 // scope can end (ownerHandedOn).
 function noteHandedOn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
-	if not o.c.ownersLinear then return
 	let owner = handleOwner(o, p: p, ms: ms, e: e)
 	if owner != ast.noLocal and not handsOn(o, l: owner) then o.handedOn.push(owner)
 end 'noteHandedOn'

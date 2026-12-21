@@ -361,20 +361,31 @@ function isPromiseLocal(o Ownership, p ast.Project, ms ast.ModuleState, l ast.Lo
 	return ast.hasTypeKind(ms.types, reads: p.types, t: o.c.typing.localAt(l as Count).ty, kind: ast.TypeKind.builtinPromise)
 end 'isPromiseLocal'
 
-// promiseDropped is E3213, or E3212 for a tied promise, as maxon's reportDroppedPromise: the promise in the local named
-// name, or in no local where name is empty, is dropped where d says.
-function promiseDropped(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, holder ast.LocalID, name String, d OwnDrop, s OwnState)
+// promiseEnds is how a message says to end a promise of the type t, in the local named name or in none where name is empty: by
+// an await, or, after joint, by a cancel, which is no way to end one whose outcome cannot be dropped (E3919).
+function promiseEnds(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name String, joint String) returns String
+	let awaits = "`await` it" if name == "" else "`await {name}`"
+	if partLacks(o.c, p: p, ms: ms, need: ast.CapNeed.droppable, t: t).missing then return "{awaits} and end the value it gives"
+	let cancels = "call `.cancel()` on it" if name == "" else "call `{name}.cancel()`"
+	return "{awaits}{joint}{cancels}"
+end 'promiseEnds'
+
+// promiseDropped is E3213, or E3212 for a tied promise, as maxon's reportDroppedPromise: the promise of the type t in the
+// local named name, or in no local where name is empty, is dropped where d says.
+function promiseDropped(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, t ast.TypeID, holder ast.LocalID, name String, d OwnDrop, s OwnState)
 	let tied = lendOf(s, holder: holder)
 	if holder != ast.noLocal and tied.isSome() 'tied'
 		let at = ast.locateTextOffset(ms.tree().lineTable, files: p.moduleAt(o.c.modIdx).files, offset: tied.unwrap().site)
-		failProvisional(o, p: p, site: site, code: diag.errTiedPromise, msg: diag.tiedPromiseExit(name, line: "{at.line}", column: "{at.col}"))
+		let ends = promiseEnds(o, p: p, ms: ms, t: t, name: name, joint: " or ")
+		failProvisional(o, p: p, site: site, code: diag.errTiedPromise, msg: diag.tiedPromiseExit(name, line: "{at.line}", column: "{at.col}", ends: ends))
 		return
 	end 'tied'
+	let ends = promiseEnds(o, p: p, ms: ms, t: t, name: name, joint: ", ")
 	if name == "" 'unnamed'
-		failProvisional(o, p: p, site: site, code: diag.errPromiseDropped, msg: diag.promiseDroppedUnnamed())
+		failProvisional(o, p: p, site: site, code: diag.errPromiseDropped, msg: diag.promiseDroppedUnnamed(ends))
 		return
 	end 'unnamed'
-	failProvisional(o, p: p, site: site, code: diag.errPromiseDropped, msg: diag.promiseDroppedNamed(name))
+	failProvisional(o, p: p, site: site, code: diag.errPromiseDropped, msg: diag.promiseDroppedNamed(name, ends: ends))
 end 'promiseDropped'
 
 // cancelDoor names a promise's cancel, which consumes it as an await does, in a message about a later use of it.

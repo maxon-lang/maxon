@@ -1275,7 +1275,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E2013: specs/model-linear/model-finding-ae-iso-payload-array-of-union.maxon:23:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'
-error E3919: specs/model-linear/model-finding-ae-iso-payload-array-of-union.maxon:24:2: 'xs' still holds its value at this 'return', which drops it, but 'Array with Sh' cannot be dropped ('Array with Sh' holds 'Sh' as its elements; 'Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-finding-ae-iso-payload-array-of-union.maxon:24:2: 'xs' still holds its value at this 'return', which drops it, but 'Array with Sh' cannot be dropped ('Array with Sh' holds 'Sh' as its elements; 'Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
 ```
 
 <!-- test: model-finding-ae-varpayload-iso-param-twice -->
@@ -1584,7 +1584,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/model-linear/model-finding-ae-array-linear-inferred.maxon:17:14: this value is dropped by the discard, but 'Array with Rl' cannot be dropped ('Array with Rl' holds 'Rl' as its elements; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-finding-ae-array-linear-inferred.maxon:17:14: this value is dropped by the discard, but 'Array with Rl' cannot be dropped ('Array with Rl' holds 'Rl' as its elements; 'Rl' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
 ```
 
 <!-- test: model-hand-ab-t-send-arg-then-throw -->
@@ -2059,7 +2059,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/model-linear/model-hand-ab-u-array-of-union.maxon:26:16: this value is dropped by the discard, but 'Array with Sent' cannot be dropped ('Array with Sent' holds 'Sent' as its elements; 'Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ab-u-array-of-union.maxon:26:16: this value is dropped by the discard, but 'Array with Sent' cannot be dropped ('Array with Sent' holds 'Sent' as its elements; 'Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
 ```
 
 <!-- test: model-hand-ab-u-union-method -->
@@ -7443,7 +7443,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E2013: specs/model-linear/model-hand-ac-ub-array-of-linear.maxon:22:2: 'a' cannot be changed because 'a' is a let; declare it with 'var'
-error E3919: specs/model-linear/model-hand-ac-ub-array-of-linear.maxon:23:2: 'a' still holds its value at this 'return', which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ac-ub-array-of-linear.maxon:23:2: 'a' still holds its value at this 'return', which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
 ```
 
 <!-- test: model-hand-ac-ub-array-of-linear-union -->
@@ -7481,7 +7481,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E2013: specs/model-linear/model-hand-ac-ub-array-of-linear-union.maxon:27:2: 'a' cannot be changed because 'a' is a let; declare it with 'var'
-error E3919: specs/model-linear/model-hand-ac-ub-array-of-linear-union.maxon:28:2: 'a' still holds its value at this 'return', which drops it, but 'Array with Sent' cannot be dropped ('Array with Sent' holds 'Sent' as its elements; 'Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ac-ub-array-of-linear-union.maxon:28:2: 'a' still holds its value at this 'return', which drops it, but 'Array with Sent' cannot be dropped ('Array with Sent' holds 'Sent' as its elements; 'Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
 ```
 
 <!-- test: model-hand-ac-wc-underscore-binding -->
@@ -14347,7 +14347,7 @@ error E2013: specs/model-linear/model-hand-ad-o-iter-array.maxon:25:8: 'self.cod
 error E3900: specs/model-linear/model-hand-ad-o-iter-array.maxon:34:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 error E2013: specs/model-linear/model-hand-ad-o-iter-array.maxon:39:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'
 error E3919: specs/model-linear/model-hand-ad-o-iter-array.maxon:39:21: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
-error E3919: specs/model-linear/model-hand-ad-o-iter-array.maxon:40:2: 'xs' still holds its value at this 'return', which drops it, but 'Array with Sent' cannot be dropped ('Array with Sent' holds 'Sent' as its elements; 'Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ad-o-iter-array.maxon:40:2: 'xs' still holds its value at this 'return', which drops it, but 'Array with Sent' cannot be dropped ('Array with Sent' holds 'Sent' as its elements; 'Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
 ```
 
 <!-- test: model-hand-ad-o-record-method-returns-self -->
@@ -26769,4 +26769,1100 @@ end 'main'
 ```maxoncstderr
 error E2013: specs/model-linear/model-hand-fa25-a-cond-linear-nested-both-temps.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
 error E3919: specs/model-linear/model-hand-fa25-a-cond-linear-nested-both-temps.maxon:37:78: 'r' is moved into the result of a conditional or match here on one path only, so the other path would drop it, but 'Rl' cannot be dropped; move it on every path, or end it on every path
+```
+
+<!-- test: error.a-generic-service-is-not-given-an-owner-to-hold-in-its-state -->
+An owner stays with the scope that holds it, so the factory of a service takes no owner, whatever the service's type
+parameter is.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+service Cell uses T
+	var held as T
+
+	static function create(consumes v T) returns Self
+		return Self{held: v}
+	end 'create'
+
+	export function ping()
+		print("cell\n")
+	end 'ping'
+end 'Cell'
+
+function main() returns ExitCode
+	let c = spawn Cell.create(spawn Quiet.create())
+	try c.ping() otherwise ignore
+	c.shutdown()
+	sleep(20)
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3217: specs/model-linear/error.a-generic-service-is-not-given-an-owner-to-hold-in-its-state.maxon:34:10: the parameter 'v' of the factory 'create' takes a 'Quiet.owner', which cannot cross into a service: 'Quiet.owner' is the owner of a service, which stays with the scope that holds it and gives a '.handle' to send instead; send a value the service owns from then on, or share a 'frozen with T'
+```
+
+<!-- test: error.a-holder-of-an-owner-is-not-put-in-an-interface-value -->
+An interface value crosses between threads with what it holds, and an owner does not.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+type Crew
+	var worker as Quiet.owner
+
+	static function make(consumes worker Quiet.owner) returns Crew
+		return Crew{worker: worker}
+	end 'make'
+
+	function done(consumes self)
+		self.worker.shutdown()
+	end 'done'
+end 'Crew'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+interface Anything
+end 'Anything'
+
+extension Crew implements Anything
+end 'Crew'
+
+function hold(consumes value Anything)
+	print("held\n")
+end 'hold'
+
+function main() returns ExitCode
+	hold(Crew.make(spawn Quiet.create()))
+	sleep(20)
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.a-holder-of-an-owner-is-not-put-in-an-interface-value.maxon:61:2: a value of 'Crew' cannot be put in a 'Anything' value, which crosses between threads with what it holds: 'Quiet.owner' is the owner of a service, which stays with the scope that holds it and gives a '.handle' to send instead; keep it at 'Crew'
+```
+
+<!-- test: error.a-holder-of-an-owner-is-not-frozen -->
+A frozen value is read by every thread at once, so it may hold only what crosses between threads.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+type Crew
+	var worker as Quiet.owner
+
+	static function make(consumes worker Quiet.owner) returns Crew
+		return Crew{worker: worker}
+	end 'make'
+
+	function done(consumes self)
+		self.worker.shutdown()
+	end 'done'
+end 'Crew'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+function main() returns ExitCode
+	let c = freeze(Crew.make(spawn Quiet.create()))
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3171: specs/model-linear/error.a-holder-of-an-owner-is-not-frozen.maxon:51:22: 'Crew' cannot be frozen: 'Quiet.owner' is the owner of a service, which stays with the scope that holds it and gives a '.handle' to send instead; a frozen value is read by every thread at once, so it may hold only what crosses between threads. Hold that part in a service, or freeze a value without it
+```
+
+<!-- test: error.an-error-that-holds-an-owner-and-is-named-by-a-handler-must-be-ended-by-it -->
+The handler names the error, and leaving it still holding the owner of a service at its return would drop the owner.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+union OwnErr implements Error
+	holding(q Quiet.owner)
+end 'OwnErr'
+
+function throwsOwner() returns Digit throws OwnErr
+	throw OwnErr.holding(spawn Quiet.create())
+end 'throwsOwner'
+
+function main() returns ExitCode
+	_ = try throwsOwner() otherwise (e) 'h'
+		print("ignored e\n")
+		return 0
+	end 'h'
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.an-error-that-holds-an-owner-and-is-named-by-a-handler-must-be-ended-by-it.maxon:32:3: 'e' still holds its value at this 'return', which drops it, but 'OwnErr' cannot be dropped ('OwnErr' holds 'Quiet.owner' in the payload 'q' of its case 'holding'; 'Quiet.owner' is the owner of a service, the one value that ends it); end the owners it holds, or move it on
+```
+
+<!-- test: error.a-closure-that-captures-a-holder-of-an-owner-is-refused -->
+A closure drops what it owns when it ends, and the record it captures holds the owner of a service.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+type Crew
+	var worker as Quiet.owner
+
+	static function make(consumes worker Quiet.owner) returns Crew
+		return Crew{worker: worker}
+	end 'make'
+
+	function done(consumes self)
+		self.worker.shutdown()
+	end 'done'
+end 'Crew'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+function main() returns ExitCode
+	if true 'in'
+		let c = Crew.make(spawn Quiet.create())
+		let f = function() gives c.worker.handle
+		let h = f()
+		try h.ping() otherwise ignore
+	end 'in'
+	sleep(5)
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.a-closure-that-captures-a-holder-of-an-owner-is-refused.maxon:53:28: 'c' has a destructor, so it must be ended by one, and a closure drops what it owns; end it before the closure, or pass it to the closure's call as an argument
+```
+
+<!-- test: error.slots-of-values-with-a-destructor-left-at-a-return-say-to-empty-and-end-them -->
+Slots of values that only a destructor ends cannot be dropped: the refusal says to take each value out and end it, and
+then end the empty slots with `dropEmpty()`.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+function main() returns ExitCode
+	var s = Slots.from([make(1)])
+	(try s.take(0) otherwise panic("x")).fin()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.slots-of-values-with-a-destructor-left-at-a-return-say-to-empty-and-end-them.maxon:25:2: 's' still holds its value at this 'return', which drops it, but 'Slots with Resp' cannot be dropped ('Slots with Resp' holds '__SlotArray with Resp' in its field 'places'; '__SlotArray with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+```
+
+<!-- test: error.a-closure-that-captures-an-owner-is-refused -->
+The owner stays with the scope that holds it, so a closure takes a handle of its service.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+function main() returns ExitCode
+	let q = spawn Quiet.create()
+	let f = function() gives q.handle
+	let h = f()
+	h.shutdown()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3141: specs/model-linear/error.a-closure-that-captures-an-owner-is-refused.maxon:23:27: the closure captures 'q', the owner of a service, which ends its service once and stays with the scope that holds it: capture a handle of it, 'let h = q.handle', and send through that
+```
+
+<!-- test: error.an-owner-is-not-discarded-by-an-underscore -->
+A discard drops the value, and an owner ends its service and is never dropped: only a spawn may be discarded.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+function boss() returns Quiet.owner
+	return spawn Quiet.create()
+end 'boss'
+
+function main() returns ExitCode
+	_ = boss()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.an-owner-is-not-discarded-by-an-underscore.maxon:26:2: '_ =' would drop this 'Quiet.owner', which is or holds the owner of a service, and an owner ends its service and is never dropped; only a spawn discarded itself, '_ = spawn W.f()', is ended so, by a shutdown once it has run what it was sent: bind the value and end the owner with 'wait()', 'shutdown()' or 'stopNow()'
+```
+
+<!-- test: error.a-call-that-returns-an-owner-as-a-statement-is-refused -->
+Nothing takes the owner the call returns, so the end of the statement would drop it.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+function boss() returns Quiet.owner
+	return spawn Quiet.create()
+end 'boss'
+
+function main() returns ExitCode
+	boss()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.a-call-that-returns-an-owner-as-a-statement-is-refused.maxon:26:2: this value is dropped when the statement ends, because nothing takes it, but 'Quiet.owner' cannot be dropped ('Quiet.owner' is the owner of a service, the one value that ends it); end the owner with 'wait()', 'shutdown()' or 'stopNow()', or move it on
+```
+
+<!-- test: error.a-tuple-pattern-that-discards-an-owner-is-refused -->
+The `_` of the pattern discards the owner that the tuple holds.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+function boss() returns Quiet.owner
+	return spawn Quiet.create()
+end 'boss'
+
+function main() returns ExitCode
+	let (a, _) = (1 as Digit, boss())
+	print("done {a}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.a-tuple-pattern-that-discards-an-owner-is-refused.maxon:28:2: '(a, _)' still holds its value at this 'return', which drops it, but '(Digit, Quiet.owner)' cannot be dropped ('(Digit, Quiet.owner)' holds 'Quiet.owner' in its field '1'; 'Quiet.owner' is the owner of a service, the one value that ends it); end the owners it holds, or move it on
+```
+
+<!-- test: error.an-owner-is-not-put-in-an-interface-value-through-an-extension -->
+An interface value crosses between threads with what it holds, and the owner of a service does not.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+interface Pings
+	function pong()
+end 'Pings'
+
+extension __ServiceOwner implements Pings
+	function pong()
+		print("pong\n")
+	end 'pong'
+end '__ServiceOwner'
+
+function main() returns ExitCode
+	let q = spawn Quiet.create()
+	let v = q as Pings
+	v.pong()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.an-owner-is-not-put-in-an-interface-value-through-an-extension.maxon:33:12: a value of 'Quiet.owner' cannot be put in a 'Pings' value, which crosses between threads with what it holds: 'Quiet.owner' is the owner of a service, which stays with the scope that holds it and gives a '.handle' to send instead; keep it at 'Quiet.owner'
+```
+
+<!-- test: error.an-owner-given-to-generic-code-whose-bound-does-not-end-it-is-refused -->
+The generic function drops its argument, and nothing in its bound says a value of the type parameter can be dropped, so
+the owner passed to it would be lost.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+interface Pings
+	function pong()
+end 'Pings'
+
+extension __ServiceOwner implements Pings
+	function pong()
+		print("pong\n")
+	end 'pong'
+end '__ServiceOwner'
+
+function p(consumes v X) uses X where X implements Pings
+	v.pong()
+end 'p'
+
+function main() returns ExitCode
+	let q = spawn Quiet.create()
+	p(q)
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.an-owner-given-to-generic-code-whose-bound-does-not-end-it-is-refused.maxon:31:12: 'v' still holds its value when its scope ends, which drops it, but 'X' cannot be dropped (the type parameter 'X' is not known to be Droppable); add the bound 'where X implements Droppable', or end it with one of its destructors or move it on
+```
+
+<!-- test: error.a-method-of-an-extension-of-the-owner-that-drops-it-is-refused -->
+The method takes the owner and returns without ending its service.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+extension __ServiceOwner
+	function pass(consumes self) returns bool
+		return true
+	end 'pass'
+end '__ServiceOwner'
+
+function main() returns ExitCode
+	let q = spawn Quiet.create()
+	print("{q.pass()}\n")
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.a-method-of-an-extension-of-the-owner-that-drops-it-is-refused.maxon:23:3: 'self' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and, outside a service's own code, 'wait()' for its end), 'stopNow()' or 'wait()', or move it on
+```
+
+<!-- test: error.an-extension-method-of-the-owner-that-ends-in-a-drop-is-refused -->
+The method prints and returns with the owner still held, which drops it.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+extension __ServiceOwner
+	function lose(consumes self)
+		print("lost\n")
+	end 'lose'
+end '__ServiceOwner'
+
+function main() returns ExitCode
+	let q = spawn Quiet.create()
+	q.lose()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.an-extension-method-of-the-owner-that-ends-in-a-drop-is-refused.maxon:22:11: 'self' still holds the owner of a service when its scope ends, which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and, outside a service's own code, 'wait()' for its end), 'stopNow()' or 'wait()', or move it on
+```
+
+<!-- test: error.a-message-that-throws-an-error-holding-an-owner-is-refused -->
+The error would cross back to the sender, which cannot hold an owner, and the discard of the reply drops it.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+union Lost implements Error
+	held(q Quiet.owner)
+end 'Lost'
+
+service Maker
+	var n as Digit
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function give() returns Digit throws Lost
+		return self.n
+	end 'give'
+end 'Maker'
+
+function main() returns ExitCode
+	let m = spawn Maker.create()
+	_ = try m.give()
+	m.shutdown()
+	m.wait()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3140: specs/model-linear/error.a-message-that-throws-an-error-holding-an-owner-is-refused.maxon:32:18: the message 'give' throws a 'Lost', which cannot cross back to the sender: 'Quiet.owner' is the owner of a service, which stays with the scope that holds it and gives a '.handle' to send instead
+error E3919: specs/model-linear/error.a-message-that-throws-an-error-holding-an-owner-is-refused.maxon:39:12: this discard drops the reply of the message, but 'Promise with (Digit, Lost)' cannot be dropped ('Promise with (Digit, Lost)' holds 'Lost' as its error; 'Lost' holds 'Quiet.owner' in the payload 'q' of its case 'held'; 'Quiet.owner' is the owner of a service, the one value that ends it); `await` the promise and end the value it gives, or move it on
+```
+
+<!-- test: error.the-state-of-a-generic-service-that-holds-an-option-of-an-owner-must-be-ended -->
+The service holds an option of its type argument, and an instance whose argument is an owner cannot be dropped when the
+service stops.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+service Cell uses T
+	var held as Option with T
+
+	static function create() returns Self
+		return Self{held: Option.none}
+	end 'create'
+
+	export function ping()
+		print("cell\n")
+	end 'ping'
+end 'Cell'
+
+typealias Cells = Cell with Quiet.owner
+
+function main() returns ExitCode
+	let c = spawn Cells.create()
+	try c.ping() otherwise ignore
+	c.shutdown()
+	sleep(20)
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3956: specs/model-linear/error.the-state-of-a-generic-service-that-holds-an-option-of-an-owner-must-be-ended.maxon:36:10: the state of the service 'Cell with Quiet.owner' cannot be dropped ('Cell with Quiet.owner' holds 'Option with Quiet.owner' in its field 'held'; 'Option with Quiet.owner' holds 'Quiet.owner' in the payload 'value' of its case 'some'; 'Quiet.owner' is the owner of a service, the one value that ends it), so the service cannot end it when it stops: declare 'service Cell implements Ends' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there
+```
+
+<!-- test: a-generic-service-is-spawned-through-an-alias-of-an-instance-that-holds-no-owner -->
+The alias names the instance of the service whose type argument is a plain number, which can be dropped.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+service Cell uses T
+	var held as Array with T
+	var n as Digit
+
+	static function create(n Digit) returns Self
+		return Self{held: Array.create(0) as Array with T, n: n}
+	end 'create'
+
+	export function ping()
+		print("cell {self.n} {self.held.count()}\n")
+	end 'ping'
+end 'Cell'
+
+typealias Cells = Cell with Digit
+
+function main() returns ExitCode
+	let c = spawn Cells.create(1)
+	try c.ping() otherwise ignore
+	c.handle.shutdown()
+	c.wait()
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+cell 1 0
+done
+```
+```exitcode
+0
+```
+
+<!-- test: an-owner-lent-to-a-coroutine-is-accepted-where-the-promise-is-awaited -->
+The coroutine only borrows the owner, so it is not dropped by a cancel, and the owner is ended after the await.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+function look(q Quiet.owner) returns Digit
+	try q.ping() otherwise ignore
+	return 1
+end 'look'
+
+function main() returns ExitCode
+	let q = spawn Quiet.create()
+	let p = async look(q)
+	print("{await p}\n")
+	q.handle.shutdown()
+	q.wait()
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+1
+fin owner
+done
+```
+```exitcode
+0
+```
+
+<!-- test: a-coroutine-of-each-kind-of-result-is-cancelled-after-it-started -->
+Interface values, closures, handles, nothing, errors, promises and arrays are each given by a coroutine that is
+cancelled, and each is dropped.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+enum Plain implements Error
+	bad
+end 'Plain'
+
+typealias N = Promise with Digit
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+function num(code Digit) returns Digit
+	return code
+end 'num'
+
+interface Named
+	function name() returns String
+end 'Named'
+
+type Nm implements Named
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function name() returns String
+		return "nm"
+	end 'name'
+end 'Nm'
+
+typealias DF = function() returns Digit
+
+function mkN() returns Named
+	return Nm.create() as Named
+end 'mkN'
+
+function mkF() returns DF
+	let d = num(3)
+	return function() gives d
+end 'mkF'
+
+function mkH(h Quiet.handle) returns Quiet.handle
+	return h.clone()
+end 'mkH'
+
+function mkV()
+end 'mkV'
+
+function mkE() returns String throws Plain
+	throw Plain.bad
+end 'mkE'
+
+function mkP() returns N
+	return async num(4)
+end 'mkP'
+
+function mkArr() returns Array with String
+	return ["a", "b"]
+end 'mkArr'
+
+function main() returns ExitCode
+	let q = spawn Quiet.create()
+	let h = q.handle
+	let a = async mkN()
+	let b = async mkF()
+	let c = async mkH(h)
+	let d = async mkV()
+	let e = async mkE()
+	let f = async mkP()
+	let g = async mkArr()
+	sleep(5)
+	a.cancel()
+	b.cancel()
+	c.cancel()
+	d.cancel()
+	e.cancel()
+	f.cancel()
+	g.cancel()
+	let g2 = async mkArr()
+	g2.cancel()
+	let e2 = async mkE()
+	e2.cancel()
+	let f2 = async mkP()
+	f2.cancel()
+	q.handle.shutdown()
+	q.wait()
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+fin owner
+done
+```
+```exitcode
+0
+```
+
+<!-- test: an-array-of-values-with-a-destructor-walked-by-drain-needs-no-drop-empty -->
+A drain takes every value out and ends it, and the empty array it leaves is dropped without a call.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+function main() returns ExitCode
+	var ps = Array.create(0) as Array with Resp
+	ps.push(make(1))
+	for p in ps.drain() 'd'
+		p.fin()
+	end 'd'
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+made 1
+fin 1
+done
+```
+```exitcode
+0
+```
+
+<!-- test: a-method-an-extension-adds-to-the-owner-is-called-on-it -->
+An extension of the service owner adds `pong`, which reads the owner without ending its service.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+interface Pings
+	function pong()
+end 'Pings'
+
+extension __ServiceOwner implements Pings
+	function pong()
+		print("pong\n")
+	end 'pong'
+end '__ServiceOwner'
+
+function main() returns ExitCode
+	let q = spawn Quiet.create()
+	q.pong()
+	q.handle.shutdown()
+	q.wait()
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+pong
+fin owner
+done
+```
+```exitcode
+0
+```
+
+<!-- test: a-method-an-extension-adds-to-the-handle-is-called-on-it -->
+An extension of the service handle adds `pong`, which a handle in `q.handle` calls.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+interface Pings
+	function pong()
+end 'Pings'
+
+extension __ServiceHandle implements Pings
+	function pong()
+		print("pong\n")
+	end 'pong'
+end '__ServiceHandle'
+
+function main() returns ExitCode
+	let q = spawn Quiet.create()
+	q.handle.pong()
+	q.handle.shutdown()
+	q.wait()
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+pong
+fin owner
+done
+```
+```exitcode
+0
 ```

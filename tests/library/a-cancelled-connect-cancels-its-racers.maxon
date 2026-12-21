@@ -3,7 +3,8 @@
 // dialParallel's goroutines (stdlib/net/net/dial.maxon): the primaries' racer waits stallMs before its connect and the
 // fallbacks' waits the fallback delay, 300 ms, and the dial is cancelled while both wait. Both address the one listener, so a
 // racer that outlived the cancel would connect to it once its wait had passed, and no connection waits at the listener after
-// the longer of the waits, which the program lets pass.
+// the longer of the waits, which the program lets pass. The dial that is awaited after its cancel fails, and gives no socket.
+//> the dial failed
 //> a racer connected after the cancel: false
 let stallMs = 500
 
@@ -30,6 +31,13 @@ function connectedAgain(mutates listener TcpListener) returns bool
 	return true
 end 'connectedAgain'
 
+// outcome says how a dial ended, closing the connection it gave.
+function outcome(consumes dialer DialPromise) returns String
+	let socket = try await dialer otherwise return "the dial failed"
+	try socket.close() otherwise ignore
+	return "the dial gave a socket"
+end 'outcome'
+
 function main() returns ExitCode
 	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	var primaries = ByteArrays.create(0)
@@ -40,7 +48,8 @@ function main() returns ExitCode
 	let started = Clock.nowMs()
 	let dialer = async dialParallel(primaries, fallbacks: fallbacks, port: port, started: started, deadlineMs: NoDeadlineMs, primaryAfterMs: stallMs)
 	sleep(racersWaitingMs)
-	dialer.cancel()
+	dialer.requestCancel()
+	print("{outcome(dialer)}\n")
 	sleep(longestWaitMs)
 	print("a racer connected after the cancel: {connectedAgain(listener)}\n")
 	try listener.close() otherwise ignore

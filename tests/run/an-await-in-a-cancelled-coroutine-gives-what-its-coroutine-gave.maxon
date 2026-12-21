@@ -1,0 +1,91 @@
+// A coroutine that a cancelled one starts and awaits runs its function, whose value or error the await takes: the cancel reaches
+// it, so its waits end at once, and only the end of a promise, which takes nothing, keeps a function from starting.
+//> made 1
+//> closed 1
+//> made 2
+//> made 3
+//> closed 2
+//> closed 3
+//> text 4
+//> failed
+//> slept 5
+typealias Digit = int(0 to 99)
+
+type Token
+	var id as Digit
+
+	static function make(id Digit) returns Self
+		print("made {id}\n")
+		return Self{id: id}
+	end 'make'
+
+	function close(destructs self)
+		print("closed {self.id}\n")
+	end 'close'
+end 'Token'
+
+typealias Opening = Promise with Token
+
+typealias Openings = Array with Opening
+
+enum Refused implements Error
+	always
+end 'Refused'
+
+function open(id Digit) returns Token
+	return Token.make(id)
+end 'open'
+
+function text(id Digit) returns String
+	return "text {id}"
+end 'text'
+
+function refuse() returns Digit throws Refused
+	throw Refused.always
+end 'refuse'
+
+function slept(id Digit) returns Digit
+	sleep(600000)
+	return id
+end 'slept'
+
+function awaitsOne()
+	sleep(600000)
+	(await async open(1)).close()
+end 'awaitsOne'
+
+function awaitsAny()
+	sleep(600000)
+	var openings = Openings.create(0)
+	openings.push(async open(2))
+	openings.push(async open(3))
+	while not openings.isEmpty() 'each'
+		let first = openings.awaitAny()
+		(await (try openings.remove(first) otherwise panic("the first"))).close()
+	end 'each'
+	openings.dropEmpty()
+end 'awaitsAny'
+
+function awaitsOthers()
+	sleep(600000)
+	print("{await async text(4)}\n")
+	_ = try await async refuse() otherwise (e) 'refused'
+		print("failed\n" if e == Refused.always else "wrong\n")
+		print("slept {await async slept(5)}\n")
+		return
+	end 'refused'
+	print("wrong\n")
+end 'awaitsOthers'
+
+function main() returns ExitCode
+	let one = async awaitsOne()
+	Scheduler.yield()
+	one.cancel()
+	let any = async awaitsAny()
+	Scheduler.yield()
+	any.cancel()
+	let others = async awaitsOthers()
+	Scheduler.yield()
+	others.cancel()
+	return 0
+end 'main'

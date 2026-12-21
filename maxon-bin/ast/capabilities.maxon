@@ -5,6 +5,9 @@
 export enum CapNeed
 	copyable
 	droppable
+	// droppableButOwners is droppable, were the owners of services droppable: what tells a finding of the owner analysis
+	// from any other.
+	droppableButOwners
 	// oneOwner is Copyable failing for a reason a value's own graph gives, whatever the type parameters it mentions are: a
 	// declared `noncopyable`, a destructor, a promise, a reply or an owner. An interface value and a closure that changes its
 	// captures share what they hold, which the share walk judges, and a type parameter is taken as a value.
@@ -46,11 +49,20 @@ export function hasDestructor(tt TypeSlot, reads TypeTable, t TypeID) returns bo
 	return typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).dropFunc != noFunc
 end 'hasDestructor'
 
-// ownCap is what the type t's own kind and declaration say of need. copyable is the built-in interface Copyable, and
-// ownersLinear is whether an owner of a service cannot be dropped either (the checker's owner analysis).
-export function ownCap(tt TypeSlot, reads TypeTable, copyable TypeID, need CapNeed, ownersLinear bool, t TypeID) returns OwnCap
-	let wantCopy = need != CapNeed.droppable
-	let shares = need == CapNeed.oneOwner
+// ownCap is what the type t's own kind and declaration say of need. copyable is the built-in interface Copyable.
+export function ownCap(tt TypeSlot, reads TypeTable, copyable TypeID, need CapNeed, t TypeID) returns OwnCap
+	let wantCopy = match need 'copies'
+		copyable or
+		oneOwner gives true
+		droppable or
+		droppableButOwners gives false
+	end 'copies'
+	let shares = match need 'shares'
+		oneOwner gives true
+		copyable or
+		droppable or
+		droppableButOwners gives false
+	end 'shares'
 	return match typeKind(tt, reads: reads, t: t) 'kind'
 		intRange or
 		constInt or
@@ -76,7 +88,7 @@ export function ownCap(tt TypeSlot, reads TypeTable, copyable TypeID, need CapNe
 		typeParam gives OwnCap.param
 		builtinPromise gives OwnCap.lacks(LackReason.lackPromise)
 		builtinReply gives lackIf(wantCopy, reason: LackReason.lackReply)
-		builtinOwner gives lackIf(wantCopy or ownersLinear, reason: LackReason.lackOwner)
+		builtinOwner gives ownerCap(need)
 		interfaceTy gives lackIf(wantCopy and not shares and not reachesInterface(tt, reads: reads, have: t, want: copyable), reason: LackReason.lackInterface)
 		record or
 		unionTy gives declaredCap(tt, reads: reads, wantCopy: wantCopy, t: t)
@@ -84,6 +96,15 @@ export function ownCap(tt TypeSlot, reads TypeTable, copyable TypeID, need CapNe
 		builtinGroups gives OwnCap.parts
 	end 'kind'
 end 'ownCap'
+
+function ownerCap(need CapNeed) returns OwnCap
+	return match need 'need'
+		copyable or
+		droppable or
+		oneOwner gives OwnCap.lacks(LackReason.lackOwner)
+		droppableButOwners gives OwnCap.has
+	end 'need'
+end 'ownerCap'
 
 function lackIf(lacking bool, reason LackReason) returns OwnCap
 	return OwnCap.lacks(reason) if lacking else OwnCap.has
@@ -177,7 +198,7 @@ export function isCopyable(mutates tt TypeSlot, reads TypeTable, copyable TypeID
 end 'isCopyable'
 
 function copiesWithin(mutates tt TypeSlot, reads TypeTable, copyable TypeID, t TypeID, mutates visiting TypeIDList) returns bool
-	match ownCap(tt, reads: reads, copyable: copyable, need: CapNeed.copyable, ownersLinear: false, t: t) 'own'
+	match ownCap(tt, reads: reads, copyable: copyable, need: CapNeed.copyable, t: t) 'own'
 		has then return true
 		lacks(_) then return false
 		param then panic("ast: the Copyable test of a concrete type met the type parameter {typeName(tt, reads: reads, t: t)}")

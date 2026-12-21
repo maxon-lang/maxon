@@ -4519,3 +4519,2244 @@ end 'main'
 ```stdout
 1
 ```
+
+<!-- test: error.a-built-in-type-whose-built-in-method-a-conformance-may-not-use-is-told-to-be-wrapped -->
+A built-in type that no extension can make implement the interface, since the built-in method that would meet its
+requirement is checked where it is called (a service owner's `shutdown`), is told only to be wrapped in a type of the
+program's own: an extension of it would be refused (E3016).
+```maxon
+service Quiet
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+end 'Quiet'
+
+interface Shuts
+	function shutdown(consumes self)
+end 'Shuts'
+
+function go(consumes v X) uses X where X implements Shuts
+	v.shutdown()
+end 'go'
+
+function main() returns ExitCode
+	go(spawn Quiet.create())
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.a-built-in-type-whose-built-in-method-a-conformance-may-not-use-is-told-to-be-wrapped.maxon:19:2: 'Quiet.owner' is built in and implements no interface, so it cannot be Shuts for 'X'; wrap it in a type of your own that declares 'implements Shuts'
+```
+
+<!-- test: error.a-library-method-whose-where-a-conformance-does-not-give-is-met-by-declaring-that-where -->
+A library method whose 'where' bounds the type's parameters meets a requirement of a conformance only where the
+conformance's conditions give that 'where': the refusal names it, and never tells a program to change the library's method.
+```maxon
+typealias Digit = int(0 to 99)
+
+interface Anys
+	function awaitAny() returns ElementIndex
+end 'Anys'
+
+extension Slots implements Anys
+end 'Slots'
+
+function first(a X) uses X returns ElementIndex where X implements Anys
+	return a.awaitAny()
+end 'first'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/where-clauses/error.a-library-method-whose-where-a-conformance-does-not-give-is-met-by-declaring-that-where.maxon:8:11: 'Slots' says it implements Anys, but its method 'awaitAny' adds a 'where' on the type's parameters, so 'Slots' would implement Anys only for some instances: declare the conformance where T implements Awaitable
+```
+
+<!-- test: error.a-built-in-method-whose-bounds-a-conformance-does-not-give-is-met-by-declaring-them -->
+A promise's cancel, whose row bounds the result and the error Droppable, meets a requirement of a conformance only where
+the conformance's conditions give those bounds: the refusal names them.
+```maxon
+typealias Digit = int(0 to 99)
+
+interface Stops
+	function cancel(consumes self)
+end 'Stops'
+
+extension Promise implements Stops
+end 'Promise'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/where-clauses/error.a-built-in-method-whose-bounds-a-conformance-does-not-give-is-met-by-declaring-them.maxon:8:11: 'Promise' says it implements Stops, but its method 'cancel' adds a 'where' on the type's parameters, so 'Promise' would implement Stops only for some instances: declare the conformance where T implements Droppable, E implements Droppable
+```
+
+<!-- test: error.an-array-of-owners-cleared-is-told-to-end-each-owner -->
+The clear of an array of owners of services would drop them: the refusal says to take each owner out and end it, and then
+end the empty array with `dropEmpty()`.
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet
+	var id as Digit
+
+	static function create() returns Self
+		return Self{id: 1}
+	end 'create'
+end 'Quiet'
+
+typealias Owners = Array with Quiet.owner
+
+function main() returns ExitCode
+	var owners = Owners.create(0)
+	owners.push(spawn Quiet.create())
+	owners.clear()
+	owners.dropEmpty()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.an-array-of-owners-cleared-is-told-to-end-each-owner.maxon:17:9: the type argument 'Quiet.owner' for 'Element' must be Droppable, but 'Quiet.owner' is the owner of a service, the one value that ends it: take each value out and end it, then end the empty collection with 'dropEmpty()'
+```
+
+<!-- test: error.a-holder-of-a-promise-of-a-linear-value-is-refused-where-it-declares-an-interface-that-extends-droppable -->
+A type that holds a promise of a value only a destructor ends cannot be dropped, so it cannot say it implements an
+interface that extends `Droppable`.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias P = Promise with Resp
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+interface Droppy extends Droppable
+	function name() returns String
+end 'Droppy'
+
+type Hold2 implements Droppy
+	var p as P
+
+	static function make(consumes p P) returns Hold2
+		return Hold2{p: p}
+	end 'make'
+
+	function name() returns String
+		return "crew"
+	end 'name'
+end 'Hold2'
+
+function lose(consumes v T) uses T where T implements Droppy
+	print("lost {v.name()}\n")
+end 'lose'
+
+function main() returns ExitCode
+	lose(Hold2.make(async make(1)))
+	sleep(20)
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/where-clauses/error.a-holder-of-a-promise-of-a-linear-value-is-refused-where-it-declares-an-interface-that-extends-droppable.maxon:27:6: 'Hold2' cannot implement Droppy, which extends Droppable: 'Hold2' holds 'Promise with Resp' in its field 'p'; 'Promise with Resp' holds 'Resp' as its result; 'Resp' has a destructor; `await` the promise and end the value it gives
+```
+
+<!-- test: error.a-promise-does-not-meet-a-copyable-bound -->
+A promise has exactly one owner that awaits it, so it is not `Copyable`.
+```maxon
+typealias Digit = int(0 to 99)
+
+function num(code Digit) returns Digit
+	print("ran {code}\n")
+	return code
+end 'num'
+
+function lose(consumes v T) uses T where T implements Copyable
+	print("lost\n")
+end 'lose'
+
+function main() returns ExitCode
+	lose(async num(1))
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.a-promise-does-not-meet-a-copyable-bound.maxon:14:2: the type argument 'Promise with Digit' for 'T' must be Copyable, but 'Promise with Digit' owns a coroutine, which exactly one owner awaits: 'await' the promise, and copy or drop a value that holds its result
+```
+
+<!-- test: error.a-type-whose-parameter-is-bound-droppable-is-not-given-a-promise-of-a-linear-value -->
+The bound is checked wherever the type is used: in a field, in a parameter and in an alias, each given a promise of a
+value with a destructor.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias P = Promise with Resp
+
+type Box uses T where T implements Droppable
+	var v as T
+
+	static function of(consumes v T) returns Self
+		return Self{v: v}
+	end 'of'
+
+	function set(mutates self, consumes w T)
+		self.v = w
+	end 'set'
+end 'Box'
+
+type Outer
+	var b as Box with P
+end 'Outer'
+
+typealias BP = Box with Promise with Resp
+
+function f(consumes b Box with P)
+end 'f'
+
+function main() returns ExitCode
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.a-type-whose-parameter-is-bound-droppable-is-not-given-a-promise-of-a-linear-value.maxon:31:11: the type argument 'Promise with Resp' for 'T' must be Droppable, but 'Promise with Resp' holds 'Resp' as its result; 'Resp' has a destructor: `await` the promise and end the value it gives
+error E3017: specs/where-clauses/error.a-type-whose-parameter-is-bound-droppable-is-not-given-a-promise-of-a-linear-value.maxon:34:11: the type argument 'Promise with Resp' for 'T' must be Droppable, but 'Promise with Resp' holds 'Resp' as its result; 'Resp' has a destructor: `await` the promise and end the value it gives
+error E3017: specs/where-clauses/error.a-type-whose-parameter-is-bound-droppable-is-not-given-a-promise-of-a-linear-value.maxon:36:23: the type argument 'Promise with Resp' for 'T' must be Droppable, but 'Promise with Resp' holds 'Resp' as its result; 'Resp' has a destructor: `await` the promise and end the value it gives
+```
+
+<!-- test: error.an-arrays-clear-meets-no-requirement-of-an-interface-unless-the-conformance-says-the-elements-are-droppable -->
+`clear` drops the elements, so it needs `Element implements Droppable`, which a conformance that does not say so does
+not give.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias P = Promise with Resp
+
+typealias Ps = Array with P
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+interface Clears
+	function clear(mutates self)
+end 'Clears'
+
+extension Array implements Clears
+end 'Array'
+
+function wipe(mutates a X) uses X where X implements Clears
+	a.clear()
+end 'wipe'
+
+function main() returns ExitCode
+	var ps = Ps.create(0)
+	ps.push(async make(1))
+	sleep(5)
+	wipe(ps)
+	ps.dropEmpty()
+	var rs = Array.create(0) as Array with Resp
+	rs.push(make(2))
+	wipe(rs)
+	rs.dropEmpty()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/where-clauses/error.an-arrays-clear-meets-no-requirement-of-an-interface-unless-the-conformance-says-the-elements-are-droppable.maxon:29:11: 'Array' says it implements Clears, but its method 'clear' adds a 'where' on the type's parameters, so 'Array' would implement Clears only for some instances: declare the conformance where Element implements Droppable
+```
+
+<!-- test: error.a-slots-put-meets-no-requirement-of-an-interface-unless-the-conformance-says-the-element-is-droppable -->
+`put` drops what a full slot refuses, so it needs the element droppable, which the conformance does not say.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias P = Promise with Resp
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+interface Puts uses T
+	function put(mutates self, at ElementIndex, consumes value T) throws SlotError
+end 'Puts'
+
+extension Slots implements Puts with T
+end 'Slots'
+
+function fill(mutates s X, consumes v P) uses X where X implements Puts with P
+	try s.put(0, value: v) otherwise ignore
+end 'fill'
+
+function main() returns ExitCode
+	var s = Slots.create(1) as Slots with P
+	fill(s, v: async make(1))
+	fill(s, v: async make(2))
+	sleep(5)
+	(await (try s.take(0) otherwise panic("x"))).fin()
+	s.dropEmpty()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/where-clauses/error.a-slots-put-meets-no-requirement-of-an-interface-unless-the-conformance-says-the-element-is-droppable.maxon:27:11: 'Slots' says it implements Puts, but its method 'put' adds a 'where' on the type's parameters, so 'Slots' would implement Puts only for some instances: declare the conformance where T implements Droppable
+```
+
+<!-- test: error.a-promise-is-refused-where-it-declares-an-interface-that-extends-droppable -->
+A program's extension of `Promise` cannot make it `Droppable` through an interface: a promise owns a coroutine that one
+owner awaits.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+interface Droppy extends Droppable
+end 'Droppy'
+
+extension Promise implements Droppy
+end 'Promise'
+
+function lose(consumes v T) uses T where T implements Droppy
+	print("lost\n")
+end 'lose'
+
+function main() returns ExitCode
+	lose(async make(1))
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/where-clauses/error.a-promise-is-refused-where-it-declares-an-interface-that-extends-droppable.maxon:24:11: 'Promise with (T, E)' cannot implement Droppy, which extends Droppable: 'Promise with (T, E)' owns a coroutine, which exactly one owner awaits; 'await' the promise, and copy or drop a value that holds its result
+```
+
+<!-- test: error.a-type-whose-header-declares-a-droppable-interface-is-not-droppable-at-an-owner -->
+The conformance is declared in the header of `Box`, under the condition that its element is `Droppable`, and an owner is
+not.
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+interface Droppy extends Droppable
+end 'Droppy'
+
+type Box uses T implements Droppy where T implements Droppable
+	var v as T
+
+	static function of(consumes w T) returns Self
+		return Self{v: w}
+	end 'of'
+end 'Box'
+
+function lose(consumes v T) uses T where T implements Droppy
+	print("lost\n")
+end 'lose'
+
+function main() returns ExitCode
+	lose(Box.of(spawn Quiet.create()))
+	sleep(5)
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.a-type-whose-header-declares-a-droppable-interface-is-not-droppable-at-an-owner.maxon:37:11: the type argument 'Quiet.owner' for 'T' must be Droppable, but 'Quiet.owner' is the owner of a service, the one value that ends it: take a handle of the service with '.handle' of the owner, which a handle sends to as the owner does
+```
+
+<!-- test: error.a-conformance-of-promise-under-droppable-conditions-does-not-hold-at-a-promise-of-a-value-with-a-destructor -->
+The extension says a promise implements an interface that extends `Droppable` where its result and error are
+`Droppable`, and a `Resp` is not.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+interface Droppy extends Droppable
+end 'Droppy'
+
+function lose(consumes v T) uses T where T implements Droppy
+	print("lost\n")
+end 'lose'
+
+extension Promise implements Droppy where T implements Droppable, E implements Droppable
+end 'Promise'
+
+function main() returns ExitCode
+	let p = async make(1)
+	sleep(5)
+	lose(p)
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.a-conformance-of-promise-under-droppable-conditions-does-not-hold-at-a-promise-of-a-value-with-a-destructor.maxon:34:2: the type argument 'Promise with Resp' for 'T' must be Droppable, which Droppy extends, but 'Promise with Resp' holds 'Resp' as its result; 'Resp' has a destructor: `await` the promise and end the value it gives
+```
+
+<!-- test: error.a-conditional-conformance-does-not-make-a-box-of-a-promise-of-a-linear-value-droppable -->
+A box under the condition that its element is `Droppable` holds a promise whose value only a destructor ends.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+interface Droppy extends Droppable
+end 'Droppy'
+
+function lose(consumes v T) uses T where T implements Droppy
+	print("lost\n")
+end 'lose'
+
+type Box uses T
+	var v as T
+
+	static function of(consumes w T) returns Self
+		return Self{v: w}
+	end 'of'
+end 'Box'
+
+extension Box implements Droppy where T implements Droppable
+end 'Box'
+
+function main() returns ExitCode
+	let p = async make(1)
+	sleep(5)
+	lose(Box.of(p))
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.a-conditional-conformance-does-not-make-a-box-of-a-promise-of-a-linear-value-droppable.maxon:42:2: the type argument 'Box with (Promise with Resp)' for 'T' must be Droppable, which Droppy extends, but 'Box with (Promise with Resp)' holds 'Promise with Resp' in its field 'v'; 'Promise with Resp' holds 'Resp' as its result; 'Resp' has a destructor: `await` the promise and end the value it gives
+```
+
+<!-- test: error.a-conformance-that-adds-a-condition-is-refused-at-an-instance-that-does-not-meet-it -->
+The extension says a promise is `Nameable` only where its result is `Equatable`, and the call has a promise of a type
+that is not.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+interface Nameable
+	function name() returns String
+end 'Nameable'
+
+extension Promise implements Nameable where T implements Equatable
+	function name() returns String
+		return "p"
+	end 'name'
+end 'Promise'
+
+function nm(v X) uses X where X implements Nameable
+	print("{v.name()}\n")
+end 'nm'
+
+function main() returns ExitCode
+	let p = async make(1)
+	nm(p)
+	(await p).fin()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.a-conformance-that-adds-a-condition-is-refused-at-an-instance-that-does-not-meet-it.maxon:37:2: 'Promise with Resp' must be Nameable for 'X', but the extension that says 'Promise' implements Nameable says it only where its type arguments meet its 'where', and those of 'Promise with Resp' do not: give it type arguments that do, or wrap it in a type of your own that implements Nameable
+```
+
+<!-- test: error.an-interface-that-extends-the-one-a-cancel-request-would-meet-is-refused-too -->
+The request to cancel is the library's, and an interface that inherits the requirement meets no more of it than the
+interface that declares it.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+interface Rc
+	function requestCancel()
+end 'Rc'
+
+interface Rc2 extends Rc
+end 'Rc2'
+
+extension Promise implements Rc2
+end 'Promise'
+
+function go(p X) uses X where X implements Rc2
+	p.requestCancel()
+end 'go'
+
+function main() returns ExitCode
+	let p = async make(1)
+	go(p)
+	(await p).fin()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3185: specs/where-clauses/error.an-interface-that-extends-the-one-a-cancel-request-would-meet-is-refused-too.maxon:28:11: '.requestCancel()' read from outside the library tiers: a coroutine is asked to end early while its promise is kept only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — await the promise and end the value it gives
+```
+
+<!-- test: error.a-conformance-under-another-condition-does-not-give-the-bound-of-an-arrays-clear -->
+The conformance says the elements are `Equatable`, which does not give the `Droppable` that `clear` needs.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+extension Resp implements Equatable
+	function equals(other Self) returns bool
+		return self.code == other.code
+	end 'equals'
+end 'Resp'
+
+interface Clears
+	function clear(mutates self)
+end 'Clears'
+
+extension Array implements Clears where Element implements Equatable
+end 'Array'
+
+function wipe(mutates v X) uses X where X implements Clears
+	v.clear()
+end 'wipe'
+
+function main() returns ExitCode
+	var rs = Array.create(0) as Array with Resp
+	rs.push(make(1))
+	wipe(rs)
+	rs.dropEmpty()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/where-clauses/error.a-conformance-under-another-condition-does-not-give-the-bound-of-an-arrays-clear.maxon:31:11: 'Array' says it implements Clears where Element implements Equatable, but its method 'clear' needs where Element implements Droppable, which those do not give: declare the conformance with that 'where'
+```
+
+<!-- test: error.a-conformance-of-promise-that-bounds-the-result-alone-does-not-give-the-bound-of-its-cancel -->
+A promise's cancel needs the result and the error `Droppable`, and the conformance bounds the result only.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+union Back implements Error
+	refused(r Resp)
+end 'Back'
+
+function failing(code Digit) returns Digit throws Back
+	throw Back.refused(Resp.create(code))
+end 'failing'
+
+interface Stops
+	function cancel(consumes self)
+end 'Stops'
+
+extension Promise implements Stops where T implements Droppable
+end 'Promise'
+
+function stop(consumes p X) uses X where X implements Stops
+	p.cancel()
+end 'stop'
+
+function main() returns ExitCode
+	let p = async failing(1)
+	stop(p)
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/where-clauses/error.a-conformance-of-promise-that-bounds-the-result-alone-does-not-give-the-bound-of-its-cancel.maxon:28:11: 'Promise' says it implements Stops where T implements Droppable, but its method 'cancel' needs where T implements Droppable, E implements Droppable, which those do not give: declare the conformance with that 'where'
+```
+
+<!-- test: error.an-interface-that-extends-one-that-extends-droppable-is-not-met-by-a-box-with-a-destructor -->
+The conformance is to a sub-interface of the one that extends `Droppable`, so a box that has a destructor does not meet
+it at a bound.
+```maxon
+typealias Digit = int(0 to 99)
+
+interface Droppy extends Droppable
+end 'Droppy'
+
+interface Sub extends Droppy
+end 'Sub'
+
+type Tag implements Sub
+	var n as Digit
+
+	static function of(n Digit) returns Self
+		return Self{n: n}
+	end 'of'
+end 'Tag'
+
+type Box uses V
+	var v as V
+
+	static function of(consumes v V) returns Self
+		return Self{v: v}
+	end 'of'
+
+	function fin(destructs self)
+		print("box fin\n")
+	end 'fin'
+end 'Box'
+
+extension Box implements Sub where V implements Sub
+end 'Box'
+
+function keep(consumes v T) uses T where T implements Droppy
+	print("dropping\n")
+end 'keep'
+
+function main() returns ExitCode
+	keep(Box.of(Tag.of(1)))
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.an-interface-that-extends-one-that-extends-droppable-is-not-met-by-a-box-with-a-destructor.maxon:38:2: the type argument 'Box with Tag' for 'T' must be Droppable, which Droppy extends, but 'Box with Tag' has a destructor: a 'Box with Tag' is ended only by calling one of its destructors; remove them if its values may be copied and dropped
+```
+
+<!-- test: error.a-conformance-under-another-condition-does-not-give-the-bound-of-an-arrays-set -->
+The conformance says the elements are `Hashable`, which does not give the `Droppable` that `set` needs.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+extension Resp implements Hashable
+	function hash() returns HashValue
+		return self.code as HashValue
+	end 'hash'
+end 'Resp'
+
+interface Sets uses Item
+	function set(mutates self, index ElementIndex, consumes value Item) throws ArrayError
+end 'Sets'
+
+extension Array implements Sets with Element where Element implements Hashable
+end 'Array'
+
+function put(mutates v X, consumes r Resp) uses X where X implements Sets with Resp
+	try v.set(0, value: r) otherwise panic("set")
+end 'put'
+
+function main() returns ExitCode
+	var rs = Array.create(0) as Array with Resp
+	rs.push(make(1))
+	put(rs, r: make(2))
+	for r in rs.drain() 'd'
+		r.fin()
+	end 'd'
+	rs.dropEmpty()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/where-clauses/error.a-conformance-under-another-condition-does-not-give-the-bound-of-an-arrays-set.maxon:31:11: 'Array' says it implements Sets where Element implements Hashable, but its method 'set' needs where Element implements Droppable, which those do not give: declare the conformance with that 'where'
+```
+
+<!-- test: error.a-method-added-where-a-promise-is-droppable-is-not-found-at-a-promise-of-a-linear-value -->
+The refusal says the method exists only as a conditional extension, and names the bound the instance does not meet.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+extension Promise where T implements Droppable, E implements Droppable
+	function stopIt(consumes self)
+		self.cancel()
+	end 'stopIt'
+end 'Promise'
+
+function main() returns ExitCode
+	let p = async make(1)
+	p.stopIt()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E4006: specs/where-clauses/error.a-method-added-where-a-promise-is-droppable-is-not-found-at-a-promise-of-a-linear-value.maxon:29:4: Type 'Promise' has no field named 'stopIt' ('stopIt' is available as a conditional extension where T implements Droppable, E implements Droppable, but 'Resp' does not implement 'Droppable')
+```
+
+<!-- test: error.a-conformance-to-a-copyable-interface-does-not-bind-a-box-declared-noncopyable -->
+The box is declared `is noncopyable`, so it does not meet the `Copyable` bound that its interface extends, whatever its
+element does.
+```maxon
+typealias Digit = int(0 to 99)
+
+function num(code Digit) returns Digit
+	print("ran {code}\n")
+	return code
+end 'num'
+
+interface Twin extends Copyable
+	function num() returns Digit
+end 'Twin'
+
+type Tag implements Twin
+	var n as Digit
+
+	static function of(n Digit) returns Self
+		return Self{n: n}
+	end 'of'
+
+	function num() returns Digit
+		return self.n
+	end 'num'
+end 'Tag'
+
+type Box is noncopyable uses V
+	var v as V
+
+	static function of(consumes v V) returns Self
+		return Self{v: v}
+	end 'of'
+end 'Box'
+
+extension Box implements Twin where V implements Twin
+	function num() returns Digit
+		return self.v.num()
+	end 'num'
+end 'Box'
+
+function twice(v T) uses T where T implements Twin
+	let a = v.clone()
+	let b = v.clone()
+	print("cloned {a.num()} {b.num()}\n")
+end 'twice'
+
+function main() returns ExitCode
+	let b = Box.of(Tag.of(1))
+	twice(b)
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.a-conformance-to-a-copyable-interface-does-not-bind-a-box-declared-noncopyable.maxon:47:2: the type argument 'Box with Tag' for 'T' must be Copyable, which Twin extends, but 'Box with Tag' is declared 'is noncopyable': remove 'is noncopyable' from 'Box with Tag' if its values can be copied
+```
+
+<!-- test: error.a-noncopyable-box-is-not-put-in-an-interface-value-that-extends-copyable -->
+A value of the box in an interface value that is `Copyable` would be copied by `clone`, which the box does not allow.
+```maxon
+typealias Digit = int(0 to 99)
+
+function num(code Digit) returns Digit
+	print("ran {code}\n")
+	return code
+end 'num'
+
+interface Twin extends Copyable
+	function num() returns Digit
+end 'Twin'
+
+type Tag implements Twin
+	var n as Digit
+
+	static function of(n Digit) returns Self
+		return Self{n: n}
+	end 'of'
+
+	function num() returns Digit
+		return self.n
+	end 'num'
+end 'Tag'
+
+type Box is noncopyable uses V
+	var v as V
+
+	static function of(consumes v V) returns Self
+		return Self{v: v}
+	end 'of'
+end 'Box'
+
+extension Box implements Twin where V implements Twin
+	function num() returns Digit
+		return self.v.num()
+	end 'num'
+end 'Box'
+
+function main() returns ExitCode
+	let t = Box.of(Tag.of(1)) as Twin
+	let u = t.clone()
+	print("{t.num()} {u.num()}\n")
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3918: specs/where-clauses/error.a-noncopyable-box-is-not-put-in-an-interface-value-that-extends-copyable.maxon:40:28: a value of 'Box with Tag' cannot be put in a 'Twin' value, which every value of is Copyable: 'Box with Tag' is declared 'is noncopyable'; remove 'is noncopyable' from 'Box with Tag' if its values can be copied
+```
+
+<!-- test: error.a-method-of-an-interface-extension-is-refused-at-a-type-whose-field-has-a-destructor -->
+The method clones its receiver, so it is called only on a type that is `Copyable`, and a field with a destructor makes
+the box not.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+function num(code Digit) returns Digit
+	print("ran {code}\n")
+	return code
+end 'num'
+
+interface Twin extends Copyable
+	function num() returns Digit
+end 'Twin'
+
+extension Twin
+	function both() returns Digit
+		let c = self.clone()
+		return c.num()
+	end 'both'
+end 'Twin'
+
+type Tag implements Twin
+	var n as Digit
+
+	static function of(n Digit) returns Self
+		return Self{n: n}
+	end 'of'
+
+	function num() returns Digit
+		return self.n
+	end 'num'
+end 'Tag'
+
+type Box uses V
+	var v as V
+	var r as Resp
+
+	static function of(consumes v V) returns Self
+		return Self{v: v, r: make(7)}
+	end 'of'
+
+	function done(consumes self)
+		self.r.fin()
+	end 'done'
+end 'Box'
+
+extension Box implements Twin where V implements Twin
+	function num() returns Digit
+		return self.v.num()
+	end 'num'
+end 'Box'
+
+function main() returns ExitCode
+	let b = Box.of(Tag.of(1))
+	print("{b.both()}\n")
+	b.done()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.a-method-of-an-interface-extension-is-refused-at-a-type-whose-field-has-a-destructor.maxon:70:12: the type argument 'Box with Tag' for 'Self' must be Copyable, which Twin extends, but 'Box with Tag' holds 'Resp' in its field 'r'; 'Resp' has a destructor: a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped
+```
+
+<!-- test: error.a-conformance-to-a-sub-interface-under-a-copyable-condition-is-not-used-at-an-instance-that-is-not-copyable -->
+The conformance is to an interface that extends the one the bound names, and the type it boxes is declared `is
+noncopyable`.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Lone is noncopyable
+	var n as Digit
+
+	static function create(n Digit) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Lone'
+
+function hold(consumes v T) uses T where T implements Droppable
+	print("held a copy\n")
+end 'hold'
+
+interface Dups
+	function dup() returns Digit
+end 'Dups'
+
+interface Dups2 extends Dups
+end 'Dups2'
+
+type Box uses V
+	var v as V
+
+	static function of(consumes v V) returns Self
+		return Self{v: v}
+	end 'of'
+end 'Box'
+
+extension Box implements Dups2 where V implements Copyable
+	function dup() returns Digit
+		let other = self.v.clone()
+		hold(other)
+		return 2
+	end 'dup'
+end 'Box'
+
+function go(v X) uses X returns Digit where X implements Dups
+	return v.dup()
+end 'go'
+
+function main() returns ExitCode
+	let b = Box.of(Lone.create(1))
+	print("{go(b)}\n")
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.a-conformance-to-a-sub-interface-under-a-copyable-condition-is-not-used-at-an-instance-that-is-not-copyable.maxon:45:10: the type argument 'Lone' for 'V' must be Copyable, but 'Lone' is declared 'is noncopyable': remove 'is noncopyable' from 'Lone' if its values can be copied
+```
+
+<!-- test: error.a-promise-is-refused-where-it-declares-an-interface-that-extends-copyable -->
+A promise has one owner, so it cannot be `Copyable` through an interface, and neither can its value be put in one.
+```maxon
+typealias Digit = int(0 to 99)
+
+function num(code Digit) returns Digit
+	print("ran {code}\n")
+	return code
+end 'num'
+
+interface Twin extends Copyable
+	function n() returns Digit
+end 'Twin'
+
+extension int implements Twin
+	function n() returns Digit
+		return 1
+	end 'n'
+end 'int'
+
+extension Promise implements Twin where T implements Twin
+	function n() returns Digit
+		return 5
+	end 'n'
+end 'Promise'
+
+function main() returns ExitCode
+	let t = (async num(1)) as Twin
+	let u = t.clone()
+	print("{t.n()} {u.n()}\n")
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3918: specs/where-clauses/error.a-promise-is-refused-where-it-declares-an-interface-that-extends-copyable.maxon:19:11: 'Promise with (T, E)' cannot implement Twin, which extends Copyable: 'Promise with (T, E)' owns a coroutine, which exactly one owner awaits; 'await' the promise, and copy or drop a value that holds its result
+error E3919: specs/where-clauses/error.a-promise-is-refused-where-it-declares-an-interface-that-extends-copyable.maxon:26:25: a value of 'Promise with Digit' cannot be put in a 'Twin' value, which crosses between threads with what it holds: 'Promise with Digit' is a promise, whose coroutine belongs to the strand that started it; keep it at 'Promise with Digit'
+```
+
+<!-- test: error.a-generic-interface-that-extends-droppable-is-not-met-by-a-box-with-a-destructor -->
+The interface has a type parameter of its own, and the conformance under the condition that the element is `Droppable`
+still does not make a box with a destructor so.
+```maxon
+typealias Digit = int(0 to 99)
+
+interface Keeps uses Item extends Droppable
+	function item() returns Item
+end 'Keeps'
+
+type Box uses V
+	var v as V
+
+	static function of(consumes v V) returns Self
+		return Self{v: v}
+	end 'of'
+
+	function fin(destructs self)
+		print("box fin\n")
+	end 'fin'
+end 'Box'
+
+extension Box implements Keeps with Digit where V implements Droppable
+	function item() returns Digit
+		return 4
+	end 'item'
+end 'Box'
+
+function keep(consumes v X) uses X where X implements Keeps with Digit
+	print("dropping {v.item()}\n")
+end 'keep'
+
+function main() returns ExitCode
+	keep(Box.of(3 as Digit))
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.a-generic-interface-that-extends-droppable-is-not-met-by-a-box-with-a-destructor.maxon:31:2: the type argument 'Box with Digit' for 'X' must be Droppable, which Keeps extends, but 'Box with Digit' has a destructor: a 'Box with Digit' is ended only by calling one of its destructors; remove them if its values may be copied and dropped
+```
+
+<!-- test: error.a-service-handles-shutdown-meets-no-requirement-of-an-interface -->
+A handle's `shutdown` is checked where it is called, so a conformance of the handle to an interface that asks for it is
+refused.
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+interface Shuts
+	function shutdown()
+end 'Shuts'
+
+extension __ServiceHandle implements Shuts
+end '__ServiceHandle'
+
+function stopIt(h X) uses X where X implements Shuts
+	h.shutdown()
+end 'stopIt'
+
+function main() returns ExitCode
+	let q = spawn Quiet.create()
+	stopIt(q.handle)
+	q.wait()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/where-clauses/error.a-service-handles-shutdown-meets-no-requirement-of-an-interface.maxon:25:11: '__ServiceHandle' says it implements Shuts, but its built-in method 'shutdown' is checked where it is called, which a call through Shuts skips: wrap '__ServiceHandle' in a type of your own whose method calls it
+```
+
+<!-- test: error.an-awaitable-condition-is-not-met-by-slots-of-a-plain-value -->
+The conformance holds where the element is `Awaitable`, which only a promise is.
+```maxon
+typealias Digit = int(0 to 99)
+
+interface Anys
+	function awaitAny() returns ElementIndex
+end 'Anys'
+
+extension Slots implements Anys where T implements Awaitable
+end 'Slots'
+
+function aa(a X) uses X returns ElementIndex where X implements Anys
+	return a.awaitAny()
+end 'aa'
+
+function main() returns ExitCode
+	var s = Slots.create(2) as Slots with Digit
+	try s.put(0, value: 5) otherwise panic("put")
+	print("{aa(s) as Count}\n")
+	_ = try s.take(0) otherwise panic("take")
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.an-awaitable-condition-is-not-met-by-slots-of-a-plain-value.maxon:18:10: the type argument 'Digit' for 'T' must be Awaitable, but only a promise is: use a 'Promise with ...' here
+```
+
+<!-- test: error.an-array-views-contains-meets-no-requirement-of-an-interface -->
+`contains` of a view is checked where it is called, and a view holds a borrow, so it cannot stand for a type parameter
+either.
+```maxon
+typealias Digit = int(0 to 99)
+
+interface Has uses Item
+	function contains(element Item) returns bool
+end 'Has'
+
+extension ArrayView implements Has with Element where Element implements Equatable
+end 'ArrayView'
+
+function has(v X, d Digit) uses X returns bool where X implements Has with Digit
+	return v.contains(d)
+end 'has'
+
+function main() returns ExitCode
+	let a = [1 as Digit, 2, 3]
+	let v = try a.slice(0, endIndex: 2) otherwise panic("slice")
+	print("{has(v, d: 2)} {has(v, d: 3)}\n")
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/where-clauses/error.an-array-views-contains-meets-no-requirement-of-an-interface.maxon:8:11: 'ArrayView' says it implements Has, but its built-in method 'contains' is checked where it is called, which a call through Has skips: wrap 'ArrayView' in a type of your own whose method calls it
+error E3927: specs/where-clauses/error.an-array-views-contains-meets-no-requirement-of-an-interface.maxon:18:10: 'ArrayView with Digit' holds a borrow, so it cannot stand for the type parameter 'X', whose code may store, return or box its values; keep the value in a local and pass it to the functions that use it, or walk the collection with 'for'
+error E3927: specs/where-clauses/error.an-array-views-contains-meets-no-requirement-of-an-interface.maxon:18:25: 'ArrayView with Digit' holds a borrow, so it cannot stand for the type parameter 'X', whose code may store, return or box its values; keep the value in a local and pass it to the functions that use it, or walk the collection with 'for'
+```
+
+<!-- test: error.a-cancel-in-generic-code-needs-a-droppable-error-too -->
+The promise's error has a bound of its own, and the refusal names it as it names the result's.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+union Back implements Error
+	refused(r Resp)
+end 'Back'
+
+function failing(code Digit) returns Digit throws Back
+	throw Back.refused(Resp.create(code))
+end 'failing'
+
+function stop(consumes p Promise with (T, E)) uses T, E where E implements Error
+	p.cancel()
+end 'stop'
+
+function main() returns ExitCode
+	stop(async failing(1))
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.a-cancel-in-generic-code-needs-a-droppable-error-too.maxon:25:4: the type argument 'E' for 'E' must be Droppable, but the type parameter 'E' is not known to be Droppable: add the bound 'where E implements Droppable'
+error E3017: specs/where-clauses/error.a-cancel-in-generic-code-needs-a-droppable-error-too.maxon:25:4: the type argument 'T' for 'T' must be Droppable, but the type parameter 'T' is not known to be Droppable: add the bound 'where T implements Droppable'
+```
+
+<!-- test: error.a-library-method-that-is-not-exported-meets-no-requirement-of-an-interface -->
+The requirement would be met by a method of `String` that the library does not export, so the program may not name it.
+```maxon
+interface Graphemes
+	function hasSingleByteGraphemes() returns bool
+end 'Graphemes'
+
+extension String implements Graphemes
+end 'String'
+
+function g(v X) uses X returns bool where X implements Graphemes
+	return v.hasSingleByteGraphemes()
+end 'g'
+
+function main() returns ExitCode
+	print("{g("abc")}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3008: specs/where-clauses/error.a-library-method-that-is-not-exported-meets-no-requirement-of-an-interface.maxon:6:11: function 'String.hasSingleByteGraphemes' is not exported
+```
+
+<!-- test: error.a-slot-keys-word-is-the-librarys-and-meets-no-requirement-of-an-interface -->
+A conformance of `SlotKey` that its `word` would meet is refused as a call of it is.
+```maxon
+interface Worded
+	function word() returns Count
+end 'Worded'
+
+extension SlotKey implements Worded
+end 'SlotKey'
+
+function main() returns ExitCode
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3185: specs/where-clauses/error.a-slot-keys-word-is-the-librarys-and-meets-no-requirement-of-an-interface.maxon:6:11: '.word()' read from outside the library tiers: a slot key's word is read only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — compare slot keys with '=='
+```
+
+<!-- test: error.a-service-owners-wait-meets-no-requirement-of-an-interface -->
+The owner's `wait` is checked where it is called, so a conformance of the owner that it would meet is refused.
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+interface Waits
+	function wait(consumes self)
+end 'Waits'
+
+extension __ServiceOwner implements Waits
+end '__ServiceOwner'
+
+function w(consumes v X) uses X where X implements Waits
+	v.wait()
+end 'w'
+
+function main() returns ExitCode
+	let q = spawn Quiet.create()
+	w(q)
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/where-clauses/error.a-service-owners-wait-meets-no-requirement-of-an-interface.maxon:25:11: '__ServiceOwner' says it implements Waits, but its built-in method 'wait' is checked where it is called, which a call through Waits skips: wrap '__ServiceOwner' in a type of your own whose method calls it
+```
+
+<!-- test: error.a-service-owners-shutdown-meets-no-requirement-of-an-interface -->
+The owner's `shutdown` is checked where it is called, so a conformance of the owner that it would meet is refused.
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+interface Shuts
+	function shutdown(consumes self)
+end 'Shuts'
+
+extension __ServiceOwner implements Shuts
+end '__ServiceOwner'
+
+function go(consumes v X) uses X where X implements Shuts
+	v.shutdown()
+end 'go'
+
+function main() returns ExitCode
+	go(spawn Quiet.create())
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/where-clauses/error.a-service-owners-shutdown-meets-no-requirement-of-an-interface.maxon:25:11: '__ServiceOwner' says it implements Shuts, but its built-in method 'shutdown' is checked where it is called, which a call through Shuts skips: wrap '__ServiceOwner' in a type of your own whose method calls it
+```
+
+<!-- test: error.an-arrays-contains-meets-no-requirement-of-an-unconditional-conformance -->
+`contains` compares the elements with `equals`, so the conformance must say the elements are `Equatable`.
+```maxon
+typealias Digit = int(0 to 99)
+
+interface Has uses Element
+	function contains(x Element) returns bool
+end 'Has'
+
+extension Array implements Has with Element
+end 'Array'
+
+function has(a X, x Digit) uses X returns bool where X implements Has with Digit
+	return a.contains(x)
+end 'has'
+
+function main() returns ExitCode
+	let ns = [1 as Digit, 2, 3]
+	print("{has(ns, x: 2)}\n")
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/where-clauses/error.an-arrays-contains-meets-no-requirement-of-an-unconditional-conformance.maxon:8:11: 'Array' says it implements Has, but its built-in method 'contains' compares the elements by their own 'equals' where Element implements Equatable, which those do not give: declare the conformance with that 'where'
+```
+
+<!-- test: error.a-generic-type-that-holds-an-owner-is-not-droppable-through-a-conditional-conformance -->
+The conformance is under the condition that the type argument is `Droppable`, and the box holds an owner in a field of
+its own.
+```maxon
+typealias Digit = int(0 to 99)
+
+service Quiet implements Ends
+	var id as Digit
+
+	static function create() returns Self
+		print("made owner\n")
+		return Self{id: 1}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+
+	function finish(consumes self)
+		print("fin owner\n")
+	end 'finish'
+end 'Quiet'
+
+interface Droppy extends Droppable
+end 'Droppy'
+
+function lose(consumes v T) uses T where T implements Droppy
+	print("lost\n")
+end 'lose'
+
+type Box uses V
+	var v as V
+	var worker as Quiet.owner
+
+	static function of(consumes v V, consumes worker Quiet.owner) returns Self
+		return Self{v: v, worker: worker}
+	end 'of'
+end 'Box'
+
+extension Box implements Droppy where V implements Droppable
+end 'Box'
+
+function main() returns ExitCode
+	lose(Box.of(3 as Digit, worker: spawn Quiet.create()))
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.a-generic-type-that-holds-an-owner-is-not-droppable-through-a-conditional-conformance.maxon:41:2: the type argument 'Box with Digit' for 'T' must be Droppable, which Droppy extends, but 'Box with Digit' holds 'Quiet.owner' in its field 'worker'; 'Quiet.owner' is the owner of a service, the one value that ends it: take a handle of the service with '.handle' of the owner, which a handle sends to as the owner does
+```
+
+<!-- test: error.a-conformance-under-a-copyable-condition-is-not-used-at-a-bound-by-an-instance-with-a-destructor -->
+A value with a destructor is not `Copyable`, so the conformance declared where the box's element is `Copyable` does not
+hold at the bound.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+type Box uses V
+	var v as V
+
+	static function of(consumes v V) returns Self
+		return Self{v: v}
+	end 'of'
+
+	function out(consumes self) returns V
+		return self.v
+	end 'out'
+end 'Box'
+
+interface Twins
+	function twin() returns Digit
+end 'Twins'
+
+extension Box implements Twins where V implements Copyable
+	function twin() returns Digit
+		var all = Array.create(0) as Array with V
+		all.push(self.v.clone())
+		all.push(self.v.clone())
+		all.clear()
+		return 2
+	end 'twin'
+end 'Box'
+
+function go(v X) uses X returns Digit where X implements Twins
+	return v.twin()
+end 'go'
+
+function main() returns ExitCode
+	let b = Box.of(make(1))
+	print("{go(b)}\n")
+	b.out().fin()
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.a-conformance-under-a-copyable-condition-is-not-used-at-a-bound-by-an-instance-with-a-destructor.maxon:53:10: the type argument 'Resp' for 'V' must be Copyable, but 'Resp' has a destructor: a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped
+```
+
+<!-- test: error.a-box-of-a-value-with-a-destructor-is-not-put-in-an-interface-value-under-a-copyable-condition -->
+The interface value drops what it holds, so a box of a value with a destructor is not put in it, whatever the condition
+of the conformance says.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+type Box uses V
+	var v as V
+
+	static function of(consumes v V) returns Self
+		return Self{v: v}
+	end 'of'
+
+	function out(consumes self) returns V
+		return self.v
+	end 'out'
+end 'Box'
+
+interface Twins
+	function twin() returns Digit
+end 'Twins'
+
+extension Box implements Twins where V implements Copyable
+	function twin() returns Digit
+		var all = Array.create(0) as Array with V
+		all.push(self.v.clone())
+		all.push(self.v.clone())
+		all.clear()
+		return 2
+	end 'twin'
+end 'Box'
+
+function main() returns ExitCode
+	let t = Box.of(make(1)) as Twins
+	print("{t.twin()}\n")
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/where-clauses/error.a-box-of-a-value-with-a-destructor-is-not-put-in-an-interface-value-under-a-copyable-condition.maxon:48:26: a value of 'Box with Resp' cannot be put in a 'Twins' value, which drops what it holds: 'Box with Resp' holds 'Resp' in its field 'v'; 'Resp' has a destructor; a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped
+```
+
+<!-- test: error.a-widened-box-of-a-value-with-a-destructor-is-not-put-in-an-interface-value-that-drops-what-it-holds -->
+The interface value is dropped by whoever holds it, so what the box holds must be droppable.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+type Box uses V
+	var v as V
+
+	static function of(consumes v V) returns Self
+		return Self{v: v}
+	end 'of'
+
+	function out(consumes self) returns V
+		return self.v
+	end 'out'
+end 'Box'
+
+interface Names
+	function name() returns String
+end 'Names'
+
+interface Wide extends Names
+end 'Wide'
+
+extension Box implements Wide where V implements Droppable
+	function name() returns String
+		return "box"
+	end 'name'
+end 'Box'
+
+function show(consumes n Names)
+	print("{n.name()}\n")
+end 'show'
+
+function main() returns ExitCode
+	let w = Box.of(make(1)) as Wide
+	show(w)
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/where-clauses/error.a-widened-box-of-a-value-with-a-destructor-is-not-put-in-an-interface-value-that-drops-what-it-holds.maxon:51:26: a value of 'Box with Resp' cannot be put in a 'Wide' value, which drops what it holds: 'Box with Resp' holds 'Resp' in its field 'v'; 'Resp' has a destructor; a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped
+```
+
+<!-- test: error.an-arrays-read-word-meets-no-requirement-of-an-interface -->
+`readWord64` is checked where it is called, for a byte array, and a call through the interface skips that.
+```maxon
+interface Words
+	function readWord64(at Count) returns Word64 throws ArrayError
+end 'Words'
+
+extension Array implements Words
+end 'Array'
+
+function go(a X) uses X where X implements Words
+	let w = try a.readWord64(0) otherwise 0
+	print("{w}\n")
+end 'go'
+
+function main() returns ExitCode
+	var ns = ["string 0 long enough to have a place of its own in the heap", "string 1 long enough to have a place of its own in the heap", "string 2 long enough to have a place of its own in the heap", "string 3 long enough to have a place of its own in the heap", "string 4 long enough to have a place of its own in the heap", "string 5 long enough to have a place of its own in the heap", "string 6 long enough to have a place of its own in the heap", "string 7 long enough to have a place of its own in the heap", "string 8 long enough to have a place of its own in the heap", "string 9 long enough to have a place of its own in the heap"]
+	go(ns)
+
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/where-clauses/error.an-arrays-read-word-meets-no-requirement-of-an-interface.maxon:6:11: 'Array' says it implements Words, but its built-in method 'readWord64' is checked where it is called, which a call through Words skips: wrap 'Array' in a type of your own whose method calls it
+```
+
+<!-- test: error.an-arrays-append-word-meets-no-requirement-of-an-interface -->
+`appendWord64` is checked where it is called, for a byte array, and a call through the interface skips that.
+```maxon
+interface Words
+	function appendWord64(mutates self, value Word64)
+end 'Words'
+
+extension Array implements Words
+end 'Array'
+
+function go(mutates a X) uses X where X implements Words
+	a.appendWord64(4886718345)
+end 'go'
+
+function main() returns ExitCode
+	var ns = ["string 0 long enough to have a place of its own in the heap", "string 1 long enough to have a place of its own in the heap", "string 2 long enough to have a place of its own in the heap", "string 3 long enough to have a place of its own in the heap", "string 4 long enough to have a place of its own in the heap", "string 5 long enough to have a place of its own in the heap", "string 6 long enough to have a place of its own in the heap", "string 7 long enough to have a place of its own in the heap", "string 8 long enough to have a place of its own in the heap", "string 9 long enough to have a place of its own in the heap"]
+	go(ns)
+	for s in ns 'each'
+		print("{s}\n")
+	end 'each'
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: specs/where-clauses/error.an-arrays-append-word-meets-no-requirement-of-an-interface.maxon:6:11: 'Array' says it implements Words, but its built-in method 'appendWord64' is checked where it is called, which a call through Words skips: wrap 'Array' in a type of your own whose method calls it
+```
+
+<!-- test: a-widened-box-meets-the-copyable-condition-of-its-conformance-for-an-instance-that-is-copyable -->
+A desk widened to an interface value through a conformance declared where its element is `Copyable` meets that condition
+for an element that is: `open` copies the element and the answer is read through the interface.
+```maxon
+typealias Digit = int(0 to 99)
+
+function hold(consumes v T) uses T where T implements Droppable
+	print("held a copy\n")
+end 'hold'
+
+interface Cursor uses Element
+	function current() returns Element
+end 'Cursor'
+
+interface Source uses Element, Iter
+	function open(tag String) returns Iter
+end 'Source'
+
+type Note implements Cursor with String
+	let text as String
+
+	static function create(consumes text String) returns Self
+		return Self{text: text}
+	end 'create'
+
+	function current() returns String
+		return "{self.text}!"
+	end 'current'
+end 'Note'
+
+type Desk uses V
+	var v as V
+
+	static function of(consumes v V) returns Self
+		return Self{v: v}
+	end 'of'
+end 'Desk'
+
+extension Desk implements Source with (String, Note) where V implements Copyable
+	function open(tag String) returns Note
+		let other = self.v.clone()
+		hold(other)
+		return Note.create(tag.clone())
+	end 'open'
+end 'Desk'
+
+typealias Notes = Source with (String, Cursor with String)
+
+function read(source Notes) returns String
+	return source.open("a").current()
+end 'read'
+
+function main() returns ExitCode
+	print("{read(Desk.of(3 as Digit))}\n")
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+held a copy
+a!
+done
+```
+```exitcode
+0
+```
+
+<!-- test: an-arrays-drop-empty-meets-a-requirement-and-panics-at-an-element -->
+`dropEmpty` is the array's own method, so it meets the requirement of an interface, and an array that still holds an
+element panics.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+interface Ender
+	function dropEmpty(consumes self)
+end 'Ender'
+
+extension Array implements Ender
+end 'Array'
+
+function finish(consumes v X) uses X where X implements Ender
+	v.dropEmpty()
+end 'finish'
+
+function main() returns ExitCode
+	var rs = Array.create(0) as Array with Resp
+	rs.push(make(1))
+	finish(rs)
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+made 1
+```
+```stderr
+panic: dropEmpty of a collection that still holds an element
+```
+```exitcode
+2
+```
+
+<!-- test: a-promises-is-complete-meets-a-requirement-of-an-interface -->
+`isComplete` takes no bound on the result, so a promise meets the requirement for any result.
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+function make(code Digit) returns Resp
+	print("made {code}\n")
+	return Resp.create(code)
+end 'make'
+
+interface Done
+	function isComplete() returns bool
+end 'Done'
+
+extension Promise implements Done
+end 'Promise'
+
+function d(v X) uses X returns bool where X implements Done
+	return v.isComplete()
+end 'd'
+
+function main() returns ExitCode
+	let p = async make(1)
+	_ = d(p)
+	(await p).fin()
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+made 1
+fin 1
+done
+```
+```exitcode
+0
+```
+
+<!-- test: a-cancel-at-a-copyable-bound-is-accepted -->
+A copyable result is droppable, so generic code bound by `Copyable` may cancel the promise.
+```maxon
+typealias Digit = int(0 to 99)
+
+function num(code Digit) returns Digit
+	print("ran {code}\n")
+	return code
+end 'num'
+
+function stop(consumes p Promise with T) uses T where T implements Copyable
+	p.cancel()
+end 'stop'
+
+function main() returns ExitCode
+	stop(async num(1))
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+done
+```
+```exitcode
+0
+```
+
+<!-- test: a-frozen-value-of-a-box-declared-noncopyable-is-given-to-a-copyable-bound -->
+A frozen value is read by every holder, so it meets the `Copyable` bound that the box it holds declares away.
+```maxon
+typealias Digit = int(0 to 99)
+
+interface Twin extends Copyable
+	function num() returns Digit
+end 'Twin'
+
+type Tag implements Twin
+	var n as Digit
+
+	static function of(n Digit) returns Self
+		return Self{n: n}
+	end 'of'
+
+	function num() returns Digit
+		return self.n
+	end 'num'
+end 'Tag'
+
+type Box is noncopyable uses V
+	var v as V
+	var name as String
+
+	static function of(consumes v V) returns Self
+		return Self{v: v, name: "box"}
+	end 'of'
+end 'Box'
+
+extension Box implements Twin where V implements Twin
+	function num() returns Digit
+		return self.v.num()
+	end 'num'
+end 'Box'
+
+function twice(v T) uses T where T implements Twin
+	let a = v.clone()
+	let b = a.clone()
+	print("cloned {a.num()} {b.num()}\n")
+end 'twice'
+
+function main() returns ExitCode
+	let f = freeze(Box.of(Tag.of(4)))
+	twice(f)
+	twice(f)
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+cloned 4 4
+cloned 4 4
+done
+```
+```exitcode
+0
+```
+
+<!-- test: a-conformance-under-a-droppable-condition-is-used-at-an-array-of-a-plain-value -->
+`clear` meets the requirement where the elements are `Droppable`, and an array of numbers is cleared through it.
+```maxon
+typealias Digit = int(0 to 99)
+
+interface Clears
+	function clear(mutates self)
+end 'Clears'
+
+extension Array implements Clears where Element implements Droppable
+end 'Array'
+
+function wipe(mutates v X) uses X where X implements Clears
+	v.clear()
+end 'wipe'
+
+function main() returns ExitCode
+	var ns = [1 as Digit, 2]
+	wipe(ns)
+	print("{ns.count()}\n")
+	return 0
+end 'main'
+```
+```stdout
+0
+```
+```exitcode
+0
+```
+
+<!-- test: an-extension-of-a-service-owner-may-declare-a-conformance-it-never-uses -->
+Declaring that the owner implements an interface is accepted while nothing calls through it.
+```maxon
+interface Pings
+	function pong()
+end 'Pings'
+
+extension __ServiceOwner implements Pings
+	function pong()
+		print("pong\n")
+	end 'pong'
+end '__ServiceOwner'
+
+function main() returns ExitCode
+	print("x\n")
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+x
+done
+```
+```exitcode
+0
+```
+
+<!-- test: an-extension-of-a-service-handle-may-declare-a-conformance-it-never-uses -->
+Declaring that the handle implements an interface is accepted while nothing calls through it.
+```maxon
+interface Pings
+	function pong()
+end 'Pings'
+
+extension __ServiceHandle implements Pings
+	function pong()
+		print("pong\n")
+	end 'pong'
+end '__ServiceHandle'
+
+function main() returns ExitCode
+	print("x\n")
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+x
+done
+```
+```exitcode
+0
+```
+
+<!-- test: an-extension-of-a-reply-may-declare-a-conformance-it-never-uses -->
+Declaring that a reply implements an interface is accepted while nothing calls through it.
+```maxon
+interface Pings
+	function pong()
+end 'Pings'
+
+extension Reply implements Pings
+	function pong()
+		print("pong\n")
+	end 'pong'
+end 'Reply'
+
+function main() returns ExitCode
+	print("x\n")
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+x
+done
+```
+```exitcode
+0
+```
+
+<!-- test: an-extension-of-a-reply-may-declare-a-conformance-with-a-type-parameter-it-never-uses -->
+A reply's conformance that gives the answer's type is accepted while nothing calls through it.
+```maxon
+interface Answers uses Given
+	function answer(consumes self, consumes value Given)
+end 'Answers'
+
+extension Reply implements Answers with T
+end 'Reply'
+
+function main() returns ExitCode
+	print("x\n")
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+x
+done
+```
+```exitcode
+0
+```
+
+<!-- test: error.a-conformance-declared-in-another-module-is-held-to-the-same-bounds -->
+A module exports an interface that extends `Droppable`, a conditional conformance to it and a generic function bound by
+it. A box with a destructor is not `Droppable` through the conformance, and the program that uses them is refused at the
+call of the module's function as it is at the call of its own function bound by `Droppable`.
+```maxon
+// --- file: kit/kit.maxon
+export typealias Digit = int(0 to 99)
+
+export interface Droppy extends Droppable
+end 'Droppy'
+
+export type Tag implements Droppy
+	export var n as Digit
+
+	export static function of(n Digit) returns Self
+		return Self{n: n}
+	end 'of'
+end 'Tag'
+
+export type Box uses V where V implements Droppable
+	export var v as V
+
+	export static function of(consumes v V) returns Self
+		return Self{v: v}
+	end 'of'
+
+	export function fin(destructs self)
+		print("box fin\n")
+	end 'fin'
+end 'Box'
+
+export extension Box implements Droppy where V implements Droppy
+end 'Box'
+
+export function keep(consumes v T) uses T where T implements Droppy
+	print("dropping\n")
+end 'keep'
+
+// --- file: main.maxon
+function keepHere(consumes v T) uses T where T implements Droppable
+	print("dropping here\n")
+end 'keepHere'
+
+function main() returns ExitCode
+	kit.keep(kit.Box.of(kit.Tag.of(1)))
+	keepHere(kit.Box.of(kit.Tag.of(2)))
+	print("done\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.a-conformance-declared-in-another-module-is-held-to-the-same-bounds.maxon:41:6: the type argument 'Box with Tag' for 'T' must be Droppable, which Droppy extends, but 'Box with Tag' has a destructor: a 'Box with Tag' is ended only by calling one of its destructors; remove them if its values may be copied and dropped
+error E3017: specs/where-clauses/error.a-conformance-declared-in-another-module-is-held-to-the-same-bounds.maxon:42:2: the type argument 'Box with Tag' for 'T' must be Droppable, but 'Box with Tag' has a destructor: a 'Box with Tag' is ended only by calling one of its destructors; remove them if its values may be copied and dropped
+```

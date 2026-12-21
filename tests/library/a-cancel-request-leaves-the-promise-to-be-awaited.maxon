@@ -1,0 +1,85 @@
+// tier: stdlib/system/subprocess
+// requestCancel marks a coroutine cancelled and neither waits nor consumes its promise, whose await gives the outcome: a
+// function that has not started runs, a sleep ends at once, one that has finished is left as it is, an error is thrown, and a
+// second request changes nothing.
+//> made 1
+//> closed 1
+//> made 2
+//> closed 2
+//> made 3
+//> requested after the end
+//> closed 3
+//> made 4
+//> closed 4
+//> from the error
+//> made 5
+//> closed 5
+typealias Digit = int(0 to 99)
+
+type Token
+	var id as Digit
+
+	static function make(id Digit) returns Self
+		print("made {id}\n")
+		return Self{id: id}
+	end 'make'
+
+	function close(destructs self)
+		print("closed {self.id}\n")
+	end 'close'
+end 'Token'
+
+typealias Openings = Array with (Promise with Token)
+
+union Lost implements Error
+	holding(token Token)
+end 'Lost'
+
+function open(id Digit, napMs Milliseconds) returns Token
+	sleep(napMs)
+	return Token.make(id)
+end 'open'
+
+function fail(id Digit) returns Digit throws Lost
+	sleep(600000)
+	throw Lost.holding(Token.make(id))
+end 'fail'
+
+// endsFailure awaits a coroutine that fails and ends the value its error holds.
+function endsFailure(consumes failing Promise with (Digit, Lost))
+	_ = try await failing otherwise (e) 'failed'
+		match consumes e 'e'
+			holding(token) then token.close()
+		end 'e'
+		print("from the error\n")
+		return
+	end 'failed'
+end 'endsFailure'
+
+function main() returns ExitCode
+	let unstarted = async open(1, napMs: 600000)
+	unstarted.requestCancel()
+	(await unstarted).close()
+	let asleep = async open(2, napMs: 600000)
+	Scheduler.yield()
+	asleep.requestCancel()
+	(await asleep).close()
+	var finishing = Openings.create(0)
+	finishing.push(async open(3, napMs: 0))
+	_ = finishing.awaitAny()
+	let finished = finishing.remove(0)
+	finishing.dropEmpty()
+	finished.requestCancel()
+	print("requested after the end\n")
+	(await finished).close()
+	let failing = async fail(4)
+	Scheduler.yield()
+	failing.requestCancel()
+	endsFailure(failing)
+	let twice = async open(5, napMs: 600000)
+	Scheduler.yield()
+	twice.requestCancel()
+	twice.requestCancel()
+	(await twice).close()
+	return 0
+end 'main'

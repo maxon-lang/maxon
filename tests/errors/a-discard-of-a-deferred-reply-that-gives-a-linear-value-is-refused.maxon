@@ -1,0 +1,40 @@
+// A message that defers its reply answers the value its header declares, which a discard drops as any reply.
+// expect-error: E3919 at 36:17
+typealias Digit = int(0 to 99)
+
+type Token
+	var id as Digit
+
+	static function make(id Digit) returns Self
+		print("made {id}\n")
+		return Self{id: id}
+	end 'make'
+
+	function close(destructs self)
+		print("closed {self.id}\n")
+	end 'close'
+end 'Token'
+
+typealias Parked = Option with Reply with Token
+
+service Parker
+	var parked as Parked
+
+	static function create() returns Self
+		return Self{parked: Parked.none}
+	end 'create'
+
+	export function park(mutates self) returns Token throws ReplyStopped
+		let pending = reply.later()
+		self.parked = Parked.some(pending)
+		return
+	end 'park'
+end 'Parker'
+
+function main() returns ExitCode
+	let parker = spawn Parker.create()
+	_ = try parker.park() otherwise panic("sent")
+	parker.handle.shutdown()
+	parker.wait()
+	return 0
+end 'main'

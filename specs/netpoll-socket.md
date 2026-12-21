@@ -376,7 +376,11 @@ function main() returns ExitCode
 	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let dialing = async TcpClient.connect("127.0.0.1", port: listener.port())
 	var peer = try listener.accept() otherwise 'cancelled3'
-		dialing.cancel()
+		var late = try await dialing otherwise 'noConnection'
+			try listener.close() otherwise ignore
+			return 1
+		end 'noConnection'
+		try late.close() otherwise ignore
 		try listener.close() otherwise ignore
 		return 1
 	end 'cancelled3'
@@ -450,7 +454,11 @@ function main() returns ExitCode
 	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let dialing = async TcpClient.connect("127.0.0.1", port: listener.port())
 	let peer = try listener.accept() otherwise 'cancelled17'
-		dialing.cancel()
+		var late = try await dialing otherwise 'noConnection'
+			try listener.close() otherwise ignore
+			return 1
+		end 'noConnection'
+		try late.close() otherwise ignore
 		try listener.close() otherwise ignore
 		return 1
 	end 'cancelled17'

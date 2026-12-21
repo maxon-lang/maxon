@@ -511,12 +511,12 @@ end 'changedThroughProjection'
 
 // requireOverwriteDroppable is the drop of the value a field or an element holds when an assignment replaces it.
 // A promise there is dropped as its holder would drop it, cancelled, or skipped when a take left the slot empty, as maxon's
-// store into a promise field releases what the field held.
+// store into a promise field releases what the field held, so what it gives must be Droppable (requirePartDroppable).
 function requireOverwriteDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, s OwnState)
-	if not s.dead and not ast.hasTypeKind(ms.types, reads: p.types, t: ownType(o, node: target), kind: ast.TypeKind.builtinPromise) 'live'
+	if not s.dead 'live'
 		if s.emptied.count() > 0 and s.isEmptied(pathOf(o, p: p, ms: ms, e: target)) then return
 		let name = placeText(ms.tree(), e: target)
-		requireDroppable(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: st), t: ownType(o, node: target), d: OwnDrop.make(OwnDropKind.dropOverwrite, name: name))
+		requirePartDroppable(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: st), t: ownType(o, node: target), d: OwnDrop.make(OwnDropKind.dropOverwrite, name: name))
 	end 'live'
 end 'requireOverwriteDroppable'
 
@@ -637,7 +637,7 @@ function failure(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	if s.dead or o.catches.count() == 0 then return
 	if o.inFlight.count() > 0 'inFlight'
 		let e = o.inFlight.get(o.inFlight.count() - 1)
-		if lacksOnlyByOwners(o, p: p, ms: ms, t: ownType(o, node: e)) 'owner'
+		if lacksOnlyByOwners(o.c, p: p, ms: ms, t: ownType(o, node: e)) 'owner'
 			ownerDropped(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), msg: "a failure at line {lineOf(o, p: p, ms: ms, site: site)} would drop this value before what takes it runs, but '{nameOfType(p, ms: ms, t: ownType(o, node: e))}' is or holds the owner of a service, which is never dropped; compute what can fail first, into a variable")
 		end 'owner' else 'linear'
 			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errNotDroppable, msg: "a failure at line {lineOf(o, p: p, ms: ms, site: site)} would drop this value before what takes it runs, but '{nameOfType(p, ms: ms, t: ownType(o, node: e))}' cannot be dropped; compute what can fail first, into a variable")
@@ -1110,6 +1110,10 @@ end 'drainOwn'
 function leaveDrains(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, from Count, site diag.U32)
 	for i in from upto o.linearDrains.count() 'each'
 		let d = o.linearDrainAt(i).clone()
+		if ast.hasTypeKind(ms.types, reads: p.types, t: d.ty, kind: ast.TypeKind.builtinPromise) 'promises'
+			failProvisional(o, p: p, site: site, code: diag.errPromiseDropped, msg: diag.promiseLeftInDrain(d.name))
+			continue 'each'
+		end 'promises'
 		requireDroppable(o, p: p, ms: ms, site: site, t: d.ty, d: OwnDrop.make(OwnDropKind.dropDrained, name: d.name))
 	end 'each'
 end 'leaveDrains'
