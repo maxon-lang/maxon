@@ -798,6 +798,11 @@ release's version as its heading when the release is cut.
   Fix: convert `self` first, with `try self as FullRangeInt otherwise ...` (or the integer type the body does its arithmetic
   in), or take its bits with `self as Word64`; a function that does arithmetic on a byte takes it as a parameter of the type
   it needs (`function asciiLowered(byte Byte) returns Byte`).
+- An `extension` names `int` or a type by its name, and a `with`, a tuple, a function type, `Self` or an `int(...)` range after
+  `extension` is the parser's syntax error (`E2010`), where `extension Array with Integer` compiled and the arguments were
+  ignored. An extension of a generic type extends every one of its instances: `extension Array`, with a `where` to limit
+  its methods to the instances whose type arguments meet it.
+  Fix: extend the generic type by its name (`extension Array`).
 
 ### Fixed
 

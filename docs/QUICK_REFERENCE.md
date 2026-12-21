@@ -920,7 +920,8 @@ owns it and moves like a record; a call of a requirement runs the method of the 
 `T implements Drawable` is compiled once for each type. A requirement may lend a place (`returns borrowed String`). A
 ranged typealias declared inside a generic type is refused (E2015): declare it outside the type. The standard library
 declares `Array`'s conditional `Hashable`, `Equatable` and `Cloneable`; two overlapping conditional conformances of one
-type are refused (E3941).
+type are refused (E3941). An `extension` names its type alone (`extension Wrapper`) or is `extension int`: it extends every instance of a generic
+type, and a `with`, a tuple or `Self` after `extension` is a syntax error.
 
 ## Enums
 

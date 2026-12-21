@@ -2006,6 +2006,11 @@ declares none of these is refused: an unknown name is
 by the declaration it names. An extension of an `enum` or a `union` adds methods and may declare
 `implements`; see [Enum Methods](#enum-methods).
 
+The target is `int` or a name, with its module in front where another module declares the type, and takes no `with`: an
+extension of a generic type extends every instance of it (`extension Array`), and a `where` limits its methods to the
+instances whose type arguments meet it. A `with`, an `int(...)` range, a tuple, a function type or `Self` after `extension`
+is a syntax error (**E2010**).
+
 ### Interface Extensions
 
 `extension InterfaceName` adds methods to **every** type that conforms to the interface, with one

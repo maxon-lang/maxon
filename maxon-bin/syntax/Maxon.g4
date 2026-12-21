@@ -201,11 +201,16 @@ fieldDecl
 
 // An extension adds methods, static lets, typealiases and conformances to a type another declaration names: a type, an enum,
 // a union, a built-in generic type, String, bool or the integers (`extension int`), or methods to every type that implements
-// an interface. A `where` makes its methods those of the instances whose type arguments meet it.
+// an interface. It names the type alone, by its name, as every instance of a generic type is extended at once; a `where`
+// makes its methods those of the instances whose type arguments meet it.
 extensionDecl
-    : visibility=('export' | 'public')? 'extension' (isInt='int' | target=typeRef) conforms=conformsClause? where=whereClause? Newline{opensMembers}
+    : visibility=('export' | 'public')? 'extension' (isInt='int' | target=extendedName) conforms=conformsClause? where=whereClause? Newline{opensMembers}
       (Indent{passesMembers} ((aliases+=aliasDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline{passesMembers})+ Dedent)?
       'end' end=endLabel?
+    ;
+
+extendedName builds TypeRef
+    : (qualifier+=Name '.')* name=Name
     ;
 
 enumDecl

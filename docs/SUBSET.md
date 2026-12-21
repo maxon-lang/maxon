@@ -1704,6 +1704,9 @@ An `extension` adds the methods it declares, and the interfaces it `implements`,
 or a `union` of any module (`extension shapes.Counter`), the built-in `Array` and `List`, `String`, `bool`, `int`,
 which stands for every integer type (`self` has the type of the receiver), and `float`, which stands for every float type
 (`self` is a `FullRangeFloat`), as maxon's `PrimitiveExtensions.maxon` extends them. The end label is the extended type's name.
+The target is `int` or a name, with its module in front where another module declares the type, and takes no `with`: an extension of a
+generic type extends every instance of it (`extension Array`), and a `where` limits its methods to the instances whose type arguments
+meet it. A `with`, an `int(...)` range, a tuple, a function type or `Self` after `extension` is a syntax error, as any other word there.
 Inside, `self` and the bare names of the type's fields and type parameters mean what they do in its body, and `Self` is
 the type. As in Swift, an extension of any of these may add static members: a `static function`, and a `static let`, which is
 a constant of the type as one its body declares is (see "Default parameter values, static fields, default throws and

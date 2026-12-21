@@ -712,7 +712,8 @@
   runs after the caller's use of it, and a projection borrows its arguments for as long as the caller uses it, as Hylo's
   does. Its `return` of the contents of a frozen value is minimaxon's too. Its `mutates` form is a method with a `mutates self`
   receiver, which lends a place the caller may change (Hylo's `inout` accessor).
-- `extension`: there is no `typealias` in the extension of an enum or a union, and none of `Set` or other library types
+- `extension`: its target is `int` or a type's name and takes no `with` (a syntax error: an extension of a generic type extends every
+  instance of it, and the conversion warns of one that writes type arguments). There is no `typealias` in the extension of an enum or a union, and none of `Set` or other library types
   the compiler does not have. A typealias of an extension of an interface names the interface's associated types as its
   methods do: `typealias ElementArray = Array with Element` in `extension Iterable` is an array of each conformer's
   `Element` where a method that names it is instantiated. It is the extension's for every conformer: a conformer that declares
