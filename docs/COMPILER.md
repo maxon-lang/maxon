@@ -2361,7 +2361,12 @@ The discards and the unused declarations of the later target's program are judge
 those made again, which name a function by its link name and a declaration by its module's path, never by a handle. A link name
 spells a range whose bounds are the target's without them (`ExitCode=int`), so a module of either target names an instance over it alike. The
 program is compiled whole for the target where the first target's check or this one found what a build refuses, since an error leaves facts
-out; where resolving a module once more gives a name another meaning; where the modules of the two targets name one another; where the program
+out, but not where this one found a call that the target cannot run (`E3104`, `diag.ErrorCause.targetLacksEntry`), whatever else it found,
+which ends its verdict: the first target's check found nothing a build refuses, so the program runs there, and no finding of a target that cannot run it is reported
+(`driver.errorsOfTargetsThatRun`). The check ends at the module whose task found the refusal, by the predicate that drops its findings
+(`driver.refusesForTarget`, `driver.endsAtRefusal`): the tasks after it of that module, and those of each module that names it, are
+skipped, as those of a module whose settle ends the compile are, and the check's `FixCheck` entry holds the modules that ran. Such a check answers no
+other target's diagnostics (`driver.answersAlike`); where resolving a module once more gives a name another meaning; where the modules of the two targets name one another; where the program
 is not made of the same modules for it; and where a module of the library that the run prepared for each target (`driver.FixLibraries`)
 differs between the two. A check on its caller's own lane (`driver.CheckLanes.ownLane`) compiles the program whole for each target it checks.
 

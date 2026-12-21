@@ -121,12 +121,30 @@ function factFaults(kept TargetCheck, whole TargetCheck) returns ast.StringList
 	return faults
 end 'factFaults'
 
+// readsWithin is whether each kind of read in reads is one that whole made of every target that answered it otherwise.
+function readsWithin(reads ast.TargetReads, whole ast.TargetReads) returns bool
+	for kind in ast.TargetRead.allCases 'kinds'
+		if not reads.answeringOtherwise(kind).common(whole.answeringOtherwise(kind).inverse()).isEmpty() then return false
+	end 'kinds'
+	return true
+end 'readsWithin'
+
 // targetFaults is how the check of each target of cheap differs from that of the same target in every, which compiled each target whole.
+// A check that refused a call its target cannot run ended there (endsAtRefusal): it holds what the modules it reached found, so it is
+// held to a whole compile's refusal, and its errors and reads to be among those of the whole compile.
 function targetFaults(cheap FixCheck, every FixCheck) returns ast.StringList
 	var faults = ast.StringList.create(0)
 	for done in cheap.targets 'targets'
 		for whole in every.targets 'same'
 			if whole.target.name() != done.target.name() then continue 'same'
+			if refusesForTarget(done.errs) 'refused'
+				if not refusesForTarget(whole.errs) then faults.push("{done.target.name()}: refused a call it cannot run, and a whole compile\n{formattedErrors(whole.errs)}")
+				for e in done.errs 'errors'
+					if not holdsError(whole.errs, e: e) then faults.push("{done.target.name()}: refused with {e.code} at {e.file}:{e.line}:{e.col}, {e.message}, which a whole compile does not find\n{formattedErrors(whole.errs)}")
+				end 'errors'
+				if not readsWithin(done.reads, whole: whole.reads) then faults.push("{done.target.name()}: read {done.reads.text()}, which is not within what a whole compile read, {whole.reads.text()}")
+				continue 'same'
+			end 'refused'
 			if formattedErrors(done.errs) != formattedErrors(whole.errs) then faults.push("{done.target.name()}: found\n{formattedErrors(done.errs)}\nand a whole compile\n{formattedErrors(whole.errs)}")
 			if done.reads.text() != whole.reads.text() then faults.push("{done.target.name()}: read {done.reads.text()}, and a whole compile {whole.reads.text()}")
 			faults.append(factFaults(done, whole: whole))
@@ -179,8 +197,9 @@ let firstAlone = ""
 
 let wholeAgain = "x64-linux: whole"
 
-// wholeWithWasm is wholeAgain for a program that starts a service: wasm32-wasi lacks the runtime entry of a spawn, so its own check finds the refusal (E3104) that the first target's check does not, and is made whole too.
-let wholeWithWasm = "x64-linux: whole\nwasm32-wasi: whole"
+// wholeThenRefusedOnWasm is wholeAgain for a program that starts a service: wasm32-wasi lacks the runtime entry of a spawn, so its own check finds
+// the refusal (E3104) that the first target's check does not, which ends its verdict at the module of the call.
+let wholeThenRefusedOnWasm = "x64-linux: whole\nwasm32-wasi: pick"
 
 test 'an exported signature that differs on a later target remakes what calls the function'
 	let pick = onLinux("export function word(n Count = 2) returns Count\n\treturn n\nend 'word'\n", other: "export function word() returns Count\n\treturn 1\nend 'word'\n")
@@ -250,8 +269,19 @@ end 'a function that only throws on the first target alone leaves its caller wit
 test 'a function that waits on a later target alone is refused in a message there'
 	let pick = "service Echo\n\tvar n as Count\n\n\tstatic function create() returns Echo\n\t\treturn Echo\{n: 1\}\n\tend 'create'\n\n\texport function told() returns Count\n\t\treturn n\n\tend 'told'\nend 'Echo'\n\nexport function fetch() returns Count\n\tlet echo = spawn Echo.create()\n{indented(onLinux("let told = try await echo.told() otherwise 0\n", other: "let told = 3\n"))}\techo.shutdown()\n\treturn told\nend 'fetch'\n"
 	let main = "service Desk\n\tvar n as Count\n\n\tstatic function create() returns Desk\n\t\treturn Desk\{n: 1\}\n\tend 'create'\n\n\texport function ask() returns Count\n\t\treturn pick.fetch()\n\tend 'ask'\nend 'Desk'\n\nfunction main() returns ExitCode\n\tlet desk = spawn Desk.create()\n\tprint(\"\{try await desk.ask() otherwise 0\}\\n\")\n\tdesk.shutdown()\n\treturn 0\nend 'main'\n"
-	requirePick("waits", pick: pick, main: main, remade: wholeWithWasm, codes: ["E3221"])
+	requirePick("waits", pick: pick, main: main, remade: wholeThenRefusedOnWasm, codes: ["E3221"])
 end 'a function that waits on a later target alone is refused in a message there'
+
+test 'a later target that refuses a call it cannot run is not compiled whole'
+	let main = "service Desk\n\tvar n as Count\n\n\tstatic function create() returns Desk\n\t\treturn Desk\{n: 1\}\n\tend 'create'\n\n\texport function ask() returns Count\n\t\treturn n\n\tend 'ask'\nend 'Desk'\n\nfunction main() returns ExitCode\n\tlet desk = spawn Desk.create()\n\tprint(\"\{try await desk.ask() otherwise 0\}\\n\")\n\tdesk.shutdown()\n\treturn 0\nend 'main'\n"
+	requireLater("refuses", files: [LaterFile.of("", text: main)], remade: "wasm32-wasi: main", codes: noCodes())
+end 'a later target that refuses a call it cannot run is not compiled whole'
+
+test 'a later target that refuses a call it cannot run checks no module that names the module of the call'
+	let pick = "service Echo\n\tvar n as Count\n\n\tstatic function create() returns Echo\n\t\treturn Echo\{n: 1\}\n\tend 'create'\n\n\texport function told() returns Count\n\t\treturn n\n\tend 'told'\nend 'Echo'\n\nexport function fetch() returns Count\n\tlet echo = spawn Echo.create()\n\techo.shutdown()\n\treturn 3\nend 'fetch'\n"
+	let main = "function main() returns ExitCode\n\tprint(\"\{pick.fetch()\}\\n\")\n\treturn 0\nend 'main'\n"
+	requirePick("refuses-below", pick: pick, main: main, remade: "wasm32-wasi: pick", codes: noCodes())
+end 'a later target that refuses a call it cannot run checks no module that names the module of the call'
 
 let unreadMain = "function main() returns ExitCode\n\tlet n = pick.word()\n\treturn 0\nend 'main'\n"
 

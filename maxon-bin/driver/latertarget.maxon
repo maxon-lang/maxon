@@ -53,10 +53,19 @@ function refusesBuild(errs diag.ErrorList) returns bool
 	return false
 end 'refusesBuild'
 
+// endsAtRefusal is whether the task of a module of c that found found ends the module's chain of tasks, and so those of the modules
+// that name it: c is the check of a later target, whose first target ran the program (keptByLater), and found holds a call the
+// target cannot run (refusesForTarget). errorsOfTargetsThatRun then drops every finding of that target, so what the tasks after it
+// would find is never read.
+function endsAtRefusal(c Compile, found diag.ErrorList) returns bool
+	return c.keeping.first.isSome() and refusesForTarget(found)
+end 'endsAtRefusal'
+
 // laterCheck is the check of the program for the target of options, which keeps every module of first, the first target's check, that
 // the target leaves as it was. It is none where the program must be compiled whole: it is made of other modules for the target, or
-// reaches one that first did not parse; a name or anything else that a build refuses is refused; or the order or a settle ends the
-// compile (settleLater, settleTask).
+// reaches one that first did not parse; a name or anything else that a build refuses is refused, other than a call the target cannot
+// run (refusesForTarget); or the order or a settle ends the compile (settleLater, settleTask). A target that refuses such a call
+// gives the check that ended at it (endsAtRefusal).
 function laterCheck(prog FixProgram, libraries FixLibraries, options Options, first frozen with CheckedState, mutates timed TimingReports) returns LaterEnd
 	var errs = diag.ErrorList.create(0)
 	var p = fixProject(prog, libraries: libraries, options: options)
@@ -69,10 +78,14 @@ function laterCheck(prog FixProgram, libraries FixLibraries, options Options, fi
 	end 'parsed'
 	var verdict = coresVerdict(p, memory: memory, compiled: ast.CompiledSet.of(compiled), options: options, errs: errs, keeping: Keeping.after(share(first)), compares: true)
 	timed.append(exchange(verdict.timed, value: TimingReports.create(0)))
-	if not verdict.reachesAlso.isEmpty() or refusesBuild(verdict.errors) then return Option.none
+	if not verdict.reachesAlso.isEmpty() then return Option.none
+	// The check that ended at a refusal (endsAtRefusal) skipped tasks, so it never ran whole. It is kept as it is: errorsOfTargetsThatRun
+	// drops every finding of a target that refuses, so a compile of the whole program would add only findings that are dropped.
+	let refused = refusesForTarget(verdict.errors)
+	if refusesBuild(verdict.errors) and not refused then return Option.none
 	diag.sortErrors(verdict.errors)
 	return match verdict.state 'state'
-		some(state) gives Option.some(TargetCheck.ofState(options.target, verdict: verdict, state: state, remade: Option.some(remadeMarks(state.compiled, products: state.products)))) if state.ran else Option.none
+		some(state) gives Option.some(TargetCheck.ofState(options.target, verdict: verdict, state: state, remade: Option.some(remadeMarks(state.compiled, products: state.products)))) if state.ran or refused else Option.none
 		none panic("driver: a compile on every core left no state")
 	end 'state'
 end 'laterCheck'
