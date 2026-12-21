@@ -4,6 +4,8 @@
 // - the receiver's message waits in a call meanwhile, so the sender's send to it, behind a turn's worth, lists and mutes the sender;
 // - the receiver, listed, drains on and lets no sender go at a start, until it is in the last message, the sender's;
 // - the sink is let run, which lets the receiver go, and main returns: the end of that last message empties the receiver's queue.
+// A shutdown of the receiver lets go the services muted on it, so the receiver is the keeper's, whose message holds it open past main
+// and shuts it down only once its catching up has let the sender go.
 // with: runtime/calls
 // with: runtime/drains
 //> the receiver's last message ended
@@ -50,6 +52,27 @@ service Sender
 	end 'sends'
 end 'Sender'
 
+service Keeper
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function keeps(sink Sink.handle, held Count, goes Count, last Count, names Count)
+		let receiver = spawn Receiver.create()
+		try receiver.tells(sink.clone(), called: held, goes: goes) otherwise panic("a live service takes the send")
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: held)
+		for _ in 0 upto turnBehaviours 'receiver'
+			try receiver.passes() otherwise panic("a live service takes the send")
+		end 'receiver'
+		let sender = spawn Sender.create()
+		try sender.sends(receiver.handle, called: last, names: names) otherwise panic("a live service takes the send")
+		sender.shutdown()
+		inCallUntilLetGo(names)
+		free(names)
+		receiver.shutdown()
+	end 'keeps'
+end 'Keeper'
+
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch or testHoldDrainAsk)
@@ -63,19 +86,12 @@ function main() returns ExitCode
 	end 'sink'
 	let receiverHeld = newWord()
 	let receiverGoes = newWord()
-	let receiver = spawn Receiver.create()
-	try receiver.tells(sink.handle, called: receiverHeld, goes: receiverGoes) otherwise panic("a live service takes the send")
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: receiverHeld)
-	for _ in 0 upto turnBehaviours 'receiver'
-		try receiver.passes() otherwise panic("a live service takes the send")
-	end 'receiver'
 	let lastHeld = newWord()
 	let senderWord = newWord()
-	let sender = spawn Sender.create()
-	try sender.sends(receiver.handle, called: lastHeld, names: senderWord) otherwise panic("a live service takes the send")
-	sender.shutdown()
-	// The sink's message and the receiver's are in their calls; the sender is muted.
-	awaitPlaced(scheduler, watching: 2)
+	let keeper = spawn Keeper.create()
+	try keeper.keeps(sink.handle, held: receiverHeld, goes: receiverGoes, last: lastHeld, names: senderWord) otherwise panic("a live service takes the send")
+	// The sink's message and the receiver's are in their calls, and the keeper's in its own; the sender is muted.
+	awaitPlaced(scheduler, watching: 3)
 	setWord(receiverGoes)
 	watchUntil(__Raw.codeAddress("wordIsSet"), argument: lastHeld)
 	setWord(sinkGoes)
@@ -85,11 +101,31 @@ function main() returns ExitCode
 	free(sinkGoes)
 	free(receiverHeld)
 	free(receiverGoes)
-	receiver.shutdown()
-	if __Raw.loadAcquire(__Raw.loadWord(senderWord, offset: 0), offset: serviceWaitOffset) <= waitListed then panic("the sender is not muted as main returns")
-	free(senderWord)
+	if not isMuted(senderWord) then panic("the sender is not muted as main returns")
+	keeper.shutdown()
 	return 0
 end 'main'
+
+// inCallUntilLetGo keeps the running green thread in a blocking call until the drain's end has been asked, as inCallUntilAsked does, and
+// then until the sender whose record the word at names holds is muted no more. The ask ends every hold, so the watch sets its own.
+function inCallUntilLetGo(names Count)
+	let scheduler = schedulerOfThread()
+	enterBlocking()
+	holdUntil(scheduler, hold: testHoldDrainAsk, bits: testHoldDrainAsk, value: 0)
+	testHoldsChange(scheduler, clear: 0, add: testWatch)
+	watchOnThread(__Raw.codeAddress("letGo"), argument: names)
+	exitBlocking()
+end 'inCallUntilLetGo'
+
+// letGo is whether the sender named by the word at names is muted no more, a watch's condition.
+function letGo(names Count) returns Count
+	return unset if isMuted(names) else set
+end 'letGo'
+
+// isMuted is whether the sender named by the word at names has ended its message muted, its release kept.
+function isMuted(names Count) returns bool
+	return __Raw.loadAcquire(__Raw.loadWord(names, offset: 0), offset: serviceWaitOffset) > waitListed
+end 'isMuted'
 
 function setWord(word Count)
 	__Raw.storeRelease(word, offset: 0, value: set)

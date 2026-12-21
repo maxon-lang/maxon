@@ -1,7 +1,8 @@
 // Creating a child process (posix_spawn on macOS, CreateProcessW on Windows, clone on Linux) is bracketed as a blocking
-// call (enterBlocking/exitBlocking). With no other green thread running, subprocessSpawnStreaming of an absolute path with
-// inherited environment and directory enters a blocking call beyond the spawn timestamp clock (osClockNanos). On a host
-// whose child creation is unbracketed, Scheduler.counters().syscalls rises by the clock entry alone at every worker count.
+// call (enterBlocking/exitBlocking). A clock's read enters no blocking bracket, so the blocking call that
+// subprocessSpawnStreaming of an absolute path with inherited environment and directory enters is the child's creation: on a
+// host whose child creation is unbracketed, Scheduler.counters().syscalls does not rise at all across the start, at every
+// worker count.
 // native-only: scheduler
 //> child start entered blocking call
 
@@ -33,11 +34,6 @@ function main() returns ExitCode
 	var emptyEnv = Blob.create(0)
 	emptyEnv.push(terminator)
 	let emptyCwd = ""
-	let clockBefore = Scheduler.counters().syscalls
-	_ = Clock.nowNanos()
-	let clockAfter = Scheduler.counters().syscalls
-	let clockDelta = try clockAfter - clockBefore otherwise panic("syscalls counter went backwards")
-	if clockDelta == 0 then panic("scheduler did not count a blocking call on main")
 	let before = Scheduler.counters().syscalls
 	let handle = __Builtins.subprocessSpawnStreaming(argv.managed, 2, emptyCwd.cstr(), noFlags, emptyEnv.managed, parentEnvironment)
 	let after = Scheduler.counters().syscalls
@@ -45,8 +41,8 @@ function main() returns ExitCode
 	_ = __Builtins.subprocessWaitExit(handle, noDeadline)
 	__Builtins.subprocessReleaseHandle(handle)
 	let spawnDelta = try after - before otherwise panic("syscalls counter went backwards")
-	if spawnDelta <= clockDelta 'unbracketed'
-		panic("starting a child did not enter a blocking call (syscalls delta {spawnDelta}, clock alone is {clockDelta})")
+	if spawnDelta == 0 'unbracketed'
+		panic("starting a child did not enter a blocking call")
 	end 'unbracketed'
 	print("child start entered blocking call\n")
 	return 0
