@@ -747,6 +747,7 @@ union Mismatch
 			cast gives self.castWords(expected, got: got)
 			castOrType gives "{self.plainWords(expected, got: got)} — {diag.castChoice(expected, got: got)}"
 			castDistinct gives "{self.plainWords(expected, got: got)} — {diag.castDistinct(expected, got: got)}"
+			selfConversion gives "{self.plainWords(expected, got: got)} — {diag.selfConversion(expected)}"
 			claimsEveryInstance gives "{self.plainWords(expected, got: got)}: {diag.concreteForTypeParameterReason()}"
 		end 'advice'
 	end 'words'
@@ -981,7 +982,9 @@ function coerce(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, no
 		return false
 	end 'valueFit'
 	if sk == ast.TypeKind.typeParam and dk != ast.TypeKind.typeParam 'opaque'
-		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: wrong.opaqueWords(tName), errs: errs)
+		let integerSelf = dk == ast.TypeKind.intRange and ast.isIntegerSelf(ms.types, reads: p.types, t: src)
+		let words = wrong.words(tName, got: "Self", advice: MismatchAdvice.selfConversion) if integerSelf else wrong.opaqueWords(tName)
+		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: words, errs: errs)
 		return false
 	end 'opaque'
 	if sk == ast.TypeKind.funcTy 'function'
@@ -1036,13 +1039,14 @@ end 'failMismatch'
 // MismatchAdvice is what a refusal's message adds: nothing, the cast to the type the place needs, which keeps every value
 // on the target compiled for (castKeepsValue), the cast beside a type that the place holds, where a value outside it fails or converts,
 // the cast where the place's type holds every value but is another type than the value's, or why a concrete value is no value of a
-// type parameter's place.
+// type parameter's place, or the conversion that a `Self` of an extension of the integers needs where an integer type is.
 enum MismatchAdvice
 	none
 	cast
 	castOrType
 	castDistinct
 	claimsEveryInstance
+	selfConversion
 end 'MismatchAdvice'
 
 // integerAdvice is what the refusal of the value of node, of the integer type src, where the integer type target is needed adds.

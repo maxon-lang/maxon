@@ -1742,7 +1742,8 @@ both sides, so it is written with `try`, and at an instance it fails where a con
 a `bits(64)` it keeps the bits and never fails (`try c as Self` of `-1` is `u64.max`), and out of one it reinterprets them as a
 signed word where the target holds every signed word (`try self as FullRangeInt` of `u64.max` is `-1`); a float converts from any number. Arithmetic, bitwise and shift operators and
 negation on a `Self` are `E2004` (`Cannot operate on Self and int`), whose message says to convert first, and so is such an operation
-on the variable of a range over one; a bound of another integer type beside a `Self` is refused, as a comparison with one is.
+on the variable of a range over one; a bound of another integer type beside a `Self` is refused, as a comparison with one is. A `Self` put where one integer
+type is expected (an argument, an assignment, a return, a field, an element, a bound of a range value) is `E3005`, whose message says to convert the value first with `try <value> as <type> otherwise ...`.
 `Self.name(...)` and a bare `name(...)` call another static function of the extension on the same `Self`. A static let is one constant for the family, so one whose type is the family's own
 (`static let zero = 0.0 as Self`) is `E2015` when read through a typealias, which says to read it on the family and convert.
 A static let of a generic type, in its body or in an extension of it, is one for each instance where its value names the
