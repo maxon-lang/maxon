@@ -1110,6 +1110,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-21 | 41776633 | A clock's read enters no blocking bracket, and a connect's deadline is held on every target | 310191 | 4579 | 5043 | 5045 | 13838948 | 1264.0 | 1317.0 | desky x64-windows |  | 2740 | 87632 | 2.0 | 3.8 | 2.0 | 10826 | 1.2 |
 | 2026-12-21 | c421a51f | The relay starts again, on a doubling pause, a compiler that something else ended | 310281 | 10282 | 10478 | 10809 | 13452204 | 1282.8 | — | joyces-macbook-pro.local arm64-macos | busy machine | 4581 | 87575 | 89.0 | 14.4 | 1.6 | 17710 | 11.5 |
 | 2026-12-21 | b293672d | A tick's owed turn lasts until the creditor ticks or gives up the processor, and the deadline test judges a lost wake by state | 310315 | 3384 | 3574 | 3575 | 13452716 | 1282.3 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1755 | 87575 | 7.1 | 1.7 | 0.3 | 6398 | 0.5 |
+| 2026-12-21 | 1f14023c | The wasm32-wasi target returns: --target=wasm32-wasi builds and runs programs | 318873 | 3311 | 3439 | 3493 | 13775788 | 1307.5 | — | joyces-macbook-pro.local arm64-macos | Lint +111.9% | 1759 | 88170 | 2.5 | 1.4 | 1.7 | 12977 | 4.2 |
 
 ## Growth with the size of a program
 
@@ -1378,6 +1379,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-21 | 41776633 | desky x64-windows | 6 | 70777326 | 10380.0 | 8609 | 1118.7 | 2.025 | 1.96 | 1.82 | — | 52186358 | 2.031 |
 | 2026-12-21 | c421a51f | joyces-macbook-pro.local arm64-macos | 6 | 70393143 | 10409.1 | 8939 | 1130.7 | 2.025 | 1.87 | 1.80 | — | 52184368 | 2.031 |
 | 2026-12-21 | b293672d | joyces-macbook-pro.local arm64-macos | 6 | 70393309 | 10407.3 | 5664 | 1135.3 | 2.025 | 2.23 | 1.92 | — | 52184352 | 2.031 |
+| 2026-12-21 | 1f14023c | joyces-macbook-pro.local arm64-macos | 6 | 70600893 | 10418.9 | 5657 | 1134.3 | 2.025 | 2.24 | 1.92 | — | 52277354 | 2.031 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
