@@ -76,7 +76,7 @@ let passedListName = "passed.txt"
 
 let passedBeforeReason = "passed before (specs/passed.txt)"
 
-let notScopedElsewhereReason = "not a row that specs/passed.txt scopes to other targets"
+let notScopedElsewhereReason = "not a test that another host's pass leaves for this target to record"
 
 let expectsNoErrorReason = "expects no compile error"
 
@@ -164,8 +164,9 @@ type SpecOptions
 	var replayPath as String
 	// only names the spec files of the directory the run takes, and every file when it is empty (commandline.onlyFlag).
 	var only as ast.StringList
-	// onlyScopedElsewhere runs only the tests of the rows that the list holds under a scope that leaves the run's target out
-	// (commandline.onlyScopedElsewhereFlag).
+	// onlyScopedElsewhere runs only the tests that another host's pass leaves for the run's target to record: those of the rows
+	// that the list holds under a scope that leaves the run's target out, and those the list does not have that the machine's own
+	// target skips by a marker and the run's target runs (commandline.onlyScopedElsewhereFlag).
 	var onlyScopedElsewhere as bool
 	// unshared has every test compiled on the library that its own reach scans (commandline.noSharedLibraryFlag), where a run of
 	// sharedLibraryFromTests tests or more compiles the library once for all of them and so gives no test the reach that a
@@ -227,19 +228,30 @@ type SpecOptions
 	end 'keepsResults'
 
 	// leaveOutCause is why these options leave a test out without a result, in summary priority order:
-	// passedBefore, then expectsNoError, then notScopedElsewhere.
-	function leaveOutCause(listed bool, held bool, expectsError bool) returns Option with LeftOutCause
+	// passedBefore, then expectsNoError, then notScopedElsewhere. machineSkips is whether the machine's own target skips the test
+	// by a marker where the run's target runs it (SpecRun.skippedByMachine): a test the list cannot have a row of, for it is
+	// the machine's passes that write the rows.
+	function leaveOutCause(listed bool, held bool, expectsError bool, machineSkips bool) returns Option with LeftOutCause
 		if skipPassed and held then return Option.some(LeftOutCause.passedBefore)
 		if onlyErrors and not expectsError then return Option.some(LeftOutCause.expectsNoError)
-		if onlyScopedElsewhere and not (listed and not held) then return Option.some(LeftOutCause.notScopedElsewhere)
+		if onlyScopedElsewhere and not self.leavesToRecord(listed, held: held, machineSkips: machineSkips) then return Option.some(LeftOutCause.notScopedElsewhere)
 		return Option.none
 	end 'leaveOutCause'
+
+	// leavesToRecord is whether another host's pass leaves the test for the run's target to record: a row of the list that a scope
+	// leaves the target out of, or a test without a row that the machine skips.
+	function leavesToRecord(listed bool, held bool, machineSkips bool) returns bool
+		if listed then return not held
+		return machineSkips
+	end 'leavesToRecord'
 
 	// leavesTestsOut is whether any selected test can be left out without a result, derived from leaveOutCause across every
 	// reachable combination so one definition owns every leave-out flag.
 	function leavesTestsOut() returns bool
 		for expectsError in [false, true] 'err'
-			if self.leaveOutCause(false, held: false, expectsError: expectsError).isSome() or self.leaveOutCause(true, held: false, expectsError: expectsError).isSome() or self.leaveOutCause(true, held: true, expectsError: expectsError).isSome() then return true
+			for machineSkips in [false, true] 'machine'
+				if self.leaveOutCause(false, held: false, expectsError: expectsError, machineSkips: machineSkips).isSome() or self.leaveOutCause(true, held: false, expectsError: expectsError, machineSkips: machineSkips).isSome() or self.leaveOutCause(true, held: true, expectsError: expectsError, machineSkips: machineSkips).isSome() then return true
+			end 'machine'
 		end 'err'
 		return false
 	end 'leavesTestsOut'
@@ -1035,6 +1047,9 @@ type SpecRun
 	// host is the target of the system the run is on, and recordsHere whether its gate writes the list (recordsList).
 	var host as String
 	var recordsHere as bool
+	// machine is the target of the machine the run is on: the run's target (host) is another where the machine runs that target's
+	// executables through a runner.
+	var machine as ast.Target
 	// scopes are the scopes of the rows that the next list holds as scoped, by key: those of the list that was read, which a pass
 	// of this host adds it to, and those of the new passes that no scope of this host's alone could cover.
 	var scopes as ScopeIndex
@@ -1077,7 +1092,7 @@ type SpecRun
 			if not options.selectsTest(keyFile(row.key), test: keyTest(row.key)) then unselected.push(row.key.clone())
 		end 'rows'
 		let recordsHere = recordsList(host)
-		return SpecRun{options: options, unselected: unselected, passed: 0, failed: 0, skipped: 0, reasons: ast.StringList.create(0), counts: project.CountList.create(0), indexes: ReasonIndex.new(), listed: listed, held: held, host: host, recordsHere: recordsHere, scopes: scopes, keptKeys: ast.StringList.create(0), lost: 0, includesManual: includesManual, byHand: ast.StringList.create(0), listPath: listPath, saved: ast.StringList.create(0), paths: ast.StringList.create(0), minted: SpecMints.create(0), slowest: Slowest.make(slowest), toolRuns: ast.StringList.create(0), honours: honours, made: Option.none}
+		return SpecRun{options: options, unselected: unselected, passed: 0, failed: 0, skipped: 0, reasons: ast.StringList.create(0), counts: project.CountList.create(0), indexes: ReasonIndex.new(), listed: listed, held: held, host: host, recordsHere: recordsHere, machine: hostTarget(), scopes: scopes, keptKeys: ast.StringList.create(0), lost: 0, includesManual: includesManual, byHand: ast.StringList.create(0), listPath: listPath, saved: ast.StringList.create(0), paths: ast.StringList.create(0), minted: SpecMints.create(0), slowest: Slowest.make(slowest), toolRuns: ast.StringList.create(0), honours: honours, made: Option.none}
 	end 'make'
 
 	// countSkip counts a skipped test under its reason.
@@ -1111,13 +1126,14 @@ type SpecRun
 
 	// leaveOutCause is why the run leaves the test out without a result, or none when it runs.
 	function leaveOutCause(key String, test SpecTest) returns Option with LeftOutCause
-		return options.leaveOutCause(listed.has(key), held: held.has(key), expectsError: expectsCompileError(test))
+		return options.leaveOutCause(listed.has(key), held: held.has(key), expectsError: expectsCompileError(test), machineSkips: self.skippedByMachine(test))
 	end 'leaveOutCause'
 
-	// leavesOutByList is whether the test with this key is left out because of the list.
-	function leavesOutByList(key String) returns bool
-		return options.leaveOutCause(listed.has(key), held: held.has(key), expectsError: true).isSome()
-	end 'leavesOutByList'
+	// skippedByMachine is whether the machine's own target skips the test by a marker where the run's target runs it. On a run for the
+	// machine's own target it is never so.
+	function skippedByMachine(test SpecTest) returns bool
+		return targetSkip(test, target: machine).isSome() and not targetSkip(test, target: targetOrPanic(host)).isSome()
+	end 'skippedByMachine'
 
 	// leftOutReason is how the summary counts a test that leaveOutCause leaves out.
 	function leftOutReason(job SpecJob) returns String
@@ -1131,9 +1147,7 @@ type SpecRun
 	// run's target out (targetSkip), or it needs a capability that the host lacks. A test of the list skipped so was recorded on
 	// another host, and is kept in the list rather than lost.
 	function skippedForHost(test SpecTest) returns bool
-		let target = targetNamed(host)
-		if not target.isSome() then panic("test: the run is for {host}, which is no target of the compiler")
-		return targetSkip(test, target: target.unwrap()).isSome() or honours.hostSkipOf(hostNeeds(test)).isSome()
+		return targetSkip(test, target: targetOrPanic(host)).isSome() or honours.hostSkipOf(hostNeeds(test)).isSome()
 	end 'skippedForHost'
 
 	// notePass counts a test that passed, and says so when a run that reports new passes finds one that this host is not held

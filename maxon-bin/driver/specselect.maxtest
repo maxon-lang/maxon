@@ -49,8 +49,9 @@ end 'a listing is refused each flag that acts on the results of a run, and no ot
 
 // listedSpecsOf are the tests of the spec file named name with the text, each listed as a run with options and no list of passes
 // selects and leaves it out.
-function listedSpecsOf(name String, text String, options SpecOptions) returns ListedSpecs
-	let tally = SpecRun.make(options.clone(), before: PassedRows.create(0), listPath: "", includesManual: false, slowest: 0, host: "x64-linux", honours: RunHonours.nothing())
+function listedSpecsOf(name String, text String, options SpecOptions, machine String) returns ListedSpecs
+	var tally = SpecRun.make(options.clone(), before: PassedRows.create(0), listPath: "", includesManual: false, slowest: 0, host: "x64-linux", honours: RunHonours.nothing())
+	tally.machine = targetOrPanic(machine)
 	let tests = match consumes parseSpec(text, grantsStaging: true) 'parsed'
 		ok(value) gives value
 		malformed(line, reason) panic("specselect: the staged spec is malformed at {line}: {reason}")
@@ -66,7 +67,7 @@ end 'listedSpecsOf'
 let listedSpecText = "---\nfeature: lists\nstatus: stable\n---\n# Lists\n\n## Tests\n\n<!-- test: lists.runs -->\n\n```maxon\nfunction main()\nend 'main'\n```\n```exitcode\n0\n```\n\n<!-- test: lists.by-hand -->\n<!-- manual: it waits for a person -->\n\n```maxon\nfunction main()\nend 'main'\n```\n```exitcode\n0\n```\n"
 
 test 'a listing names each test the run selects, its line and its key, and why the run leaves one out'
-	let listed = listedSpecsOf("lists.md", text: listedSpecText, options: SpecOptions.new())
+	let listed = listedSpecsOf("lists.md", text: listedSpecText, options: SpecOptions.new(), machine: "x64-linux")
 	let text = listedSpecsText(listed)
 	if text != "lists.md:\n  lists.runs\n  lists.by-hand (run by hand)\n\n 1 test across 1 file, 1 left out.\n" then panic("specselect: the listing is {text}")
 	let json = listedSpecsJson("/specs", listed: listed)
@@ -74,6 +75,19 @@ test 'a listing names each test the run selects, its line and its key, and why t
 	if json != expected then panic("specselect: the listing's JSON is {json}")
 	var errorsOnly = SpecOptions.new()
 	errorsOnly.onlyErrors = true
-	let narrowed = listedSpecsText(listedSpecsOf("lists.md", text: listedSpecText, options: errorsOnly))
+	let narrowed = listedSpecsText(listedSpecsOf("lists.md", text: listedSpecText, options: errorsOnly, machine: "x64-linux"))
 	if narrowed != "lists.md:\n  lists.runs (expects no compile error)\n  lists.by-hand (expects no compile error)\n\n 0 tests across 0 files, 2 left out.\n" then panic("specselect: the listing of --only-errors is {narrowed}")
 end 'a listing names each test the run selects, its line and its key, and why the run leaves one out'
+
+let skippedHereSpecText = "---\nfeature: lists\nstatus: stable\n---\n# Lists\n\n## Tests\n\n<!-- test: lists.skipped-here -->\n<!-- unsupported-targets: x64-windows -->\n\n```maxon\nfunction main()\nend 'main'\n```\n```exitcode\n0\n```\n\n<!-- test: lists.runs-here -->\n\n```maxon\nfunction main()\nend 'main'\n```\n```exitcode\n0\n```\n"
+
+// A run for x64-linux of the tests that another host's pass leaves selects a test that the list has no row of when the machine
+// skips it by its marker; on a machine of x64-linux's own target no test is such.
+test 'a listing of the tests another host leaves selects the test that the machine skips by its marker and the run runs'
+	var elsewhere = SpecOptions.new()
+	elsewhere.onlyScopedElsewhere = true
+	let onWindows = listedSpecsText(listedSpecsOf("lists.md", text: skippedHereSpecText, options: elsewhere, machine: "x64-windows"))
+	if onWindows != "lists.md:\n  lists.skipped-here\n  lists.runs-here (not a test that another host's pass leaves for this target to record)\n\n 1 test across 1 file, 1 left out.\n" then panic("specselect: the listing on a Windows machine is {onWindows}")
+	let onLinux = listedSpecsText(listedSpecsOf("lists.md", text: skippedHereSpecText, options: elsewhere, machine: "x64-linux"))
+	if onLinux != "lists.md:\n  lists.skipped-here (not a test that another host's pass leaves for this target to record)\n  lists.runs-here (not a test that another host's pass leaves for this target to record)\n\n 0 tests across 0 files, 2 left out.\n" then panic("specselect: the listing on a Linux machine is {onLinux}")
+end 'a listing of the tests another host leaves selects the test that the machine skips by its marker and the run runs'

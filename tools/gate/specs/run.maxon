@@ -1,6 +1,6 @@
 // The runs of the spec tests: `gate specs --record`, which records the list of the tests that pass from specs/ as they are, and
 // `gate specstep`, the gate's spec step, which holds the tests of the list to passing. Every run is replayed when it can (specRun), and on Windows a run that records also runs, under WSL, the
-// tests of the rows scoped without x64-linux for x64-linux (recordOnLinux).
+// tests that another host's pass leaves for x64-linux to record (recordOnLinux).
 
 // hashSeedPin is the hash seed of every program a test runner starts, as maxon's harness hands the programs of a run its own:
 // a program whose output follows a hash, such as a map's order, then prints the same natively, sanitized and on
@@ -53,9 +53,18 @@ let linuxTarget = "x64-linux"
 
 let linuxStep = "specs on x64-linux"
 
-// onlyScopedElsewhereFlag is the runner's flag that leaves out every test but those of the rows that a scope leaves the run's
-// target out of (onlyScopedElsewhereFlag in maxon-bin/commandline/flags.maxon).
+// onlyScopedElsewhereFlag is the runner's flag that leaves out every test but those that another host's pass leaves for the run's
+// target to record (onlyScopedElsewhereFlag in maxon-bin/commandline/flags.maxon).
 let onlyScopedElsewhereFlag = "--only-scoped-elsewhere"
+
+// listFlag and jsonFlag make the runner list the tests it selects as JSON, running none, and
+// leftOutKey is the field of a listed test that the run leaves out, with its reason (testListFlag and jsonFlag in
+// maxon-bin/commandline/flags.maxon, and the runner's listedSpecsJson).
+let listFlag = "--list"
+
+let jsonFlag = "--json"
+
+let leftOutKey = "leftOut"
 
 // recordCommand is the command that records the spec tests that pass, which the spec step's hint names.
 let recordCommand = "./tools/gate.ps1 specs --record (./tools/gate.sh specs --record)"
@@ -88,14 +97,6 @@ union SpecSet
 		end 'set'
 		return out
 	end 'flags'
-
-	// holdsRow is whether the row's test is of a file of the set.
-	function holdsRow(key String) returns bool throws sys.Failure
-		return match self 'set'
-			every gives true
-			only(files) gives files.contains(try fileOfRow(key))
-		end 'set'
-	end 'holdsRow'
 end 'SpecSet'
 
 // rowFileMarker ends a row's spec file in specs/passed.txt: `file.md: test`.
@@ -117,6 +118,16 @@ function onlyFlags(files StringArray) returns StringArray
 end 'onlyFlags'
 
 let stepUsage = "usage: gate specstep [--record] [--sanitize] [--names-scoped] <compiler>"
+
+// specTestArgs are the arguments of the compiler's `spec-test` over the directory of specs/ of the repository at root, with the
+// flags.
+function specTestArgs(root String, flags StringArray) returns StringArray throws sys.Failure
+	var args = StringArray.create(0)
+	args.push("spec-test")
+	args.push(try sys.absolute(root, path: specsDirectory))
+	args.append(flags.clone())
+	return args
+end 'specTestArgs'
 
 function resultsPath() returns String
 	return binPath("spec-results.txt")
@@ -291,10 +302,7 @@ function specRun(root String, compiler String, sanitize bool, classifying String
 	if sanitize then runFlags.push(sanitizeFlag.clone())
 	let stampText = try stampOf(root, compiler: compiler, runFlags: runFlags, env: env)
 	let results = try sys.absolute(root, path: resultsPath())
-	var args = StringArray.create(0)
-	args.push("spec-test")
-	args.push(try sys.absolute(root, path: specsDirectory))
-	args.append(runFlags.clone())
+	var args = try specTestArgs(root, flags: runFlags)
 	args.push("{saveFlag}{results}")
 	args.append(classifying.clone())
 	if File.exists(try sys.pathOf(sys.inRoot(root, path: resultsPath()))) and stamp.stampHolds(root, file: resultsStampPath(), stamp: stampText) 'replay'
@@ -473,11 +481,7 @@ end 'required'
 // scratch directory. The new passes are counted, and recorded by the runner's own `spec-test specs --target=<target> --record-passed`,
 // which any host that runs the target's executables can make.
 export function requiredOn(root String, compiler String, target String) throws sys.Failure
-	var args = StringArray.create(0)
-	args.push("spec-test")
-	args.push(try sys.absolute(root, path: specsDirectory))
-	args.push("{targetFlag}{target}")
-	args.push(requireFlag.clone())
+	let args = try specTestArgs(root, flags: ["{targetFlag}{target}", requireFlag])
 	let out = try inScratch(root, compiler: compiler, args: args, env: environment())
 	let counts = try match countsOf(out.output) 'counts'
 		some(c) gives c.clone()
@@ -537,11 +541,10 @@ end 'setRun'
 
 function selectedRun(root String, compiler String, set SpecSet, sanitize bool, classifying StringArray) returns sys.Ran throws sys.Failure
 	let env = environment()
-	var args = StringArray.create(0)
-	args.push("spec-test")
-	args.push(try sys.absolute(root, path: specsDirectory))
-	if sanitize then args.push(sanitizeFlag.clone())
-	args.append(classifying.clone())
+	var flags = StringArray.create(0)
+	if sanitize then flags.push(sanitizeFlag.clone())
+	flags.append(classifying.clone())
+	var args = try specTestArgs(root, flags: flags)
 	args.append(set.flags())
 	return try inScratch(root, compiler: compiler, args: args, env: env)
 end 'selectedRun'
@@ -571,46 +574,71 @@ export function assertWsl() throws sys.Failure
 	if problem.isSome() then throw sys.fail("the Linux corpus runs under WSL, and {problem.unwrap()}")
 end 'assertWsl'
 
-function rowsOf(set SpecSet, rows passedrows.Rows) returns passedrows.Rows throws sys.Failure
-	var out = passedrows.Rows.create(0)
-	for row in rows 'rows'
-		let holds = try set.holdsRow(row.key)
-		if holds then out.push(row.clone())
-	end 'rows'
-	return out
-end 'rowsOf'
+// linuxArgs are the arguments of the runner's run for x64-linux of the tests that another host's pass leaves for it to record
+// (onlyScopedElsewhereFlag), with the flags that say what the run makes of them: the recording and the listing of its selection
+// are one selection, which the runner makes.
+function linuxArgs(root String, set SpecSet, flags StringArray) returns StringArray throws sys.Failure
+	var given = StringArray.create(0)
+	given.append(["{targetFlag}{linuxTarget}", onlyScopedElsewhereFlag])
+	given.append(flags.clone())
+	var args = try specTestArgs(root, flags: given)
+	args.append(set.flags())
+	return args
+end 'linuxArgs'
 
-// recordOnLinux is the step that runs, on a Windows host that has WSL, the spec tests of the rows scoped without x64-linux for
-// x64-linux under WSL, and records each pass in specs/passed.txt. The Windows gate holds the spec tests to the host's own target,
-// so a row that another host recorded under a scope that leaves x64-linux out would never gain it but from the Linux gate's own
-// run; this step adds x64-linux to the scope of each that passes, and never adds a row or touches one that every target holds
-// (docs/COMPILER.md, "Tests", scoped rows). Linux and the Mac run every spec test for their own target, and a Windows host without WSL says
-// so in one line and goes on: a recording that is only a later gate's to make is no failure. A run of named files takes theirs alone.
+// linuxSelected is how many tests of the set the runner's run for x64-linux records (selectedIn), asked of the runner's listing,
+// which runs no test and starts no Linux program.
+function linuxSelected(root String, compiler String, set SpecSet, env EnvMap) returns Count throws sys.Failure
+	var listing = StringArray.create(0)
+	listing.append([listFlag, jsonFlag])
+	let args = try linuxArgs(root, set: set, flags: listing)
+	let out = try inScratch(root, compiler: compiler, args: args, env: env)
+	if not out.succeeded then throw sys.fail("{out.output}\n{linuxStep}: {sys.commandText(compiler, args: args)}: {out.ending}")
+	return try selectedIn(out.standardOutput)
+end 'linuxSelected'
+
+// selectedIn is how many tests of the runner's JSON listing (`--list --json`) it runs, as opposed to leaves out.
+function selectedIn(listing String) returns Count throws sys.Failure
+	let doc = try Json.parse(listing) otherwise throw sys.fail("{linuxStep}: the runner's listing is no JSON: {listing}")
+	let tests = try doc.getChild(doc.root, key: "tests") otherwise throw sys.fail("{linuxStep}: the runner's listing has no `tests`: {listing}")
+	var selected = 0 as Count
+	for i in 0 upto try doc.arrayLength(tests) otherwise throw sys.fail("{linuxStep}: the `tests` of the runner's listing are no array: {listing}") 'tests'
+		let test = try doc.arrayAt(tests, index: i) otherwise throw sys.fail("{linuxStep}: the runner's listing has no test {i}: {listing}")
+		if not doc.hasChild(test, key: leftOutKey) then selected = selected + 1
+	end 'tests'
+	return selected
+end 'selectedIn'
+
+// recordOnLinux is the step that runs, on a Windows host that has WSL, the spec tests that the runner selects for x64-linux under
+// WSL (onlyScopedElsewhereFlag), and records each pass in specs/passed.txt: a row that another host recorded under a scope that
+// leaves x64-linux out gains it, and a test that this host skips by its marker (`unsupported-targets: x64-windows`) and x64-linux
+// runs gains a row of its own. The Windows gate holds the spec tests to the host's own target, so neither would ever be recorded for
+// x64-linux but by the Linux gate's own run; the step touches no row that every target holds (docs/COMPILER.md, "Tests", scoped
+// rows). Linux and the Mac run every spec test for their own target, and a Windows host without WSL says so in one line and goes on:
+// a recording that is only a later gate's to make is no failure. A run of named files takes theirs alone.
 function recordOnLinux(root String, compiler String, set SpecSet) throws sys.Failure
 	if hosts.target() != "x64-windows" then return
 	let start = sys.now()
 	let before = try passedrows.read(root, path: passedPath())
-	let lacking = try rowsOf(set, rows: passedrows.scopedWithout(before, target: linuxTarget))
-	if lacking.count() == 0 'none'
-		print("{linuxStep}: no row of {passedName} is scoped without {linuxTarget}\n")
+	let env = environment()
+	let selected = try linuxSelected(root, compiler: compiler, set: set, env: env)
+	if selected == 0 'none'
+		print("{linuxStep}: the runner selects no test of the spec files for {linuxTarget}\n")
 		return
 	end 'none'
 	try assertWsl() otherwise (error) 'noWsl'
-		print("{linuxStep}: skipped on this host, {lacking.count()} rows of {passedName} lack {linuxTarget} and are left to the Linux gate: {error.text()}\n")
+		print("{linuxStep}: skipped on this host, {selected} tests lack {linuxTarget} in {passedName} and are left to the Linux gate: {error.text()}\n")
 		return
 	end 'noWsl'
-	let env = environment()
-	var args = StringArray.create(0)
-	args.push("spec-test")
-	args.push(try sys.absolute(root, path: specsDirectory))
-	args.append(["--target={linuxTarget}", recordPassedFlag, onlyScopedElsewhereFlag])
-	args.append(set.flags())
+	var recording = StringArray.create(0)
+	recording.push(recordPassedFlag.clone())
+	let args = try linuxArgs(root, set: set, flags: recording)
 	let out = try inScratch(root, compiler: compiler, args: args, env: env)
 	if not out.succeeded then throw sys.fail("{out.output}\n{linuxStep}: {sys.commandText(compiler, args: args)}: {out.ending}")
 	let after = try passedrows.read(root, path: passedPath())
 	let gained = passedrows.gainedTarget(before, after: after, target: linuxTarget)
 	let took = sys.durationText(sys.roundedTo(sys.since(start), unit: sys.tenthOfASecond))
-	print("{linuxStep}: {lacking.count()} rows of {passedName} lacked {linuxTarget}; {countsShown(out.output)}; {gained.count()} gained it, {try lacking.count() - gained.count() otherwise panic("gate: more rows gained the target than lacked it")} did not pass and stay as they were ({took})\n")
+	print("{linuxStep}: {selected} tests of the spec files lacked {linuxTarget} in {passedName}; {countsShown(out.output)}; {gained.count()} gained it, {try selected - gained.count() otherwise panic("gate: more rows gained the target than the runner selected")} did not pass and stay as they were ({took})\n")
 	for key in gained 'gained'
 		print("  gained {linuxTarget}: {key}\n")
 	end 'gained'

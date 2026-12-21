@@ -68,38 +68,70 @@ function notOn(targets String) returns SpecTest
 	return test
 end 'notOn'
 
-// elsewhereRun is a recording run on the host that runs only the tests of the rows that the list scopes to other hosts.
-function elsewhereRun(host String, list String) returns SpecRun
+// elsewhereRun is a recording run for the host, on a machine of the target machine, that runs only the tests that another host's
+// pass leaves for the host to record.
+function elsewhereRun(host String, machine String, list String) returns SpecRun
 	var options = SpecOptions.new()
 	options.record = true
 	options.onlyScopedElsewhere = true
-	return unwrittenRun(options, before: rowsOf(list), host: host)
+	var run = unwrittenRun(options, before: rowsOf(list), host: host)
+	run.machine = targetOrPanic(machine)
+	return run
 end 'elsewhereRun'
 
+// leavesTestOut is whether the run leaves out the test with this key.
+function leavesTestOut(run SpecRun, key String, test SpecTest) returns bool
+	return run.leaveOutCause(key, test: test).isSome()
+end 'leavesTestOut'
+
 // tested is the run's taking of the test with this key: left out when the run leaves it out, and else with the result.
-function tested(mutates tally SpecRun, key String, result TestResult)
-	let job = SpecJob.make(0, key: key.clone(), test: SpecTest.make("t"), listed: tally.leavesOutByList(key), byHand: false, replayed: Option.none)
+function tested(mutates tally SpecRun, key String, test SpecTest, result TestResult)
+	let job = SpecJob.make(0, key: key.clone(), test: test.clone(), listed: leavesTestOut(tally, key: key, test: test), byHand: false, replayed: Option.none)
 	tally.take(job, result: result)
 end 'tested'
 
 test 'a run of the rows scoped elsewhere runs only those, scopes each that passes to the host, and adds and drops no row'
 	let list = "a.md: seen @x64-windows,arm64-macos\nb.md: every\nc.md: here @x64-windows,x64-linux\nd.md: only @arm64-macos\ne.md: partly @x64-windows\n"
-	var run = elsewhereRun("x64-linux", list: list)
-	if run.leavesOutByList("a.md: seen") or run.leavesOutByList("d.md: only") or run.leavesOutByList("e.md: partly") 'runs'
+	var run = elsewhereRun("x64-linux", machine: "x64-windows", list: list)
+	if leavesTestOut(run, key: "a.md: seen", test: everywhere()) or leavesTestOut(run, key: "d.md: only", test: everywhere()) or leavesTestOut(run, key: "e.md: partly", test: everywhere()) 'runs'
 		panic("passedlist: a row scoped to other hosts is left out")
 	end 'runs'
-	if not run.leavesOutByList("b.md: every") or not run.leavesOutByList("c.md: here") or not run.leavesOutByList("f.md: new") 'leftOut'
-		panic("passedlist: a row that the host holds, or a test that is not listed, is run")
+	if not leavesTestOut(run, key: "b.md: every", test: everywhere()) or not leavesTestOut(run, key: "c.md: here", test: everywhere()) or not leavesTestOut(run, key: "f.md: new", test: everywhere()) 'leftOut'
+		panic("passedlist: a row that the host holds, or a test that is not listed that the machine runs, is run")
 	end 'leftOut'
-	tested(run, key: "a.md: seen", result: TestResult.of(TestOutcome.testPassed))
-	tested(run, key: "b.md: every", result: TestResult.of(TestOutcome.testLeftOut))
-	tested(run, key: "c.md: here", result: TestResult.of(TestOutcome.testLeftOut))
-	tested(run, key: "d.md: only", result: TestResult.failed("boom"))
-	tested(run, key: "e.md: partly", result: TestResult.of(TestOutcome.testPassed))
-	tested(run, key: "f.md: new", result: TestResult.of(TestOutcome.testLeftOut))
+	tested(run, key: "a.md: seen", test: everywhere(), result: TestResult.of(TestOutcome.testPassed))
+	tested(run, key: "b.md: every", test: everywhere(), result: TestResult.of(TestOutcome.testLeftOut))
+	tested(run, key: "c.md: here", test: everywhere(), result: TestResult.of(TestOutcome.testLeftOut))
+	tested(run, key: "d.md: only", test: everywhere(), result: TestResult.failed("boom"))
+	tested(run, key: "e.md: partly", test: everywhere(), result: TestResult.of(TestOutcome.testPassed))
+	tested(run, key: "f.md: new", test: everywhere(), result: TestResult.of(TestOutcome.testLeftOut))
 	requireText(passedListText(run), want: "a.md: seen\nb.md: every\nc.md: here @x64-windows,x64-linux\nd.md: only @arm64-macos\ne.md: partly @x64-windows,x64-linux\n", what: "the list a run of the rows scoped elsewhere writes")
 	requireText("{run.lost}", want: "0", what: "the rows lost by a run of the rows scoped elsewhere")
 end 'a run of the rows scoped elsewhere runs only those, scopes each that passes to the host, and adds and drops no row'
+
+test 'a run of the tests another host leaves runs a test with no row that the machine skips by its marker and the host runs, and records it scoped to the host'
+	let list = "a.md: seen @x64-windows\nb.md: every\n"
+	var run = elsewhereRun("x64-linux", machine: "x64-windows", list: list)
+	let skippedHere = notOn("x64-windows")
+	if leavesTestOut(run, key: "c.md: skipped here", test: skippedHere) 'runs'
+		panic("passedlist: a test with no row that the machine skips by its marker and the host runs is left out")
+	end 'runs'
+	if not leavesTestOut(run, key: "d.md: runs here", test: everywhere()) or not leavesTestOut(run, key: "e.md: nowhere", test: notOn("x64-windows, x64-linux")) or not leavesTestOut(run, key: "f.md: not here", test: notOn("x64-linux")) 'leftOut'
+		panic("passedlist: a test with no row that the machine runs, that no machine target skips, or that the host skips as well is run")
+	end 'leftOut'
+	if not leavesTestOut(run, key: "b.md: every", test: skippedHere) 'held'
+		panic("passedlist: a row that the host holds is run because the machine skips it")
+	end 'held'
+	tested(run, key: "a.md: seen", test: everywhere(), result: TestResult.of(TestOutcome.testPassed))
+	tested(run, key: "b.md: every", test: skippedHere, result: TestResult.of(TestOutcome.testLeftOut))
+	tested(run, key: "c.md: skipped here", test: skippedHere, result: TestResult.of(TestOutcome.testPassed))
+	tested(run, key: "d.md: runs here", test: everywhere(), result: TestResult.of(TestOutcome.testLeftOut))
+	requireText(passedListText(run), want: "a.md: seen @x64-windows,x64-linux\nb.md: every\nc.md: skipped here @x64-linux\n", what: "the list a run of the tests another host leaves writes")
+	var native = elsewhereRun("x64-linux", machine: "x64-linux", list: list)
+	if not leavesTestOut(native, key: "c.md: skipped here", test: skippedHere) or leavesTestOut(native, key: "a.md: seen", test: everywhere()) 'native'
+		panic("passedlist: a run on a machine of its own target selects a test by the machine's marker")
+	end 'native'
+end 'a run of the tests another host leaves runs a test with no row that the machine skips by its marker and the host runs, and records it scoped to the host'
 
 test 'a row is a test, or a test and a scope that names recording hosts in their order'
 	requireText(rowsShown("a.md: one\nb.md: two @x64-windows\nb.md: three @x64-windows,x64-linux,arm64-macos\n\nc.md: four @x64-linux,arm64-macos\n"), want: "a.md: one|\nb.md: two|x64-windows\nb.md: three|x64-windows,x64-linux,arm64-macos\nc.md: four|x64-linux,arm64-macos", what: "the rows")
