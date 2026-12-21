@@ -153,6 +153,12 @@ One command, the same on every machine and from every script (`gate land`, a han
 
 (`.\tools\gate.ps1 check --focused` and `./tools/gate.sh check --focused` are the same.) `--since` defaults to the merge base with `origin/main`;
 the paths that count are those changed since it plus the working tree.
+**A host that cannot run one step** (a cloud VM and `driver tasks`, which needs the VS Code download) runs
+`check --focused --skip="<step>"`, the name as the plan prints it: that step alone is left out, every other still runs, and the plan and
+the end of the run say `skipped by --skip: <step>`. A name the plan does not have is refused, naming the steps it has, and a second
+`--skip=` is. Such a run is no pass: it records nothing and takes the tree's record away, so `gate land --gated` stops on it, and
+`gate land` refuses `--skip`. The worker hands the branch, with the step named, to a host that runs every step, which runs the
+whole focused gate and lands.
 It is built from the gate's own step list (`tools/gate/check`), each step having a rule by its name (`ruleOf` in `tools/gate/check/focused.maxon`), so
 a step added to the gate is either left out of the landing or given its rule there, never listed a second time. It holds a
 change to what no later run can fix forward, and runs the change's own cases; everything else is CI's, fixed forward. A gate test

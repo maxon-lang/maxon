@@ -468,7 +468,7 @@ line that is malformed or out of its sorted place, and a text that the scan coul
 parse together; a program that claims a compile error is not read. The step gathers them into one failure, which names the event of
 each kind of party first and the row second: a loop that polls for a state with an event is converted, and gets no row.
 
-`--focused` (`.\tools\gate.ps1 check --focused [--since=<rev>]`, or `tools/gate.ps1 check --focused`,
+`--focused` (`.\tools\gate.ps1 check --focused [--since=<rev>] [--skip=<step>]`, or `tools/gate.ps1 check --focused`,
 `tools/gate.sh check --focused`) is the gate of a landing, the one every machine and script calls: CI runs the full gate on main and
 its red is fixed forward, and a landing runs what no later run can fix forward and the change's own cases. It is no list of steps of
 its own: `ruleOf` in `tools/gate/check/focused.maxon` gives each step of the gate's lists, and each of its six case steps, a rule by
@@ -606,7 +606,15 @@ first step that fails. A focused gate that passes on a working tree that holds `
 the pass for `HEAD`'s tree and the revision its paths were changed since (the merge base with `origin/main`, or `--since`), in
 `maxon-gate/focused-passed.txt` of the checkout's own git directory (a worktree's own, never a tracked file); a gate that fails takes the
 record of that tree and revision away, and a gate of uncommitted changes or of files that git does not track records nothing. It is
-what `land --gated` (below) needs to leave out its first gate.
+what `land --gated` (below) needs to leave out its first gate. **`--skip=<step>`** (`.\tools\gate.ps1 check --focused --skip="driver tasks"`)
+leaves out the one step of the run that the host cannot run (a cloud VM that cannot reach the VS Code download that `driver tasks` needs)
+and still runs every other step, so that the steps after it are proved too: the name is the one the run's plan prints for the step
+(`  run  <name>  <why>`), and it must be a step the run has for this change, or the command is refused before any step runs, naming the steps
+it has, so a typo never skips nothing. It names one step; a second `--skip=` is refused, and so is `--skip=` on the full `gate check`. The
+plan prints `skipped by --skip: <name>` in the step's place, and a run that passes says `focused gate passed, but skipped by --skip: <name>`
+and that it is no full pass: it records nothing and takes away the record of its tree and revision, as a failed run does, so no later
+`land --gated` stands on it. `gate land` refuses `--skip=` (the step it left out would be proved nowhere before the push), so a skipped run is
+only for a worker that hands its branch to a host that runs every step to land.
 
 
 `land` (`.\tools\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>]`)

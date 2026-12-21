@@ -62,9 +62,14 @@ export function recordVerdict(dir String, before Option with GateKey, since Stri
 end 'recordVerdict'
 
 // failureRecorded records how a focused gate ended, as recordVerdict does, and gives its verdict, with a failure to
-// record it added: a record that cannot be written or taken away fails the gate, since a landing would read it.
-export function failureRecorded(dir String, before Option with GateKey, since String, consumes verdict sys.StepVerdict) returns sys.StepVerdict
-	try recordVerdict(dir, before: before, since: since, passed: verdict.isPassed()) otherwise (error) 'unrecorded'
+// record it added: a record that cannot be written or taken away fails the gate, since a landing would read it. A run that skipped a
+// step (Focused.skip) proved the tree short of it, so it ends as a failed one does, taking the record of its key away.
+export function failureRecorded(dir String, before Option with GateKey, since String, skipped Option with String, consumes verdict sys.StepVerdict) returns sys.StepVerdict
+	let proved = verdict.isPassed() and not skipped.isSome()
+	if verdict.isPassed() and skipped.isSome() 'skipping'
+		print("No passing focused gate is recorded: the run skipped a step, so no landing may stand on it: run the focused gate whole on a host that runs every step\n")
+	end 'skipping'
+	try recordVerdict(dir, before: before, since: since, passed: proved) otherwise (error) 'unrecorded'
 		return match verdict 'verdict'
 			passed gives sys.StepVerdict.failed("the focused gate passed, and its record is not written: {error.text()}")
 			failed(why) gives sys.StepVerdict.failed("{why}\nand the record of the gate is not taken away: {error.text()}")

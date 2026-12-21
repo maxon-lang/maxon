@@ -183,6 +183,16 @@ function recordGate(r Repos, since String, passed bool)
 	end 'unrecorded'
 end 'recordGate'
 
+// recordSkipping ends a focused gate that passed on the tip of the work checkout with a step skipped, as `gate check --focused
+// --skip=<step>` ends it.
+function recordSkipping(r Repos, since String)
+	let before = try check.cleanKey(r.work.dir, since: since) otherwise (error) 'unkeyed'
+		panic("no key of the tip: {error.text()}")
+	end 'unkeyed'
+	let verdict = check.failureRecorded(r.work.dir, before: before, since: since, skipped: Option.some("driver tasks"), verdict: sys.StepVerdict.passed)
+	if not verdict.isPassed() then panic("the verdict of the skipping gate is not kept")
+end 'recordSkipping'
+
 function mergeBaseOf(r Repos) returns String
 	return try r.work.mergeBase() otherwise panic("no merge base")
 end 'mergeBaseOf'
@@ -273,6 +283,16 @@ test 'a gate of a working tree that differs from its commit records nothing, and
 	expectUngated(r)
 	r.remove()
 end 'a gate of a working tree that differs from its commit records nothing, and a gate that fails takes the record away'
+
+test 'a focused gate that skipped a step records no pass, and takes the pass of its tree away'
+	let r = branch()
+	recordSkipping(r, since: mergeBaseOf(r))
+	expectUngated(r)
+	recordPassed(r)
+	recordSkipping(r, since: mergeBaseOf(r))
+	expectUngated(r)
+	r.remove()
+end 'a focused gate that skipped a step records no pass, and takes the pass of its tree away'
 
 test 'a gated landing whose tip has a passing focused gate recorded is not gated again'
 	let r = branch()

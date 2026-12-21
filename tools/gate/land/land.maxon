@@ -54,7 +54,9 @@ type Options
 				o.dryRun = true
 			end 'dry' else if a == timeRowFlag 'timeRow'
 				o.timeRow = true
-			end 'timeRow' else 'unknown'
+			end 'timeRow' else if a.startsWith(check.skipFlag) 'skip'
+				throw sys.fail("land: {a}: a landing takes no {check.skipFlag}<step>: the step it left out would be proved nowhere before the push; run the focused gate whole on a host that runs every step and land from there")
+			end 'skip' else 'unknown'
 				throw sys.fail("land: no argument \"{a}\": it takes {roundsFlag}<n> {gatedFlag} {squashFlag} {messageFileFlag}<path> {dryRunFlag} {timeRowFlag}")
 			end 'unknown'
 		end 'args'
@@ -510,9 +512,12 @@ type Landing
 			sys.releaseMachineLock(held)
 			throw error
 		end 'unkeyed'
-		let steps = check.planned(run, since: since)
+		let steps = try check.planned(run, since: since) otherwise (error) 'unplanned'
+			sys.releaseMachineLock(held)
+			throw error
+		end 'unplanned'
 		let ranVerdict = self.ranSteps(run, steps: steps)
-		let verdict = check.failureRecorded(repo.dir, before: before, since: since, verdict: ranVerdict)
+		let verdict = check.failureRecorded(repo.dir, before: before, since: since, skipped: Option.none, verdict: ranVerdict)
 		sys.releaseMachineLock(held)
 		match verdict 'verdict'
 			passed then break

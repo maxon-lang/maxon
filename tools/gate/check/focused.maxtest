@@ -605,6 +605,62 @@ test 'the focused gate on a rebased tip runs over the paths its rebase calls for
 	if not overlap.contains("gate's tests") or overlap.contains(suites.samplesStep) then panic("a rebase that both sides change in the gate chose {overlap}")
 end 'the focused gate on a rebased tip runs over the paths its rebase calls for'
 
+// skipping is the focused gate over the paths with the step left out by --skip.
+function skipping(changed String, step String) returns Focused
+	var run = focusedOn(changed)
+	run.skip = Option.some(step.clone())
+	return run
+end 'skipping'
+
+// The step that --skip names is not run and the plan says so; every other step the change calls for is still planned.
+test 'a skipped step is left out and named, and every other step is run'
+	let changed = "tools/gate/check/check.maxon"
+	let all = plannedNames(focusedOn(changed))
+	if not all.contains(suites.driverTasksStep) then panic("{changed} calls for no {suites.driverTasksStep}")
+	let steps = try planned(skipping(changed, step: suites.driverTasksStep), since: "HEAD") otherwise (error) 'refused'
+		panic("the step is refused: {error.text()}")
+	end 'refused'
+	var left = StringArray.create(0)
+	for c in steps 'steps'
+		left.push(c.name.clone())
+	end 'steps'
+	if left.contains(suites.driverTasksStep) then panic("{suites.driverTasksStep} is run")
+	for name in all 'all'
+		if name != suites.driverTasksStep and not left.contains(name) then panic("{name} is not run")
+	end 'all'
+	if left.count() + 1 != all.count() then panic("{left.count()} steps are run of {all.count()}, one skipped")
+	if skippedLine(suites.driverTasksStep) != "skipped by --skip: driver tasks" then panic("the skipped step is named \"{skippedLine(suites.driverTasksStep)}\"")
+end 'a skipped step is left out and named, and every other step is run'
+
+// A name that is no step of the selection skips nothing, so it is refused with the steps the selection has: a typo, and a step that
+// the change does not call for.
+test 'a skipped step that the selection has not is refused, naming the steps it has'
+	for name in ["driver taks", "examples", ""] 'names'
+		let text = refusalOfSkipping("tools/gate/check/check.maxon", step: name)
+		if not text.contains("--skip={name}") or not text.contains(suites.driverTasksStep) then panic("the refusal of \"{name}\" is \"{text}\"")
+	end 'names'
+end 'a skipped step that the selection has not is refused, naming the steps it has'
+
+// refusalOfSkipping is the words with which the focused gate over the paths refuses to skip the step.
+function refusalOfSkipping(changed String, step String) returns String
+	_ = try planned(skipping(changed, step: step), since: "HEAD") otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	panic("\"{step}\" is skipped")
+end 'refusalOfSkipping'
+
+test 'the focused gate takes one skipped step'
+	let one = try FocusedOptions.parse(["--focused", "--skip=driver tasks", "--since=HEAD~1"]) otherwise panic("one skipped step is refused")
+	if not one.skip.holds("driver tasks") or one.since != "HEAD~1" then panic("the options are misread")
+	let none = try FocusedOptions.parse(["--focused"]) otherwise panic("no options are refused")
+	if none.skip.isSome() then panic("a step is skipped by default")
+	_ = try FocusedOptions.parse(["--focused", "--skip=driver tasks", "--skip=examples"]) otherwise (error) 'refused'
+		if not error.text().contains("names one step") then panic("the refusal is \"{error.text()}\"")
+		return
+	end 'refused'
+	panic("two skipped steps are taken")
+end 'the focused gate takes one skipped step'
+
 // A change can select hundreds of cases, more than one command line holds on Windows: the corpus is run over them in runs that each
 // stay within the budget, every case once and in order.
 test 'many cases are run in runs that each fit a command line'
