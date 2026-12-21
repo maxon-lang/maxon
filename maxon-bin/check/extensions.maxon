@@ -275,7 +275,7 @@ end 'checkExtensionConformances'
 function checkExtensionConformance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, entry ast.ExtConform, earlier ast.ExtConformList, mutates errs diag.ErrorList)
 	let mark = errs.count()
 	match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: entry.owner, iface: entry.iface) 'source'
-		ambiguous(first, second) then failAmbiguousConformance(c, p: p, off: offsetOf(c, p: p, ms: ms, node: entry.site), typeName: nameOfType(p, ms: ms, t: entry.owner), ifaceName: spelled(c, p: p, ms: ms, iface: entry.iface), first: first, second: second, errs: errs)
+		ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: entry.site), subject: nameOfType(p, ms: ms, t: entry.owner), ifaceName: spelled(c, p: p, ms: ms, iface: entry.iface), first: first, second: second, what: "the extension", fix: "give the type one conformance to the interface", errs: errs)
 		found(_) then break
 		absent then panic("the conformance of an extension of {ast.typeName(ms.types, reads: p.types, t: entry.owner)} is not seen from its own module")
 	end 'source'
@@ -560,7 +560,7 @@ end 'MemberAlias'
 // owner declares, one that an extension the module sees adds, or one that an extension of an interface declares for each
 // conformer. A type written Owner.member and an expression head (a static call, `from`, a static let) both name it here, so
 // the two positions cannot disagree.
-function memberAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
+function memberAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
 	match consumes declaredMemberAlias(c, p: p, ms: ms, owner: owner, ownerTy: ownerTy, member: member, off: off, errs: errs) 'declared'
 		found(decl) then return admittedMemberAlias(c, p: p, ms: ms, decl: decl, ownerTy: ownerTy, member: member, off: off, errs: errs)
 		refused then return MemberAlias.refused
@@ -575,25 +575,25 @@ function admittedMemberAlias(mutates c Checker, p ast.Project, ms ast.ModuleStat
 	return MemberAlias.found(decl)
 end 'admittedMemberAlias'
 
-function declaredMemberAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
+function declaredMemberAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
 	match consumes ast.bodyAlias(p, ms: ms, t: ownerTy, member: member) 'body'
 		some(found) then return MemberAlias.found(found)
 		none then return extendedMemberAlias(c, p: p, ms: ms, owner: owner, ownerTy: ownerTy, member: member, off: off, errs: errs)
 	end 'body'
 end 'declaredMemberAlias'
 
-function extendedMemberAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
+function extendedMemberAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
 	match consumes ast.extensionKey(p, ms: ms, t: ownerTy) 'key'
 		some(key) then return extensionMemberAlias(c, p: p, ms: ms, owner: owner, key: key, ownerTy: ownerTy, member: member, off: off, errs: errs)
-		none then return conformerMemberAlias(p, ms: ms, owner: owner, member: member)
+		none then return conformerMemberAlias(c, p: p, ms: ms, owner: owner, member: member, off: off, errs: errs)
 	end 'key'
 end 'extendedMemberAlias'
 
-function extensionMemberAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.DeclRef, key ast.TypeID, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
+function extensionMemberAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, key ast.TypeID, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
 	match consumes ast.extensionAlias(p, ms: ms, from: c.modID, owner: key, name: member) 'lookup'
 		found(declared) then return MemberAlias.found(declared)
 		ambiguous(first, second) then return refuseAmbiguousMember(c, p: p, ms: ms, ownerTy: ownerTy, member: member, first: first.module, second: second.module, off: off, errs: errs)
-		absent then return conformerMemberAlias(p, ms: ms, owner: owner, member: member)
+		absent then return conformerMemberAlias(c, p: p, ms: ms, owner: owner, member: member, off: off, errs: errs)
 	end 'lookup'
 end 'extensionMemberAlias'
 
@@ -603,12 +603,50 @@ function refuseAmbiguousMember(mutates c Checker, p ast.Project, ms ast.ModuleSt
 	return MemberAlias.refused
 end 'refuseAmbiguousMember'
 
-function conformerMemberAlias(p ast.Project, ms ast.ModuleState, owner ast.DeclRef, member String) returns MemberAlias
-	match consumes conformerAlias(p, ms: ms, owner: owner, member: member) 'conformer'
-		some(found) then return MemberAlias.found(found.alias)
-		none then return MemberAlias.absent
-	end 'conformer'
+// conformerMemberAlias is the typealias member that an extension of an interface declares for each conformer of owner, found
+// through the conformances the module sees (conformerAliases). Where two of them give it types that differ, the alias names no one
+// type: the program names a binding or the module sees one conformance.
+function conformerMemberAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
+	let found = conformerAliases(p, ms: ms, owner: owner, member: member)
+	if found.count() == 0 then return MemberAlias.absent
+	let first = found.get(0).clone()
+	var firstType = ast.noType
+	var scratch = diag.ErrorList.create(0)
+	let target = ast.declType(p, ms: ms, ref: first.alias.clone())
+	if target.isSome() then firstType = atConformerBinding(c, p: p, ms: ms, owner: owner, found: first, off: off, tName: member, target: target.unwrap(), errs: scratch)
+	for i in 1 upto found.count() 'others'
+		let other = found.get(i).clone()
+		let otherTarget = ast.declType(p, ms: ms, ref: other.alias.clone())
+		if not otherTarget.isSome() or firstType == ast.noType then continue 'others'
+		let otherType = atConformerBinding(c, p: p, ms: ms, owner: owner, found: other, off: off, tName: member, target: otherTarget.unwrap(), errs: scratch)
+		if otherType != ast.noType and not ast.sameType(ms.types, reads: p.types, a: otherType, b: firstType) 'differs'
+			refuseAliasThroughTwoBindings(c, p: p, ms: ms, owner: owner, member: member, first: first, second: other, firstType: firstType, secondType: otherType, off: off, errs: errs)
+			return MemberAlias.refused
+		end 'differs'
+	end 'others'
+	return MemberAlias.found(first.alias)
 end 'conformerMemberAlias'
+
+// refuseAliasThroughTwoBindings refuses (E3941) the typealias member of owner, which the conformances the module sees of it, first
+// and second, give two types: each carries its own binding of the interfaces, and nothing at the use names one.
+function refuseAliasThroughTwoBindings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, member String, first ConformerAlias, second ConformerAlias, firstType ast.TypeID, secondType ast.TypeID, off diag.U32, mutates errs diag.ErrorList)
+	let one = aliasConformance(c, p: p, ms: ms, owner: owner, found: first)
+	let other = aliasConformance(c, p: p, ms: ms, owner: owner, found: second)
+	var named = nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: first.iface))
+	if first.iface != second.iface then named = "{named}' and '{nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: second.iface))}"
+	let fix = "write the type itself, '{nameOfType(p, ms: ms, t: firstType)}' or '{nameOfType(p, ms: ms, t: secondType)}': a typealias of an extension of an interface has no spelling that names one binding"
+	checkFail(c.modID, off: off, code: diag.errAmbiguousConformance, msg: ast.ambiguousConformanceText(p, ms: ms, from: c.modID, subject: ast.declName(p, ref: owner), ifaceName: named, first: one, second: other, what: "the use of '{member}'", fix: fix), errs: errs)
+end 'refuseAliasThroughTwoBindings'
+
+// aliasConformance is the conformance that the site of found is: the declaration of owner or the extension that writes it, at
+// the instance of the interface that it binds.
+function aliasConformance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, found ConformerAlias) returns ast.Conformance
+	let head = conformanceHeadFor(c, p: p, ms: ms, owner: owner, found: found)
+	match found.site 'site'
+		typed(_) then return ast.Conformance.make(diag.stdlibID, inBody: true, conditions: ast.ParamBoundList.create(0), reached: head)
+		written(writer, _) then return ast.Conformance.make(writer.module, inBody: writer.module == owner.module and writer.ordinal == owner.ordinal, conditions: ast.ParamBoundList.create(0), reached: head)
+	end 'site'
+end 'aliasConformance'
 
 // memberAliasType is the type that the expression head e, written Owner.member, names through a typealias of the type owner
 // (memberAlias), bound to e as a type written so is; noType where it names none, and the result of memberAlias otherwise.
@@ -644,6 +682,8 @@ type ConformerAlias
 		return Self{alias: alias, iface: iface, site: site}
 	end 'make'
 end 'ConformerAlias'
+
+typealias ConformerAliasList = Array with ConformerAlias
 
 // A ConformanceSite gives a conformer one of its conformances. The aliases stage runs before the declare stage gives a
 // module's conformers their conformances, so a program's are read from the 'implements' clauses as written; the library's are
@@ -682,23 +722,23 @@ type ConformanceClauses
 	end 'make'
 end 'ConformanceClauses'
 
-// conformerAlias is the typealias named member that an extension of an interface seen from the module declares for each
-// conformer, which the declaration owner implements by a conformance the module sees (conformanceSites), or none.
-function conformerAlias(p ast.Project, ms ast.ModuleState, owner ast.DeclRef, member String) returns Option with ConformerAlias
-	if not ast.seesInterfaceAlias(p, ms: ms, name: member) then return Option.none
-	let sites = conformanceSites(p, ms: ms, owner: owner)
-	for site in sites 'sites'
+// conformerAliases are the typealiases named member that an extension of an interface seen from the module declares for each
+// conformer, one for each conformance of the declaration owner that the module sees (conformanceSites), in their order.
+function conformerAliases(p ast.Project, ms ast.ModuleState, owner ast.DeclRef, member String) returns ConformerAliasList
+	var out = ConformerAliasList.create(0)
+	if not ast.seesInterfaceAlias(p, ms: ms, name: member) then return out
+	for site in conformanceSites(p, ms: ms, owner: owner) 'sites'
 		let named = siteInterface(p, ms: ms, site: site)
 		if not named.isSome() then continue 'sites'
 		let iface = named.unwrap()
 		match consumes ast.extensionAlias(p, ms: ms, from: ms.module, owner: iface, name: member) 'lookup'
-			found(declared) then return Option.some(ConformerAlias.make(declared, iface: iface, site: site.clone()))
+			found(declared) then out.push(ConformerAlias.make(declared, iface: iface, site: site.clone()))
 			ambiguous(_, _) then continue 'sites'
 			absent then continue 'sites'
 		end 'lookup'
 	end 'sites'
-	return Option.none
-end 'conformerAlias'
+	return out
+end 'conformerAliases'
 
 // conformanceSites are the conformances of the declaration owner that code in the module of ms sees: owner's own, then those
 // that the extensions of the module and of the modules it names give it, by ast.seenInterfaces' rule.
@@ -831,14 +871,13 @@ function conformerAliasAt(p ast.Project, ms ast.ModuleState, tr ast.NodeID, ref 
 end 'conformerAliasAt'
 
 // conformerAliasOf is the typealias ref where Owner.member, in a type or an expression head, names it through Owner's
-// conformance (conformerAlias), or none where it names one of Owner's own or none.
+// conformance (conformerAliases), or none where it names one of Owner's own or none.
 function conformerAliasOf(p ast.Project, ms ast.ModuleState, owner ast.DeclRef, member String, ref ast.DeclRef) returns Option with ConformerAlias
 	if ast.declKindOf(p, ref: owner) == ast.DeclKind.interfaceDecl then return Option.none
-	let found = conformerAlias(p, ms: ms, owner: owner, member: member)
-	if not found.isSome() then return Option.none
-	let alias = found.clone().unwrap().alias.clone()
-	if alias.module != ref.module or alias.ordinal != ref.ordinal then return Option.none
-	return found
+	for found in conformerAliases(p, ms: ms, owner: owner, member: member) 'found'
+		if found.alias.module == ref.module and found.alias.ordinal == ref.ordinal then return Option.some(found.clone())
+	end 'found'
+	return Option.none
 end 'conformerAliasOf'
 
 function throughConformer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, off diag.U32, tName String, ref ast.DeclRef, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID

@@ -1078,7 +1078,8 @@ function callOnValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	var method as ast.FuncID
 	if not methodOf(c, p: p, ms: ms, t: content, name: name, node: call, method: method, errs: errs) then return ast.noType
 	if method != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType 'ofInterface'
-		return callInterfaceExtension(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: method, have: ast.seenInterfaces(p, ms: ms, from: c.modID, t: content), errs: errs)
+		let bindings = ast.seenBindings(p, ms: ms, from: c.modID, t: content, origin: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface)
+		return callInterfaceExtension(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: method, bindings: bindings, errs: errs)
 	end 'ofInterface'
 	if method != ast.noFunc and not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic 'instance'
 		return callMethod(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: overloadByArgumentCount(p, ms: ms, call: call, declared: method), name: name, errs: errs)
@@ -1136,21 +1137,34 @@ function callMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 end 'callMethod'
 
 // callInterfaceExtension types a call of the method that an extension of an interface adds, on a value of the type
-// content, which implements the interfaces have: the instance at content and the associated types that it binds, whose
-// bound the verify stage checks as any instance's, with the conformance the module of the call sees.
-function callInterfaceExtension(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, method ast.FuncID, have ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
+// content, which implements the extended interface at the bindings: the instance at content and the associated types that it
+// binds, whose bound the verify stage checks as any instance's, with the conformance the module of the call sees. Two
+// bindings that the code names neither of are refused at the call (E3941).
+function callInterfaceExtension(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, method ast.FuncID, bindings ast.ConformanceList, mutates errs diag.ErrorList) returns ast.TypeID
 	if not requireNotFrozenChange(c, p: p, ms: ms, call: call, recv: receiver, conv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).selfConv, method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).name, errs: errs) 'frozen'
 		return ast.noType
 	end 'frozen'
-	match consumes ast.interfaceExtensionArgs(p, ms: ms, recv: content, have: have, fid: method) 'bound'
-		some(args) then return callExtensionWith(c, p: p, ms: ms, call: call, method: method, args: args, errs: errs)
-		none then break
+	match consumes ast.interfaceExtensionArgs(p, ms: ms, recv: content, bindings: bindings, fid: method) 'bound'
+		bound(args) then return callExtensionWith(c, p: p, ms: ms, call: call, method: method, args: args, errs: errs)
+		unbound then break
+		twoBindings(first, second) then return refuseTwoBindingsCall(c, p: p, ms: ms, call: call, content: content, method: method, first: first, second: second, errs: errs)
 	end 'bound'
 	if refusesBareExtensionCall(c, p: p, ms: ms, call: call, iface: content, method: method, errs: errs) then return ast.noType
 	// A conformance or a bound whose clause was refused (E2056) binds none of the interface's associated types.
 	diag.pushConsequence(errs, code: diag.errConformance, message: "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).name}' is added by an extension of an interface whose associated types the conformance of '{nameOfType(p, ms: ms, t: content)}' does not bind", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: call))
 	return ast.noType
 end 'callInterfaceExtension'
+
+// refuseTwoBindingsCall refuses the call of the method that an extension of an interface adds, on a value of the type content,
+// which the declarations the module sees say implements the extended interface at two bindings, first and second: the
+// instance of the method is made at one, which the call does not name.
+function refuseTwoBindingsCall(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, content ast.TypeID, method ast.FuncID, first ast.Conformance, second ast.Conformance, mutates errs diag.ErrorList) returns ast.TypeID
+	let extended = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface
+	let written = nameOfType(p, ms: ms, t: content)
+	let fix = "call it on a value that names one, '(value as {reachedName(c, p: p, ms: ms, conformance: first)}).{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).name}()', or through a bound that names one"
+	failAt(c, p: p, ms: ms, node: call, code: diag.errAmbiguousConformance, msg: ast.ambiguousConformanceText(p, ms: ms, from: c.modID, subject: written, ifaceName: nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: extended)), first: first, second: second, what: "the call", fix: fix), errs: errs)
+	return ast.noType
+end 'refuseTwoBindingsCall'
 
 // refusesBareExtensionCall refuses (E3120) the call of the method that an extension of an interface adds, through a value of the
 // bare interface iface: the instance of the method is made at what a type binds the interface's associated types to, which
@@ -1172,11 +1186,14 @@ function interfaceExtensionCall(mutates c Checker, p ast.Project, mutates ms ast
 	var extended as ast.FuncID
 	if not lookedUp(c, p: p, ms: ms, t: content, name: name, node: call, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: have, name: name), method: extended, errs: errs) then return Option.some(ast.noType)
 	if extended == ast.noFunc then return Option.none
-	return Option.some(callInterfaceExtension(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: extended, have: have, errs: errs))
+	let bindings = ast.boundBindings(p, ms: ms, recv: content, have: have, origin: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: extended).extendedIface)
+	return Option.some(callInterfaceExtension(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: extended, bindings: bindings, errs: errs))
 end 'interfaceExtensionCall'
 
 function callExtensionWith(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, method ast.FuncID, args ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
-	queueInstanceChecks(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics), args: args)
+	let off = offsetOf(c, p: p, ms: ms, node: call)
+	queueInstanceChecks(c, p: p, ms: ms, off: off, params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics), args: args)
+	c.pendingBounds.push(PendingBound.memberCalled(c.modID, off: off, method: method, args: ast.cloneTypeArgs(args), withinFn: c.boundedFn, inFn: c.rootFn))
 	return callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: method, hasGiven: true, given: args, errs: errs)
 end 'callExtensionWith'
 
@@ -1810,12 +1827,6 @@ function recordsCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	c.typing.calls.insert(call as Count, value: bound)
 	return true
 end 'recordsCall'
-
-function oneType(t ast.TypeID) returns ast.TypeIDList
-	var list = ast.TypeIDList.create(0)
-	list.push(t)
-	return list
-end 'oneType'
 
 // copyCall types 'value.clone()'.
 function copyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID

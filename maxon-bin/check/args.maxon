@@ -568,24 +568,88 @@ function unifyTypeArgs(p ast.Project, ms ast.ModuleState, param ast.TypeID, arg 
 	end 'each'
 end 'unifyTypeArgs'
 
+// An Undecided is a bound whose associated types the conformances that the module sees bind two ways, as first and second
+// say of the argument subject, and which neither the arguments nor where the result goes chose between.
+type Undecided
+	var subject as ast.TypeID
+	var bound as ast.TypeID
+	var first as ast.Conformance
+	var second as ast.Conformance
+
+	static function make(subject ast.TypeID, bound ast.TypeID, consumes first ast.Conformance, consumes second ast.Conformance) returns Undecided
+		return Undecided{subject: subject, bound: bound, first: first, second: second}
+	end 'make'
+end 'Undecided'
+
+typealias Undecideds = Array with Undecided
+
 // unifyBounds fixes the type parameters that a bound binds an associated type to, from what the fixed argument's
-// declaration that code in the module from sees binds it to: 'where S implements Cursor with E' takes E from the
-// 'implements Cursor with ...' of S, in its own declaration or an extension's.
-function unifyBounds(p ast.Project, mutates ms ast.ModuleState, from diag.ModuleID, params ast.TypeIDList, mutates args ast.TypeIDList)
-	for i in 0 upto params.count() 'each'
-		let arg = try args.get(i) otherwise panic("args: index out of range")
-		if arg == ast.noType or not typeIsNominal(ms.types, reads: p.types, t: arg) then continue 'each'
-		let bounds = ast.typeEntry(ms.types, reads: p.types, t: params.get(i)).bounds.clone()
-		for bi in 0 upto bounds.count() 'bounds'
-			let bound = bounds.get(bi).ifaceTy
-			if ast.typeEntry(ms.types, reads: p.types, t: bound).typeArgs.count() == 0 then continue 'bounds'
-			let declared = conformanceTo(p, ms: ms, from: from, t: arg, iface: ast.originOf(ms.types, reads: p.types, t: bound))
-			if declared != ast.noType 'found'
-				unifyTypeArgs(p, ms: ms, param: bound, arg: declared, params: params, args: args)
-			end 'found'
-		end 'bounds'
-	end 'each'
+// declarations that code in the module from sees bind it to: 'where S implements Cursor with E' takes E from the
+// 'implements Cursor with ...' of S, in its own declaration or an extension's. A binding that disagrees with an argument
+// already fixed is no candidate. One candidate fixes the parameters; two or more leave them open, and are the bounds that
+// are returned undecided. The bounds are unified until no pass fixes another parameter, so that the order of the 'where'
+// clauses never decides.
+function unifyBounds(p ast.Project, mutates ms ast.ModuleState, from diag.ModuleID, params ast.TypeIDList, mutates args ast.TypeIDList) returns Undecideds
+	var undecided = Undecideds.create(0)
+	var changed = true
+	while changed 'passes'
+		changed = false
+		undecided = Undecideds.create(0)
+		for i in 0 upto params.count() 'each'
+			let arg = try args.get(i) otherwise panic("args: index out of range")
+			if arg == ast.noType or not typeIsNominal(ms.types, reads: p.types, t: arg) then continue 'each'
+			let bounds = ast.typeEntry(ms.types, reads: p.types, t: params.get(i)).bounds.clone()
+			for bi in 0 upto bounds.count() 'bounds'
+				let bound = bounds.get(bi).ifaceTy
+				if ast.typeEntry(ms.types, reads: p.types, t: bound).typeArgs.count() == 0 then continue 'bounds'
+				match consumes ast.settledBinding(agreeingBindings(p, ms: ms, from: from, arg: arg, bound: bound, params: params, args: args)) 'candidates'
+					absent then continue 'bounds'
+					found(only) then changed = unifiedBound(p, ms: ms, bound: bound, binding: only.reached, params: params, args: args) or changed
+					ambiguous(first, second) then undecided.push(Undecided.make(arg, bound: bound, first: first, second: second))
+				end 'candidates'
+			end 'bounds'
+		end 'each'
+	end 'passes'
+	return undecided
 end 'unifyBounds'
+
+// unifiedBound is whether unifying the bound with the binding that the argument's conformance gives fixed another parameter.
+function unifiedBound(p ast.Project, ms ast.ModuleState, bound ast.TypeID, binding ast.TypeID, params ast.TypeIDList, mutates args ast.TypeIDList) returns bool
+	let before = args.clone()
+	unifyTypeArgs(p, ms: ms, param: bound, arg: binding, params: params, args: args)
+	return not before.equals(args)
+end 'unifiedBound'
+
+// agreeingBindings are the bindings of the bound's interface that the declarations the module from sees give arg, which agree with
+// the arguments already fixed: where the bound names a parameter that is fixed, the binding says the same type there.
+function agreeingBindings(p ast.Project, mutates ms ast.ModuleState, from diag.ModuleID, arg ast.TypeID, bound ast.TypeID, params ast.TypeIDList, args ast.TypeIDList) returns ast.ConformanceList
+	var out = ast.ConformanceList.create(0)
+	for candidate in ast.seenBindings(p, ms: ms, from: from, t: arg, origin: ast.originOf(ms.types, reads: p.types, t: bound)) 'each'
+		var trial = args.clone()
+		unifyTypeArgs(p, ms: ms, param: bound, arg: candidate.reached, params: params, args: trial)
+		if bindingAgrees(p, ms: ms, bound: bound, binding: candidate.reached, params: params, fixed: trial) then out.push(candidate.clone())
+	end 'each'
+	return out
+end 'agreeingBindings'
+
+// bindingAgrees is whether the binding says, at each associated type of the bound, the type the bound names there where the
+// parameters it mentions are all fixed.
+function bindingAgrees(p ast.Project, mutates ms ast.ModuleState, bound ast.TypeID, binding ast.TypeID, params ast.TypeIDList, fixed ast.TypeIDList) returns bool
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: bound).typeArgs.count() 'each'
+		let named = ast.typeEntry(ms.types, reads: p.types, t: bound).typeArgAt(i)
+		var unfixed = false
+		for param in ast.mentionedTypeParams(ms.types, reads: p.types, t: named) 'mentioned'
+			match consumes indexOfType(params, t: param) 'index'
+				some(k) then unfixed = unfixed or (try fixed.get(k) otherwise panic("args: index out of range")) == ast.noType
+				none then break
+			end 'index'
+		end 'mentioned'
+		if unfixed then continue 'each'
+		let substituted = ast.substituteType(ms.types, reads: p.types, t: named, params: params, args: fixed)
+		if not ast.sameType(ms.types, reads: p.types, a: substituted, b: ast.typeEntry(ms.types, reads: p.types, t: binding).typeArgAt(i)) then return false
+	end 'each'
+	return true
+end 'bindingAgrees'
 
 function openArgs(count Count) returns ast.TypeIDList
 	var args = ast.TypeIDList.create(0)
@@ -595,10 +659,12 @@ function openArgs(count Count) returns ast.TypeIDList
 	return args
 end 'openArgs'
 
-// infer chooses the type arguments of a call from its arguments' types, and the ones they leave open from the type the
-// context expects of result, the type the call gives before its type arguments are known. code is the refusal of a call
-// that fixes some of them by neither, and cause the cause it is given. erasable are the parameters that may stay open
-// (inferRest).
+// infer chooses the type arguments of a call from its arguments' types, then from what the declarations the module sees bind
+// the associated types of the bounds to, then from the type the context expects of result, the type the call gives before its
+// type arguments are known, then from the bounds again, which the result may have fixed a type of, and last from the bare
+// literals given them (inferRest): where the bounds leave a parameter to two bindings, only an argument or where the result
+// goes chooses. code is the refusal of a call that fixes some of them by none, and cause the cause it is given. erasable are
+// the parameters that may stay open (inferRest).
 function infer(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, callee String, params ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, result ast.TypeID, erasable ast.TypeIDList, code String, cause diag.ErrorCause, sets args ast.TypeIDList, mutates errs diag.ErrorList) returns bool
 	args = openArgs(params.count())
 	let mark = errs.count()
@@ -608,9 +674,11 @@ function infer(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.No
 		if (try ordered.get(i) otherwise panic("ordered: index out of range")) == 0 then continue 'each'
 		unifyType(p, ms: ms, param: specs.get(i).ty, arg: ast.nodeType(c.typing, node: try ordered.get(i) otherwise panic("ordered: index out of range")), params: params, args: args)
 	end 'each'
-	unifyBounds(p, ms: ms, from: c.modID, params: params, args: args)
+	var undecided = unifyBounds(p, ms: ms, from: c.modID, params: params, args: args)
+	unifyExpected(c, p: p, ms: ms, params: params, result: result, args: args)
+	if undecided.count() > 0 then undecided = unifyBounds(p, ms: ms, from: c.modID, params: params, args: args)
 	let spans = literalSpans(c, p: p, ms: ms, params: params, specs: specs, ordered: ordered)
-	let chosen = inferRest(c, p: p, ms: ms, node: node, callee: callee, params: params, args: args, spans: spans, result: result, erasable: erasable, code: code, cause: cause, errs: errs)
+	let chosen = inferRest(c, p: p, ms: ms, node: node, callee: callee, params: params, args: args, spans: spans, undecided: undecided, erasable: erasable, code: code, cause: cause, errs: errs)
 	args = chosen
 	return not failedSince(errs, mark: mark)
 end 'infer'
@@ -717,26 +785,49 @@ function literalSpan(c Checker, p ast.Project, mutates ms ast.ModuleState, param
 	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(low, hi: high), inferred: true)
 end 'literalSpan'
 
-// inferRest fills the type arguments that are still open from the type the context expects of result, and those it leaves
-// open from the bare literals given them, spans (literalSpan). One of erasable that both leave open stays open, as the
-// erased type (ast.Builtins.erasedTy): it is a type parameter of a generic type whose static is called through the type's
-// bare name and whose signature never names it, and the body is judged where the instance is found (ir.requireErasable).
-function inferRest(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, callee String, params ast.TypeIDList, args ast.TypeIDList, spans ast.TypeIDList, result ast.TypeID, erasable ast.TypeIDList, code String, cause diag.ErrorCause, mutates errs diag.ErrorList) returns ast.TypeIDList
-	var filled = args.clone()
-	if c.expect != ast.noType then unifyType(p, ms: ms, param: result, arg: c.expect, params: params, args: filled)
+// unifyExpected fixes the type parameters that the type the context expects of the call's result gives, where the result's
+// type mentions them.
+function unifyExpected(c Checker, p ast.Project, ms ast.ModuleState, params ast.TypeIDList, result ast.TypeID, mutates args ast.TypeIDList)
+	if c.expect != ast.noType then unifyType(p, ms: ms, param: result, arg: c.expect, params: params, args: args)
+end 'unifyExpected'
+
+// inferRest fills the type arguments that are still open from the bare literals given them, spans (literalSpan), but for one
+// that two conformances the module sees bind two ways, undecided: no literal chooses between conformances. One of erasable
+// that both leave open stays open, as the erased type (ast.Builtins.erasedTy): it is a type parameter of a generic type whose
+// static is called through the type's bare name and whose signature never names it, and the body is judged where the
+// instance is found (ir.requireErasable).
+function inferRest(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, callee String, params ast.TypeIDList, args ast.TypeIDList, spans ast.TypeIDList, undecided Undecideds, erasable ast.TypeIDList, code String, cause diag.ErrorCause, mutates errs diag.ErrorList) returns ast.TypeIDList
 	var chosen = ast.TypeIDList.create(0)
-	for i in 0 upto filled.count() 'each'
-		var arg = filled.get(i)
-		if arg == ast.noType then arg = try spans.get(i) otherwise ast.noType
-		if arg == ast.noType and erasable.contains(try params.get(i) otherwise panic("params: index out of range")) then arg = p.builtins.erasedTy
+	for i in 0 upto args.count() 'each'
+		var arg = args.get(i)
+		let param = try params.get(i) otherwise panic("params: index out of range")
+		let left = leftOpenBy(p, ms: ms, undecided: undecided, param: param)
+		if arg == ast.noType and not left.isSome() then arg = try spans.get(i) otherwise ast.noType
+		if arg == ast.noType and erasable.contains(param) then arg = p.builtins.erasedTy
 		if arg == ast.noType 'open'
-			checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: code.clone(), msg: "the type argument '{ast.typeEntry(ms.types, reads: p.types, t: try params.get(i) otherwise panic("params: index out of range")).name}' of '{callee}' is fixed neither by the arguments nor by where the result goes: pass an argument whose type names it, use the result where its type is declared (a return, an argument, an assignment), or call it through a typealias of the instance", cause: cause, errs: errs)
-			return filled
+			let name = ast.typeEntry(ms.types, reads: p.types, t: param).name.clone()
+			var literalNote = ""
+			if (try spans.get(i) otherwise ast.noType) != ast.noType then literalNote = " (a literal has no type of its own, and chooses no conformance)"
+			var msg = "the type argument '{name}' of '{callee}' is fixed neither by the arguments nor by where the result goes: pass an argument whose type names it, use the result where its type is declared (a return, an argument, an assignment), or call it through a typealias of the instance"
+			match consumes left 'ambiguous'
+				some(why) then msg = "the type argument '{name}' of '{callee}' is fixed by no argument's type{literalNote}, and {ast.ambiguousConformanceText(p, ms: ms, from: c.modID, subject: nameOfType(p, ms: ms, t: why.subject), ifaceName: nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: why.bound)), first: why.first, second: why.second, what: "where the result goes", fix: "use the result where its type is declared (a return, an argument, an assignment), or pass an argument whose type names '{name}'")}"
+				none then break
+			end 'ambiguous'
+			checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: code.clone(), msg: msg, cause: cause, errs: errs)
+			return args.clone()
 		end 'open'
 		chosen.push(arg)
 	end 'each'
 	return chosen
 end 'inferRest'
+
+// leftOpenBy is the bound among undecided whose associated types name the type parameter param, which two bindings left open.
+function leftOpenBy(p ast.Project, ms ast.ModuleState, undecided Undecideds, param ast.TypeID) returns Option with Undecided
+	for each in undecided 'each'
+		if ast.mentionsType(ms.types, reads: p.types, t: each.bound, target: param) then return Option.some(each.clone())
+	end 'each'
+	return Option.none
+end 'leftOpenBy'
 
 // declares is whether a call of the function is checked now: its signature is known, because this module declares it or
 // because it is built in. Another module may still be declaring its own, so a call into it waits for the verify phase.

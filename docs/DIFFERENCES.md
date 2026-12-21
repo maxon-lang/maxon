@@ -701,7 +701,11 @@
   declares the parameter and passes it on, `interface Sub uses Item extends Walker with Item`. maxon bound each
   associated-type name once, by name, so a second binding of one interface was caught by `E3016` at the method that named it,
   and passed where no requirement did; here an interface's `extends`, a type's conformances that a module sees and a type
-  parameter's bounds reach each interface at one binding, and two reaches that can differ are `E3995` at the declaration.
+  parameter's bounds reach each interface at one binding, and two reaches that can differ are `E3995` at the declaration. maxon refused
+  a type that two modules gave two bindings of one interface anywhere in the program; here a module that declares neither conformance
+  may see both, since each carries its own module's methods, and the program chooses the binding where it names one (a bound, an
+  argument, where a call's result goes, `t as Base with X`): where it names none, no order of modules decides, and the call or the
+  value is `E3179` or `E3941`.
 - `returns borrowed T` (see "Ownership" in SUBSET.md) is minimaxon's: maxon has no function that gives a place instead of a value,
   so a lookup through a function there gives a copy. It is Hylo's `subscript` with only a `let` accessor, written as a
   function and restricted so that it needs no coroutine: the place is returned, never yielded, so no code of the callee

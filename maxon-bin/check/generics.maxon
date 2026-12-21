@@ -224,7 +224,7 @@ function checkInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	// 'extends' clause refused (E2056) binds none of its parent's, which that parent's 'where' then says nothing of.
 	for link in ast.interfaceLinks(ms.types, reads: p.types, iface: iface, bindings: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs)) 'links'
 		if link.bindings.count() != ast.typeEntry(ms.types, reads: p.types, t: link.origin).typeParams.count() then continue 'links'
-		var args = oneType(own)
+		var args = ast.oneType(own)
 		args.append(link.bindings.clone())
 		queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), params: ast.requirementParams(ms.types, reads: p.types, iface: link.origin), args: args)
 	end 'links'
@@ -512,33 +512,6 @@ function requirementText(p ast.Project, ms ast.ModuleState, req ast.Requirement)
 	return "{ast.typeEntry(ms.types, reads: p.types, t: req.iface).name}.{signatureText(p, ms: ms, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).name, isStatic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).isStatic, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params, ret: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retTy, err: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).errTy, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).result, retBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retBrand)}"
 end 'requirementText'
 
-// conformanceTo is the instance of the interface origin that a declaration code in the module from sees says t implements
-// (its own, or an extension's: ast.seenInterfaces), at t's type arguments, or none: one it names, or one that an interface
-// it names extends, bound as that one binds it, where it binds each associated type. The first that reaches iface answers, in the order
-// ast.seenInterfaces gives them: the type's own, then the extensions of the module and of the modules it names. One module's
-// declarations reach each interface at one binding (ast.reachConflict), so within them the first is the only one; where two
-// modules give conformances that bind it otherwise, a bound that names a binding is met by the one that has it
-// (ast.conformanceSource), and a call that infers an associated type from the argument alone takes this order's first.
-function conformanceTo(p ast.Project, mutates ms ast.ModuleState, from diag.ModuleID, t ast.TypeID, iface ast.TypeID) returns ast.TypeID
-	let conforms = ast.seenInterfaces(p, ms: ms, from: from, t: t)
-	for i in 0 upto conforms.count() 'each'
-		if ast.originOf(ms.types, reads: p.types, t: conforms.get(i)) == iface 'hit'
-			return ast.atInstance(ms.types, reads: p.types, instance: t, t: conforms.get(i))
-		end 'hit'
-	end 'each'
-	for i in 0 upto conforms.count() 'inherited'
-		let named = ast.atInstance(ms.types, reads: p.types, instance: t, t: conforms.get(i))
-		let bindings = match consumes ast.ancestorBindings(ms.types, reads: p.types, have: named, want: iface) 'ancestor'
-			some(found) gives found
-			none gives ast.TypeIDList.create(0)
-		end 'ancestor'
-		// An interface that extends iface without binding its associated types is no conformance to an instance of it.
-		let binds = bindings.count() == ast.typeEntry(ms.types, reads: p.types, t: iface).typeParams.count()
-		if binds and ast.reachesInterface(ms.types, reads: p.types, have: named, want: iface) then return ast.instantiateType(ms.types, reads: p.types, origin: iface, args: bindings)
-	end 'inherited'
-	return ast.noType
-end 'conformanceTo'
-
 // sameSpecs is whether two parameter lists take the same types under the same conventions, as maxon matches a conformer's
 // method to a requirement: the names a conformer gives its parameters are its own.
 function sameSpecs(p ast.Project, ms ast.ModuleState, a ast.ParamSpecList, b ast.ParamSpecList) returns bool
@@ -585,6 +558,7 @@ function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	var failedSame = false
 	var judged = ast.StringList.create(0)
 	for i in 0 upto bounds.count() 'each'
+		if bounds.get(i).memberArgs.count() > 0 then continue 'each'
 		if i > 0 and failedSame and bounds.get(i).receiverTy != ast.noType and sameArgument(bounds.get(i), b: bounds.get((i - 1))) 'skipped'
 			continue 'each'
 		end 'skipped'
@@ -601,6 +575,11 @@ function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		end 'bound'
 		failedSame = failedSince(errs, mark: mark)
 	end 'each'
+	for i in 0 upto bounds.count() 'members'
+		if bounds.get(i).memberArgs.count() == 0 then continue 'members'
+		c.boundedFn = bounds.get(i).withinFn
+		requireMemberRegionBounds(c, p: p, ms: ms, bound: bounds.get(i), judged: judged, errs: errs)
+	end 'members'
 	c.boundedFn = ast.noFunc
 	judgeNamedAssociatedBounds(c, p: p, ms: ms, judged: judged, errs: errs)
 end 'verifyBounds'
@@ -700,19 +679,62 @@ function associatedOwner(p ast.Project, ms ast.ModuleState, t ast.TypeID) return
 end 'associatedOwner'
 
 // requireConformerRegionBounds judges an instance over the associated types of an interface, which an extension of the
-// module at wrote, once for each of conformers that implements the interface where the module sees it, at that conformer's
-// binding: an extension of an interface declares its members for each conformer, so each is a written instance of its own,
+// module at wrote, once for each of conformers that implements the interface where the module sees it, at each binding of it
+// that the module sees the conformer given: an extension of an interface declares its members for each conformer, so each is a written instance of its own,
 // and a conformer that binds its own type parameter is judged from its own 'where'.
 function requireConformerRegionBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound ast.AssociatedRegionBound, at diag.ModuleID, conformers ast.TypeIDList, mutates judged ast.StringList, mutates errs diag.ErrorList)
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: bound.iface).typeParams)
 	for conformer in conformers 'conformers'
-		let conformance = conformanceTo(p, ms: ms, from: c.modID, t: conformer, iface: bound.iface)
-		if conformance == ast.noType then continue 'conformers'
-		let arg = ast.substituteType(ms.types, reads: p.types, t: bound.arg, params: params, args: ast.typeArgsOf(ms.types, reads: p.types, t: conformance))
 		let site = conformerSite(p, ms: ms, bound: bound, at: at, conformer: conformer)
-		judgeRegionArgument(c, p: p, ms: ms, word: bound.word, param: bound.param, arg: arg, at: at, off: bound.off, site: site, judged: judged, errs: errs)
+		for binding in ast.seenBindings(p, ms: ms, from: c.modID, t: conformer, origin: bound.iface) 'bindings'
+			let arg = ast.substituteType(ms.types, reads: p.types, t: bound.arg, params: params, args: ast.typeArgsOf(ms.types, reads: p.types, t: binding.reached))
+			judgeRegionArgument(c, p: p, ms: ms, word: bound.word, param: bound.param, arg: arg, at: at, off: bound.off, site: site, judged: judged, errs: errs)
+		end 'bindings'
 	end 'conformers'
 end 'requireConformerRegionBounds'
+
+// requireMemberRegionBounds judges, at the call at bound.off of the method that an extension of an interface adds, each region bound
+// that the extension wrote inside the method over the interface's associated types, at the types the call's receiver binds them
+// to: through a bound, an interface value or a concrete conformer, the judge is the one of the conformers
+// (judgeRegionArgument). It runs after the module's own bounds are published (verifyBounds), and reads the extension's
+// module, which the module names.
+function requireMemberRegionBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound, mutates judged ast.StringList, mutates errs diag.ErrorList)
+	let method = bound.methodFn
+	let iface = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface
+	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: iface).typeParams)
+	var bindings = ast.TypeIDList.create(0)
+	for i in 1 upto bound.memberArgs.count() 'bindings'
+		bindings.push(bound.memberArgs.get(i))
+	end 'bindings'
+	let site = "in the call of '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).name}', "
+	for written in memberRegionBounds(p, ms: ms, method: method) 'written'
+		let arg = ast.substituteType(ms.types, reads: p.types, t: written.arg, params: params, args: bindings)
+		judgeRegionArgument(c, p: p, ms: ms, word: written.word, param: written.param, arg: arg, at: c.modID, off: bound.off, site: site, judged: judged, errs: errs)
+	end 'written'
+end 'requireMemberRegionBounds'
+
+// memberRegionBounds are the region bounds, over the associated types of its interface, that the extension wrote inside the
+// method: those of the tables of the method's module whose place is between the method's first node and its end label.
+function memberRegionBounds(p ast.Project, ms ast.ModuleState, method ast.FuncID) returns ast.AssociatedRegionBoundList
+	var out = ast.AssociatedRegionBoundList.create(0)
+	let home = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).module
+	if home == diag.stdlibID then return out
+	let iface = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface
+	let tree = ast.treeOf(p, ms: ms, module: home)
+	let first = tree.startOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).nodeID)
+	let last = tree.startOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).endNode)
+	if home == ms.module then collectMemberBounds(ms.tables, iface: iface, first: first, last: last, out: out)
+	if home != ms.module then collectMemberBounds(p.moduleAt(ast.modIndex(home)).tables, iface: iface, first: first, last: last, out: out)
+	return out
+end 'memberRegionBounds'
+
+function collectMemberBounds(tables ast.ModuleTables, iface ast.TypeID, first diag.U32, last diag.U32, mutates out ast.AssociatedRegionBoundList)
+	for k in 0 upto tables.partCount() 'parts'
+		for written in tables.associatedBoundsAt(k) 'bounds'
+			if written.iface == iface and written.off >= first and written.off <= last then out.push(written.clone())
+		end 'bounds'
+	end 'parts'
+end 'collectMemberBounds'
 
 // conformerSite is how a report of bound names the member that the extension declares for conformer: the alias
 // `Conformer.Name` where the report points at an alias's name, and the conformer anywhere else in the extension.
@@ -1007,7 +1029,7 @@ function requireDeclared(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if not lookup.isAbsent() 'seen'
 		match consumes lookup 'source'
 			found(conformance) then requireParamConditions(c, p: p, ms: ms, off: off, arg: arg, conditions: conformance.conditions, inFn: inFn, errs: errs)
-			ambiguous(first, second) then failAmbiguousConformance(c, p: p, off: off, typeName: nameOfType(p, ms: ms, t: arg), ifaceName: spelled(c, p: p, ms: ms, iface: iface), first: first, second: second, errs: errs)
+			ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: off, subject: nameOfType(p, ms: ms, t: arg), ifaceName: spelled(c, p: p, ms: ms, iface: iface), first: first, second: second, what: "the bound", fix: "bound '{nameOfType(p, ms: ms, t: param)}' at one binding, '{nameOfType(p, ms: ms, t: param)} implements {reachedName(c, p: p, ms: ms, conformance: first)}'", errs: errs)
 			absent then panic("check: a conformance that was seen is absent")
 		end 'source'
 		return
@@ -1017,9 +1039,9 @@ function requireDeclared(mutates c Checker, p ast.Project, mutates ms ast.Module
 		return
 	end 'refused'
 	let names = BoundNames.of(p, ms: ms, arg: arg, param: param, iface: iface)
-	let declared = conformanceTo(p, ms: ms, from: c.modID, t: arg, iface: ast.originOf(ms.types, reads: p.types, t: iface))
+	let declared = ast.seenBindings(p, ms: ms, from: c.modID, t: arg, origin: ast.originOf(ms.types, reads: p.types, t: iface))
 	// One that binds what the bound does is an extension's that holds only where its 'where' is met (conditionUnmet).
-	if declared != ast.noType and not ast.sameType(ms.types, reads: p.types, a: declared, b: iface) 'disagrees'
+	if declared.count() > 0 and not bindsAs(p, ms: ms, bindings: declared, iface: iface) 'disagrees'
 		failBindingDisagrees(c, p: p, ms: ms, off: off, arg: arg, declared: declared, iface: iface, param: param, errs: errs)
 		return
 	end 'disagrees'
@@ -1046,7 +1068,7 @@ function unseenConformanceText(c Checker, p ast.Project, ms ast.ModuleState, arg
 	let missing = missingMethods(c, p: p, ms: ms, t: arg, iface: iface)
 	let typeModule = ast.declaringModuleIn(ms.types, reads: p.types, t: orig)
 	if typeModule == c.modID then return "{head}: declare '{declarationWord(p, ms: ms, t: arg)} {ast.typeEntry(ms.types, reads: p.types, t: orig).name} implements {spelled(c, p: p, ms: ms, iface: iface)}'{missing}"
-	var declarers = oneType(orig)
+	var declarers = ast.oneType(orig)
 	declarers.push(ast.originOf(ms.types, reads: p.types, t: iface))
 	var homes = ast.StringList.create(0)
 	for home in declarers 'homes'
@@ -1057,8 +1079,20 @@ function unseenConformanceText(c Checker, p ast.Project, ms ast.ModuleState, arg
 	end 'homes'
 	var elsewhere = ""
 	if homes.count() > 0 then elsewhere = ", or the conformance in {homes.joined(separator: ", or in ")}"
-	return "{head}, and {ast.describeModule(p, modID: c.modID)}, which decides it, sees no declaration that says so: declare 'extension {qualifiedName(c, p: p, ms: ms, t: orig)} implements {spelled(c, p: p, ms: ms, iface: iface)}' there{missing}{elsewhere}"
+	return "{head}, and {ast.describeModule(p, modID: c.modID)}, which decides it, sees no declaration that says so: declare 'extension {qualifiedName(c, p: p, ms: ms, t: orig)} implements {spelled(c, p: p, ms: ms, iface: iface)}' there{missing}{elsewhere}{orphanClauses(c, p: p, ms: ms, arg: arg, iface: iface)}"
 end 'unseenConformanceText'
+
+// orphanClauses name each extension that says arg implements iface in a module the deciding module names, which holds in that
+// module alone: an orphan's conformance is its module's, since it declares neither the type nor the interface.
+function orphanClauses(c Checker, p ast.Project, ms ast.ModuleState, arg ast.TypeID, iface ast.TypeID) returns String
+	var out = ""
+	for orphan in ast.conformsSeen(p, ms: ms, from: c.modID, t: arg, orphans: true) 'orphans'
+		if not ast.reachesInterface(ms.types, reads: p.types, have: orphan.conform.iface, want: ast.originOf(ms.types, reads: p.types, t: iface)) then continue 'orphans'
+		let home = p.moduleAt(ast.modIndex(orphan.module)).display()
+		out = "{out}, and the extension in module {home} that says so holds in {home} alone, since {home} declares neither '{ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: arg)).name}' nor '{ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: orphan.conform.iface)).name}'"
+	end 'orphans'
+	return out
+end 'orphanClauses'
 
 // authorsModule is whether the program's author writes the module: not the library's or the runtime's.
 function authorsModule(p ast.Project, module diag.ModuleID) returns bool
@@ -1088,24 +1122,45 @@ function requireInstanceBound(mutates c Checker, p ast.Project, mutates ms ast.M
 	requireConforms(c, p: p, ms: ms, off: off, arg: held, iface: want, param: bound.paramTy, inFn: inFn, errs: errs)
 end 'requireInstanceBound'
 
-// failAmbiguousConformance refuses a type argument that two declarations the module sees say implements the interface.
-function failAmbiguousConformance(c Checker, p ast.Project, off diag.U32, typeName String, ifaceName String, first ast.Conformance, second ast.Conformance, mutates errs diag.ErrorList)
-	checkFail(c.modID, off: off, code: diag.errAmbiguousConformance, msg: ast.ambiguousConformanceText(p, from: c.modID, typeName: typeName, ifaceName: ifaceName, first: first, second: second), errs: errs)
+// bindsAs is whether one of the bindings that the declarations seen give is the instance iface.
+function bindsAs(p ast.Project, ms ast.ModuleState, bindings ast.ConformanceList, iface ast.TypeID) returns bool
+	for binding in bindings 'each'
+		if ast.sameType(ms.types, reads: p.types, a: binding.reached, b: iface) then return true
+	end 'each'
+	return false
+end 'bindsAs'
+
+// reachedName is how code in this module writes the instance of an interface that a conformance reaches: empty where it
+// reaches none.
+function reachedName(c Checker, p ast.Project, ms ast.ModuleState, conformance ast.Conformance) returns String
+	if conformance.reached == ast.noType then return ""
+	return spelled(c, p: p, ms: ms, iface: conformance.reached)
+end 'reachedName'
+
+// failAmbiguousConformance refuses a type argument that two declarations the module sees say implements the interface, at one
+// binding or at two: what the code names the binding by (the bound, the call, the type it is put in) and fix, which names
+// one, say the refusal at two (ast.ambiguousConformanceText).
+function failAmbiguousConformance(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, subject String, ifaceName String, first ast.Conformance, second ast.Conformance, what String, fix String, mutates errs diag.ErrorList)
+	checkFail(c.modID, off: off, code: diag.errAmbiguousConformance, msg: ast.ambiguousConformanceText(p, ms: ms, from: c.modID, subject: subject, ifaceName: ifaceName, first: first, second: second, what: what, fix: fix), errs: errs)
 end 'failAmbiguousConformance'
 
-// failBindingDisagrees refuses a type argument whose declaration implements the bound's interface, but binds one of its
-// associated types otherwise than the bound says.
-function failBindingDisagrees(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, arg ast.TypeID, declared ast.TypeID, iface ast.TypeID, param ast.TypeID, mutates errs diag.ErrorList)
+// failBindingDisagrees refuses a type argument whose declarations implement the bound's interface, but bind one of its
+// associated types otherwise than the bound says: each binding the declarations give is named.
+function failBindingDisagrees(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, arg ast.TypeID, declared ast.ConformanceList, iface ast.TypeID, param ast.TypeID, mutates errs diag.ErrorList)
 	let orig = ast.originOf(ms.types, reads: p.types, t: iface)
+	let first = (try declared.get(0) otherwise panic("check: a binding disagreement of no binding")).reached
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs.count() 'each'
 		let claimed = ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgAt(i)
-		let supplied = ast.typeEntry(ms.types, reads: p.types, t: declared).typeArgAt(i)
-		if claimed != supplied 'differs'
-			let associated = ast.typeEntry(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: orig).typeParamAt(i)).name.clone()
-			let msg = diag.boundBindingDisagrees(ast.typeParamOwnerName(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, param: param), param: nameOfType(p, ms: ms, t: param), claimed: nameOfType(p, ms: ms, t: iface), argName: nameOfType(p, ms: ms, t: arg), interfaceName: ast.typeEntry(ms.types, reads: p.types, t: orig).name, associated: associated, supplied: nameOfType(p, ms: ms, t: supplied))
-			checkFail(c.modID, off: off, code: diag.errBoundBindingDisagrees, msg: msg, errs: errs)
-			return
-		end 'differs'
+		if claimed == ast.typeEntry(ms.types, reads: p.types, t: first).typeArgAt(i) then continue 'each'
+		var supplied = ast.StringList.create(0)
+		for binding in declared 'bindings'
+			let named = nameOfType(p, ms: ms, t: ast.typeEntry(ms.types, reads: p.types, t: binding.reached).typeArgAt(i))
+			if not supplied.contains(named) then supplied.push(named)
+		end 'bindings'
+		let associated = ast.typeEntry(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: orig).typeParamAt(i)).name.clone()
+		let msg = diag.boundBindingDisagrees(ast.typeParamOwnerName(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, param: param), param: nameOfType(p, ms: ms, t: param), claimed: nameOfType(p, ms: ms, t: iface), argName: nameOfType(p, ms: ms, t: arg), interfaceName: ast.typeEntry(ms.types, reads: p.types, t: orig).name, associated: associated, supplied: supplied.joined(separator: "' and '"))
+		checkFail(c.modID, off: off, code: diag.errBoundBindingDisagrees, msg: msg, errs: errs)
+		return
 	end 'each'
 	panic("'{nameOfType(p, ms: ms, t: arg)}' binds what '{nameOfType(p, ms: ms, t: iface)}' does, yet does not implement it")
 end 'failBindingDisagrees'

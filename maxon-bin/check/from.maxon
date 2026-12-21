@@ -201,13 +201,18 @@ function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.
 			none then break
 		end 'elementParam'
 		let mark = errs.count()
-		args = inferRest(c, p: p, ms: ms, node: e, callee: "{name}.{LanguageMember.literalInit.written()}", params: generics, args: args, spans: openArgs(generics.count()), result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).retTy, erasable: ast.TypeIDList.create(0), code: diag.errCannotInfer, cause: diag.ErrorCause.none, errs: errs)
+		unifyExpected(c, p: p, ms: ms, params: generics, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).retTy, args: args)
+		args = inferRest(c, p: p, ms: ms, node: e, callee: "{name}.{LanguageMember.literalInit.written()}", params: generics, args: args, spans: openArgs(generics.count()), undecided: Undecideds.create(0), erasable: ast.TypeIDList.create(0), code: diag.errCannotInfer, cause: diag.ErrorCause.none, errs: errs)
 		if failedSince(errs, mark: mark) then return ast.noType
 		made = instantiateGeneric(c, p: p, ms: ms, off: off, orig: ty, args: args, errs: errs)
 		if made == ast.noType then return ast.noType
 	end 'bare'
 	let given = ast.substituteSpecs(ms.types, reads: p.types, specs: specs, params: generics, args: args)
-	let conformance = conformanceTo(p, ms: ms, from: c.modID, t: made, iface: ast.originOf(ms.types, reads: p.types, t: declared))
+	let conformance = match consumes ast.settledBinding(ast.seenBindings(p, ms: ms, from: c.modID, t: made, origin: ast.originOf(ms.types, reads: p.types, t: declared))) 'binding'
+		found(only) gives only.reached
+		absent gives panic("check: a type that implements the array-literal interface binds none of its associated types")
+		ambiguous(_, _) gives panic("check: a type that implements the array-literal interface at two bindings was refused (E3995)")
+	end 'binding'
 	let want = instantiateOver(c, p: p, ms: ms, off: off, orig: p.builtins.arrayOrigin, arg: ast.typeArgAt(ms.types, reads: p.types, t: conformance, index: 0), errs: errs)
 	if (try given.get(0) otherwise panic("given: index out of range")).ty != want 'otherElement'
 		failAt(c, p: p, ms: ms, node: head, code: diag.errTypeMismatch, msg: "'{name}.{LanguageMember.literalInit.written()}' takes '{nameOfType(p, ms: ms, t: (try given.get(0) otherwise panic("given: index out of range")).ty)}', where 'implements {arrayLiteralInterface}' states '{nameOfType(p, ms: ms, t: want)}'", errs: errs)

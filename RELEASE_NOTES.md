@@ -15,6 +15,16 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- A call, a value or a bound that meets a type which the conformances a module sees give two bindings of one interface
+  (`Left with String` from one module, `Right with Integer` from another, both reaching `Base`) no longer takes the binding of the
+  first module visited. A call that infers an associated type from such an argument alone (`pick(t)` over
+  `where T implements Base with X`) is `E3179`, where it silently took one module's binding, unless where its result goes
+  (`want(pick(t))`, an assignment to a declared type) or an argument names the binding, which a call that was `E3005` now takes;
+  a value put in an interface instance that two bindings both widen to, a bare `t as Base` and a method that an extension of the
+  interface adds, called on the concrete type, are `E3941`; a bound that names neither binding is `E3133` naming both; and the
+  region bounds of an extension of the interface are judged at each binding the module sees, and at each call of its methods through a bound or an interface value (`E3215`), and a typealias that two bindings give two types is `E3941` at its use.
+  Fix: name the binding where the call, the value or the method is written: use the result where its type is declared,
+  `(t as Base with Integer).again()`, or an argument whose type names the associated type.
 - `X509.parse` accepts a certificate whose public key it does not verify by, as it accepts one whose signature algorithm it does not
   verify by: `X509KeyAlgorithm` gains `unknown`, for an elliptic curve other than P-256 and P-384 (P-521, which some of the system's
   roots hold), DSA and any other key algorithm, where such a certificate failed with `X509Error.unsupportedAlgorithm`. Checking a

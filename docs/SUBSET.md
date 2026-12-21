@@ -1225,8 +1225,13 @@ end 'wrap'
   that literals fixed, joins the span (`pick(n, b: 1)` over an `n` of `int(1 to 2)` gives `int(1 to 2)`, and
   `larger(larger(3, b: 9), b: 5)` gives `int(3 to 9)`); a named alias still fixes `T` itself. Literals of no common word
   (`-1` beside `u64.max`), integers beside floats, and a parameter that another argument reaches inside its type (a
-  closure's parameter over a literal array), fix nothing. With nothing else to go by the call is `E3179` (`E3162`
-  for a static called through a generic type's bare name). A static called through the bare name (`Box.probe()`) may leave
+  closure's parameter over a literal array), fix nothing. A type parameter that a bound binds an associated type to
+  (`where T implements Base with X`) is fixed by the conformances the call's module sees of the argument's type, when they
+  give one binding that agrees with the arguments already fixed; where two modules give it two, the bound leaves `X` open, and where
+  the result goes, or an argument whose type names it, fixes it, and a bare literal never chooses between the two. The
+  order is the arguments, the bounds, where the result goes and the bounds again, so the order of the `where` clauses never decides.
+  With nothing else to go by the call is `E3179` (`E3162`
+  for a static called through a generic type's bare name), and where two bindings are the reason it names both. A static called through the bare name (`Box.probe()`) may leave
   a parameter of its type open where its signature never names it: the parameter is erased (`Builtins.erasedTy`), its
   bounds are not asked, and the one instance made at it is linked once as any instance is. Where the instance is found
   (`ir.requireErasable`) the body is judged, as maxon judges a static that needs a layout descriptor the bare base cannot
@@ -1769,7 +1774,11 @@ each module sees its own methods for the interface they share. A type that two m
 interface at two bindings (`Left with String`, `Right with Integer`, both reaching `Base`) is no refusal where a third module sees
 both, since each conformance carries its own module's methods and a bound or a value that names one binding of `Base` is met by the
 conformance that has it; a module whose own extension meets the other, by naming its module, reaches `Base` at two bindings and is
-`E3995` at that extension. An instance is its generic, its type arguments and the module of each conformance
+`E3995` at that extension. Where the third module names no binding, no order of modules chooses one: a value put in an
+interface instance that two bindings both widen to (`t as Base with Shape`), a bare `t as Base` and a method that an
+extension of `Base` adds, called on the concrete type (`t.again()`), are `E3941` at the site, which says to name one
+(`(t as Base with Integer).again()`); a call whose type argument two bindings leave open is `E3179`; a bound that names
+neither is `E3133` naming each binding; a typealias that extensions of two interfaces declare for the type, which two bindings give two types, is `E3941` at its use; and the region bounds of an extension of the interface are judged at each binding the module sees, and at each call of its methods, through a bound or an interface value too, at the binding the receiver gives (`E3215` at the call). An extension's conformance that has a `where` gives a binding only where its type arguments meet it. An instance is its generic, its type arguments and the module of each conformance
 it was given: two modules that instantiate one generic at one type with conformances of their own get an instance
 each, with a link name each (see "Link names" in COMPILER.md), and with one conformance they share it. A conformance of a
 generic type carries the conformances of its type arguments that its methods need, as Swift's witness tables and Go's

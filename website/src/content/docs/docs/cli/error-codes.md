@@ -1166,7 +1166,7 @@ The compiler reports it as:
 
 ### E3179 — `genericTypeParameterNotInferable`
 
-A type parameter of a generic function is fixed by no argument.
+A type parameter of a generic function is fixed by no argument and not by where the result goes, or the conformances a module sees bind it two ways and neither chooses.
 
 The compiler reports it as:
 
@@ -1428,7 +1428,7 @@ A raw value, or the literal that names a case, is a string with an interpolated 
 
 ### E3941 — `ambiguousConformance`
 
-Two declarations that a module sees say one type implements one interface.
+Two declarations that a module sees say one type implements one interface, or at two bindings of its associated types where the code names neither.
 
 ### E3942 — `ambiguousExtension`
 
