@@ -3949,15 +3949,20 @@ end 'endHold'
 		// one buffer, since an allocation for each is memory traffic the listing is held not to make. A child that has ended and that
 		// nothing has waited for is a zombie, which the system answers for only when asked to include zombies, and else says is gone.
 		function stateIn(pid Count, info Count) returns Byte
-			var state = 0 as Byte
 			enterBlocking()
-			let read = intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: shortInfoFlavor, arg3: includeZombies, arg4: info, arg5: shortInfoBytes))
+			let state = stateUnbracketed(pid, info: info)
 			exitBlocking()
-			if read == shortInfoBytes 'read'
-				state = try __Raw.loadWord32(info, offset: shortInfoStatusOffset) as Byte otherwise 0
-			end 'read'
 			return state
 		end 'stateIn'
+
+		// stateUnbracketed is stateIn's read outside the blocking call's bracket, which SIGQUIT's handler makes (dumpWatched), as Go's
+		// sighandler makes its system calls without entersyscall: the handler may run on a thread whose green thread it interrupted, and
+		// the bracket's exit there would stop that thread at the dump's own freeze (freezeStop), with the dump unwritten.
+		function stateUnbracketed(pid Count, info Count) returns Byte
+			let read = intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: shortInfoFlavor, arg3: includeZombies, arg4: info, arg5: shortInfoBytes))
+			if read != shortInfoBytes then return 0
+			return try __Raw.loadWord32(info, offset: shortInfoStatusOffset) as Byte otherwise 0
+		end 'stateUnbracketed'
 
 		// stateOf is the state of the process of an id, or 0 where no process has it, for a caller that asks once.
 		function stateOf(pid Count) returns Byte

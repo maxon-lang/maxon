@@ -432,7 +432,11 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 	end 'alone' else if line == runsManualDirective 'manual'
 		expect.manual = true
 	end 'manual' else if line.startsWith(unsupportedTargetsPrefix) 'targets'
-		expect.unsupportedTargets = trimSpace(afterPrefix(line, prefix: unsupportedTargetsPrefix)).clone()
+		let value = trimSpace(afterPrefix(line, prefix: unsupportedTargetsPrefix))
+		match consumes targetListFault(value) 'fault'
+			some(reason) then expect.refusals.push("{file}: {unsupportedTargetsPrefix} {reason}")
+			none then expect.unsupportedTargets = value.clone()
+		end 'fault'
 	end 'targets' else if line.startsWith(hostPrefix) 'host'
 		let value = trimSpace(afterPrefix(line, prefix: hostPrefix))
 		match hostCapabilityNamed(value) 'capability'
@@ -475,27 +479,44 @@ end 'mentionsConcurrency'
 // source files as it loads them, then every other file of Maxon text below it. A project whose walk errs refuses has its
 // directives unread.
 function readExpectation(program String, mutates errs diag.ErrorList) returns Expectation
-	var expect = Expectation.new()
-	var stdout = ByteArray.create(0)
-	var stdin = ByteArray.create(0)
-	expect.isProject = project.isDirectoryPath(program)
+	let isProject = project.isDirectoryPath(program)
 	var files = programFiles(program, errs: errs)
-	if errs.count() > 0 then return expect
-	if expect.isProject 'unloaded'
+	if errs.count() > 0 'refused'
+		var unread = Expectation.new()
+		unread.isProject = isProject
+		return unread
+	end 'refused'
+	if isProject 'unloaded'
 		var below = ast.StringList.create(0)
 		addMaxonTextBelow(program, found: below)
 		for file in below 'below'
 			if not files.contains(file) then files.push(file.clone())
 		end 'below'
 	end 'unloaded'
+	var texts = ast.StringList.create(0)
 	for file in files 'files'
-		applyDirectives(expect, stdout: stdout, stdin: stdin, text: readText(file), file: file)
+		texts.push(readText(file))
+	end 'files'
+	return directivesOf(files, texts: texts, isProject: isProject)
+end 'readExpectation'
+
+// directivesOf is what the directive lines of the files of one program, whose texts are texts in the order of files, say: the one
+// reader of a program's directives, which the runner, the commands that read a program as it does (corpusTargetsOf) and the staged
+// programs of a spec run (compilesCleanOn) all ask.
+function directivesOf(consumes files ast.StringList, texts ast.StringList, isProject bool) returns Expectation
+	var expect = Expectation.new()
+	var stdout = ByteArray.create(0)
+	var stdin = ByteArray.create(0)
+	expect.isProject = isProject
+	for i in 0 upto files.count() 'files'
+		let text = try texts.get(i) otherwise panic("test: a program's file has no text")
+		applyDirectives(expect, stdout: stdout, stdin: stdin, text: text, file: files.get(i))
 	end 'files'
 	expect.stdout = String.from(stdout)
 	expect.stdin = String.from(stdin)
 	expect.files = files
 	return expect
-end 'readExpectation'
+end 'directivesOf'
 
 // applyDirectives adds what each line of text, the text of file, says to the expectation.
 function applyDirectives(mutates expect Expectation, mutates stdout ByteArray, mutates stdin ByteArray, text String, file String)
@@ -505,15 +526,69 @@ function applyDirectives(mutates expect Expectation, mutates stdout ByteArray, m
 	end 'lines'
 end 'applyDirectives'
 
+// corpusRunsOn is whether a program with these directives does not name target among its unsupported ones: what the program's own
+// marker decides of a run on target, which `lint` and `fix` (corpusTargetsOf) read as the runner (stageProgram) does. The runner
+// skips more, by the host it runs on (a host capability the program needs, the IR claims of a program of tests/ir and a command
+// case, which only the host's own run holds), and those skips are no part of this: every host covers its own.
+function corpusRunsOn(expect Expectation, target ast.Target) returns bool
+	return not listsTarget(expect.unsupportedTargets, target: target.name())
+end 'corpusRunsOn'
+
 // compilesCleanOn is whether the corpus compiles the program of one file whose text is text, at file, on target and expects
 // no compile error of it: one that names no expect-error, does not name target among its unsupported ones and is no command case.
 function compilesCleanOn(text String, file String, target ast.Target) returns bool
-	var expect = Expectation.new()
-	var stdout = ByteArray.create(0)
-	var stdin = ByteArray.create(0)
-	applyDirectives(expect, stdout: stdout, stdin: stdin, text: text, file: file)
-	return expect.errors.isEmpty() and not expect.buildCase and not listsTarget(expect.unsupportedTargets, target: target.name())
+	var files = ast.StringList.create(0)
+	files.push(file.clone())
+	var texts = ast.StringList.create(0)
+	texts.push(text.clone())
+	let expect = directivesOf(files, texts: texts, isProject: false)
+	return expect.errors.isEmpty() and not expect.buildCase and corpusRunsOn(expect, target: target)
 end 'compilesCleanOn'
+
+// CorpusTargets are the targets that a command which reads a program as the corpus does checks it for, or the refusal of the
+// program's directives.
+union CorpusTargets
+	runs(targets ast.TargetList)
+	refused(refusal projectfile.Refusal)
+end 'CorpusTargets'
+
+// isCorpusCase is whether the corpus runs the path as a case of its own: a file below the home's tests, or a directory that is
+// one of the projects of its modules, whose directives are those of every file of the project.
+function isCorpusCase(home ast.Home, path String) returns bool
+	return match home.tests 'tests'
+		some(tests) gives isCaseBelow(tests, path: path)
+		none gives false
+	end 'tests'
+end 'isCorpusCase'
+
+function isCaseBelow(tests String, path String) returns bool
+	let rest = match consumes project.placeBelow(path, dir: tests) 'below'
+		some(found) gives found
+		none gives ""
+	end 'below'
+	if rest.isEmpty() then return false
+	if not project.isDirectoryPath(path) then return true
+	let names = FilePath.toSlash(rest).split("/")
+	return names.count() == 2 and names.first() == modulesDir
+end 'isCaseBelow'
+
+// corpusTargetsOf are the targets that the corpus runs the program at path, a file or a project's directory, on, in the order of the
+// compiler's, from the directives that readExpectation reads of it: every one for a program outside the home's corpus, which no
+// directive binds. A directive that the reader refuses, which fails the program's test in the runner, is refused here.
+function corpusTargetsOf(home ast.Home, path String) returns CorpusTargets
+	let known = ast.knownTargets()
+	if not isCorpusCase(home, path: path) then return CorpusTargets.runs(known)
+	var errs = diag.ErrorList.create(0)
+	let expect = readExpectation(path, errs: errs)
+	if errs.count() > 0 then return CorpusTargets.refused(projectfile.Refusal.coded(errs, text: ""))
+	if expect.refusals.count() > 0 then return CorpusTargets.refused(projectfile.Refusal.coded(diag.ErrorList.create(0), text: expect.refusals.joined(separator: newlineText)))
+	var runs = ast.TargetList.create(0)
+	for target in known 'known'
+		if corpusRunsOn(expect, target: target) then runs.push(target.clone())
+	end 'known'
+	if runs.isEmpty() then panic("test: {path} lists every target as unsupported, which its directives' reader refuses")
+	return CorpusTargets.runs(runs)
+end 'corpusTargetsOf'
 
 // programFiles are the files of the program at path: the source files of a project's directory, in the order of its load, which
 // refuses in errs what the load would, or the file itself.
@@ -1250,7 +1325,7 @@ function stageProgram(shared SharedRuntime, job CorpusJob, index Count, exe Stri
 	// Before the target's skip, since the tally counts a program skipped for the host apart by the same test (CorpusTally.take).
 	let lacked = options.honours.hostSkipOf(job.expect.hosts)
 	if lacked.isSome() then return Staged.done(TestResult.unsupported(lacked.unwrap()))
-	if listsTarget(job.expect.unsupportedTargets, target: options.target.name()) 'unsupported'
+	if not corpusRunsOn(job.expect, target: options.target) 'unsupported'
 		return Staged.done(TestResult.unsupported("unsupported on {options.target.name()}"))
 	end 'unsupported'
 	if job.expect.irTier and options.target.name() != hostTarget().name() 'foreign'

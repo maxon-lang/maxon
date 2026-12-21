@@ -68,8 +68,8 @@ let specsLane = "specs"
 
 let nativeLane = "native"
 
-// wasmLane holds the step that holds the spec tests of wasm32-wasi to its own list of passes, run by the vendored wasmtime: the part
-// wasm, which one row of targets.tsv gives to its jobs.
+// wasmLane holds the steps of wasm32-wasi: the whole corpus compiled for it, and its spec tests held to their own list of passes, run
+// by the vendored wasmtime: the part wasm, which one row of targets.tsv gives to its jobs.
 let wasmLane = "wasm"
 
 let behavioursSuffix = "-behaviours"
@@ -84,12 +84,16 @@ let specsUnsharedStep = "specs unshared"
 
 let specsUnsharedPrefix = "specs unshared: "
 
-// specsOnWasmStep is the step of the wasm lane.
+// specsOnWasmStep is the step of the wasm lane that runs the spec tests.
 let specsOnWasmStep = "specs on wasm32-wasi"
 
-// wasmSpecsTarget is the target of the wasm lane's spec tests, and wasmtimeTool the vendored tool that runs its executables, which
+// corpusCompilesForWasmStep is the step of the wasm lane that compiles the whole corpus, running none of it: the focused gate's
+// `wasm cases` compile the cases a change touches.
+export let corpusCompilesForWasmStep = "corpus compiles for wasm32-wasi"
+
+// wasmTarget is the target of the wasm lane, and wasmtimeTool the vendored tool that runs its executables, which
 // tools/scripts/fetch-vendor.sh places in vendor/ for the host.
-let wasmSpecsTarget = "wasm32-wasi"
+export let wasmTarget = "wasm32-wasi"
 
 let wasmtimeTool = "wasmtime"
 
@@ -334,6 +338,7 @@ union Work
 	selftestOn(target String)
 	corpusOn(target String)
 	behavioursOn(target String)
+	corpusCompilesForWasm
 	specsOnWasm
 	memcheck
 
@@ -380,6 +385,7 @@ union Work
 			stdlibCompilesFor or
 			corpusOn or
 			behavioursOn or
+			corpusCompilesForWasm or
 			specsOnWasm or
 			memcheck gives false
 		end 'work'
@@ -508,6 +514,9 @@ export type Suite
 			all.push(Step.make("corpus on {t}", lane: t, work: Work.corpusOn(t.clone())))
 			all.push(Step.make("behaviours on {t}", lane: "{t}{behavioursSuffix}", work: Work.behavioursOn(t.clone())))
 		end 'others'
+		// A case marked unsupported on wasm32-wasi is left out of the corpus's compile for it, so a marker stays true only while the
+		// whole corpus is compiled for the target: the focused gate compiles the cases a change touches (`wasm cases`).
+		all.push(Step.make(corpusCompilesForWasmStep, lane: wasmLane, work: Work.corpusCompilesForWasm))
 		// wasm32-wasi's executables run on every host that has the vendored wasmtime, which the step fetches: the spec tests are held
 		// to the list of the target, as the others are to passed.txt.
 		all.push(Step.make(specsOnWasmStep, lane: wasmLane, work: Work.specsOnWasm))
@@ -583,6 +592,7 @@ export type Suite
 			selftestOn(t) then try self.otherSelftest(t)
 			corpusOn(t) then try self.otherCorpus(t)
 			behavioursOn(t) then try self.otherBehaviours(t)
+			corpusCompilesForWasm then try self.compilesCorpusFor(wasmTarget)
 			specsOnWasm then try self.specsOnWasm()
 			memcheck then try Memcheck.run(self)
 		end 'work'
@@ -683,15 +693,21 @@ export type Suite
 	// should.
 	function compilesFor(t String) throws sys.Failure
 		let flags = compileOnlyFlags(t)
-		var corpus = words("corpus")
-		corpus.append(flags.clone())
-		try self.compile(self.withTestArgs(corpus))
+		try self.compilesCorpusFor(t)
 		try self.compileUnits(try crossUnits(root), t: t)
 		if not specsCompiledFor(host.target).holds(t) then return
 		var specRun = words("spec-test specs")
 		specRun.append(flags.clone())
 		try self.compile(specRun)
 	end 'compilesFor'
+
+	// compilesCorpusFor compiles the corpus for the target and runs none: the runner leaves out a case that lists the target in its
+	// unsupported targets.
+	function compilesCorpusFor(t String) throws sys.Failure
+		var corpus = words("corpus")
+		corpus.append(compileOnlyFlags(t))
+		try self.compile(self.withTestArgs(corpus))
+	end 'compilesCorpusFor'
 
 	// compileUnits compiles each unit for the target, and runs none.
 	function compileUnits(units TargetUnits, t String) throws sys.Failure
@@ -821,7 +837,7 @@ export type Suite
 	// fetch-vendor.sh does nothing for where it has the pinned version.
 	function specsOnWasm() throws sys.Failure
 		_ = try sys.capture(root, env: sys.noEnvironment(), name: try hosts.bashProgram(root), args: [fetchVendorScript, wasmtimeTool])
-		try specs.requiredOn(root, compiler: compiler, target: wasmSpecsTarget)
+		try specs.requiredOn(root, compiler: compiler, target: wasmTarget)
 	end 'specsOnWasm'
 
 	// otherCorpus runs the corpus for another target that the host runs.

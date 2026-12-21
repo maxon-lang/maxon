@@ -1,0 +1,52 @@
+// SIGQUIT's dump names each event entry in use, and of the entry of a child the program started, what a look at the child finds: here
+// a child of this program that runs until its input ends, which the program never closes. Main, pinned to the main thread, which
+// SIGQUIT comes to, sends itself `quit`, so the handler writes the dump on a thread that runs a green thread, and its look at the
+// child calls nothing that a blocking call's bracket would stop for good at the dump's freeze: the dump reaches its end and the
+// program ends with 2. The child's input ends with the program, and with it the child. A program waits for that end in a sleep that
+// outlasts the test's deadline, so that only the dump ends it, however late; one whose dump stops partway is ended by the deadline.
+// native-only: streams
+// unsupported-targets: x64-windows, wasm32-wasi
+// deadline-ms: 60000
+// expect-exit: 2
+// expect-stderr: maxon: SIGQUIT: runtime state
+// expect-stderr: : process, read
+// expect-stderr: , child running
+// expect-stderr: maxon: SIGQUIT: end of runtime state
+
+let idleMs = 60000 as Milliseconds
+
+// child reads its standard input to the end, which is the end of the program that started it.
+function child() returns ExitCode
+	var input = Console.stdin()
+	_ = try input.readToEnd() otherwise return 1
+	return 0
+end 'child'
+
+function spawnChild() returns StreamingSubprocess
+	let own = try Process.executablePath() otherwise panic("this program's path is known")
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	return try StreamingSubprocess.spawn(Executable.path(own), arguments: arguments) otherwise panic("the child starts")
+end 'spawnChild'
+
+function signalSelf(signal Signal) returns bool
+	let own = try Process.open(Process.id()) otherwise return false
+	let sent = sendTo(own, signal: signal)
+	own.close()
+	return sent
+end 'signalSelf'
+
+function sendTo(handle ProcessHandle, signal Signal) returns bool
+	try handle.signal(signal) otherwise return false
+	return true
+end 'sendTo'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return child()
+	if not Scheduler.pinToMachine() then panic("no machine to pin to")
+	var running = spawnChild()
+	if not signalSelf(Signal.quit) then panic("the program could not send itself quit")
+	sleep(idleMs)
+	running.release()
+	panic("the program outlived its dump")
+end 'main'

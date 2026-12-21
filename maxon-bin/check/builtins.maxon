@@ -77,17 +77,17 @@ end 'checkRawCallImportArgs'
 let componentSignatureForm = "<core types of its parameters> -> <core types of its results>"
 
 // refusesUnlistedImport refuses (E3993) a library function that the target's system has no import row for, and a variadic one
-// given fewer words than its fixed ones: the executable imports only the rows of maxon-bin/backend/abi.tsv.
+// given fewer words than its fixed ones, and a function of a component given other words than its signature takes: the executable imports only the rows of the system's import table.
 function refusesUnlistedImport(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
 	let name = try ordered.get(0) otherwise panic("ordered: index out of range")
 	let text = literalText(ms, node: name)
 	let words = try ordered.count() - 1 otherwise panic("ordered: a call of callImport has no name")
 	let sought = text.clone()
 	if p.systemAnswerBy(c.reads, test: function(each ast.TargetSystem) gives importTakes(each, name: sought, words: words)) then return
-	if trapsWhereUnlowered(c, p: p) then return
 	let system = p.targetReadBy(c.reads).system
 	let row = ast.hostImportNamed(system, name: text)
 	if not row.isSome() 'unlisted'
+		if trapsWhereUnlowered(c, p: p) then return
 		var variadic = ""
 		if system == ast.TargetSystem.macos then variadic = " (the number of its fixed words in place of '-' for a variadic function)"
 		var signature = "-"
@@ -95,21 +95,39 @@ function refusesUnlistedImport(mutates c Checker, p ast.Project, ms ast.ModuleSt
 		failAt(c, p: p, ms: ms, node: name, code: diag.errHostImport, msg: "'{text}' has no import row for {ast.systemName(system)}: add the row 'import<tab>{system.name}<tab>{text}<tab>-<tab>{signature}' to maxon-bin/backend/abi.tsv{variadic}, then run 'gate generate'", errs: errs)
 		return
 	end 'unlisted'
-	let fixed = ast.hostImportFixed(row.unwrap())
-	if fixed.isSome() and words < fixed.clone().unwrap() 'short'
-		let least = fixed.unwrap()
-		failAt(c, p: p, ms: ms, node: call, code: diag.errHostImport, msg: "'{text}' is variadic with {least} fixed words on {ast.systemName(system)}, and this call gives it {words}: call it with '__Raw.callImport{least}' or more", errs: errs)
-	end 'short'
+	let refusal = importWordsRefusal(row.unwrap(), text: text, system: system, words: words)
+	if refusal.isSome() then failAt(c, p: p, ms: ms, node: call, code: diag.errHostImport, msg: refusal.unwrap(), errs: errs)
 end 'refusesUnlistedImport'
 
+// importWordsRefusal is the message that refuses a call of the function of a row that gives it the wrong number of words: fewer
+// than a variadic function's fixed ones, or other than the words a function of a component's core signature takes.
+function importWordsRefusal(host ast.HostImport, text String, system ast.TargetSystem, words Count) returns Option with String
+	let fixed = ast.hostImportFixed(host)
+	if fixed.isSome() and words < fixed.clone().unwrap() 'short'
+		let least = fixed.unwrap()
+		return Option.some("'{text}' is variadic with {least} fixed words on {ast.systemName(system)}, and this call gives it {words}: call it with '__Raw.callImport{least}' or more")
+	end 'short'
+	let taken = componentWords(host)
+	if taken.isSome() and words != taken.clone().unwrap() 'arity'
+		let exact = taken.unwrap()
+		return Option.some("'{text}' takes {exact} words on {ast.systemName(system)}, and this call gives it {words}: call it with '__Raw.callImport{exact}'")
+	end 'arity'
+	return Option.none
+end 'importWordsRefusal'
+
+// componentWords is the words a function of a component takes, which its core signature fixes, none for a function of a library.
+function componentWords(host ast.HostImport) returns Option with Count
+	return match consumes ast.hostImportSignature(host) 'signature'
+		some(core) gives Option.some(core.params.count())
+		none gives Option.none
+	end 'signature'
+end 'componentWords'
+
 // importTakes is whether a call of the library function name with words after it is imported on system: the system has a row
-// for it, and the call gives a variadic one at least its fixed words.
+// for it and the call gives the row's function the words it takes.
 function importTakes(system ast.TargetSystem, name String, words Count) returns bool
 	return match ast.hostImportNamed(system, name: name) 'row'
-		some(row) gives match ast.hostImportFixed(row) 'fixed'
-			some(least) gives words >= least
-			none gives true
-		end 'fixed'
+		some(row) gives not importWordsRefusal(row, text: name, system: system, words: words).isSome()
 		none gives false
 	end 'row'
 end 'importTakes'

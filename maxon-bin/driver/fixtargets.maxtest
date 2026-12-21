@@ -84,10 +84,99 @@ test 'a range that differs between targets checks the targets that answer it oth
 end 'a range that differs between targets checks the targets that answer it otherwise'
 
 test 'a table of systems that differs between targets checks the targets that answer it otherwise'
-	var made = TestDirectory.make("fix-targets", of: "system")
-	let runtimeModule = RuntimeModule.under(made, file: "system.maxon")
-	requireForcedIn(made, path: runtimeModule.path, text: targetSystemProgram, home: runtimeModule.home, shared: false, kind: ast.TargetRead.system, targets: 5)
+	requireSystemForced("system", text: targetSystemProgram, targets: 5)
 end 'a table of systems that differs between targets checks the targets that answer it otherwise'
+
+// requireSystemForced holds the test of the runtime that text is, called after of, to requireForced's verdict with targets targets checked.
+function requireSystemForced(of String, text String, targets Count)
+	var made = TestDirectory.make("fix-targets", of: of)
+	let runtimeModule = RuntimeModule.under(made, file: "system.maxon")
+	requireForcedIn(made, path: runtimeModule.path, text: text, home: runtimeModule.home, shared: false, kind: ast.TargetRead.system, targets: targets)
+end 'requireSystemForced'
+
+// A program of the home's corpus is checked for the targets that its directive leaves it, as the corpus runs it; elsewhere a
+// directive binds nothing.
+let targetUnsupportedWasiDirective = "// unsupported-targets: wasm32-wasi\n"
+
+test 'a test of the runtime that lists wasm32-wasi among its unsupported targets is checked for the other four'
+	requireSystemForced("system-listed", text: "{targetUnsupportedWasiDirective}{targetSystemProgram}", targets: 4)
+end 'a test of the runtime that lists wasm32-wasi among its unsupported targets is checked for the other four'
+
+test 'a program that wasm32-wasi alone refuses is checked once where the corpus does not run it there, and for wasm32-wasi elsewhere'
+	requireWasiOnlyCheck(true, inProject: false, targets: 1, refused: false)
+	requireWasiOnlyCheck(false, inProject: false, targets: 2, refused: true)
+end 'a program that wasm32-wasi alone refuses is checked once where the corpus does not run it there, and for wasm32-wasi elsewhere'
+
+// A project of the corpus is read as the runner reads it: the directive of any one of its files binds the whole project.
+test 'a project of the modules whose second file lists wasm32-wasi is checked once where the corpus does not run it there, and for wasm32-wasi elsewhere'
+	requireWasiOnlyCheck(true, inProject: true, targets: 1, refused: false)
+	requireWasiOnlyCheck(false, inProject: true, targets: 2, refused: true)
+end 'a project of the modules whose second file lists wasm32-wasi is checked once where the corpus does not run it there, and for wasm32-wasi elsewhere'
+
+// requireWasiOnlyCheck holds the check of the program that targetWasiProgram is, with the directive that lists wasm32-wasi, to targets
+// checks that find an error where refused says so, in a home whose corpus holds the program where inCorpus says so.
+function requireWasiOnlyCheck(inCorpus bool, inProject bool, targets Count, refused bool)
+	let shape = "project" if inProject else "file"
+	let place = "in-corpus" if inCorpus else "elsewhere"
+	var made = TestDirectory.make("fix-targets", of: "wasi-listed-{shape}-{place}")
+	let site = CorpusSite.written(made, inCorpus: inCorpus, inProject: inProject, directive: targetUnsupportedWasiDirective)
+	let checked = checkedPath(site.path, options: made.process.options(site.home.clone()), shared: false, checks: Checks.cheap, lanes: CheckLanes.everyCore)
+	made.ended()
+	if checked.targets.count() != targets or (checked.errs.count() > 0) != refused then panic("the check of the program at {site.path} (in the corpus: {inCorpus}) checked {checked.targets.count()} targets and found {formattedErrors(checked.errs)}")
+end 'requireWasiOnlyCheck'
+
+// CorpusSite is the program that targetWasiProgram is, written in a directory of tests that a test made, and the home whose tests
+// are that directory, or another where the program is to lie outside the corpus.
+type CorpusSite
+	var path as String
+	var home as ast.Home
+
+	// written writes the program with the line directive in made: as a file, or as a project of the modules whose directive stands in
+	// its second file.
+	static function written(made TestDirectory, inCorpus bool, inProject bool, directive String) returns CorpusSite
+		let corpus = made.madeBelow(project.testsDirName)
+		var home = checkoutHome()
+		home.tests = Option.some(corpus.clone())
+		if not inCorpus then home.tests = Option.some(madeIn(made.path, name: "other-tests"))
+		if not inProject 'file'
+			let path = FilePath.joinedSpelling(corpus, name: "wasi.maxon")
+			writeTestFile(path, text: "{directive}{targetWasiProgram}")
+			return CorpusSite{path: path, home: home}
+		end 'file'
+		let unit = madeIn(madeIn(corpus, name: "modules"), name: "wasi-project")
+		writeTestFile(FilePath.joinedSpelling(unit, name: "main.maxon"), text: targetWasiProgram)
+		writeTestFile(FilePath.joinedSpelling(unit, name: "second.maxon"), text: "{directive}function second() returns Count\n\treturn 1\nend 'second'\n")
+		return CorpusSite{path: unit, home: home}
+	end 'written'
+end 'CorpusSite'
+
+// A directive that the corpus runner refuses (readExpectation) is refused by the commands that read a program as the runner does,
+// whether it stands in a file or in a file of a project: a list that names every target leaves a case no target to run on.
+test 'a program of the corpus whose directive leaves it no target is refused by fix and lint as the runner refuses it'
+	for inProject in [false, true] 'shapes'
+		for list in ["x64-windows, x64-linux, arm64-linux, arm64-macos, wasm32-wasi", "wasm32-wasi, wasm32-wasi", "no-such-target"] 'lists'
+			requireListRefused(list, inProject: inProject)
+		end 'lists'
+	end 'shapes'
+end 'a program of the corpus whose directive leaves it no target is refused by fix and lint as the runner refuses it'
+
+// requireListRefused holds the program of the corpus that lists as its unsupported targets, as a file or as a project, to the
+// runner's refusal (readExpectation) and to fix's: the same text, naming the directive.
+function requireListRefused(list String, inProject bool)
+	let shape = "project" if inProject else "file"
+	var made = TestDirectory.make("fix-targets", of: "list-refused-{shape}")
+	let site = CorpusSite.written(made, inCorpus: true, inProject: inProject, directive: "// unsupported-targets: {list}\n")
+	var errs = diag.ErrorList.create(0)
+	let runner = readExpectation(site.path, errs: errs)
+	let placed = placedProgramAt(site.path, options: made.process.options(site.home.clone()), readsTests: false)
+	made.ended()
+	if errs.count() > 0 or runner.refusals.count() != 1 then panic("the runner read the program at {site.path} listing \"{list}\" with {runner.refusals.count()} refusals and {formattedErrors(errs)}")
+	let said = match consumes placed 'placed'
+		read(_) panic("fix read the program at {site.path} listing \"{list}\"")
+		refused(refusal) gives refusal.text.clone()
+	end 'placed'
+	if said != runner.refusals.get(0) then panic("fix refused the program at {site.path} with \"{said}\", not the runner's \"{runner.refusals.get(0)}\"")
+end 'requireListRefused'
 
 test 'a library module reached through another that varies checks the targets that answer it otherwise'
 	requireRelayedForced(false)

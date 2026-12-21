@@ -159,7 +159,7 @@ change to what no later run can fix forward, and runs the change's own cases; ev
 (`tools/gate/check/ci.maxtest`) holds every step that it leaves out or narrows to a job of CI's gate as the rows of
 `tools/scripts/targets/targets.tsv` make them, so a change of the table cannot leave one to no lane.
 
-**Always**, on every landing and in every round: the compiler through C1, `layout` (`fmt --check`), `single-line ifs`, the five case steps
+**Always**, on every landing and in every round: the compiler through C1, `layout` (`fmt --check`), `single-line ifs`, the six case steps
 below and the chain (C2 identical to C3). For a change to `maxon-bin/`, `runtime/` or `stdlib/` the build and the chain are the floor:
 C2 is built by the changed back end, linked with the changed runtime, and builds a byte-identical C3. A case is a file the diff itself
 changes: nothing is inferred from a source file's text, and a source of the compiler, its runtime or its library selects no case of its
@@ -186,7 +186,11 @@ its server tests, and a path of the library the library-tier cases (below).
 one `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those that schedule). A program that names the host in
 `// unsupported-targets:` is left to `other targets`, which runs it, as `corpus cases` runs the host's, on each other target whose
 executables the host runs (`x64-linux` under WSL on Windows: a Windows machine without WSL fails the step); a host that runs no other
-target's executables names it as CI's. `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
+target's executables names it as CI's. `wasm cases` compiles every program, project and fix case that a changed path names, the host's
+and the one it skips alike, and none that only a source of the compiler selects for its claims, for `wasm32-wasi`, none run
+(`corpus <cases> --compile-only --target=wasm32-wasi --verify-ir`; the runner leaves out a case
+that lists `wasm32-wasi` among its unsupported targets, so one that fails there is a defect of the target or needs that marker for a
+facility the target lacks); CI's `wasm` part compiles the whole corpus (`corpus compiles for wasm32-wasi`). `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
 --sanitize --no-shared-library` (on Windows the Linux record runs with the same `--only=` set): it is held to the listed rows of its files
 that are unscoped or name the host, records what passes (amended into the tip), and drops the rows of a deleted file; every other row is
 written back as it was. `test files` is one `test <directory> --filter=<file>...` for each directory that holds a case, with `--manual`

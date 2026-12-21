@@ -1085,10 +1085,16 @@ function programPaths(path String, readsTests bool, mutates errs diag.ErrorList)
 end 'programPaths'
 
 // programRead is the program of the files read at path, started where a check of that path starts it (projectfile.checkedEntryOf),
-// or the refusal of a file that could not be read.
+// or the refusal of a file that could not be read. A program is checked for the targets that the corpus runs it on
+// (corpusTargetsOf), which are every target for one outside the home's corpus.
 function programRead(path String, consumes files project.SourceFileList, consumes errs diag.ErrorList, single bool, given Options) returns PlacedProgram
 	if errs.count() > 0 then return PlacedProgram.refused(projectfile.Refusal.coded(errs, text: ""))
-	var prog = FixProgram.make(path.clone(), name: path.clone(), single: single, files: files, candidates: ast.knownTargets(), given: given)
+	var candidates as ast.TargetList
+	match consumes corpusTargetsOf(given.home, path: path) 'corpus'
+		runs(targets) then candidates = targets
+		refused(refusal) then return PlacedProgram.refused(refusal)
+	end 'corpus'
+	var prog = FixProgram.make(path.clone(), name: path.clone(), single: single, files: files, candidates: candidates, given: given)
 	prog.entry = projectfile.checkedEntryOf(path, files: project.SourceFiles.disk(), conditions: given.conditions())
 	return PlacedProgram.read(prog)
 end 'programRead'

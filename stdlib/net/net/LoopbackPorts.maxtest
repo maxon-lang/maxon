@@ -1,25 +1,28 @@
-// The helpers of the corpus's nameserver programs that serve a stream and datagrams on one port of the loopback.
+// The helpers of the corpus's nameserver programs that serve a stream and datagrams on one port of the loopback. Those programs
+// name wasm32-wasi among their unsupported targets, where nothing else calls the helpers, so the target has none.
 
-// listenAttempts is the size of the dynamic range of ports (IANA's, and Windows' default), every port the system gives a socket
-// that names none. Windows gives a protocol's ports one after another and reserves blocks of ports for one protocol alone
-// (`netsh int ipv4 show excludedportrange`), so once the datagram's port lies in a block reserved for streams, so do the next
-// ones the system gives, each one past the last, until the block ends: a bound short of the range can end inside a block.
-let listenAttempts = 16384 as Count
+#if not os(Wasi)
+	// listenAttempts is the size of the dynamic range of ports (IANA's, and Windows' default), every port the system gives a socket
+	// that names none. Windows gives a protocol's ports one after another and reserves blocks of ports for one protocol alone
+	// (`netsh int ipv4 show excludedportrange`), so once the datagram's port lies in a block reserved for streams, so do the next
+	// ones the system gives, each one past the last, until the block ends: a bound short of the range can end inside a block.
+	let listenAttempts = 16384 as Count
 
-// listenBoth is a datagram socket on the port of address that the system gives it and a listening stream socket on that port,
-// asked for again from a fresh datagram socket where the stream cannot have it.
-function listenBoth(address ByteArray) returns (Count, Count) throws __ManagedListenerError
-	for _ in 0 upto listenAttempts 'attempts'
-		let datagram = try __Builtins.socketListen(address.managed, 0, true)
-		let port = try __Builtins.socketBoundPort(datagram) otherwise (e) 'unbound'
-			try __Builtins.socketClose(datagram) otherwise ignore
-			throw e
-		end 'unbound'
-		let stream = try __Builtins.socketListen(address.managed, port, false) otherwise 'taken'
-			try __Builtins.socketClose(datagram) otherwise ignore
-			continue 'attempts'
-		end 'taken'
-		return (stream, datagram)
-	end 'attempts'
-	throw __ManagedListenerError.bindFailed
-end 'listenBoth'
+	// listenBoth is a datagram socket on the port of address that the system gives it and a listening stream socket on that port,
+	// asked for again from a fresh datagram socket where the stream cannot have it.
+	function listenBoth(address ByteArray) returns (Count, Count) throws __ManagedListenerError
+		for _ in 0 upto listenAttempts 'attempts'
+			let datagram = try __Builtins.socketListen(address.managed, 0, true)
+			let port = try __Builtins.socketBoundPort(datagram) otherwise (e) 'unbound'
+				try __Builtins.socketClose(datagram) otherwise ignore
+				throw e
+			end 'unbound'
+			let stream = try __Builtins.socketListen(address.managed, port, false) otherwise 'taken'
+				try __Builtins.socketClose(datagram) otherwise ignore
+				continue 'attempts'
+			end 'taken'
+			return (stream, datagram)
+		end 'attempts'
+		throw __ManagedListenerError.bindFailed
+	end 'listenBoth'
+#endif

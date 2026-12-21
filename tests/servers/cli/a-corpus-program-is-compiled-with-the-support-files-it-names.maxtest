@@ -118,6 +118,37 @@ test 'the corpus runs the programs that name a support file and takes no support
 	end 'refused'
 end 'the corpus runs the programs that name a support file and takes no support file for one'
 
+let GuardedSupportFilePath = "tests/support/guarded.maxon"
+
+let GuardedRuntimeSupportFilePath = "tests/support/runtime/guarded.maxon"
+
+let GuardedUserPath = "tests/run/a-guarded-user.maxon"
+
+let GuardedRuntimeUserPath = "tests/runtime/a-guarded-user.maxon"
+
+let UnguardedUserPath = "tests/run/an-unlisted-user.maxon"
+
+let UndefinedFunctionCode = "E3004"
+
+let SupportGuardedDirective = "// with: guarded"
+
+// guardedSupportSource is a support file whose offered function exists only on the systems that guard names.
+function guardedSupportSource(guard String) returns String
+	return harness.sourceText(["#if {guard}", "\texport function offered() returns ExitCode", "\t\treturn 0", "\tend 'offered'", "#endif", ""])
+end 'guardedSupportSource'
+
+test 'a lint of a corpus program is for the targets the corpus runs it on'
+	let listed = "// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi"
+	let home = CorpusHomeCase.staged("{SupportCaseDirName}-guarded", files: [harness.TreeFile.make(GuardedSupportFilePath, content: guardedSupportSource("os(Linux)")), harness.TreeFile.make(GuardedRuntimeSupportFilePath, content: guardedSupportSource("os(Windows) or os(Linux) or os(macOS)")), harness.TreeFile.make(GuardedUserPath, content: userSource([SupportGuardedDirective, listed])), harness.TreeFile.make(UnguardedUserPath, content: userSource([SupportGuardedDirective])), harness.TreeFile.make(GuardedRuntimeUserPath, content: userSource(["// with: runtime/guarded", "// unsupported-targets: wasm32-wasi"]))])
+	let linted = home.run([LintCommandWord, GuardedUserPath])
+	let unlisted = home.run([LintCommandWord, UnguardedUserPath])
+	let runtime = home.run([LintCommandWord, GuardedRuntimeUserPath])
+	home.discard()
+	requireClean(linted, what: "`maxon lint` of a program that lists the targets it does not run on, whose support file is there for the others")
+	requireClean(runtime, what: "`maxon lint` of a test of the runtime that lists wasm32-wasi, whose support file is there for the other systems alone")
+	if unlisted.succeeded() or not saidBy(unlisted).contains(UndefinedFunctionCode) then panic("`maxon lint` of a program that lists no target it does not run on did not report the function its support file lacks on some target: {saidBy(unlisted)}")
+end 'a lint of a corpus program is for the targets the corpus runs it on'
+
 test 'a build is up to date until a support file it names changes'
 	let home = stagedUser("stale")
 	let program = harness.stagedOutput(home.commands.root, stem: harness.ProgramOutputStem)
