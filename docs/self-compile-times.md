@@ -1115,6 +1115,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-21 | 038e07a1 | Every skipped spec case is un-skipped, rewritten, removed or held open on a filed issue (#451) | 317851 | 5075 | 5398 | 5503 | 14054628 | 1281.7 | 1336.1 | desky x64-windows | C2 +6.7% | 2824 | 88395 | 5.9 | 7.8 | 1.2 | 11968 | 4.2 |
 | 2026-12-21 | 23ccfd88 | The monitor-round tests judge a lost round by state and a slow monitor by the sleep it asks, ticks scale to nanoseconds in one place, and the wasm backend traps an unlowered runtime call | 317857 | 3951 | 3684 | 3606 | 13672364 | 1303.8 | — | joyces-macbook-pro.local arm64-macos | unsettled, C2 +8.6%, Cached +3.7% | 1801 | 88351 | 3.5 | 1.4 | 1.6 | 6848 | 2.7 |
 | 2026-12-21 | 42bc844c | Reject malformed Host fields before dispatching HTTP requests | 317858 | 5993 | 6447 | 6361 | 14062884 | 1282.0 | 1335.2 | eric-pc x64-windows | C2 +10.7%, Cached +15.2%, Lint +18.9% | 3843 | 88409 | 2.1 | 2.2 | 0.9 | 14430 | 0.6 |
+| 2026-12-21 | 83098817 | gate specs --record on Windows records a test its own host skips by marker for x64-linux | 317871 | 4759 | 5318 | 5331 | 14063396 | 1282.4 | 1336.6 | desky x64-windows |  | 2866 | 88409 | 2.2 | 4.8 | 1.4 | 11768 | 0.5 |
 
 ## Growth with the size of a program
 
@@ -1388,6 +1389,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-21 | 038e07a1 | desky x64-windows | 6 | 71192704 | 10400.9 | 8390 | 1129.7 | 2.025 | 1.61 | 1.69 | — | 52431820 | 2.031 |
 | 2026-12-21 | 23ccfd88 | joyces-macbook-pro.local arm64-macos | 6 | 70804701 | 10428.3 | 5700 | 1135.0 | 2.025 | 2.24 | 1.92 | — | 52429814 | 2.031 |
 | 2026-12-21 | 42bc844c | eric-pc x64-windows | 6 | 71198677 | 10403.2 | 11640 | 1116.2 | 2.025 | 2.14 | 1.87 | — | 52431842 | 2.031 |
+| 2026-12-21 | 83098817 | desky x64-windows | 6 | 71198801 | 10401.0 | 9015 | 1125.6 | 2.025 | 2.28 | 1.90 | — | 52431842 | 2.031 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
