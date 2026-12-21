@@ -472,9 +472,8 @@ end 'shiftGreenClock'
 // osThreadCpuTicks is maxon's thread CPU clock, the CPU time the running green thread has used: its thread's, plus what
 // the threads it ran on before gave it (greenCpuClockOffset, which only its own switches change), so a green thread that
 // moved to another thread reads on from where it was and never back. The first read starts the keeping, so the time
-// before it is the thread's own. Off a green thread, in a program without the scheduler, it is the thread's. The read
-// is bracketed, as each clock a program reads is (runtime README), and the sum taken inside, where the green thread
-// cannot move.
+// before it is the thread's own. Off a green thread, in a program without the scheduler, it is the thread's. The sum is
+// taken before the read's check of an ask (preemptionPoint), since a stop there may move the green thread to another thread.
 function osThreadCpuTicks() returns Count
 	let context = __Raw.threadContext()
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
@@ -483,10 +482,9 @@ function osThreadCpuTicks() returns Count
 		__Raw.storeWord(g, offset: greenCpuClockOffset, value: 0)
 		__Raw.storeWord(g, offset: greenCpuKeptOffset, value: set)
 	end 'first'
-	enterBlocking()
-	let ticks = __Raw.wrappingAdd(threadCpuTime(), right: __Raw.loadWord(g, offset: greenCpuClockOffset))
-	exitBlocking()
-	return ticks
+	let reading = __Raw.wrappingAdd(threadCpuTime(), right: __Raw.loadWord(g, offset: greenCpuClockOffset))
+	preemptionPoint()
+	return reading
 end 'osThreadCpuTicks'
 
 // switchStacks saves the running stack's registers into from and goes on the stack of onto (rt.stackSwitch).
@@ -1145,11 +1143,27 @@ function stopAsked(context Count, g Count)
 	leaveForScheduler(context, intent: intentPreempted)
 end 'stopAsked'
 
-// honourAsk is the check of a message's start (serviceStart), of a blocking call's return (exitBlocking) and of a park's return
-// (parkGreen), as Go's function prologue checks g.preempt: a green thread the monitor asked to stop stops there. Messages, and
-// green threads that ready one another through runnext (a sleeper's timer and what it waits for), run almost wholly in the
-// runtime's code, where no asynchronous stop lands, on a slice they inherit (runqGet), so without the check their slice would
-// never end and the processor's queue behind them would never run.
+// preemptionPoint is the check of g.preempt that Go's function prologue makes, for a call that never blocks and so is no
+// blocking call. The clocks a program reads (osClockNanos, osTickMillis, osUnixNanos, osThreadCpuTicks) are read as Go's
+// nanotime and walltime are, with no entersyscall: a clock never waits, and a bracket around its read would count as a call
+// that may block (Scheduler.counters().syscalls) and offer the processor to the monitor for a call that ends before it could
+// take it. Each takes the stop that an ask came for here, after the read, where the thread holds nothing of it, and the
+// reading is what the program gets. The monitor's ask lands only between two calls, since the runtime's code is never
+// stopped (stopFinding), so a program that makes such a call over and over takes the ask here. Off a green thread it does
+// nothing; a program without the scheduler links a routine that does nothing in its place (maxon-bin/ir/linkswaps.maxon),
+// since a stop switches to the scheduler.
+function preemptionPoint()
+	let context = __Raw.threadContext()
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	if g == noGreen then return
+	honourAsk(context, g: g)
+end 'preemptionPoint'
+
+// honourAsk is the check of a message's start (serviceStart), of a blocking call's return (exitBlocking), of a clock's read
+// (preemptionPoint) and of a park's return (parkGreen), as Go's function prologue checks g.preempt: a green thread the monitor
+// asked to stop stops there. Messages, and green threads that ready one another through runnext (a sleeper's timer and what it
+// waits for), run almost wholly in the runtime's code, where no asynchronous stop lands, on a slice they inherit (runqGet), so
+// without the check their slice would never end and the processor's queue behind them would never run.
 function honourAsk(context Count, g Count)
 	if __Raw.loadAcquire(g, offset: greenPreemptOffset) != set then return
 	if stopHeldOff(context) then return

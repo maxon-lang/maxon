@@ -6514,7 +6514,7 @@ switches of a stack, so a send, an `async` call, an `await`, `sleep`, `Scheduler
 or park a green thread reach it, in whichever function or module they are, and nothing else does: printing, files,
 the environment, allocation, `Process.setExitCode`, `Scheduler.processorCount()`, panics and the leak count
 do not. `Scheduler.counters()` is a witness of its own (`rt.schedCounter`): asking for the scheduler's counts installs it,
-as maxon's does, so a program that only prints and asks counts its print's bracket. The single-thread forms (the substitutes) are the blocking call's bracket (`enterBlocking`, `exitBlocking`), the
+as maxon's does, so a program that only prints and asks counts its print's bracket. The single-thread forms (the substitutes) are the blocking call's bracket (`enterBlocking`, `exitBlocking`), the preemption point (`preemptionPoint`), the
 exit claim (`takeExitClaim`), each a routine that does nothing (`rt.unbracketed`) since no other thread can take a
 processor or stop one, `Process.setExitCode`, which keeps its code in the stub's `g.exitCode` (`rt.setExitCodeAlone`)
 rather than in the scheduler's record, and the pins (`rt.pinAlone`, `rt.unpinAlone`, `rt.pinDepthAlone`), which count the

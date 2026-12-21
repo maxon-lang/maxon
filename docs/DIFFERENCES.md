@@ -566,7 +566,7 @@
   the green thread numbered from 1 in the order the threads started; the library tiers have maxon's floors
   `__Builtins.sleep` and `cpuCount`. `counters()` is maxon's `SchedulerCounters`, fourteen `SchedulerEventCount`s each read
   on its own: `steals`, `retakes`, `maxActiveWorkers` (every thread that runs green threads, since none ends), `recycledThreads`,
-  `timerStarts`, `syscalls` (the blocking brackets entered), `slices`, `preempts` (the monitor's asks honoured), `parkWakes` (the
+  `timerStarts`, `syscalls` (the blocking brackets entered, including each call of a socket's or a pipe's transfer and of an accept, which never wait and are bracketed as Go brackets `syscall.Read`; a clock's read is never counted), `slices`, `preempts` (the monitor's asks honoured), `parkWakes` (the
   returns of a thread's park on its note or of its wait in the event queue's, not the monitor's sleeps), `netpollBlocks` (the
   parks on an event entry), `idleProcessors`, `threadRecordsCarved`, `timerScanSteps` and `globalPushes`; the interpreter's scheduler
   answers one active worker and no idle processor, and halts a read of any other count (`// native-only: scheduler`). maxon's `parallelBoundary` and `currentStackBytes` are dropped (above).

@@ -1,0 +1,122 @@
+// A connect whose completion the event queue is not given before its deadline ends as timedOut, and the completion that comes late
+// is consumed. The take of the event queue finds nothing (testHoldTake) while a green thread dials a listener of the loopback, which
+// answers at once, with a deadline of a few milliseconds: the system holds the completion until the deadline's timer has fired, which
+// no timing reaches on a system that reports it at once, so the connect's wait ends by its deadline on every target. The dial's socket
+// is then closed, and the test ends the hold and waits for the entry of the socket to be given back: on Windows by the take of the
+// completions that the cancelled ConnectEx and the cancelled poll of the socket leave, on the other systems at the close. The program
+// is counted, so a box that the expiry leaves fails the run.
+// model-gap: files
+//> the held take found nothing: true
+//> the dial ended: timedOut
+//> the socket's entry was given back: true
+
+// How long the dial waits for its connect.
+let dialDeadlineMs = 50 as Count
+
+// The record the dial shares with main.
+let dialAddressOffset = 0 as Count
+
+let dialPortOffset = 8 as Count
+
+let dialErrorOffset = 16 as Count
+
+let dialSocketOffset = 24 as Count
+
+let dialRecordBytes = 32 as Count
+
+// The record of the wait for the entries to be given back: the scheduler and the count of entries in use before the dial.
+let backSchedulerOffset = 0 as Count
+
+let backEntriesOffset = 8 as Count
+
+let backRecordBytes = 16 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	var error = 0 as Count
+	let address = loopbackAddress()
+	let listener = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	testCheck(error, what: "the listen")
+	let record = alloc(dialRecordBytes)
+	__Raw.storeWord(record, offset: dialAddressOffset, value: address)
+	__Raw.storeWord(record, offset: dialPortOffset, value: socketBoundPort(listener, errorAddress: __Raw.addressOf(error)))
+	testCheck(error, what: "the bound port")
+	__Raw.storeWord(record, offset: dialErrorOffset, value: 0)
+	__Raw.storeWord(record, offset: dialSocketOffset, value: 0)
+	let back = alloc(backRecordBytes)
+	__Raw.storeWord(back, offset: backSchedulerOffset, value: scheduler)
+	__Raw.storeWord(back, offset: backEntriesOffset, value: entriesInUse(scheduler))
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	testHoldsChange(scheduler, clear: 0, add: testHoldTake)
+	let dialer = greenSpawn(__Raw.codeAddress("dial"))
+	greenSetArgument(dialer, index: 0, value: record)
+	greenReady(dialer)
+	_ = greenAwait(dialer)
+	testWrite("the held take found nothing: {testHeld(scheduler, bits: testTakeSilenced)}\n")
+	testWrite("the dial ended: {dialOutcome(__Raw.loadWord(record, offset: dialErrorOffset))}\n")
+	testHoldsChange(scheduler, clear: testHoldTake or testTakeSilenced, add: 0)
+	watchUntil(__Raw.codeAddress("entriesGivenBack"), argument: back)
+	testWrite("the socket's entry was given back: true\n")
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	socketClose(listener, errorAddress: __Raw.addressOf(error))
+	free(back)
+	free(record)
+	free(collectionData(address))
+	free(address)
+	return 0
+end 'main'
+
+// loopbackAddress is the byte array of 127.0.0.1.
+function loopbackAddress() returns Count
+	let address = bytesNew()
+	bytesInsert(address, index: 0, value: 127 as Byte)
+	bytesInsert(address, index: 1, value: 0 as Byte)
+	bytesInsert(address, index: 2, value: 0 as Byte)
+	bytesInsert(address, index: 3, value: 1 as Byte)
+	return address
+end 'loopbackAddress'
+
+// dial connects to the listener of its record with a deadline, and closes the socket if it got one.
+function dial(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	var error = 0 as Count
+	let socket = socketConnect(__Raw.loadWord(record, offset: dialAddressOffset), port: __Raw.loadWord(record, offset: dialPortOffset), ms: dialDeadlineMs, datagram: false, errorAddress: __Raw.addressOf(error))
+	__Raw.storeWord(record, offset: dialErrorOffset, value: error)
+	__Raw.storeWord(record, offset: dialSocketOffset, value: socket)
+	if socket != 0 then socketClose(socket, errorAddress: __Raw.addressOf(error))
+	return 0
+end 'dial'
+
+// dialOutcome names the error word of a dial: timedOut, or what else it ended as.
+function dialOutcome(error Count) returns String
+	if error == __Raw.wrappingAdd(socketTimedOutCase, right: 1) then return "timedOut"
+	if error == 0 then return "connected"
+	return "failed with case {__Raw.wrappingSub(error, right: 1)}"
+end 'dialOutcome'
+
+// entriesInUse is how many event entries are in use, of every page the runtime made (dumpEntries).
+function entriesInUse(scheduler Count) returns Count
+	var used = 0 as Count
+	var page = __Raw.loadAcquire(scheduler, offset: schedEntryPagesOffset)
+	while page != noEntryPage 'pages'
+		for slot in entryPageFirstSlot upto entriesPerPage 'entries'
+			if __Raw.loadAcquire(entryOfPage(page, slot: slot), offset: entryKindOffset) != entryKindFree then used = __Raw.wrappingAdd(used, right: 1)
+		end 'entries'
+		page = __Raw.loadWord(page, offset: entryPageNextOffset)
+	end 'pages'
+	return used
+end 'entriesInUse'
+
+// entriesGivenBack is whether no more entries are in use than before the dial.
+function entriesGivenBack(record Count) returns Count
+	let used = entriesInUse(__Raw.loadWord(record, offset: backSchedulerOffset))
+	return set if used <= __Raw.loadWord(record, offset: backEntriesOffset) else unset
+end 'entriesGivenBack'
+
+function testCheck(error Count, what String)
+	if error != 0 then panic("{what} failed")
+end 'testCheck'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'

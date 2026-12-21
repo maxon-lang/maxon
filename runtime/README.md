@@ -227,13 +227,13 @@ on Linux and macOS what Go does on Windows:
   bracket or in the event queue, the other in a child that shares the parent's memory, except the close and the sync of an open
   file (`closeFileHandle`, `syncFileHandle`), each a call of its own that a file system may hold (below). A thread in an unbracketed call holds its
   processor and is asked to stop once a slice, which the call does not take, and asked again with a growing gap up to
-  1 ms. The clocks a program reads (`osClockNanos`, `osTickMillis`, `osThreadCpuTicks`, `osUnixNanos`) are bracketed
-  too, though they never block: a signal that comes during a system call is handled as the call returns, in the runtime's
-  code, and the monitor never stops a thread in a DLL's or libSystem's code, so a loop that reads the clock would almost
-  never take an ask; in the bracket the monitor takes its processor once its slice is over, and a green thread in a bracketed
-  call is marked as asked with no signal (`preemptOne`), which would only end the call, and takes the ask as the bracket ends
-  (`exitBlocking`'s `honourAsk`). The runtime's own reads,
-  which may hold the thread or sit in a bracket of their own, are `monotonicNanos` and the thread block's clock.
+  1 ms. The clocks a program reads (`osClockNanos`, `osTickMillis`, `osThreadCpuTicks`, `osUnixNanos`) are never bracketed,
+  as Go's `nanotime` enters no system call: a clock never waits, and a bracket would count in `Scheduler.counters().syscalls`.
+  A signal that comes during the read is handled as it returns, in the runtime's code, which is never stopped, so a loop
+  that reads the clock would almost never take an ask where it lands; the read ends in the check of an ask that Go's function
+  prologue makes of `g.preempt` (`preemptionPoint`, `honourAsk`), which a program without the scheduler links as
+  a routine that does nothing. The runtime's own reads, which never stop the thread, are `monotonicNanos`, `wallNanos` and
+  the thread block's clock.
 - **Runtime code is never stopped by the monitor** (the link's table of preemptible code leaves it out), so an allocation,
   a queue operation or a lock's hold always ends on the thread it began on. The monitor allocates nothing and holds no
   processor.
@@ -360,7 +360,7 @@ goroutine's is. Where it differs from Go, and why:
   with no thread woken for it (`queueReady`), so a program starts one thread of its own, the monitor's, until it makes work
   for more. A program whose code reaches no green thread is linked without any of this (docs/COMPILER.md, "Main with or without
   the scheduler"): `main` runs on the main thread, and the link puts routines that do nothing in place of `enterBlocking`,
-  `exitBlocking` and `takeExitClaim`, and the stub's own in place of `osSetExitCode`, so the runtime's shared code never
+  `exitBlocking`, `preemptionPoint` and `takeExitClaim`, and the stub's own in place of `osSetExitCode`, so the runtime's shared code never
   tests which kind of program it is in. Go has no such program; maxon's runtime starts its scheduler only for a program
   that uses it, as this does. `schedDrain` is in no table of the compiler's; it stays while the seed's table names it.
 - **Records are made as they are needed**, as Go makes a P's caches lazily: a processor when a thread first takes it, a

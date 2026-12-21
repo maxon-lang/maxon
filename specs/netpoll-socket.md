@@ -43,8 +43,7 @@ ELSE.** A retake is sysmon doing its job for a genuinely blocking call, and x64-
 carries one that is not this band: Winsock's once-per-process startup sits behind the first socket of the process.
 It is a real blocking call and sysmon is right to retake it — it simply says nothing about what a parked
 `readSome` does to its processor. So the warm-up pays for it, and the four measured round-trips cross a window
-that holds only calls the scheduler waits for on the poller (`a-literal-address-round-trip-enters-no-kernel-bracket`
-counts that).
+with no first use in it (`a-connect-to-a-literal-address-enters-no-kernel-bracket` counts the brackets of a connect).
 
 ⚠ **THE ASSERTION IS EXACTLY ZERO AND MUST STAY SO.** A tolerance would hide the defect this case exists
 to catch — the whole reading is *"the monitor never had to rescue a machine"*, and *"rarely had to"* is the
@@ -184,81 +183,113 @@ ok=4 stuck=false
 0
 ```
 
-<!-- test: netpoll-socket.a-literal-address-round-trip-enters-no-kernel-bracket -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
+<!-- test: netpoll-socket.a-connect-to-a-literal-address-enters-no-kernel-bracket -->
 <!-- procs: 1 -->
-**A ROUND-TRIP TO A LITERAL ADDRESS ENTERS NO KERNEL BRACKET.** Every call it makes on a non-blocking socket —
-the connect, the send, the receive and both ends' close — either returns at once or is waited for on the
-poller, so none may hold the machine; a bracketed call is one `__sysmon` may retake the processor out of. This is the
-deterministic form of the premise `n-concurrent-reads-do-not-serialise`'s zero-retake assertion rests on: a
-retake needs the monitor to look during the call, and a bracket count needs only the call.
+**A CONNECT TO A LITERAL ADDRESS ENTERS NO KERNEL BRACKET.** A literal address takes no resolver (`getaddrinfo` would be a
+bracketed blocking call) and a connect on a non-blocking socket either ends at once or is waited for on the poller, and it
+reads no clock inside a bracket, so the four `TcpClient.connect("127.0.0.1", ...)` calls between the two readings of
+`Scheduler.counters().syscalls` enter no bracket. A bracketed call is one `__sysmon` may retake the processor out of, and
+a bracket count needs only the call, where a retake needs the monitor to look during it.
 
-The warm-up round-trip runs before the window for that case's reason, and the peer is awaited inside it so
-its last close is counted.
+⚠ **THE WINDOW HOLDS THE FOUR CONNECTS AND NOTHING ELSE, BECAUSE THE TRANSFERS' CALLS ARE BRACKETED ON PURPOSE.** A socket's
+or a pipe's read, send and accept never wait, and each is bracketed as Go brackets `syscall.Read`, so that a program that
+repeats one without parking can be retaken out of it. How many reads get `EAGAIN` and are made again depends on timing, so
+a count over the whole round-trip is not deterministic; the sends, the receives, the peer and every close stay outside
+the window. The connects end on the listener's backlog, which needs no accept, so the peer that answers them starts only
+after the window has closed: its accepts, which run whenever the connecting thread parks, would be bracketed calls in it.
+
+The warm-up round-trip, with a peer of its own that is awaited, runs before the window for
+`n-concurrent-reads-do-not-serialise`'s reason.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-// Four in flight at once plus the warm-up, and the peer is done when it has answered exactly that many.
-let rounds = 5
+let connects = 4 as Tally
 
-function echoRounds(mutates listener TcpListener) returns Tally
+function echoRounds(mutates listener TcpListener, rounds Tally) returns Tally
 	var served = 0 as Tally
 	while served < rounds 'serving'
-		let conn = try listener.accept() otherwise return served
-		let socketValue1 = try conn.readSome(1024) otherwise return served
+		var conn = try listener.accept() otherwise return served
+		let socketValue1 = try conn.readSome(1024) otherwise 'connEnded'
+			try conn.close() otherwise ignore
+			return served
+		end 'connEnded'
 		let heard = String.from(socketValue1)
-		_ = try conn.send(heard) otherwise return served
+		_ = try conn.send(heard) otherwise 'connEnded'
+			try conn.close() otherwise ignore
+			return served
+		end 'connEnded'
 		served = served + 1
 		try conn.close() otherwise ignore
 	end 'serving'
 	return served
 end 'echoRounds'
 
+function connected(port NetworkPort) returns TcpClient
+	return try TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connect to a literal address failed")
+end 'connected'
+
 function echoOnce(port NetworkPort, n Tally) returns Tally throws NetworkError
-	let client = try TcpClient.connect("127.0.0.1", port: port)
+	return try echoOn(connected(port), n: n)
+end 'echoOnce'
+
+function echoOn(consumes connection TcpClient, n Tally) returns Tally throws NetworkError
+	var client = connection
 	let msg = "maxon line {n}\n"
 	_ = try client.send(msg) otherwise (socketFailure) 'failedExit1'
 		try client.close() otherwise ignore
 		throw socketFailure
 	end 'failedExit1'
-	let socketValue2 = try client.readSome(1024) otherwise return 0
+	let socketValue2 = try client.readSome(1024) otherwise 'clientEnded'
+		try client.close() otherwise ignore
+		return 0
+	end 'clientEnded'
 	let response = String.from(socketValue2)
 	if response == msg 'echoed'
+		try client.close() otherwise ignore
 		return 1
 	end 'echoed'
+	try client.close() otherwise ignore
 	return 0
-end 'echoOnce'
+end 'echoOn'
 
 function exchangeOver(mutates listener TcpListener) returns ExitCode
 	let port = listener.port()
-	let peer = async echoRounds(listener)
+	let warmUpPeer = async echoRounds(listener, rounds: 1)
 	_ = try echoOnce(port, n: 0) otherwise 0
+	let warmedUp = await warmUpPeer
+	if warmedUp != 1 'warmUp'
+		panic("unreachable: the warm-up's peer answered the one round-trip that returned")
+	end 'warmUp'
 	let before = Scheduler.counters().syscalls
-	let p1 = async echoOnce(port, n: 1)
-	let p2 = async echoOnce(port, n: 2)
-	let p3 = async echoOnce(port, n: 3)
-	let p4 = async echoOnce(port, n: 4)
-	let r1 = try await p1 otherwise 0
-	let r2 = try await p2 otherwise 0
-	let r3 = try await p3 otherwise 0
-	let r4 = try await p4 otherwise 0
-	let ok = r1 + r2 + r3 + r4
+	let c1 = connected(port)
+	let c2 = connected(port)
+	let c3 = connected(port)
+	let c4 = connected(port)
+	let after = Scheduler.counters().syscalls
+	let peer = async echoRounds(listener, rounds: connects)
+	let r1 = try echoOn(c1, n: 1) otherwise 0
+	let r2 = try echoOn(c2, n: 2) otherwise 0
+	let r3 = try echoOn(c3, n: 3) otherwise 0
+	let r4 = try echoOn(c4, n: 4) otherwise 0
+	let ok = try r1 + r2 + r3 + r4 otherwise panic("out of range")
 	let served = await peer
-	let brackets = Scheduler.counters().syscalls - before
-	if served != rounds 'peer'
+	let connectBrackets = try after - before otherwise panic("out of range")
+	if served != connects 'peer'
 		panic("unreachable: every round-trip that returned was answered by this peer")
 	end 'peer'
-	print("ok={ok} brackets={brackets}\n")
+	print("ok={ok} connectBrackets={connectBrackets}\n")
 	return 0
 end 'exchangeOver'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	return exchangeOver(listener)
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let outcome = exchangeOver(listener)
+	try listener.close() otherwise ignore
+	return outcome
 end 'main'
 ```
 ```stdout
-ok=4 brackets=0
+ok=4 connectBrackets=0
 ```
 ```exitcode
 0
@@ -501,36 +532,61 @@ timedOut=true
 ```
 
 <!-- test: netpoll-socket.a-connect-deadline-ends-a-handshake-nobody-answers -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
 <!-- procs: 1 -->
+<!-- unsupported-targets: x64-windows -->
 **A CONNECT DEADLINE ANSWERS `timedOut`.** A listener that never accepts fills its backlog, and
 once the queue is full the kernel drops every further SYN, so the next handshake is never answered and a
 dial with no deadline waits out the kernel's own SYN retries — tens of seconds — and then fails as
 `connectFailed`. `timedOut` is only ever the 300 ms deadline's answer, so the name tells a deadline that
 fired from one the kernel eventually supplied, and no elapsed time is compared to a threshold.
+
+⚠ **x64-windows IS MARKED BECAUSE WINDOWS ANSWERS A SYN ON A FULL BACKLOG WITH A REFUSAL.** The case rests on POSIX's
+rule that a full accept queue drops the SYN, so the handshake is never answered. Windows sends a reset for it, as it
+does for a port that nobody listens on, and the dial fails as `connectFailed` (`WSAECONNREFUSED`, 10061) at once, so the
+deadline never fires and `connectFailed` is the right answer there: no socket call tells a full backlog from a closed
+port. The dial is not retried until the deadline either, which would make every closed loopback port wait it out. The
+expiry of a connect's deadline on Windows, and the cancel of its ConnectEx, are held by
+`tests/runtime/a-connect-held-past-its-deadline-ends-timed-out-and-its-late-completion-is-consumed.maxon`, which holds the
+completion of a connect to a listener that answers back until the deadline's timer has fired, on every target.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
-typealias HeldClients = Array with TcpClient
+typealias HeldClients = List with TcpClient
 
 let deadlineMs = 300
 
 let dialCap = 1000
 
-function main() returns ExitCode
-	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	let held = HeldClients.create(0)
+function dialUntilAnswered(mutates listener TcpListener, mutates held HeldClients) returns ExitCode
 	var dialled = 0 as Tally
 	while dialled < dialCap 'fill'
 		let client = try TcpClient.connect("127.0.0.1", port: listener.port(), deadlineMs: deadlineMs) otherwise (e) 'dialErr'
 			print("{e.name}\n")
 			return 0
 		end 'dialErr'
-		held.push(client)
+		held.append(client)
 		dialled = dialled + 1
 	end 'fill'
 	print("the backlog never filled\n")
 	return 1
+end 'dialUntilAnswered'
+
+function closeAll(consumes clients HeldClients)
+	var held = clients
+	while not held.isEmpty() 'closing'
+		var client = try held.removeLast() otherwise panic("unreachable: the list is not empty")
+		try client.close() otherwise ignore
+	end 'closing'
+	held.dropEmpty()
+end 'closeAll'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var held = HeldClients.create()
+	let outcome = dialUntilAnswered(listener, held: held)
+	closeAll(held)
+	try listener.close() otherwise ignore
+	return outcome
 end 'main'
 ```
 ```stdout

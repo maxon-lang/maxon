@@ -752,6 +752,7 @@ function entryGive(scheduler Count, entry Count)
 	lock(scheduler, offset: schedLockOffset)
 	listPush(scheduler, head: list, item: entry, link: entryLinkOffset)
 	unlock(scheduler, offset: schedLockOffset)
+	testStateChanged(scheduler)
 end 'entryGive'
 
 #if os(Windows) or os(macOS)
@@ -820,6 +821,7 @@ let eventTimerKey = 3 as Count
 // time left (timeLeft), Linux's wait timer's expiry alone being such an end (eventsWaited); one that took anything, a break or
 // Windows' wait timer's expiry among them, ends the take.
 function takeEvents(context Count, delay Count) returns Count
+	if takeSilenced(context, delay: delay) then return noGreen
 	if delay == takeEventsForever or delay == takeEventsNoWait 'untimed'
 		return eventsTakenOn(context, delay: delay, got: eventsWaited(context, delay: delay))
 	end 'untimed'
@@ -833,6 +835,24 @@ function takeEvents(context Count, delay Count) returns Count
 	end 'wait'
 	panic("a take of the event queue for a deadline left its loop")
 end 'takeEvents'
+
+// heldTakeMicros is the longest a take that testHoldTake silences sleeps.
+let heldTakeMicros = 1000 as Count
+
+let heldTakeNanos = heldTakeMicros * nanosPerMicro
+
+// takeSilenced is whether a test's hold (testHoldTake) has the take find nothing, as Go's netpoll finds nothing in a queue that the
+// system has not filled yet: the system is not asked, so what it holds stays in it. A take that waits sleeps for the time it was
+// given, at most heldTakeNanos, and no break of its wait reaches it, so its claimant looks at the timers again and again.
+function takeSilenced(context Count, delay Count) returns bool
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	if not testHeld(scheduler, bits: testHoldTake) then return false
+	testMarkOnce(scheduler, hold: testHoldTake, mark: testTakeSilenced)
+	if delay == takeEventsNoWait then return true
+	let micros = heldTakeMicros if delay >= heldTakeNanos else __Raw.wrappingAdd(delay, right: nanosPerMicro - 1) / nanosPerMicro
+	sleepMicros(context, micros: micros)
+	return true
+end 'takeSilenced'
 
 // eventsTakenOn is eventsTaken of the got events in the thread's block, and while those readied nothing and the event queue may hold
 // more that has come, of what it holds, taken without waiting: so a take that gives no green thread found none that an event which had
