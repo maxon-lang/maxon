@@ -182,26 +182,25 @@ server: [served 1: hello][served 2: hello]
 
 
 <!-- test: tls-system-roots.connections-that-start-together-each-settle-the-system-roots-without-waiting -->
-<!-- skip: waits for: a test can hold the system-roots read open (maxon-lang/maxon#810) -->
 <!-- tier: stdlib/net/tls -->
-Four connections that start together settle the system roots at once, while the roots source is still answering its first read. None waits for another: each reads the source itself, one result is kept, and all four settle. A later connection verifies against the kept roots without reading the source again.
+Four concurrent calls to the private `tlsSystemRootsStatus` use a reader that holds each read open until all four have entered it. Each caller must read for itself before any can publish the roots. All four settle, the next lookup skips the reader, and a TLS connection verifies against the kept root.
 ```maxon
 function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -251,7 +250,7 @@ function identityOf(chainHex String, keyHex String) returns TlsIdentity
 end 'identityOf'
 
 function trustedServer(identity TlsIdentity) returns TlsServerOptions
-	let options = TlsServerOptions.create(identity)
+	var options = TlsServerOptions.create(identity)
 	options.setVerificationTime(1767225600)
 	return options
 end 'trustedServer'
@@ -262,80 +261,87 @@ let leafP256Hex = "3082015930820100a00302010202010a300a06082a8648ce3d040302300f3
 
 let keyP256Hex = "3041020100301306072a8648ce3d020106082a8648ce3d0301070427302502010104200f9999d9198528f9f986f8315fe0c7aaf7b2aef840198d77b859dc4f4a8c4a2b"
 
-typealias ReadCount = int(0 to 1000000)
+typealias ReadCount = int(0 to 4)
 
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ReadCountCell = SharedValue with ReadCount
+service Readers
+	var arrived as ReadCount
 
-type SlowTrust implements TrustSource
-	let reads as ReadCountCell
-
-	static function create(reads ReadCountCell) returns SlowTrust
-		return Self{reads: reads}
+	static function create() returns Self
+		return Self{arrived: 0}
 	end 'create'
 
-	function read() returns RootCertificates throws TrustStoreError
-		reads.publish(reads.current() + 1)
-		sleep(150)
-		return RootCertificates from [fromHex(rootHex)]
-	end 'read'
-end 'SlowTrust'
+	export function arrive(mutates self) returns bool
+		self.arrived = try self.arrived + 1 otherwise panic("too many reads")
+		return self.arrived == 4
+	end 'arrive'
+end 'Readers'
+
+function readRoots(mutates bundle ByteArray, readers Readers.handle) returns Count
+	let last = try await readers.arrive() otherwise panic("read after the roots settled")
+	if last then readers.shutdown()
+	await readers.stopped()
+	let text = try Pem.encode("CERTIFICATE", data: fromHex(rootHex)) otherwise panic("the root was not encoded")
+	tlsAppendCertificates(bundle, text: text)
+	return tlsRootsNone
+end 'readRoots'
 
 function serveOne(mutates listener TlsListener) returns String
-	let stream = try listener.accept() otherwise (error) 'refused'
+	var stream = try listener.accept() otherwise (error) 'refused'
 		return "[accept: {describe(error)}]"
 	end 'refused'
 	let heardBytes = try stream.readSome(1024) otherwise (error) 'unheard'
+		stream.close()
 		return "[recv: {readFault(error)}]"
 	end 'unheard'
 	let heard = String.from(heardBytes)
-	try stream.close() otherwise ignore
+	stream.close()
 	return "[served {heard}]"
 end 'serveOne'
 
 function dial(port NetworkPort) returns String
-	let options = TlsClientOptions.create()
+	var options = TlsClientOptions.create()
 	try options.setServerName("example.com") otherwise panic("the case's server name was refused")
 	options.setVerificationTime(1767225600)
-	let stream = try TlsClient.connect("127.0.0.1", port: port, options: options) otherwise (error) 'refused'
+	var stream = try TlsClient.connect("127.0.0.1", port: port, options: options) otherwise (error) 'refused'
 		return "connect: {describe(error)}"
 	end 'refused'
 	_ = try stream.send("hello") otherwise (error) 'unsent'
+		stream.close()
 		return "send: {describe(error)}"
 	end 'unsent'
-	try stream.close() otherwise ignore
+	stream.close()
 	return "connected"
 end 'dial'
 
-function settled(reads ReadCountCell) returns String
-	try SystemRoots.settle(SlowTrust.create(reads)) otherwise return "failed"
-	return "settled"
+function settled(readers Readers.handle) returns String
+	let status = tlsSystemRootsStatus(function(bundle) gives readRoots(bundle, readers: readers))
+	return "settled" if status == tlsRootsLoaded else "failed"
 end 'settled'
 
 function main() returns ExitCode
-	let reads = ReadCountCell.create(0 as ReadCount)
-	let first = async settled(reads.clone())
-	let second = async settled(reads.clone())
-	let third = async settled(reads.clone())
-	let fourth = async settled(reads.clone())
+	let readers = spawn Readers.create()
+	let first = async settled(readers.handle.clone())
+	let second = async settled(readers.handle.clone())
+	let third = async settled(readers.handle.clone())
+	let fourth = async settled(readers.handle.clone())
 	print("settlers: {await first} {await second} {await third} {await fourth}\n")
-	let readCount = reads.current()
-	print("read at least once and at most once each: {readCount >= 1 and readCount <= 4}\n")
-	let listener = try TlsListener.bind("127.0.0.1", port: 0, options: trustedServer(identityOf(leafP256Hex, keyHex: keyP256Hex))) otherwise return 1
+	let kept = readers.handle
+	readers.wait()
+	print("cached: {settled(kept)}\n")
+	var listener = try TlsListener.bind("127.0.0.1", port: 0, options: trustedServer(identityOf(leafP256Hex, keyHex: keyP256Hex))) otherwise return 1
 	let port = listener.port()
 	let peer = async serveOne(listener)
 	print("client: {dial(port)}\n")
 	print("server: {await peer}\n")
-	print("reads kept: {reads.current() == readCount}\n")
+	listener.close()
 	return 0
 end 'main'
 ```
 ```stdout
 settlers: settled settled settled settled
-read at least once and at most once each: true
+cached: settled
 client: connected
 server: [served hello]
-reads kept: true
 ```
 ```exitcode
 0

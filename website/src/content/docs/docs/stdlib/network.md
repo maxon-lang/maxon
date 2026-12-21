@@ -245,11 +245,14 @@ nothing and replaces what the option held. A configuration that no handshake cou
 | `setHandshakeDeadline(milliseconds SocketDeadlineMs)` | — | How long the handshake may take, from when `connect` starts it, before `connect` throws `handshakeTimedOut`; `0` waits with no deadline. |
 | `setVerificationTime(seconds UnixSeconds)` | — | The Unix time certificates are checked at, in place of the clock. |
 
-System trust is verified through the platform, as current Go does: there is no pool of system roots to read. On macOS and
-Windows a chain under the system's trust is judged by the platform's verifier (`SecTrustEvaluateWithError`, crypt32's chain
-engine and SSL policy), and on Linux by the library's own verifier over the roots on disk, read once for the process. When
-the system's trust cannot be read, `connect` throws `trustStoreUnavailable` after the connection was made. A message body
-may therefore make a TLS connection or an `HttpClient` request.
+On Linux the library verifies the chain against system roots on disk. macOS and Windows use the platform verifier
+(`SecTrustEvaluateWithError` or crypt32's chain engine and SSL policy) unless `SSL_CERT_FILE` or `SSL_CERT_DIR` selects
+roots on disk.
+
+When several connections need roots from disk before the process has cached them, each reads them independently.
+The process keeps the first result, including a failure, and later connections reuse it. When the system's trust
+cannot be read, `connect` throws `trustStoreUnavailable` after the connection was made. A message body may make a
+TLS connection or an `HttpClient` request.
 
 ```maxon
 function main() returns ExitCode

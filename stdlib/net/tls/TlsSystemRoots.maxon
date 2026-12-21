@@ -58,15 +58,22 @@ function tlsPlatformVerifies() returns bool
 	#endif
 end 'tlsPlatformVerifies'
 
+typealias TlsReadRoots = function(mutates ByteArray) returns Count
+
 // tlsSystemRootsStatus is the status of the system's roots, loaded by the first call: tlsRootsLoaded when there are roots
 // on disk to verify by, tlsRootsPlatform when the platform verifies, and otherwise the load's failure.
-function tlsSystemRootsStatus() returns Count
+function tlsSystemRootsStatus(read TlsReadRoots) returns Count
 	let status = __Builtins.systemRootsStatus()
 	if status != tlsRootsUnloaded then return status
+	var bundle = ByteArray.create(0)
+	let fallback = read(bundle)
+	return __Builtins.systemRootsLoad(bundle, fallback)
+end 'tlsSystemRootsStatus'
+
+function tlsReadSystemRoots(mutates bundle ByteArray) returns Count
 	let file = tlsVariable(tlsCertFileVariable)
 	let directories = tlsVariable(tlsCertDirectoryVariable)
-	if tlsPlatformVerifies() and file.isEmpty() and directories.isEmpty() then return __Builtins.systemRootsLoad(ByteArray.create(0), tlsRootsPlatform)
-	var bundle = ByteArray.create(0)
+	if tlsPlatformVerifies() and file.isEmpty() and directories.isEmpty() then return tlsRootsPlatform
 	var unreadable = false
 	let files = StringArray from [file] if not file.isEmpty() else tlsCertFiles()
 	for name in files 'eachFile'
@@ -87,8 +94,8 @@ function tlsSystemRootsStatus() returns Count
 			tlsAppendCertificates(bundle, text: content)
 		end 'eachEntry'
 	end 'eachDirectory'
-	return __Builtins.systemRootsLoad(bundle, tlsRootsUnreadable if unreadable else tlsRootsNone)
-end 'tlsSystemRootsStatus'
+	return tlsRootsUnreadable if unreadable else tlsRootsNone
+end 'tlsReadSystemRoots'
 
 enum TlsBundleRead
 	read
@@ -142,7 +149,7 @@ end 'tlsAppendCertificates'
 // trust or override the platform, the platform's verification where it verifies (TlsPlatformTrust.maxon), and otherwise,
 // a load that found no root, trustStoreUnavailable.
 function tlsSystemAuthenticator(time TlsVerificationTime) returns TlsX509Peer throws tlserror.TlsError
-	let status = tlsSystemRootsStatus()
+	let status = tlsSystemRootsStatus(tlsReadSystemRoots)
 	if status == tlsRootsLoaded then return TlsX509Peer.overSystem(time.seconds(), purpose: x509.X509Purpose.serverAuth)
 	if status != tlsRootsPlatform then throw tlserror.TlsError.trustStoreUnavailable
 	let at = match time 'time'
