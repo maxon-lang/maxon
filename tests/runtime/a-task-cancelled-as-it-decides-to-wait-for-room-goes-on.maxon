@@ -1,0 +1,92 @@
+// A coroutine cancelled between its decision to wait for room, under its receiver's lock, and its entry on the receiver's ring
+// goes on with its send instead of joining the ring: the cancel's look at its send word finds no receiver named yet, so only the
+// coroutine's own look at the cancel, after it names the receiver, can end the wait. The slowed-join hold (testHoldSlowedJoin)
+// puts each party at its point:
+// - the receiver's first message waits in a blocking call until the test ends every hold, so it starts nothing that could let
+//   the coroutine go;
+// - the coroutine sends until a turn's worth is queued, and its slowed send is held after its decision, with the receiver's lock;
+// - a green thread of its own, on another processor, waits for that decision (testJoinDecided), cancels the coroutine and ends
+//   the hold.
+// The coroutine then ends its sends unslowed and returns while the receiver is still held, and no place is left parked.
+// One processor cannot hold the case: the coroutine keeps it while it is held.
+//> a task cancelled as it decided to wait for room went on: poured all, no place left parked
+
+let flood = 200 as Count
+
+service CancelledJoinReceiver
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ready() returns bool
+		return true
+	end 'ready'
+
+	export function hold()
+		waitForEnd()
+	end 'hold'
+	export function step()
+	end 'step'
+
+	// parkedPlaces is how many places of the receiver's gate are those of slowed tasks that have not queued their messages.
+	export function parkedPlaces() returns Count
+		return (__Raw.loadAcquire(runningService(), offset: serviceGateOffset) and serviceParked) / serviceParkedUnit
+	end 'parkedPlaces'
+end 'CancelledJoinReceiver'
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	if procCount(scheduler) >= 2 'held'
+		testHoldsChange(scheduler, clear: everyHold, add: testHoldSlowedJoin or testHoldNoPreempt)
+		let receiver = spawn CancelledJoinReceiver.create()
+		if not (try await receiver.handle.ready() otherwise false) then panic("the receiver did not start")
+		try receiver.handle.hold() otherwise panic("an open mailbox takes the send")
+		let slot = alloc(wordBytes)
+		__Raw.storeWord(slot, offset: 0, value: noGreen)
+		let canceller = greenSpawn(__Raw.codeAddress("cancelHeld"))
+		greenSetArgument(canceller, index: 0, value: slot)
+		greenReady(canceller)
+		let pouring = async pour(receiver.handle, slot: slot)
+		let poured = await pouring
+		_ = greenAwait(canceller)
+		free(slot)
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+		if poured != flood then panic("the cancelled coroutine's sends were refused")
+		if (try await receiver.handle.parkedPlaces() otherwise flood) != 0 then panic("the cancelled coroutine's place was left parked")
+		receiver.handle.shutdown()
+		receiver.wait()
+	end 'held'
+	print("a task cancelled as it decided to wait for room went on: poured all, no place left parked\n")
+	return 0
+end 'main'
+
+// pour names its green thread in slot for the canceller, then sends until the receiver slows it, and on.
+function pour(r CancelledJoinReceiver.handle, slot Count) returns Count
+	__Raw.storeRelease(slot, offset: 0, value: __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset))
+	for i in 0 upto flood 'fill'
+		try r.step() otherwise return i
+	end 'fill'
+	return flood
+end 'pour'
+
+// cancelHeld waits, in a blocking call, for the coroutine's slowed send to decide to join the receiver's ring, then cancels the
+// coroutine, as a cancel of its promise asks it to end early, and ends the hold. testJoinDecided is cleared with it, so that no
+// release marks testCatchUpLooked, which the receiver waits for.
+function cancelHeld(g Count) returns Count
+	let scheduler = schedulerOf(__Raw.threadContext())
+	enterBlocking()
+	holdUntil(scheduler, hold: testHoldSlowedJoin, bits: testJoinDecided, value: testJoinDecided)
+	exitBlocking()
+	asyncRequestCancel(__Raw.loadAcquire(greenArgument(g, index: 0), offset: 0))
+	testHoldsChange(scheduler, clear: testHoldSlowedJoin or testJoinDecided, add: 0)
+	return 0
+end 'cancelHeld'
+
+// waitForEnd holds the receiver's message in a blocking call, which leaves its processor to the others, until the test ends
+// every hold.
+function waitForEnd()
+	let scheduler = schedulerOf(__Raw.threadContext())
+	enterBlocking()
+	holdUntil(scheduler, hold: testHoldNoPreempt, bits: testCatchUpLooked, value: testCatchUpLooked)
+	exitBlocking()
+end 'waitForEnd'

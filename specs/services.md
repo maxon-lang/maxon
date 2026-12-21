@@ -1144,7 +1144,7 @@ end 'main'
 typealias Whole = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E2015: <fragment>:22:11: Unsupported: `spawn Box.create(…)` fixes `type Box`'s type arguments to the enclosing declaration's own type parameters, which name no layout — and `Box.__behave` is synthesized per instantiation, so it has no dictionary to read one from. Spawn the service from a body that knows the concrete type
+error E2015: <fragment>:22:11: Unsupported: `spawn Box.create(…)` fixes `service Box`'s type arguments to the enclosing declaration's own type parameters, which name no layout — and `Box.__behave` is synthesized per instantiation, so it has no dictionary to read one from. Spawn the service from a body that knows the concrete type
 ```
 
 <!-- test: a-private-method-is-not-a-message -->
@@ -4448,28 +4448,46 @@ seen=18 misplaced=0
 ```
 
 <!-- test: shutdown-before-the-service-runs-fails-a-waiting-sender-and-still-runs-the-queued-message -->
-<!-- skip: language difference: SendError and SubprocessError are built-in enums whose cases carry no payload, so a failed send gives its arguments no way back, unless its message takes a value that cannot be dropped, whose send fails with an error of its own that holds them (docs/DIFFERENCES.md: Services) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-⭐ **A WAITING SENDER BEHIND THE QUEUED MESSAGE OF A SERVICE THAT HAS NEVER RUN, AND A `shutdown()` BEFORE IT DOES.** The waiting
-green thread cannot shut the service down itself, so a second service, `Closer`, does, and it is spawned after `Store` so
-that it runs before it. `s0` fills `Store`'s one slot while `Store` has never run, so it is queued. `close` goes to `Closer`,
-and `s1`, given `sendTimeout:`, finds the mailbox full and parks `main` on the sender queue. Its wait is what lets `Closer`
-run: `Closer` shuts `Store` down while `s0` is still queued and `s1` still waits. The waiting send fails `serviceStopped`
-with its `String`, and `Store`, which first runs after the shutdown, still runs `s0`.
+⭐ **A WAITING SENDER BEHIND THE QUEUED MESSAGES OF A SERVICE THAT HAS NEVER RUN, AND A `shutdown()` BEFORE IT DOES.** The
+waiting green thread cannot shut the service down itself, so a second service, `Closer`, does, and it is spawned after
+`Store` so that it runs before it. `main` sends to `Store` while it has never run, so the messages queue, and once a
+turn's worth is queued the runtime parks the send of `main`. Its wait is what lets `Closer` run: `Closer` shuts `Store`
+down while the queue is full and `main` still waits. The shutdown lets `main` go, so its next send fails
+`serviceStopped` before `Store`, which first runs after the shutdown, has started a message, and `Store` still runs every
+message that was queued: a `Counter` that each one adds to says every send that succeeded was run.
 ```maxon
-let longTimeoutMs = 60000
+typealias Count = int(0 to 1000000)
 
-service Store
-	var n as Integer
+let flood = 200 as Count
+
+service Counter
+	var n as Count
 
 	static function create() returns Self
 		return Self{n: 0}
 	end 'create'
 
-	export function keep(s String)
-		self.n = self.n + 1
-		print("kept {s}\n")
+	export function add(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
+	end 'add'
+
+	export function total() returns Count
+		return self.n
+	end 'total'
+end 'Counter'
+
+service Store
+	var counter as Counter.handle
+
+	static function create(consumes counter Counter.handle) returns Self
+		return Self{counter: counter}
+	end 'create'
+
+	export function keep(mutates self, s String)
+		try self.counter.add() otherwise panic("the counter runs")
+		if s == "m0" then print("kept m0\n")
 	end 'keep'
 end 'Store'
 
@@ -4485,29 +4503,45 @@ service Closer
 end 'Closer'
 
 function main() returns ExitCode
-	let h = spawn Store.create()
+	let counter = spawn Counter.create()
+	let h = spawn Store.create(counter.handle)
 	let closer = spawn Closer.create()
-	try h.keep("s{0}") otherwise panic("the service has never run, so its one slot is free")
-	try closer.close(h.handle) otherwise panic("an open mailbox with room takes the send")
-	try h.keep("s{1}") otherwise (e) 'refused'
-		match e 'why'
-			serviceStopped(s) then print("stopped {s}\n")
-		end 'why'
-		return 0
-	end 'refused'
-	print("sent s1\n")
-	return 1
-end 'main'
+	var sent = 0 as Count
+	try h.keep("m0") otherwise panic("a service that has never run takes the first send")
+	sent = 1
+	try closer.close(h.handle) otherwise panic("an open service takes the send")
+	var refused = false
 
-typealias Integer = int(i64.min to i64.max)
+	for i in 1 upto flood 'fill'
+		try h.keep("m{i}") otherwise (e) 'stopped'
+			match e 'why'
+				serviceStopped then print("stopped\n")
+			end 'why'
+			refused = true
+			break
+		end 'stopped'
+		sent = try sent + 1 otherwise panic("out of range")
+	end 'fill'
+
+	if not refused then print("all sent\n")
+	h.wait()
+	let ran = try await counter.total() otherwise panic("the counter runs")
+	print("every message that was sent ran: {ran == sent}\n")
+	closer.handle.shutdown()
+	closer.wait()
+	counter.handle.shutdown()
+	counter.wait()
+	return 0
+end 'main'
 ```
 ```exitcode
 0
 ```
 ```stdout
 closing
-stopped s1
-kept s0
+stopped
+kept m0
+every message that was sent ran: true
 ```
 
 <!-- test: a-parameterless-message-takes-only-a-named-send-timeout -->
@@ -4755,43 +4789,39 @@ kept s0
 ```
 
 <!-- test: shutdown-wakes-a-sender-waiting-for-room -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-`shutdown()` wakes a send waiting for room, and the send fails `serviceStopped` with its `String`. The waiting
-green thread cannot shut the service down itself, so a second service, `Closer`, does. The yield lets `Store`
-take `hold` and wait, and lets `Closer` park on its empty mailbox. `s0` then fills `Store`'s one slot,
-`close` goes to `Closer`, and `s1` waits with a timeout far longer than the case runs. Its wait is what lets
-`Closer` run. `hold` returns only once `main` publishes the release after the refusal, so nothing but the
-shutdown can have ended the wait, however slow the host is. `s0` still runs after the shutdown, once `hold`
-returns.
+`shutdown()` lets go a sender that waits behind a service that is behind, and its next send fails `serviceStopped`. The
+waiting green thread cannot shut the service down itself, so a second service, `Closer`, does. The yield lets `Store`
+take `hold` and wait there for a connection, so no message can start. `main` then sends until the runtime parks it at a
+turn's worth of queued messages; its wait is what lets `Closer` run. The connection that lets `hold` return is dialled
+only after the refusal, so nothing but the shutdown can have let the sender go, however slow the host is. `m0` still runs
+after the shutdown, once `hold` returns.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ReleaseCell = SharedValue with bool
+typealias Count = int(0 to 1000000)
 
-let longTimeoutMs = 60000
+let flood = 200 as Count
 
-let releasePollMs = 1
+service Store implements Ends
+	var listener as TcpListener
 
-service Store
-	let released as ReleaseCell
-	var n as Integer
-
-	static function create(released ReleaseCell) returns Self
-		return Self{released: released, n: 0}
+	static function create(consumes listener TcpListener) returns Self
+		return Self{listener: listener}
 	end 'create'
 
-	export function hold()
-		while not self.released.current() 'untilReleased'
-			sleep(releasePollMs)
-		end 'untilReleased'
+	export function hold(mutates self)
+		var peer = try self.listener.accept() otherwise return
+		try peer.close() otherwise ignore
 		print("held\n")
 	end 'hold'
 
 	export function keep(s String)
-		self.n = self.n + 1
-		print("kept {s}\n")
+		if s == "m0" then print("kept m0\n")
 	end 'keep'
+
+	function finish(consumes self)
+		try self.listener.close() otherwise ignore
+	end 'finish'
 end 'Store'
 
 service Closer
@@ -4806,204 +4836,400 @@ service Closer
 end 'Closer'
 
 function main() returns ExitCode
-	let released = ReleaseCell.create(false)
-	let h = spawn Store.create(released.clone())
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("bind")
+	let port = listener.port()
+	let h = spawn Store.create(listener)
 	let closer = spawn Closer.create()
-	try h.hold() otherwise panic("an empty mailbox takes the first send")
+	try h.hold() otherwise panic("an open service takes the send")
 	Scheduler.yield()
-	try h.keep("s{0}") otherwise panic("the service took hold, so its one slot is free")
-	try closer.close(h.handle) otherwise panic("an open mailbox with room takes the send")
-	try h.keep("s{1}") otherwise (e) 'refused'
-		match e 'why'
-			serviceStopped(s) then print("stopped {s}\n")
-		end 'why'
-		released.publish(true)
-		return 0
-	end 'refused'
-	print("sent s1\n")
-	return 1
-end 'main'
+	try closer.close(h.handle) otherwise panic("an open service takes the send")
+	var refused = false
 
-typealias Integer = int(i64.min to i64.max)
+	for i in 0 upto flood 'fill'
+		try h.keep("m{i}") otherwise (e) 'stopped'
+			match e 'why'
+				serviceStopped then print("stopped\n")
+			end 'why'
+			refused = true
+			break
+		end 'stopped'
+	end 'fill'
+
+	if not refused then print("all sent\n")
+	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
+	try release.close() otherwise ignore
+	h.wait()
+	closer.handle.shutdown()
+	closer.wait()
+	return 0
+end 'main'
 ```
 ```exitcode
 0
 ```
 ```stdout
 closing
-stopped s1
+stopped
 held
-kept s0
+kept m0
 ```
 
 <!-- test: a-coroutine-dropped-while-waiting-for-room-gives-up-its-send -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-A coroutine parked on a full mailbox's sender queue has its promise dropped. The drop takes it off the queue and
-readies it, and its send fails `mailboxFull` with the `String` handed back, so a coroutine winding down gives up
-its message rather than waiting out a timeout this long. `main` yields twice for what the case needs parked: once
-so `Store` takes `hold` and waits, and once so `begForRoom` runs to its wait. The block's end drops the promise,
-and `main` prints before the coroutine runs again. `hold` returns only once `main` publishes the release, which it
-does after the coroutine has published that it gave up, so the room the coroutine would have been woken by cannot
-appear first, however slow the host is.
+A coroutine parked at a send to a service that is behind has its promise dropped, and the drop lets it go instead of
+leaving it to wait for the service. `Store` is held in `hold`, waiting for a connection, so no message starts, and
+`pour` sends 200 messages until the runtime parks it at a turn's worth queued. `main` yields once for that, cancels the
+coroutine, and the end of the block waits for it to end. The connection that lets `hold` return is dialled only after
+the coroutine has ended, so nothing but the cancel can have let it go, however slow the host is: `poured all` comes
+before `dropped`, and `held` after.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ReleaseCell = SharedValue with bool
+typealias Count = int(0 to 1000000)
 
-let longTimeoutMs = 60000
+let flood = 200 as Count
 
-let pollMs = 1
+service Store implements Ends
+	var listener as TcpListener
 
-service Store
-	let released as ReleaseCell
-	var n as Integer
-
-	static function create(released ReleaseCell) returns Self
-		return Self{released: released, n: 0}
+	static function create(consumes listener TcpListener) returns Self
+		return Self{listener: listener}
 	end 'create'
 
-	export function hold()
-		while not self.released.current() 'untilReleased'
-			sleep(pollMs)
-		end 'untilReleased'
+	export function hold(mutates self)
+		var peer = try self.listener.accept() otherwise return
+		try peer.close() otherwise ignore
 		print("held\n")
 	end 'hold'
 
 	export function keep(s String)
-		self.n = self.n + 1
-		print("kept {s}\n")
+		if s == "m0" then print("kept m0\n")
 	end 'keep'
+
+	function finish(consumes self)
+		try self.listener.close() otherwise ignore
+	end 'finish'
 end 'Store'
 
-function begForRoom(h Store.handle, gaveUp ReleaseCell) returns Integer
-	try h.keep("s1") otherwise (e) 'refused'
-		match e 'why'
-			serviceStopped(s) then print("stopped {s}\n")
-		end 'why'
-		gaveUp.publish(true)
-		return 1
-	end 'refused'
-	return 0
-end 'begForRoom'
+function pour(h Store.handle) returns Count
+	for i in 0 upto flood 'fill'
+		try h.keep("m{i}") otherwise return i
+	end 'fill'
+
+	print("poured all\n")
+	return flood
+end 'pour'
 
 function main() returns ExitCode
-	let released = ReleaseCell.create(false)
-	let gaveUp = ReleaseCell.create(false)
-	let h = spawn Store.create(released.clone())
-	try h.hold() otherwise panic("an empty mailbox takes the first send")
-	Scheduler.yield()
-	try h.keep("s0") otherwise panic("the service took hold, so its one slot is free")
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("bind")
+	let port = listener.port()
+	let h = spawn Store.create(listener)
+	try h.hold() otherwise panic("an open service takes the send")
+
 	if true 'scope'
-		let waiting = async begForRoom(h.handle, gaveUp: gaveUp.clone())
+		let pouring = async pour(h.handle)
 		Scheduler.yield()
-		print("waiting: {not waiting.isComplete()}\n")
-		waiting.cancel()
+		print("pouring: {not pouring.isComplete()}\n")
+		pouring.cancel()
 	end 'scope'
+
 	print("dropped\n")
-	while not gaveUp.current() 'untilGaveUp'
-		sleep(pollMs)
-	end 'untilGaveUp'
-	released.publish(true)
+	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
+	try release.close() otherwise ignore
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
-
-typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
 0
 ```
 ```stdout
-waiting: true
+pouring: true
+poured all
 dropped
-gave up s1
 held
-kept s0
+kept m0
 ```
 
 <!-- test: a-renounced-coroutine-does-not-wait-for-room -->
-<!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-A coroutine whose promise was dropped while it slept may not begin a wait on a far end, and a send given
-`sendTimeout:` to a full mailbox is one. The coroutine sleeps without end (`ForeverMs`), so only the drop ends
-the sleep; it resumes, and its send fails `mailboxFull` at once with the `String` handed back, so `s1` is never
-delivered. `hold` returns only once `main` publishes the release, after the coroutine has published that its send
-failed. A coroutine that waited instead would never publish, and `main` would wait for ever and the runner report
-the case TIMED OUT: no release could wake it by taking `s0`, however slow the host is.
+A coroutine whose promise was dropped while it slept may not begin a wait for a service that is behind, and a send past
+a turn's worth of queued messages is one. The coroutine sleeps without end (`ForeverMs`), so only the drop ends the
+sleep; it resumes and sends its 200 messages to `Store`, which is held in `hold`, waiting for a connection, so no message
+starts. The sends are not slowed, and `poured all` comes before `dropped`: the connection that lets `hold` return is
+dialled only after the coroutine has ended. A coroutine that waited instead would never end, and `main` would wait for
+ever and the runner report the case TIMED OUT.
 ```maxon
-// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
-typealias ReleaseCell = SharedValue with bool
+typealias Count = int(0 to 1000000)
 
-let longTimeoutMs = 60000
+let flood = 200 as Count
 
-let pollMs = 1
+service Store implements Ends
+	var listener as TcpListener
 
-service Store
-	let released as ReleaseCell
-	var n as Integer
-
-	static function create(released ReleaseCell) returns Self
-		return Self{released: released, n: 0}
+	static function create(consumes listener TcpListener) returns Self
+		return Self{listener: listener}
 	end 'create'
 
-	export function hold()
-		while not self.released.current() 'untilReleased'
-			sleep(pollMs)
-		end 'untilReleased'
+	export function hold(mutates self)
+		var peer = try self.listener.accept() otherwise return
+		try peer.close() otherwise ignore
 		print("held\n")
 	end 'hold'
 
 	export function keep(s String)
-		self.n = self.n + 1
-		print("kept {s}\n")
+		if s == "m0" then print("kept m0\n")
 	end 'keep'
+
+	function finish(consumes self)
+		try self.listener.close() otherwise ignore
+	end 'finish'
 end 'Store'
 
-function napThenBeg(h Store.handle, gaveUp ReleaseCell) returns Integer
+function napThenPour(h Store.handle) returns Count
 	sleep(ForeverMs)
-	try h.keep("s1") otherwise (e) 'refused'
-		match e 'why'
-			serviceStopped(s) then print("stopped {s}\n")
-		end 'why'
-		gaveUp.publish(true)
-		return 1
-	end 'refused'
-	return 0
-end 'napThenBeg'
+	print("woke\n")
+
+	for i in 0 upto flood 'fill'
+		try h.keep("m{i}") otherwise return i
+	end 'fill'
+
+	print("poured all\n")
+	return flood
+end 'napThenPour'
 
 function main() returns ExitCode
-	let released = ReleaseCell.create(false)
-	let gaveUp = ReleaseCell.create(false)
-	let h = spawn Store.create(released.clone())
-	try h.hold() otherwise panic("an empty mailbox takes the first send")
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("bind")
+	let port = listener.port()
+	let h = spawn Store.create(listener)
+	try h.hold() otherwise panic("an open service takes the send")
 	Scheduler.yield()
-	try h.keep("s0") otherwise panic("the service took hold, so its one slot is free")
+
 	if true 'scope'
-		let napping = async napThenBeg(h.handle, gaveUp: gaveUp.clone())
+		let napping = async napThenPour(h.handle)
 		Scheduler.yield()
 		print("napping: {not napping.isComplete()}\n")
 		napping.cancel()
 	end 'scope'
+
 	print("dropped\n")
-	while not gaveUp.current() 'untilGaveUp'
-		sleep(pollMs)
-	end 'untilGaveUp'
-	released.publish(true)
+	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
+	try release.close() otherwise ignore
+	h.handle.shutdown()
+	h.wait()
 	return 0
 end 'main'
-
-typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
 0
 ```
 ```stdout
 napping: true
+woke
+poured all
 dropped
-gave up s1
 held
-kept s0
+kept m0
+```
+
+<!-- test: shutdown-lets-go-a-service-muted-on-it -->
+<!-- procs: 1 -->
+<!-- preempt: off -->
+`shutdown()` lets go a service that the runtime muted for sending to it while it was behind, as it lets go a waiting task.
+`Store` is held in `hold`, waiting for a connection, so no message starts. `Relay`'s `pour` sends it 200 messages, past a
+turn's worth queued, so `Relay` is muted as `pour` ends and runs no next message. `main` sends `Closer` its `close`, then
+`Relay` a `ping`, a send to a muted service that waits until `Relay` is let go, and its wait is what lets `Closer` shut `Store`
+down. The connection that lets `hold` return is dialled only after the reply, so nothing but the shutdown can have let
+`Relay` go, however slow the host is.
+```maxon
+typealias Count = int(0 to 1000000)
+
+let flood = 200 as Count
+
+service Store implements Ends
+	var listener as TcpListener
+
+	static function create(consumes listener TcpListener) returns Self
+		return Self{listener: listener}
+	end 'create'
+
+	export function hold(mutates self)
+		var peer = try self.listener.accept() otherwise return
+		try peer.close() otherwise ignore
+		print("held\n")
+	end 'hold'
+
+	export function keep(s String)
+		if s == "m0" then print("kept m0\n")
+	end 'keep'
+
+	function finish(consumes self)
+		try self.listener.close() otherwise ignore
+	end 'finish'
+end 'Store'
+
+service Relay
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function pour(target Store.handle)
+		for i in 0 upto flood 'fill'
+			try target.keep("m{i}") otherwise return
+		end 'fill'
+	end 'pour'
+
+	export function ping() returns bool
+		print("relayed\n")
+		return true
+	end 'ping'
+end 'Relay'
+
+service Closer
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function close(target Store.handle)
+		print("closing\n")
+		target.shutdown()
+	end 'close'
+end 'Closer'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("bind")
+	let port = listener.port()
+	let h = spawn Store.create(listener)
+	let relay = spawn Relay.create()
+	let closer = spawn Closer.create()
+	try h.hold() otherwise panic("an open service takes the send")
+	Scheduler.yield()
+	try relay.pour(h.handle) otherwise panic("an open service takes the send")
+	Scheduler.yield()
+	try closer.close(h.handle) otherwise panic("an open service takes the send")
+	let pinged = try relay.ping() otherwise panic("an open service takes the send")
+	let relayed = await pinged
+	print("ping answered: {relayed}\n")
+	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
+	try release.close() otherwise ignore
+	h.wait()
+	relay.handle.shutdown()
+	relay.wait()
+	closer.handle.shutdown()
+	closer.wait()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+closing
+relayed
+ping answered: true
+held
+kept m0
+```
+
+<!-- test: a-cancel-of-the-middle-waiter-keeps-the-others-in-order -->
+<!-- procs: 1 -->
+<!-- preempt: off -->
+A cancel takes one coroutine out of the middle of the senders waiting for room and leaves the others waiting, in their
+order. `Store` is held in `hold`, waiting for a connection, so no message starts. Three coroutines each send it 200
+messages, and once a turn's worth is queued the runtime parks each in turn, first, middle and last. `main` cancels the
+middle one, which gives up its wait and sends the rest of its messages, while the first and the last still wait. The
+connection that lets `hold` return is dialled only after the cancel, and then the first and the last go on, each in its
+turn, and a `Counter` that every message adds to says that every message of all three ran.
+```maxon
+typealias Count = int(0 to 1000000)
+
+let flood = 200 as Count
+
+service Counter
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function add(mutates self)
+		self.n = try self.n + 1 otherwise panic("out of range")
+	end 'add'
+
+	export function total() returns Count
+		return self.n
+	end 'total'
+end 'Counter'
+
+service Store implements Ends
+	var listener as TcpListener
+	var counter as Counter.handle
+
+	static function create(consumes listener TcpListener, consumes counter Counter.handle) returns Self
+		return Self{listener: listener, counter: counter}
+	end 'create'
+
+	export function hold(mutates self)
+		var peer = try self.listener.accept() otherwise return
+		try peer.close() otherwise ignore
+		print("held\n")
+	end 'hold'
+
+	export function keep(mutates self, i Count)
+		try self.counter.add() otherwise panic("the counter runs")
+	end 'keep'
+
+	function finish(consumes self)
+		try self.listener.close() otherwise ignore
+	end 'finish'
+end 'Store'
+
+function pour(h Store.handle) returns Count
+	for i in 0 upto flood 'fill'
+		try h.keep(i) otherwise return i
+	end 'fill'
+
+	return flood
+end 'pour'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("bind")
+	let port = listener.port()
+	let counter = spawn Counter.create()
+	let h = spawn Store.create(listener, counter: counter.handle)
+	try h.hold() otherwise panic("an open service takes the send")
+	Scheduler.yield()
+	let first = async pour(h.handle)
+	let middle = async pour(h.handle)
+	let last = async pour(h.handle)
+	Scheduler.yield()
+	print("waiting: {not first.isComplete()} {not middle.isComplete()} {not last.isComplete()}\n")
+	middle.cancel()
+	print("after the cancel, still waiting: {not first.isComplete()} {not last.isComplete()}\n")
+	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
+	try release.close() otherwise ignore
+	let a = await first
+	let c = await last
+	print("first poured {a}, last poured {c}\n")
+	h.handle.shutdown()
+	h.wait()
+	let ran = try await counter.total() otherwise panic("the counter runs")
+	print("every message ran: {ran == 3 * flood}\n")
+	counter.handle.shutdown()
+	counter.wait()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+waiting: true true true
+after the cancel, still waiting: true true
+held
+first poured 200, last poured 200
+every message ran: true
 ```
 
 <!-- test: a-zero-send-timeout-fails-at-once -->

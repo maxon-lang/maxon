@@ -507,6 +507,11 @@ function spawnSpelling(ms ast.ModuleState, e ast.NodeID) returns String
 	return "`spawn {exprText(ms.tree(), e: callee)}(…)`"
 end 'spawnSpelling'
 
+// declaredTypeText names the type declaration t as its source opens it, `service Box` or `type Box`.
+function declaredTypeText(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	return "{ast.typeDeclKeyword(ast.typeEntry(ms.types, reads: p.types, t: t).isService)} {ast.typeEntry(ms.types, reads: p.types, t: t).name}"
+end 'declaredTypeText'
+
 // isConstrainedGeneric is whether the type origin bounds one of its type parameters with a `where`.
 function isConstrainedGeneric(p ast.Project, ms ast.ModuleState, origin ast.TypeID) returns bool
 	for param in ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams 'params'
@@ -525,14 +530,15 @@ function requireSpawnableInstance(mutates c Checker, p ast.Project, mutates ms a
 	let orig = ast.originOf(ms.types, reads: p.types, t: state)
 	if ast.typeEntry(ms.types, reads: p.types, t: orig).typeParams.count() == 0 then return true
 	let name = ast.typeEntry(ms.types, reads: p.types, t: orig).name.clone()
+	let declared = declaredTypeText(p, ms: ms, t: orig)
 	let spawn = spawnSpelling(ms, e: e)
 	if isConstrainedGeneric(p, ms: ms, origin: orig) 'constrained'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: {spawn} — `type {name}` constrains its type parameters, and an instance method of a constrained generic takes one hidden witness pointer per constraint, which the synthesized `{name}.__behave` has no `self` to source. Spawn an UNCONSTRAINED generic or a plain type, or move the constrained work behind a message that takes concrete arguments", errs: errs)
+		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: {spawn} — `{declared}` constrains its type parameters, and an instance method of a constrained generic takes one hidden witness pointer per constraint, which the synthesized `{name}.__behave` has no `self` to source. Spawn an UNCONSTRAINED generic or a plain type, or move the constrained work behind a message that takes concrete arguments", errs: errs)
 		return false
 	end 'constrained'
 	for arg in ast.typeEntry(ms.types, reads: p.types, t: state).typeArgs 'args'
 		if mentionsParamOf(p, ms: ms, owner: c.owner, t: arg) 'enclosing'
-			failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: {spawn} fixes `type {name}`'s type arguments to the enclosing declaration's own type parameters, which name no layout — and `{name}.__behave` is synthesized per instantiation, so it has no dictionary to read one from. Spawn the service from a body that knows the concrete type", errs: errs)
+			failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: {spawn} fixes `{declared}`'s type arguments to the enclosing declaration's own type parameters, which name no layout — and `{name}.__behave` is synthesized per instantiation, so it has no dictionary to read one from. Spawn the service from a body that knows the concrete type", errs: errs)
 			return false
 		end 'enclosing'
 		if ast.typeKind(ms.types, reads: p.types, t: arg) == ast.TypeKind.interfaceTy 'interface'
@@ -591,9 +597,8 @@ function requireFactoryFixes(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	if factory == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: factory).isStatic then return true
 	for param in ast.typeEntry(ms.types, reads: p.types, t: orig).typeParams 'params'
 		if not ast.paramsMention(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: factory, target: param) 'unfixed'
-			let name = ast.typeEntry(ms.types, reads: p.types, t: orig).name.clone()
 			let factoryName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: factory).name.clone()
-			failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: {spawnSpelling(ms, e: e)} fixes nothing for the type parameter `{nameOfType(p, ms: ms, t: param)}` of `type {name}` — a `spawn` names the type outright, so its type arguments are read off the factory's own arguments and `{factoryName}` declares no parameter typed at `{nameOfType(p, ms: ms, t: param)}`. Give the factory a parameter of that type, or spawn a type that fixes it", errs: errs)
+			failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: {spawnSpelling(ms, e: e)} fixes nothing for the type parameter `{nameOfType(p, ms: ms, t: param)}` of `{declaredTypeText(p, ms: ms, t: orig)}` — a `spawn` names the type outright, so its type arguments are read off the factory's own arguments and `{factoryName}` declares no parameter typed at `{nameOfType(p, ms: ms, t: param)}`. Give the factory a parameter of that type, or spawn a type that fixes it", errs: errs)
 			return false
 		end 'unfixed'
 	end 'params'

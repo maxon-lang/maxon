@@ -5586,7 +5586,9 @@ gives those bounds (`extension Promise implements Stops where T implements Dropp
 - A coroutine that has **not started** never runs, and what it was given to own is dropped.
 - A coroutine that has **already started** is not torn down where it stands. It is marked, and its waits end early: a
   `sleep` it is in or makes ends at once after a yield, and so does a wait on the event queue, such as a socket or pipe
-  read or write, an accept, or a wait for a child's exit, which then fails as a cancelled operation. A call that
+  read or write, an accept, or a wait for a child's exit, which then fails as a cancelled operation. A send that
+  backpressure slowed (see Backpressure) stops waiting for room and its message is queued; the coroutine's later sends
+  are never slowed, so a cancelled coroutine never waits for room. A call that
   blocks its OS thread instead (a regular file's read or write, standard input or output) is not interrupted; the
   cancel waits for it to return. The coroutine runs on to the end of its own code, so a linear value it holds is still
   ended by that code.
@@ -5774,7 +5776,8 @@ services it ended as their owner.
   **E3016**, whatever an extension adds.
 - **Backpressure is the runtime's.** A service that falls more than a turn (64 messages) behind slows its senders: a
   task (`main`, a coroutine) parks at the send, and a sending service is held after its handler until the receiver
-  catches up. No program chooses a number.
+  catches up. No program chooses a number. A cancel of the coroutine ends its wait (see Cancellation and Dropped
+  Promises), and a shutdown or a stop of the receiver lets every sender it slowed go.
 - **Overload policies.** A message may name what becomes of its work while its service is behind with `@policy T` on
   the line above it: `Keep` (the default: senders are slowed), `Refuse` (a message with a reply fails with `busy`),
   `DropNewest`, `DropOldest`, `Latest` (only the newest message of the kind waits), and `PerClientFair`, all from the
@@ -5790,7 +5793,9 @@ services it ended as their owner.
 #### Stopping a Service
 
 - `o.shutdown()`, `h.shutdown()` or `self.stop()` in a message closes the mailbox and lets the queued messages run, so
-  a reply always comes. Later sends fail with `serviceStopped`.
+  a reply always comes. Later sends fail with `serviceStopped`. A sender that backpressure slowed is let go: a task
+  waiting at its send goes on, its message queued with the others, and a sending service held after its handler runs
+  its next message.
 - `o.stopNow()`, `h.stopNow()` or `self.stopNow()` ends the service at once, only for a service that implements the
   library's `StopsNow`, or through the handle of an interface that extends it (**E3952** otherwise). The queued messages
   are not handled, and the awaits of their replies fail with `serviceStopped`.

@@ -3200,7 +3200,11 @@ maxon's surface, on the records of the service table, behaviours and green threa
   places of the gate that are queued or on their way, and the posted messages queued, read under the lock of the
   receiver's list), or until its queue empties, not until it falls under 64, so it is slowed at most once per backlog it
   finds; a service that lets its senders go unmutes them in order, 64 at a time; and a service that is muted lets its own
-  senders go, which is what keeps any cycle of muted services from closing. So a service that never gets ahead of its own
+  senders go, which is what keeps any cycle of muted services from closing. A service that is closed, by a shutdown or a
+  stop at once (see "Stops"), lets every sender it slows go at once, its tasks readied together as Go's `closechan`
+  readies a channel's waiters (the last one readied runs next), and slows none after. A cancel of a coroutine parked at a send ends its wait, taking it
+  off the receiver's list as Go's `dequeueSudoG` takes a cancelled `select`'s waiter off a channel, and a cancelled
+  coroutine's sends are never slowed; its message is queued with its place, which no bound counts. So a service that never gets ahead of its own
   posted messages (timers re-armed in their handlers faster than it runs them) lets a sender go once it has worked
   through what was ahead of it, where its queue never empties; it stays behind until its queue empties, so `underLoad()`
   and the policies see it so. A service listed on another lets its own senders go only by emptying or by its mute, and a
@@ -3228,7 +3232,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   succeeded is handled exactly once; each sender's messages to a service (a service's from all its handlers, a task's) are
   handled in the order sent; a run never stops with backpressure alone holding it, every waiting thread a task parked at a
   send, with services muted or tasks so parked (progress); and the most a service held stays within the bound above for
-  the shapes it is stated for, with no posted messages, which the interpreter does not run (the posted term is 0): a
+  the shapes it is stated for, past which a cancelled coroutine's sends that found the service slowing take it one place each, with no posted messages, which the interpreter does not run (the posted term is 0): a
   service that sends to none and that only tasks send to (the parts of a parallel loop among them), the larger of the
   turn and its tasks, plus one per task; a relay of one task to one service, the turn and 2; that relay's lone consumer,
   two turns and 4, the bound the header proves. The interpreter lets a slowed sender
@@ -3383,8 +3387,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   once, only for a type whose declaration says it may be, `type Worker implements StopsNow` (the library's marker interface,
   which no extension gives: `E3994`; `E3952` for any other type), or through the handle of an interface that extends it
   (see "Interface handles"): the message that runs as it stops ends as it would, and every message queued is not handled, but drops
-  what it holds, the box of a pending word among it, and fails the await of its reply with `serviceStopped`. Its slowed senders
-  are let go at once and it slows none again, and its shedding horizon is never read again. A type that declares a method
+  what it holds, the box of a pending word among it, and fails the await of its reply with `serviceStopped`. Either stop lets
+  its slowed senders go at once and slows none again (see "Backpressure"), and the shedding horizon of one stopped at once is never read again. A type that declares a method
   named `stop` or `stopNow` keeps the name, and `self.stop()` off a message stops nothing. A service with a message kind that takes a
   value that cannot be dropped does not implement `StopsNow`, since a message dropped unhandled never ends it (`E3969`, at the
   declaration, naming the kind; an ordinary end runs every message queued: "A linear kind" under "Services").

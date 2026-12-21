@@ -327,8 +327,7 @@ end 'registerWaiter'
 // early first, and one whose promise was not is parked so that its cancel readies it (endCoroutineWaits), its entry, run again, asking
 // them then. A reply and a stop watch are no coroutine, and are left as they are.
 function parkAwait(mutates vm Vm, rows project.CountList, reason ParkKind, subject Count)
-	let own = vm.threadAt(vm.cur).promise
-	if own != 0 and vm.promises.cancelledAt(own) 'cascade'
+	if isCancelled(vm) 'cascade'
 		for row in rows 'each'
 			endCoroutineWaits(vm, row: row)
 		end 'each'
@@ -349,17 +348,41 @@ end 'cancelPromise'
 
 // endCoroutineWaits marks a promise's coroutine cancelled, as the runtime's endCoroutineWaits does: the sleep it is in ends now, and so does an
 // await or an awaitAny it is parked in, for it to ask what it waits on to end early (parkAwait), and a wait on a socket or in
-// a next of an interrupt watch, which fail as the runtime's eventCancelled ends them. A reply and a stop watch are no
-// coroutine, and are left as they are. A second cancel finds every wait ended already.
+// a next of an interrupt watch, which fail as the runtime's eventCancelled ends them, and a wait at a send to a service that
+// slows it (sendWaitCancelled). A reply and a stop watch are no coroutine, and are left as they are. A second cancel finds every
+// wait ended already.
 function endCoroutineWaits(mutates vm Vm, row Count)
 	let t = vm.promises.threadAt(row)
 	if t == 0 then return
 	try vm.promises.cancelled.set(row, value: true) otherwise panic("Promises.cancelled: an index past the end")
-	if socketWaitCancelled(vm, t: t) or watchWaitCancelled(vm, t: t) then return
+	if socketWaitCancelled(vm, t: t) or watchWaitCancelled(vm, t: t) or sendWaitCancelled(vm, t: t) then return
 	if vm.threadAt(t).wakeAt > vm.clockNanos then vm.threadAt(t).wakeAt = vm.clockNanos
 	if t == vm.quiescer then answerQuiescer(vm)
 	if vm.threadAt(t).awaits then readyThread(vm, t: t)
 end 'endCoroutineWaits'
+
+// sendWaitCancelled is what the cancel of a coroutine's promise does to its thread, and says whether that thread was parked at a
+// send to a service that slows it: its entry and its mark come off the receiver's list, so its place is no longer parked
+// (countedAhead), and it goes on with its message queued, as the runtime's cancelSendWait.
+function sendWaitCancelled(mutates vm Vm, t Count) returns bool
+	if not vm.threadAt(t).parked or vm.threadAt(t).parkedOn != ParkKind.send then return false
+	let d = vm.h.oDataAt(vm.threadAt(t).parkSubject)
+	let entry = taskSender(t)
+	var at = 0 as Count
+	var found = false
+	for e in vm.h.sharedAt(d).senders 'senders'
+		if e == entry 'found'
+			found = true
+			break 'senders'
+		end 'found'
+		at = table.successor(at)
+	end 'senders'
+	if not found then panic("interp: a task parked at a send is not on its receiver's list")
+	_ = try vm.h.sharedAt(d).senders.remove(at) otherwise panic("interp: a sender past its list")
+	_ = try vm.h.sharedAt(d).marks.remove(at) otherwise panic("interp: a sender without its mark")
+	readyThread(vm, t: t)
+	return true
+end 'sendWaitCancelled'
 
 // dropOutcome drops what a finished promise's function or message gave that no await took: its value and its error.
 function dropOutcome(mutates vm Vm, row Count) throws Halt
@@ -637,10 +660,8 @@ end 'entrySleepUntil'
 // back from, which the entry runs again to finish, or the sleep of a cancelled coroutine, which ends at once, after a yield
 // that lets its strand's other members run.
 function sleepEnded(mutates vm Vm) returns bool
-	let t = vm.cur
 	if wakeTaken(vm) then return true
-	let row = vm.threadAt(t).promise
-	if row != 0 and vm.promises.cancelledAt(row) 'cancelled'
+	if isCancelled(vm) 'cancelled'
 		_ = yieldStrand(vm)
 		return true
 	end 'cancelled'
@@ -929,9 +950,10 @@ function entryServiceUnderLoad(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	giveFlag(vm, x: x, b: slowsSenders(vm, at: at, queued: vm.h.sharedAt(at).gate mod serviceClosed))
 end 'entryServiceUnderLoad'
 
-// slowsSenders is whether a service whose mailbox holds queued messages, before a send's, is behind or muted.
+// slowsSenders is whether a service whose mailbox holds queued messages, before a send's, is open and behind or muted: a
+// closed one let go those it slowed (closeService).
 function slowsSenders(vm Vm, at Count, queued Count) returns bool
-	return not vm.h.sharedAt(at).stoppedNow and (vm.h.sharedAt(at).behind or vm.h.sharedAt(at).muted or queued >= vm.turnLimit)
+	return vm.h.sharedAt(at).gate < serviceClosed and (vm.h.sharedAt(at).behind or vm.h.sharedAt(at).muted or queued >= vm.turnLimit)
 end 'slowsSenders'
 
 // entryServiceStart gives a message's place in the mailbox back as its behaviour starts, given the address of the state, and
@@ -978,7 +1000,8 @@ end 'turnLimitOf'
 let senderTag = 2 as Count
 
 // senderSlowed lists the service whose message the thread runs on a receiver that is behind, once, however many it sends
-// to, and never on itself; a task parks on the receiver.
+// to, and never on itself; a task parks on the receiver, unless it is a coroutine whose promise was cancelled, which begins no
+// wait, as the runtime's sendParks: its place is one that no bound counts (unslowed).
 function senderSlowed(mutates vm Vm, receiver Count)
 	let t = vm.cur
 	let sender = messageOf(vm, t: t)
@@ -986,7 +1009,7 @@ function senderSlowed(mutates vm Vm, receiver Count)
 	if sender != 0 'message'
 		let own = vm.h.oDataAt(sender)
 		let on = vm.h.sharedAt(own).listedOn
-		let entry = try sender * senderTag otherwise panic("interp: an object past a word")
+		let entry = serviceSender(sender)
 		if sender == receiver then return
 		if on == receiver 'again'
 			markAgain(vm.h.sharedAt(at), entry: entry)
@@ -997,7 +1020,11 @@ function senderSlowed(mutates vm Vm, receiver Count)
 		vm.h.sharedAt(own).listedOn = receiver
 		return
 	end 'message'
-	listSender(vm.h.sharedAt(at), entry: try t * senderTag + 1 otherwise panic("interp: a thread past a word"), own: 1)
+	if isCancelled(vm) 'cancelled'
+		vm.h.sharedAt(at).unslowed = table.successor(vm.h.sharedAt(at).unslowed)
+		return
+	end 'cancelled'
+	listSender(vm.h.sharedAt(at), entry: taskSender(t), own: 1)
 	// The send has its place, so the task goes on after it once readied, and does not take another.
 	vm.post = true
 	parkThread(vm, reason: ParkKind.send, subject: receiver)
@@ -1181,16 +1208,19 @@ end 'mutedBehaviours'
 // the behaviour that ends the state, whose place the close took.
 function entryServiceShutdown(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let svc = try handleService(vm, f: f, x: x, i: 0, what: "a shutdown")
-	let closed = closeService(vm, svc: svc)
+	let closed = try closeService(vm, svc: svc)
 	giveFlag(vm, x: x, b: closed)
 end 'entryServiceShutdown'
 
 // closeService closes a service's mailbox once, so every later send fails with serviceStopped, and takes the place of the
-// behaviour that ends its state, so it has not ended until that behaviour has started; it says whether it closed it.
-function closeService(mutates vm Vm, svc Count) returns bool
+// behaviour that ends its state, so it has not ended until that behaviour has started; it says whether it closed it. The close
+// lets go the senders the service slows, as the runtime's shutdownRecord does (letSendersGo), and slowsSenders is false of it
+// from then on.
+function closeService(mutates vm Vm, svc Count) returns bool throws Halt
 	let at = vm.h.oDataAt(svc)
 	if vm.h.sharedAt(at).gate >= serviceClosed then return false
 	vm.h.sharedAt(at).gate = try vm.h.sharedAt(at).gate + serviceClosed + 1 otherwise panic("interp: a gate past a word")
+	try caughtUp(vm, svc: svc)
 	return true
 end 'closeService'
 
@@ -1293,7 +1323,7 @@ end 'unwatch'
 
 // Stops, as the runtime's (runtime/service.maxon, "Stops"): a service stopped at once is closed, its messages queued start
 // and are not handled, each counted delivered once as a dropped one, and the senders it slows are let go at once and never
-// slowed by it again.
+// slowed by it again, as at a shutdown (closeService).
 let stopStoppedWord = 1 as ir.Word
 
 let shedStoppedWord = 3 as ir.Word
@@ -1304,33 +1334,35 @@ function entryServiceStopNow(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 	giveFlag(vm, x: x, b: closed)
 end 'entryServiceStopNow'
 
-// stopServiceNow stops a service at once and says whether it closed its mailbox: one shut down already is only marked.
+// stopServiceNow stops a service at once and says whether it closed its mailbox: one shut down already is only marked, its
+// senders let go at its close.
 function stopServiceNow(mutates vm Vm, svc Count) returns bool throws Halt
 	let at = vm.h.oDataAt(svc)
 	if vm.h.sharedAt(at).stoppedNow then return false
-	let closed = closeService(vm, svc: svc)
 	vm.h.sharedAt(at).stoppedNow = true
-	try caughtUp(vm, svc: svc)
-	return closed
+	return try closeService(vm, svc: svc)
 end 'stopServiceNow'
 
 // entryServiceStopSelf and entryServiceStopNowSelf stop the service whose message the thread runs, and nothing off a message,
 // and say whether they closed its mailbox.
-function entryServiceStopSelf(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let svc = messageOf(vm, t: vm.cur)
-	let closed = svc != 0 and closeService(vm, svc: svc)
-	giveFlag(vm, x: x, b: closed)
+function entryServiceStopSelf(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try stopRunningService(vm, x: x, atOnce: false)
 end 'entryServiceStopSelf'
 
 function entryServiceStopNowSelf(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let svc = messageOf(vm, t: vm.cur)
-	if svc == 0 'off'
-		giveFlag(vm, x: x, b: false)
-		return
-	end 'off'
-	let closed = try stopServiceNow(vm, svc: svc)
-	giveFlag(vm, x: x, b: closed)
+	try stopRunningService(vm, x: x, atOnce: true)
 end 'entryServiceStopNowSelf'
+
+function stopRunningService(mutates vm Vm, x ir.Instr, atOnce bool) throws Halt
+	let svc = messageOf(vm, t: vm.cur)
+	var closed = false
+	if svc != 0 and atOnce 'now'
+		closed = try stopServiceNow(vm, svc: svc)
+	end 'now' else if svc != 0 'shut'
+		closed = try closeService(vm, svc: svc)
+	end 'shut'
+	giveFlag(vm, x: x, b: closed)
+end 'stopRunningService'
 
 // entryServiceSelfHandle is `self.handle`: the handle of the service whose message the thread runs.
 function entryServiceSelfHandle(mutates vm Vm, f ir.IrFunction, x ir.Instr)
