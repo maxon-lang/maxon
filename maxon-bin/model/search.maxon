@@ -196,7 +196,7 @@ union Strategy
 end 'Strategy'
 
 // Level is where a thread stands in PCT's order: the priority drawn when the run made it, above every other; a change point's;
-// or below every priority, where a thread that gave up the processor falls.
+// or below every priority, where a thread that yields (a spin pause, sched_yield) falls.
 union Level
 	first
 	changed(level PctLevel)
@@ -234,7 +234,7 @@ type Ranked
 end 'Ranked'
 
 // Ranks are PCT's order of the threads, the highest priority first: those at their first priority, then those a change point
-// stopped, then those that gave up the processor.
+// stopped, then those that yielded.
 typealias Ranks = Array with Ranked
 
 // Debt is a turn that a thread the kernel's tick stopped owes another that could run then (Search.ticked).
@@ -301,9 +301,6 @@ type Search implements Scheduler
 		end 'strategy'
 	end 'isPct'
 
-	// beforeSwitchPoint pays every turn owed to the running thread, which has run since its creditor's tick, before pick reads the
-	// debts: a creditor that ticks in its turn then owes nothing back to a debtor of its own, so the debts hold no cycle and pick
-	// always finds a thread that owes none.
 	function beforeSwitchPoint(mutates self, point SwitchPoint, running ThreadIndex)
 		if not isTick(point) 'counted'
 			step = try step + 1 otherwise panic("model: more switch points than a word counts")
@@ -314,11 +311,6 @@ type Search implements Scheduler
 		syncStep = isSyncStep(point)
 		yielding = gaveUp.holds(running)
 		gaveUp = Option.none
-		var unpaid = Debts.create(0)
-		for debt in debts 'debts'
-			if debt.creditor != running then unpaid.push(Debt.make(debt.debtor, creditor: debt.creditor))
-		end 'debts'
-		debts = unpaid
 	end 'beforeSwitchPoint'
 
 	function pick(mutates self, runnable ThreadIndexes, running ThreadIndex) returns ThreadIndex
@@ -378,8 +370,9 @@ type Search implements Scheduler
 		order.insert(schedule.intN(firsts + 1), value: Ranked.make(thread, level: Level.first))
 	end 'created'
 
-	// yielded drops the thread below every priority of PCT; under random preemption, its next switch point gives the processor to
-	// another thread.
+	// yielded drops the thread below every priority of PCT and leaves its turn as it is: a spin pause keeps the processor, and a
+	// sched_yield, which gives it up, ends the turn through turnEnded as a wait does. Under random preemption, its next switch
+	// point gives the processor to another thread.
 	function yielded(mutates self, thread ThreadIndex)
 		if self.isPct() 'pct'
 			self.fallTo(thread, level: Level.yielded)
@@ -388,10 +381,32 @@ type Search implements Scheduler
 		end 'random'
 	end 'yielded'
 
-	// ticked leaves the thread's priority where it stands: under PCT it owes a turn to each other thread in runnable, which highest
-	// pays before it picks the thread again; under random preemption the tick gives the processor to another thread, as a yield.
+	// turnEnded pays every turn owed to the thread. A turn lasts the creditor's own slice (slicesSpanSwitches), to its tick or
+	// until it gives up the processor (ticked, or a wait, a sched_yield or its end; a spin pause keeps the processor, as a PAUSE
+	// keeps the CPU), as CFS runs a task until it has had its share of the scheduling latency: paid at the creditor's next switch
+	// point, a turn would give it a few steps against the debtor's whole slice.
+	function turnEnded(mutates self, thread ThreadIndex)
+		var unpaid = Debts.create(0)
+		for debt in debts 'debts'
+			if debt.creditor != thread then unpaid.push(Debt.make(debt.debtor, creditor: debt.creditor))
+		end 'debts'
+		debts = unpaid
+	end 'turnEnded'
+
+	// slicesSpanSwitches holds under PCT, whose priorities stand: begun again at each switch, the slice of a thread that a higher
+	// one waking often takes the processor from would never reach its tick, so it would never owe a lower thread a turn and the
+	// lower one would starve. Random preemption keeps no turns: its tick gives the processor away as a yield does.
+	function slicesSpanSwitches() returns bool
+		return self.isPct()
+	end 'slicesSpanSwitches'
+
+	// ticked ends the thread's turn and leaves its priority where it stands: under PCT it owes a turn to each other thread in
+	// runnable, which highest pays before it picks the thread again; under random preemption the tick gives the processor to
+	// another thread, as a yield. Its own turns are paid before it owes any, so a debt is made only at its debtor's tick after
+	// its creditor's last: the debts hold no cycle and highest always finds a thread that owes none.
 	function ticked(mutates self, thread ThreadIndex, runnable ThreadIndexes)
 		if self.isPct() 'pct'
+			self.turnEnded(thread)
 			for creditor in runnable 'creditors'
 				if creditor != thread and not self.owes(thread, creditor: creditor) then debts.push(Debt.make(thread, creditor: creditor))
 			end 'creditors'

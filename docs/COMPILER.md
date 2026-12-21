@@ -5374,9 +5374,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   take about four minutes (34,490 runs, ten million messages); the gate runs 200 graphs spread evenly over them
   (`--count=200`).
 - **`fuzz --scheduler [--seed=N] [--count=M]`** runs the tests of the runtime that exercise the scheduler (`tests/runtime`:
-  `green-timers`, `scheduler`, `green-events` and `a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one`,
-  the lane's fixed set, `schedulerHarnesses`) on the machine model (see "The
-  machine model") under the search of each seed from N up, M of them (`maxon-bin/driver/fuzzscheduler.maxon`). A run has no
+  `green-timers`, `scheduler`, `green-events`, `a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one`
+  and `a-deadline-on-an-event-wait-is-never-lost`, the lane's fixed set, `schedulerHarnesses`) on the machine model (see "The
+  machine model") under the search of each seed from N up, M of them (`maxon-bin/driver/fuzzscheduler.maxon`). A harness decides
+  its verdict from the runtime's own state, such as the state word of an event entry, and never from an upper bound on elapsed
+  time: a search's clock jumps and its starved threads make any bound on the model's clock fail a run in which nothing was
+  lost. A run has no
   program to write, so the lane takes no worker processes: each harness is built for the model once, its calibration run, the
   count of switch points other than the kernel's tick that the search draws its change points over, is made once as `interp --model` makes it, and each seed
   then runs the harness under `Schedule.searched` of that count with the seed as the search's and `getrandom`'s. Every run is
@@ -5426,10 +5429,21 @@ same routines and the same image.
   start of a thread and the kernel's tick, at which a thread that has run 4 ms of its own steps since its slice began gives
   way at the boundary of its next instruction (Linux's tick at `CONFIG_HZ=250`, where CFS takes the processor from a thread
   past its share), so that a loop that reaches no other switch point shares the processor and a signal another thread sends
-  it lands wherever the tick left it. A slice begins wherever a thread is given the processor, itself after a wake too. The
+  it lands wherever the tick left it. A slice begins at a thread's start, at its tick and where it waits, so a woken thread
+  begins one; in turn and under random preemption it begins too wherever a thread is given the processor, and under PCT it
+  spans the switches the search makes (`Search.slicesSpanSwitches`), since a thread that a higher one waking often takes the
+  processor from would otherwise never reach its tick, never owe a lower thread a turn and starve it. The
   tick is fairness, as CHESS's fair scheduling is, and no point of the schedule's own: it comes with every knob off, the
   ticked thread keeps its priority and owes a turn to each other thread that could run at the tick, which it is not given the
-  processor before, and the search neither counts it nor steps at it. The corpus runs the threads in turn; `interp --model`'s seed draws a search (`search.maxon`) over the
+  processor before, and the search neither counts it nor steps at it. Under PCT a turn lasts its creditor's own slice
+  (`Search.turnEnded`): it ends where the creditor is ticked itself or gives up the processor, as it waits, yields it by
+  `sched_yield` or ends, and not at its next switch point, so each thread that can run gets a slice of its own between two of
+  another's, as CFS runs a runnable task within one scheduling latency. A spin pause (`__Raw.spinPause`, x64's `pause`) drops
+  the thread below every priority of PCT as `sched_yield` does but ends no turn: a `pause` keeps the processor, and a spinner
+  that waits on its debtor spends its slice to its tick, as it would on Linux. CHESS's fair scheduler pays the debt with one
+  step of the creditor; against a slice of 4 ms of steps that is a share no Linux schedule gives a runnable thread, and it
+  would hold a second worker and the monitor off for seconds of the model's time while one thread runs. The corpus runs the
+  threads in turn; `interp --model`'s seed draws a search (`search.maxon`) over the
   switch points other than the tick that a run in turn counts: a strategy (PCT of depth 1 to 3, or random preemption), the knobs it turns on (clock
   jumps, spurious futex and event queue wakes, signal delay, preemption) and 1 to 4 processors, each from a stream of its own. `rt.threadStart` makes a thread by `clone` with
   the worker's flags; any other flags are a gap of `processes`. A futex's wait compares its 32-bit word as it begins, fails with

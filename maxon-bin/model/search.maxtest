@@ -234,8 +234,8 @@ test 'under PCT a ticked thread runs again only once each thread that could run 
 	let all = madeThreads(s, threads: 3)
 	let ranks = threadsByRank(s)
 	// At each step a switch point, or a tick of the running thread where ticked holds it, then the rank of the thread that runs.
-	let ticked = [false, true, false, false, true, false, false] as Flags
-	let wanted = [0, 1, 1, 1, 2, 0, 0] as Counts
+	let ticked = [false, true, false, false, true, false, false, true, false] as Flags
+	let wanted = [0, 1, 1, 1, 2, 2, 2, 0, 0] as Counts
 	var running = mainThread
 	for at in 0 upto ticked.count() 'steps'
 		if table.itemAt(ticked, at: at) 'tick'
@@ -245,9 +245,160 @@ test 'under PCT a ticked thread runs again only once each thread that could run 
 		end 'point'
 		Expect.equal(running, expected: table.itemAt(ranks, at: table.itemAt(wanted, at: at)))
 	end 'steps'
-	Expect.isTrue(s.debts.isEmpty())
 	Expect.isTrue(samePicks(threadsByRank(s), b: ranks))
+	let r0 = table.itemAt(ranks, at: 0)
+	let r1 = table.itemAt(ranks, at: 1)
+	let r2 = table.itemAt(ranks, at: 2)
+	Expect.equal(s.debts.count(), expected: 3)
+	Expect.isTrue(s.owes(r1, creditor: r0))
+	Expect.isTrue(s.owes(r2, creditor: r0))
+	Expect.isTrue(s.owes(r2, creditor: r1))
 end 'under PCT a ticked thread runs again only once each thread that could run at its tick has run, and keeps its priority'
+
+// debtorRunsAfter is whether, under PCT of depth 1 with no change point, the higher of two threads runs again once the tick has
+// stopped it, its creditor has run fakePoints switch points of its turn and then meets event: a switch point, its own tick, a
+// spin pause, a sched_yield, or a wait from which it is woken at the debtor's next switch point.
+function debtorRunsAfter(seed Count, event TurnEvent) returns bool throws TestFailure
+	var s = pctOf(seed, depth: 1, changes: ChangePoints.create(0))
+	let all = madeThreads(s, threads: 2)
+	let ranks = threadsByRank(s)
+	let debtor = table.itemAt(ranks, at: 0)
+	let creditor = table.itemAt(ranks, at: 1)
+	try Expect.equal(tickAt(s, runnable: all, running: debtor), expected: creditor)
+	try Expect.isTrue(heldThrough(s, runnable: all, running: creditor, held: creditor), message: "the creditor lost its turn before its tick")
+	let next = match event 'event'
+		point gives pickAt(s, runnable: all, running: creditor)
+		tick gives tickAt(s, runnable: all, running: creditor)
+		paused gives pauseAt(s, runnable: all, running: creditor)
+		yielded gives yieldAt(s, runnable: all, running: creditor)
+		waited gives wokenAt(s, runnable: all, waiter: creditor, running: debtor)
+	end 'event'
+	return next == debtor
+end 'debtorRunsAfter'
+
+// wokenAt ends the turn of waiter, which waits while running runs alone, and is the pick at running's next switch point once the
+// waiter is woken.
+function wokenAt(mutates s Search, runnable ThreadIndexes, waiter ThreadIndex, running ThreadIndex) returns ThreadIndex
+	s.turnEnded(waiter)
+	return pickAt(s, runnable: runnable, running: running)
+end 'wokenAt'
+
+test 'under PCT a turn lasts until its creditor is ticked itself, the debtor not picked at any switch point or spin pause before'
+	for seed in 0 upto 16 'seeds'
+		Expect.isFalse(try debtorRunsAfter(seed, event: TurnEvent.point))
+		Expect.isFalse(try debtorRunsAfter(seed, event: TurnEvent.paused))
+		Expect.isTrue(try debtorRunsAfter(seed, event: TurnEvent.tick))
+	end 'seeds'
+end 'under PCT a turn lasts until its creditor is ticked itself, the debtor not picked at any switch point or spin pause before'
+
+test 'under PCT a turn ends early where its creditor waits, yields by sched_yield or ends'
+	for seed in 0 upto 16 'seeds'
+		Expect.isTrue(try debtorRunsAfter(seed, event: TurnEvent.waited))
+		Expect.isTrue(try debtorRunsAfter(seed, event: TurnEvent.yielded))
+	end 'seeds'
+	var ends = pctOf(1, depth: 1, changes: ChangePoints.create(0))
+	let three = madeThreads(ends, threads: 3)
+	let ranks = threadsByRank(ends)
+	let first = table.itemAt(ranks, at: 0)
+	let last = table.itemAt(ranks, at: 2)
+	Expect.equal(tickAt(ends, runnable: three, running: first), expected: table.itemAt(ranks, at: 1))
+	Expect.equal(tickAt(ends, runnable: three, running: table.itemAt(ranks, at: 1)), expected: last)
+	ends.turnEnded(last)
+	Expect.equal(ends.pick(othersThan(three, running: last), running: last), expected: first)
+	Expect.isTrue(ends.debts.count() == 1 and ends.owes(table.itemAt(ranks, at: 1), creditor: first))
+end 'under PCT a turn ends early where its creditor waits, yields by sched_yield or ends'
+
+test 'under PCT a slice spans the switches that picks make, and under random preemption and round robin it begins at each'
+	Expect.isTrue(pctOf(1, depth: 2, changes: ChangePoints.create(0)).slicesSpanSwitches())
+	Expect.isFalse(Search.make(interp.seedOf(1), strategy: Strategy.random(rarestOneIn), knobs: allKnobs()).slicesSpanSwitches())
+	Expect.isFalse(RoundRobin.new().slicesSpanSwitches())
+end 'under PCT a slice spans the switches that picks make, and under random preemption and round robin it begins at each'
+
+// TurnEvent is what the running thread meets in a drawn run of the search: a switch point, the kernel's tick, a spin pause, a
+// sched_yield, or a wait, at which every other thread that waits is woken.
+enum TurnEvent
+	point
+	tick
+	paused
+	yielded
+	waited
+end 'TurnEvent'
+
+typealias TurnEvents = Array with TurnEvent
+
+// awake is the threads that do not wait, by their places.
+function awake(waiting Flags) returns ThreadIndexes
+	var runnable = ThreadIndexes.create(0)
+	for at in 0 upto waiting.count() 'threads'
+		if not table.itemAt(waiting, at: at) then runnable.push(placeOf(at))
+	end 'threads'
+	return runnable
+end 'awake'
+
+// pauseAt is a spin pause of the running thread, as Machine.visitSpinPause tells it: the search is told of a yield alone.
+function pauseAt(mutates s Search, runnable ThreadIndexes, running ThreadIndex) returns ThreadIndex
+	s.yielded(running)
+	return pickAt(s, runnable: runnable, running: running)
+end 'pauseAt'
+
+// yieldAt is a sched_yield of the running thread, as Machine.yieldCall tells it: its turn ends, and it yields.
+function yieldAt(mutates s Search, runnable ThreadIndexes, running ThreadIndex) returns ThreadIndex
+	s.turnEnded(running)
+	return pauseAt(s, runnable: runnable, running: running)
+end 'yieldAt'
+
+// waitAt makes the running thread wait, as Machine.block does, and wakes every other thread that waits: the pick from those.
+function waitAt(mutates s Search, mutates waiting Flags, running ThreadIndex) returns ThreadIndex
+	waiting = Flags.filled(waiting.count(), value: false)
+	table.setItemAt(waiting, at: running as Count, value: true)
+	s.turnEnded(running)
+	return s.pick(awake(waiting), running: running)
+end 'waitAt'
+
+// owesThrough is whether from owes a turn to to through a chain of at most links debts.
+function owesThrough(s Search, from ThreadIndex, to ThreadIndex, links Count) returns bool
+	if from == to then return true
+	if links == 0 then return false
+	for debt in s.debts 'debts'
+		if debt.debtor == from and owesThrough(s, from: debt.creditor, to: to, links: links - 1) then return true
+	end 'debts'
+	return false
+end 'owesThrough'
+
+function debtCycle(s Search) returns bool
+	for debt in s.debts 'debts'
+		if owesThrough(s, from: debt.creditor, to: debt.debtor, links: s.debts.count()) then return true
+	end 'debts'
+	return false
+end 'debtCycle'
+
+test 'under PCT the debts hold no cycle and the thread picked owes no turn to one that can run, whatever ends the turns'
+	let threads = 4 as Count
+	let kinds = [TurnEvent.point, TurnEvent.tick, TurnEvent.paused, TurnEvent.yielded, TurnEvent.waited] as TurnEvents
+	var seen = Counts.filled(kinds.count(), value: 0)
+	for seed in 0 upto 64 'seeds'
+		var s = pctOf(seed, depth: 1, changes: ChangePoints.create(0))
+		_ = madeThreads(s, threads: threads)
+		var events = interp.Rng.stream(interp.seedOf(seed), lo: 7)
+		var waiting = Flags.filled(threads, value: false)
+		var running = mainThread
+		for at in 0 upto fakePoints 'steps'
+			let runnable = awake(waiting)
+			let kind = events.intN(kinds.count())
+			table.countUp(seen, at: kind)
+			running = match table.itemAt(kinds, at: kind) 'event'
+				point gives pickAt(s, runnable: runnable, running: running)
+				tick gives tickAt(s, runnable: runnable, running: running)
+				paused gives pauseAt(s, runnable: runnable, running: running)
+				yielded gives yieldAt(s, runnable: runnable, running: running)
+				waited gives waitAt(s, waiting: waiting, running: running)
+			end 'event'
+			Expect.isFalse(debtCycle(s))
+			Expect.isFalse(s.owesAny(running, runnable: awake(waiting)))
+		end 'steps'
+	end 'seeds'
+	Expect.isFalse(seen.contains(0))
+end 'under PCT the debts hold no cycle and the thread picked owes no turn to one that can run, whatever ends the turns'
 
 test 'under random preemption a ticked thread gives the processor to another'
 	var s = Search.make(interp.seedOf(5), strategy: Strategy.random(rarestOneIn), knobs: noKnobs())

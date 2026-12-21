@@ -232,11 +232,11 @@ end 'switchIn'
 
 // ModelThread is a thread of the process: its registers; where it runs (pc, the address of the code it runs), what it runs and
 // at which step of a routine; the frames of the functions of the IR on its stack; what it does when it runs again; whether it can
-// run; the visible steps it has taken; and what the kernel keeps of it: its id, its thread pointer (fs), its mask of blocked
-// signals, its alternate signal stack, the signals pending for it, a bit for each, signal n's at n - 1, of which those kill
-// sent are in userSent, and the step of its own from which they are delivered (Scheduler.signalDelay), the wait a signal broke
-// off, whose call it stands at, the signal its step raised, when its wait began among the process's waits (Machine.block), and
-// its nice value.
+// run; the visible steps it has taken, and those it had taken when its slice began (Machine.ticked); and what the kernel keeps
+// of it: its id, its thread pointer (fs), its mask of blocked signals, its alternate signal stack, the signals pending for it,
+// a bit for each, signal n's at n - 1, of which those kill sent are in userSent, and the step of its own from which they are
+// delivered (Scheduler.signalDelay), the wait a signal broke off, whose call it stands at, the signal its step raised, when its
+// wait began among the process's waits (Machine.block), and its nice value.
 type ModelThread
 	var regs as Registers
 	var pc as Count
@@ -258,11 +258,12 @@ type ModelThread
 	var broken as BrokenWait
 	var raised as RaisedSignal
 	var steps as Count
+	var sliceFrom as Count
 	var waitedSince as Count
 	var nice as ir.Word
 
 	static function make(tid Count, pc Count, consumes running Running) returns ModelThread
-		return ModelThread{regs: Registers.new(), pc: pc, cur: IrFrame.none(), waiting: IrFrames.create(0), hasFrame: false, running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, waitedSince: 0, nice: 0}
+		return ModelThread{regs: Registers.new(), pc: pc, cur: IrFrame.none(), waiting: IrFrames.create(0), hasFrame: false, running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, nice: 0}
 	end 'make'
 
 	static function vacant() returns ModelThread
@@ -483,8 +484,9 @@ extension Machine
 		return pick
 	end 'picked'
 
-	// switchTo gives the processor to the thread at to, whose slot then holds the one that ran. A slice begins wherever a thread is
-	// given the processor, the one that ran too after a wake, as CFS's place_entity places a woken task.
+	// switchTo gives the processor to the thread at to, whose slot then holds the one that ran. A slice begins at the thread's
+	// start, at its tick and where it waits, so a woken thread begins one, as CFS's place_entity places a woken task; and, unless
+	// the scheduler's slices span switches (Scheduler.slicesSpanSwitches), wherever a thread is given the processor.
 	function switchTo(mutates self, to ThreadIndex)
 		if to != current 'other'
 			let slot = to as ElementIndex
@@ -494,7 +496,7 @@ extension Machine
 			table.setItemAt(threads, at: current as Count, value: ran)
 			current = to
 		end 'other'
-		sliceFrom = thread.steps
+		if not scheduler.slicesSpanSwitches() then thread.sliceFrom = thread.steps
 	end 'switchTo'
 
 	// ticked is whether the kernel's tick took the processor from the running thread at the boundary of an instruction, once it
@@ -504,8 +506,8 @@ extension Machine
 	// can run (Scheduler.ticked), as CFS puts a thread that has run its share behind the others. A thread the tick took the
 	// processor from still asks at the switch point of the instruction it stands at when it runs again, which it has not passed.
 	function ticked(mutates self) returns bool
-		if thread.resume != Resume.ask or ir.wrapSub(thread.steps, b: sliceFrom) < tickNanos / stepNanos then return false
-		sliceFrom = thread.steps
+		if thread.resume != Resume.ask or ir.wrapSub(thread.steps, b: thread.sliceFrom) < tickNanos / stepNanos then return false
+		thread.sliceFrom = thread.steps
 		scheduler.ticked(current, runnable: runnableOf(thread, slots: threads, current: current))
 		return self.gaveWayAt(SwitchPoint.tick, resume: Resume.ask)
 	end 'ticked'
@@ -554,6 +556,8 @@ extension Machine
 		thread.waitedSince = waitsBegun
 		waitsBegun = try waitsBegun + 1 otherwise panic("model: more waits than a word counts")
 		self.stopRunning()
+		thread.sliceFrom = thread.steps
+		scheduler.turnEnded(current)
 		self.dueMoved()
 	end 'block'
 
@@ -561,6 +565,7 @@ extension Machine
 	function threadEnded(mutates self)
 		thread.state = ThreadState.exited
 		self.stopRunning()
+		scheduler.turnEnded(current)
 	end 'threadEnded'
 
 	// rescheduled gives the processor to a thread that can run, where the running one cannot, or ends the run where none can.
@@ -713,8 +718,10 @@ extension Machine
 		return SyscallOutcome.returned(woken)
 	end 'futexWakeCall'
 
-	// yieldCall is sched_yield(): the scheduler is told, which a fair one runs the others first after.
+	// yieldCall is sched_yield(): the scheduler is told, which a fair one runs the others first after, and the thread's turn
+	// ends, since it gives up the processor.
 	function yieldCall(mutates self) returns SyscallOutcome
+		scheduler.turnEnded(current)
 		scheduler.yielded(current)
 		return SyscallOutcome.returned(0)
 	end 'yieldCall'

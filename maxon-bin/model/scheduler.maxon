@@ -58,12 +58,19 @@ interface Scheduler
 	function pick(mutates self, runnable ThreadIndexes, running ThreadIndex) returns ThreadIndex
 	// created is told of a thread the run made, which pick may give from then on.
 	function created(mutates self, thread ThreadIndex)
-	// yielded is told of a thread that gave up the processor (a spin pause, sched_yield), which a fair scheduler runs after
-	// the others.
+	// yielded is told of a thread that yields (a spin pause, sched_yield), which a fair scheduler runs after the others.
 	function yielded(mutates self, thread ThreadIndex)
 	// ticked is told of a thread the kernel's tick takes the processor from, which owes a turn to each other thread in runnable,
-	// as CHESS's fair scheduling and CFS run the others before a thread that has had its share; its priority stands.
+	// as CHESS's fair scheduling and CFS run the others before a thread that has had its share; its priority stands. A turn lasts
+	// its creditor's own slice: it ends at the creditor's own tick or where it gives up the processor (turnEnded), not at its
+	// next switch point or a spin pause.
 	function ticked(mutates self, thread ThreadIndex, runnable ThreadIndexes)
+	// turnEnded is told of a thread that gave up the processor, where it waits in a call, yields it by sched_yield or ended,
+	// which ends its turn.
+	function turnEnded(mutates self, thread ThreadIndex)
+	// slicesSpanSwitches is whether a thread's slice goes on across the switches at which the scheduler gives the processor to
+	// another, to the thread's tick or its wait; otherwise a slice begins wherever a thread is given the processor (switchTo).
+	function slicesSpanSwitches() returns bool
 	// spurious is whether a wait of the kind, which nothing has ended yet, returns now as Linux may with no cause.
 	function spurious(mutates self, kind SpuriousKind) returns bool
 	// clockJump is how far the clock moves at the switch point beforeSwitchPoint was last told of, past its step, in nanoseconds.
@@ -103,6 +110,14 @@ type RoundRobin implements Scheduler
 	function ticked(mutates self, thread ThreadIndex, runnable ThreadIndexes)
 		return
 	end 'ticked'
+
+	function turnEnded(mutates self, thread ThreadIndex)
+		return
+	end 'turnEnded'
+
+	function slicesSpanSwitches() returns bool
+		return false
+	end 'slicesSpanSwitches'
 
 	function spurious(mutates self, kind SpuriousKind) returns bool
 		return false
