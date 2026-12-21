@@ -1119,6 +1119,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-21 | 8a8c2f2b | gate selftime: one growth ladder per landing, one quiet wait per series, three runs | 317871 | 4801 | 5326 | 5336 | 14063396 | 1278.4 | 1334.4 | desky x64-windows |  | 2885 | 88413 | 1.4 | 2.7 | 0.2 | 11740 | 1.3 |
 | 2026-12-21 | 3d59bbaf | A corpus case is linted for the targets its marker leaves, the gate compiles touched cases for wasm32-wasi, a Wasi import given the wrong words is refused, and the quit dump never stops at its own freeze | 317966 | 3236 | 3505 | 3453 | 13683628 | 1298.7 | — | joyces-macbook-pro.local arm64-macos |  | 1785 | 88360 | 1.9 | 0.9 | 1.7 | 6814 | 1.5 |
 | 2026-12-21 | 93855aef | gate selftime lints maxon-bin once, not three times | 317966 | 4768 | 5337 | 5295 | 14066724 | 1281.8 | 1336.5 | desky x64-windows |  | 2834 | 88417 | 1.3 | 1.1 | 0.5 | 12027 | — |
+| 2026-12-21 | 89d9e73d | An end of a process tree spends at most a fifth of its bound confirming stops, and kills within its deadline | 317966 | 3311 | 3527 | 3474 | 13685420 | 1299.2 | — | joyces-macbook-pro.local arm64-macos |  | 1763 | 88505 | 2.2 | 1.8 | 1.3 | 6829 | — |
 
 ## Growth with the size of a program
 
@@ -1395,6 +1396,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-21 | 8a8c2f2b | desky x64-windows | 6 | 71198785 | 10401.0 | 11593 | 1133.7 | 2.025 | 2.16 | 1.88 | — | 52431842 | 2.031 |
 | 2026-12-21 | 3d59bbaf | joyces-macbook-pro.local arm64-macos | 6 | 70805458 | 10430.1 | 7093 | 1135.9 | 2.025 | 2.17 | 1.92 | — | 52429922 | 2.031 |
 | 2026-12-21 | 93855aef | desky x64-windows | 6 | 71198785 | 10401.0 | 11500 | 1128.6 | 2.025 | 2.22 | 1.88 | — | 52431949 | 2.031 |
+| 2026-12-21 | 89d9e73d | joyces-macbook-pro.local arm64-macos | 6 | 70838815 | 10431.1 | 7131 | 1136.5 | 2.025 | 2.40 | 1.98 | — | 52429906 | 2.031 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
