@@ -61,7 +61,7 @@ function newService(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 end 'newService'
 
 // lowerSend sends a message: the handle is read, the arguments move into the behaviour, and the send fails, dropping them,
-// when the service is shut down. It gives the reply's promise where the sender keeps it.
+// where the reserve refuses its place (sendFailure). It gives the reply's promise where the sender keeps it.
 function lowerSend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns Reg
 	let mark = l.pending.count()
 	let handle = lowerRead(l, p: p, ms: ms, e: c.receiver)
@@ -111,7 +111,7 @@ end 'queueBehaviour'
 let sendRecordFloor = 4096 as Word
 
 // reserveOrFail reserves a place for the message c on the service of handle (rt.service.reserve) and goes on in ok where it
-// took one, and to its send's failure (sendFailure) where the service has stopped. It gives the word the reserve gave: the
+// took one, and to its send's failure (sendFailure) where it refused one. It gives the word the reserve gave: the
 // service's record where it took a place, which the message's behaviour names, and else a word below sendRecordFloor.
 function reserveOrFail(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, handle Reg, captures RegList, mark Count, ok BlockID) returns Reg
 	let status = entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtServiceReserve, kind: IrKind.kindScalar, args: argsOf1(handle))
@@ -131,53 +131,73 @@ function recordOf(mutates l Lowerer, p ast.Project, site diag.Site, handle Reg) 
 	return entry(l, p: p, site: site, symbol: Rt.rtServiceRecord, kind: IrKind.kindScalar, args: argsOf1(handle))
 end 'recordOf'
 
-// sendFailure is the block a send of the message c goes to when its service has stopped, or has stopped since the generation the
-// handle names, with status, the word of the reserve that failed. The arguments are still in flight, so the failure drops them,
-// unless the kind takes a value that cannot be dropped (docs/SUBSET.md, "Services"), whose send fails with the error the
-// compiler made for it at the instance of the service it reaches (CallInfo.failure), which holds the arguments, moved into it
-// here, for the sender to end. Every send that fails with its arguments in flight fails through it.
+// sendFailure is the block a send of the message c goes to when the reserve refused its place, with status, the word it gave:
+// its service has stopped, or has stopped since the generation the handle names, or the sender is a cancelled task that the
+// service would slow. The arguments are still in flight, so the failure drops them, unless the kind takes a value that cannot
+// be dropped (docs/SUBSET.md, "Services"), whose send fails with the error the compiler made for it at the instance of the
+// service it reaches (CallInfo.failure), which holds the arguments, moved here into the case status names, for the sender to
+// end. Every send that fails with its arguments in flight fails through it.
 function sendFailure(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, status Reg, captures RegList, mark Count) returns BlockID
-	if not ast.givesArgumentsBack(p, errTy: c.info.failure) then return sendStopped(l, p: p, ms: ms, send: c.node, status: status)
+	if not ast.givesArgumentsBack(p, errTy: c.info.failure) then return refusedWord(l, p: p, ms: ms, send: c.node, status: status)
 	let build = l.b.newBlock()
 	let resume = l.cur
 	l.cur = build
-	let error = stoppedError(l, p: p, ms: ms, errTy: c.info.failure, captures: captures)
-	// The arguments are the error's now, so the failure drops what else is in flight, and not them.
-	let moved = takePending(l, first: mark)
-	let errDrop = errorDropType(l, p: p, ms: ms, t: c.info.failure)
-	let stub = failure(l, p: p, ms: ms, errorCase: 0 as Count, err: error, errDrop: errDrop)
-	restorePending(l, taken: moved)
-	l.b.terminate(l.cur, t: newJump(stub))
+	for i in 0 upto ast.sendFailureCaseNames().count() 'cases'
+		let returned = returnedFailure(l, p: p, ms: ms, c: c, caseIndex: i as Count, captures: captures, mark: mark)
+		let word = try table.successor(i as Count) as Word otherwise panic("ir: a case of a send's failure past a word")
+		let next = l.b.newBlock()
+		let named = compareWith(l, op: CmpOp.cmpEq, a: status, value: word, unsigned: false)
+		branch(l, cond: named, ifTrue: returned, ifFalse: next, next: next)
+	end 'cases'
+	panicWith(l, message: unnamedSendWord)
 	l.cur = resume
 	return build
 end 'sendFailure'
 
-// sendStopped is the block a send goes to when its service has stopped, with status, the word of SendError's serviceStopped
-// (its case plus 1): where the handler of the try that covers the send's await binds the error merged with the await's
-// (check.mergedAwaitError), the case serviceStopped of that error, at its own index.
-function sendStopped(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, send ast.NodeID, status Reg) returns BlockID
+// unnamedSendWord is the panic of a send's failure whose word names no case of its error.
+let unnamedSendWord = "a send was refused with a word that names no case of its error"
+
+// returnedFailure is the block that fails a send of the message c with the case caseIndex of the error that gives the
+// arguments back, which takes them over.
+function returnedFailure(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, caseIndex Count, captures RegList, mark Count) returns BlockID
+	let build = l.b.newBlock()
+	let resume = l.cur
+	l.cur = build
+	let error = returnedError(l, p: p, ms: ms, errTy: c.info.failure, caseIndex: caseIndex, captures: captures)
+	// The arguments are the error's now, so the failure drops what else is in flight, and not them.
+	let moved = takePending(l, first: mark)
+	let errDrop = errorDropType(l, p: p, ms: ms, t: c.info.failure)
+	let stub = failure(l, p: p, ms: ms, errorCase: caseIndex, err: error, errDrop: errDrop)
+	restorePending(l, taken: moved)
+	l.b.terminate(l.cur, t: newJump(stub))
+	l.cur = resume
+	return build
+end 'returnedFailure'
+
+// refusedWord is the block a send goes to when the reserve refused its place, with status, the word it gave, a case of SendError
+// plus 1: where the handler of the try that covers the send's await binds the error merged with the await's
+// (check.mergedAwaitError), the case of that error of the same name, which the merge holds in the order of the words from its
+// serviceStopped on, so one bias maps every word.
+function refusedWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, send ast.NodeID, status Reg) returns BlockID
 	if send != 0 and p.typingAt(l.mi).mergedStops.has(send as Count) 'merged'
 		let stopped = p.typingAt(l.mi).mergedStops.expect(send as Count, what: "a merged stop")
 		let bias = try 1 - (stopped as Word) otherwise panic("ir: a merged error has too many cases")
 		return failureBiased(l, p: p, ms: ms, errorCase: stopped, err: status, errDrop: ast.noType, bias: bias)
 	end 'merged'
 	return failure(l, p: p, ms: ms, errorCase: 0 as Count, err: status, errDrop: ast.noType)
-end 'sendStopped'
+end 'refusedWord'
 
-// stoppedError is the error of a send that gives its arguments back: a box of the case serviceStopped of the union errTy, which
-// takes over the arguments captures, each held as a message holds it.
-function stoppedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, errTy ast.TypeID, captures RegList) returns Reg
+// returnedError is the error of a send that gives its arguments back: a box of the case caseIndex of the union errTy, whose
+// cases each hold every argument, which takes over the arguments captures, each held as a message holds it.
+function returnedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, errTy ast.TypeID, caseIndex Count, captures RegList) returns Reg
 	let applied = applyType(l, p: p, ms: ms, t: errTy)
-	if errorWrapped(ms.types, reads: p.types, t: applied) 'wrapped'
-		return wrappedError(l, p: p, ms: ms, value: try captures.get(0) otherwise panic("captures: index out of range"), t: applied)
-	end 'wrapped'
-	let box = caseBox(l, p: p, ms: ms, t: applied, caseIndex: 0 as Count)
+	let box = caseBox(l, p: p, ms: ms, t: applied, caseIndex: caseIndex)
 	for (i, argument) in captures.enumerated() 'arguments'
-		let offset = payloadOffset(ms.types, reads: p.types, owner: applied, caseIndex: 0 as Count, index: i as Count)
+		let offset = payloadOffset(ms.types, reads: p.types, owner: applied, caseIndex: caseIndex, index: i as Count)
 		emit(l, i: newStoreField(box, offset: offset, src: argument, borrow: false))
 	end 'arguments'
 	return box
-end 'stoppedError'
+end 'returnedError'
 
 // The words rt.service.tryReserve gives besides a SendError's (runtime/service.maxon): the service is behind, so the policy
 // is asked; and the cases of the library's Admission that the send tells apart.
@@ -188,7 +208,7 @@ let admitQueue = 0 as Word
 let admitReplacePending = 3 as Word
 
 // sendBusyWord is the word of SendBusyError.busy, its case plus 1, that a refused send of a message with a reply fails with.
-let sendBusyWord = 2 as Word
+let sendBusyWord = 3 as Word
 
 // lowerPolicySend sends a message of a kind with a policy (docs/SUBSET.md, "Overload policies"): while the service is not behind,
 // rt.service.tryReserve takes the place as any send's does; while it is, the policy's admit is called with what it may see,
@@ -422,7 +442,7 @@ function replacePending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	popPending(l, n: mark)
 	if ast.givesArgumentsBack(p, errTy: c.info.failure) then panic("ir: a coalescing kind takes a value that cannot be dropped, which E3967 refuses")
 	let status = konst(l, value: sendStoppedWord)
-	let stopped = sendStopped(l, p: p, ms: ms, send: c.node, status: status)
+	let stopped = refusedWord(l, p: p, ms: ms, send: c.node, status: status)
 	let word = pendingWord(l, slot: slot)
 	let left = entry(l, p: p, site: site, symbol: Rt.rtServicePutPending, kind: IrKind.kindManaged, args: argsOf3(handle, b: word, c: box))
 	let refused = compare(l, op: CmpOp.cmpEq, a: left, b: box, unsigned: false)

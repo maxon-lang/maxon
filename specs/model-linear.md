@@ -190,6 +190,7 @@ function main() returns ExitCode
 	try s.bgo(Rl.create(0)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	s.handle.shutdown()
@@ -509,6 +510,7 @@ function main() returns ExitCode
 	try s.go(Rl.create(0)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	s.handle.shutdown()
@@ -1628,6 +1630,7 @@ function main() returns ExitCode
 	try a.check(Resp.create(0)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(b) then b.fin(1)
+			cancelled(b) then b.fin(1)
 		end 'x2'
 	end 'h1'
 	a.handle.shutdown()
@@ -2577,6 +2580,7 @@ function main() returns ExitCode
 	try a.check(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(r) then r.fin(2)
+			cancelled(r) then r.fin(2)
 		end 'x2'
 	end 'h1'
 	a.handle.shutdown()
@@ -2630,6 +2634,7 @@ function main() returns ExitCode
 	try a.check(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(b) then b.fin(3)
+			cancelled(b) then b.fin(3)
 		end 'x2'
 	end 'h1'
 	r.fin(1)
@@ -2637,7 +2642,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-linear/model-hand-ab-y-try-handback-original-after.maxon:42:2: use of moved value 'r': its ownership moved to parameter 'r'
+error E3102: specs/model-linear/model-hand-ab-y-try-handback-original-after.maxon:43:2: use of moved value 'r': its ownership moved to parameter 'r'
 ```
 
 <!-- test: model-hand-ab-y-try-handback-other-linear -->
@@ -2683,6 +2688,7 @@ function main() returns ExitCode
 	try a.check(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(b) then b.fin(3)
+			cancelled(b) then b.fin(3)
 		end 'x2'
 	end 'h1'
 	o.fin(1)
@@ -2743,6 +2749,7 @@ function main() returns ExitCode
 		try a.check(r) otherwise (sendFailure) 'h2'
 			match consumes sendFailure 'x3'
 				serviceStopped(b) then b.fin(3)
+				cancelled(b) then b.fin(3)
 			end 'x3'
 		end 'h2'
 		i = lg(0)
@@ -2804,6 +2811,7 @@ function main() returns ExitCode
 		try a.check(r) otherwise (sendFailure) 'h2'
 			match consumes sendFailure 'x3'
 				serviceStopped(b) then b.fin(3)
+				cancelled(b) then b.fin(3)
 			end 'x3'
 		end 'h2'
 		i = lg(0)
@@ -3932,6 +3940,7 @@ service Sv
 		try me.one(Resp.create(0)) otherwise (sendFailure) 'h1'
 			match consumes sendFailure 'x2'
 				serviceStopped(b) then b.fin(9)
+				cancelled(b) then b.fin(9)
 			end 'x2'
 		end 'h1'
 	end 'viaSelf'
@@ -3957,11 +3966,13 @@ function main() returns ExitCode
 	try a.one(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(b) then b.fin(1)
+			cancelled(b) then b.fin(1)
 		end 'x2'
 	end 'h1'
 	try a.one(q) otherwise (sendFailure) 'h3'
 		match consumes sendFailure 'x4'
 			serviceStopped(b) then b.fin(2)
+			cancelled(b) then b.fin(2)
 		end 'x4'
 	end 'h3'
 	a.handle.shutdown()
@@ -4034,6 +4045,7 @@ service Sv
 		try me.one(Resp.create(0)) otherwise (sendFailure) 'h1'
 			match consumes sendFailure 'x2'
 				serviceStopped(b) then b.fin(9)
+				cancelled(b) then b.fin(9)
 			end 'x2'
 		end 'h1'
 	end 'viaSelf'
@@ -4061,6 +4073,7 @@ function main() returns ExitCode
 	try a.one(mkR()) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(b) then b.fin(1)
+			cancelled(b) then b.fin(1)
 		end 'x2'
 	end 'h1'
 	a.handle.shutdown()
@@ -4133,6 +4146,7 @@ service Sv
 		try me.one(Resp.create(0)) otherwise (sendFailure) 'h1'
 			match consumes sendFailure 'x2'
 				serviceStopped(b) then b.fin(9)
+				cancelled(b) then b.fin(9)
 			end 'x2'
 		end 'h1'
 	end 'viaSelf'
@@ -4155,7 +4169,8 @@ function main() returns ExitCode
 	let a = spawn Sv.create(0)
 	try a.viaSelf(a.handle) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			serviceStopped then break
+			serviceStopped or
+			cancelled then break
 		end 'x2'
 	end 'h1'
 	a.handle.shutdown()
@@ -4228,6 +4243,7 @@ service Sv
 		try me.one(Resp.create(0)) otherwise (sendFailure) 'h1'
 			match consumes sendFailure 'x2'
 				serviceStopped(b) then b.fin(9)
+				cancelled(b) then b.fin(9)
 			end 'x2'
 		end 'h1'
 	end 'viaSelf'
@@ -4254,6 +4270,7 @@ function main() returns ExitCode
 	try a.one(Resp.create(0)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(b) then b.fin(1)
+			cancelled(b) then b.fin(1)
 		end 'x2'
 	end 'h1'
 	a.handle.shutdown()
@@ -4326,6 +4343,7 @@ service Sv
 		try me.one(Resp.create(0)) otherwise (sendFailure) 'h1'
 			match consumes sendFailure 'x2'
 				serviceStopped(b) then b.fin(9)
+				cancelled(b) then b.fin(9)
 			end 'x2'
 		end 'h1'
 	end 'viaSelf'
@@ -4417,6 +4435,7 @@ service Sv
 		try me.one(Resp.create(0)) otherwise (sendFailure) 'h1'
 			match consumes sendFailure 'x2'
 				serviceStopped(b) then b.fin(9)
+				cancelled(b) then b.fin(9)
 			end 'x2'
 		end 'h1'
 	end 'viaSelf'
@@ -5581,7 +5600,8 @@ function g()
 	let s = spawn Sfn.create(0)
 	try s.m() otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			serviceStopped then break
+			serviceStopped or
+			cancelled then break
 		end 'x2'
 	end 'h1'
 	r.fin(1)
@@ -6098,6 +6118,7 @@ type Fz
 		try a.take(self) otherwise (sendFailure) 'h1'
 			match consumes sendFailure 'x2'
 				serviceStopped(q) then q.g()
+				cancelled(q) then q.g()
 			end 'x2'
 		end 'h1'
 	end 'f'
@@ -6146,7 +6167,8 @@ type Fz
 	function f(consumes self, a Hq.handle)
 		try a.take(self) otherwise (sendFailure) 'h1'
 			match sendFailure 'x2'
-				serviceStopped then break
+				serviceStopped or
+				cancelled then break
 			end 'x2'
 		end 'h1'
 	end 'f'
@@ -6174,7 +6196,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3966: specs/model-linear/model-hand-ac-fin-self-send-drop-handler.maxon:29:23: the parameter 't' of the message 'take' takes a 'Fz', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Fz'
+error E3966: specs/model-linear/model-hand-ac-fin-self-send-drop-handler.maxon:30:23: the parameter 't' of the message 'take' takes a 'Fz', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Fz'
 ```
 
 <!-- test: model-hand-ac-fin-recv-other-instance -->
@@ -6367,6 +6389,7 @@ function main() returns ExitCode
 	try s.two(Resp.create(0), b: Resp.create(1)) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
 			serviceStopped(q, _) then q.fin(1)
+			cancelled(q, _) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	return 0
@@ -6376,6 +6399,7 @@ end 'main'
 error E3966: specs/model-linear/model-hand-ac-hb-two-linear-two-names.maxon:25:22: the parameter 'a' of the message 'two' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes a Resp'
 error E3966: specs/model-linear/model-hand-ac-hb-two-linear-two-names.maxon:25:30: the parameter 'b' of the message 'two' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes b Resp'
 error E3900: specs/model-linear/model-hand-ac-hb-two-linear-two-names.maxon:35:30: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ac-hb-two-linear-two-names.maxon:36:25: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ac-hb-nonlinear-first-one-name -->
@@ -6415,6 +6439,7 @@ function main() returns ExitCode
 	try s.m(1, a: Resp.create(0)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(_, q) then q.fin(1)
+			cancelled(_, q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	s.handle.shutdown()
@@ -6469,6 +6494,7 @@ function main() returns ExitCode
 		try a.take(Resp.create(0)) otherwise (sendFailure) 'h2'
 			match consumes sendFailure 'x3'
 				serviceStopped(q) then q.fin(1)
+				cancelled(q) then q.fin(1)
 			end 'x3'
 		end 'h2'
 		i = lg(0)
@@ -6524,7 +6550,8 @@ function main() returns ExitCode
 	while i != 0 'w1'
 		try a.take(Resp.create(0)) otherwise (sendFailure) 'h2'
 			match sendFailure 'x3'
-				serviceStopped then break
+				serviceStopped or
+				cancelled then break
 			end 'x3'
 		end 'h2'
 		i = lg(0)
@@ -6571,7 +6598,8 @@ end 'Hq'
 function f(a Hq.handle)
 	try a.take(Resp.create(0)) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			serviceStopped then return
+			serviceStopped or
+			cancelled then return
 		end 'x2'
 	end 'h1'
 end 'f'
@@ -6642,6 +6670,7 @@ function main() returns ExitCode
 	try a.takeS(giveS(Resp.create(0))) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then useS(q)
+			cancelled(q) then useS(q)
 		end 'x2'
 	end 'h1'
 	a.handle.shutdown()
@@ -6701,7 +6730,8 @@ function main() returns ExitCode
 	let a = spawn Hq.create(0)
 	try a.takeS(giveS(Resp.create(0))) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			serviceStopped then break
+			serviceStopped or
+			cancelled then break
 		end 'x2'
 	end 'h1'
 	return 0
@@ -6750,18 +6780,20 @@ function main() returns ExitCode
 	try a.take(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	try a.take(r) otherwise (sendFailure) 'h3'
 		match consumes sendFailure 'x4'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x4'
 	end 'h3'
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-linear/model-hand-ac-hb-send-twice-same-var.maxon:38:13: use of moved value 'r': its ownership moved to parameter 't'
+error E3102: specs/model-linear/model-hand-ac-hb-send-twice-same-var.maxon:39:13: use of moved value 'r': its ownership moved to parameter 't'
 ```
 
 <!-- test: model-hand-ac-hb-send-var-then-peek -->
@@ -6802,6 +6834,7 @@ function main() returns ExitCode
 	try a.take(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	_ = r.peek()
@@ -6809,7 +6842,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-linear/model-hand-ac-hb-send-var-then-peek.maxon:38:6: use of moved value 'r': its ownership moved to parameter 't'
+error E3102: specs/model-linear/model-hand-ac-hb-send-var-then-peek.maxon:39:6: use of moved value 'r': its ownership moved to parameter 't'
 ```
 
 <!-- test: model-hand-ac-hb-send-in-behaviour -->
@@ -6855,6 +6888,7 @@ service Kq
 		try a.take(Resp.create(0)) otherwise (sendFailure) 'h1'
 			match consumes sendFailure 'x2'
 				serviceStopped(q) then q.fin(1)
+				cancelled(q) then q.fin(1)
 			end 'x2'
 		end 'h1'
 	end 'go'
@@ -6918,6 +6952,7 @@ service Kq
 		try a.take(r) otherwise (sendFailure) 'h1'
 			match consumes sendFailure 'x2'
 				serviceStopped(q) then q.fin(1)
+				cancelled(q) then q.fin(1)
 			end 'x2'
 		end 'h1'
 	end 'go'
@@ -6929,6 +6964,7 @@ function main() returns ExitCode
 	try k.go(a.handle, r: Resp.create(0)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(_, q) then q.fin(1)
+			cancelled(_, q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	k.handle.shutdown()
@@ -6984,7 +7020,8 @@ service Kq
 	export function go(a Hq.handle, r Resp)
 		try a.take(r) otherwise (sendFailure) 'h1'
 			match sendFailure 'x2'
-				serviceStopped then break
+				serviceStopped or
+				cancelled then break
 			end 'x2'
 		end 'h1'
 	end 'go'
@@ -6996,6 +7033,7 @@ function main() returns ExitCode
 	try k.go(a.handle, r: Resp.create(0)) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
 			serviceStopped(_, q) then q.fin(1)
+			cancelled(_, q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	return 0
@@ -7004,7 +7042,8 @@ end 'main'
 ```maxoncstderr
 error E3966: specs/model-linear/model-hand-ac-hb-forward-param-no-handler-consume.maxon:25:23: the parameter 't' of the message 'take' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Resp'
 error E3966: specs/model-linear/model-hand-ac-hb-forward-param-no-handler-consume.maxon:37:34: the parameter 'r' of the message 'go' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes r Resp'
-error E3900: specs/model-linear/model-hand-ac-hb-forward-param-no-handler-consume.maxon:51:30: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ac-hb-forward-param-no-handler-consume.maxon:52:30: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ac-hb-forward-param-no-handler-consume.maxon:53:25: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ac-ub-while-cond-temp -->
@@ -7602,17 +7641,20 @@ function main() returns ExitCode
 	let a = spawn Hq5.create(0)
 	try a.take(Resp.create(0)) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			serviceStopped then break
+			serviceStopped or
+			cancelled then break
 		end 'x2'
 	end 'h1'
 	try a.take(Resp.create(1)) otherwise (sendFailure) 'h3'
 		match sendFailure 'x4'
-			serviceStopped then break
+			serviceStopped or
+			cancelled then break
 		end 'x4'
 	end 'h3'
 	try a.take(Resp.create(2)) otherwise (sendFailure) 'h5'
 		match sendFailure 'x6'
-			serviceStopped then break
+			serviceStopped or
+			cancelled then break
 		end 'x6'
 	end 'h5'
 	return 0
@@ -8300,6 +8342,7 @@ function main() returns ExitCode
 	try a.take(Resp.create(0)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	a.handle.shutdown()
@@ -8870,6 +8913,7 @@ function main() returns ExitCode
 	try a.take(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	a.handle.shutdown()
@@ -8919,18 +8963,20 @@ function main() returns ExitCode
 	try a.take(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	try a.take(r) otherwise (sendFailure) 'h3'
 		match consumes sendFailure 'x4'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x4'
 	end 'h3'
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-linear/model-hand-ac-hb-iso-var-twice.maxon:38:13: use of moved value 'r': its ownership moved to parameter 't'
+error E3102: specs/model-linear/model-hand-ac-hb-iso-var-twice.maxon:39:13: use of moved value 'r': its ownership moved to parameter 't'
 ```
 
 <!-- test: model-hand-ac-hb-iso-var-use-after -->
@@ -8971,6 +9017,7 @@ function main() returns ExitCode
 	try a.take(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	_ = r.peek()
@@ -8978,7 +9025,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-linear/model-hand-ac-hb-iso-var-use-after.maxon:38:6: use of moved value 'r': its ownership moved to parameter 't'
+error E3102: specs/model-linear/model-hand-ac-hb-iso-var-use-after.maxon:39:6: use of moved value 'r': its ownership moved to parameter 't'
 ```
 
 <!-- test: model-hand-ac-hb-iso-refill -->
@@ -9019,6 +9066,7 @@ function main() returns ExitCode
 	try a.take(r) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
 			serviceStopped(q) then r = q
+			cancelled(q) then r = q
 		end 'x2'
 	end 'h1'
 	r.fin(1)
@@ -9029,7 +9077,8 @@ end 'main'
 error E3966: specs/model-linear/model-hand-ac-hb-iso-refill.maxon:25:23: the parameter 't' of the message 'take' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Resp'
 error E3919: specs/model-linear/model-hand-ac-hb-iso-refill.maxon:33:13: 'r' is moved into parameter 't' here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
 error E3900: specs/model-linear/model-hand-ac-hb-iso-refill.maxon:35:31: 'q' is borrowed, not owned, so it cannot be moved into variable 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
-error E3102: specs/model-linear/model-hand-ac-hb-iso-refill.maxon:38:2: use of moved value 'r': its ownership moved to parameter 't'
+error E3900: specs/model-linear/model-hand-ac-hb-iso-refill.maxon:36:26: 'q' is borrowed, not owned, so it cannot be moved into variable 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3102: specs/model-linear/model-hand-ac-hb-iso-refill.maxon:39:2: use of moved value 'r': its ownership moved to parameter 't'
 ```
 
 <!-- test: model-hand-ac-hb-iso-refill-no-use -->
@@ -9070,6 +9119,7 @@ function main() returns ExitCode
 	try a.take(r) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
 			serviceStopped(q) then r = q
+			cancelled(q) then r = q
 		end 'x2'
 	end 'h1'
 	return 0
@@ -9079,6 +9129,7 @@ end 'main'
 error E3966: specs/model-linear/model-hand-ac-hb-iso-refill-no-use.maxon:25:23: the parameter 't' of the message 'take' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Resp'
 error E3919: specs/model-linear/model-hand-ac-hb-iso-refill-no-use.maxon:33:13: 'r' is moved into parameter 't' here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
 error E3900: specs/model-linear/model-hand-ac-hb-iso-refill-no-use.maxon:35:31: 'q' is borrowed, not owned, so it cannot be moved into variable 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ac-hb-iso-refill-no-use.maxon:36:26: 'q' is borrowed, not owned, so it cannot be moved into variable 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ac-hb-iso-loop-refill -->
@@ -9125,6 +9176,7 @@ function main() returns ExitCode
 		try a.take(r) otherwise (sendFailure) 'h2'
 			match consumes sendFailure 'x3'
 				serviceStopped(q) then r = q
+				cancelled(q) then r = q
 			end 'x3'
 		end 'h2'
 		i = lg(0)
@@ -9180,6 +9232,7 @@ function main() returns ExitCode
 		try a.take(r) otherwise (sendFailure) 'h2'
 			match consumes sendFailure 'x3'
 				serviceStopped(q) then r = q
+				cancelled(q) then r = q
 			end 'x3'
 		end 'h2'
 		i = lg(0)
@@ -9230,6 +9283,7 @@ function main() returns ExitCode
 	try a.take(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	r.fin(2)
@@ -9237,7 +9291,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-linear/model-hand-ac-hb-iso-handler-consume-then-sender-consume.maxon:38:2: use of moved value 'r': its ownership moved to parameter 't'
+error E3102: specs/model-linear/model-hand-ac-hb-iso-handler-consume-then-sender-consume.maxon:39:2: use of moved value 'r': its ownership moved to parameter 't'
 ```
 
 <!-- test: model-hand-ac-hb-iso-handler-names-shadow -->
@@ -9278,6 +9332,7 @@ function main() returns ExitCode
 	try a.take(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(r) then r.fin(1)
+			cancelled(r) then r.fin(1)
 		end 'x2'
 	end 'h1'
 	a.handle.shutdown()
@@ -9327,6 +9382,7 @@ function main() returns ExitCode
 	try a.take(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(r) then r.fin(1)
+			cancelled(r) then r.fin(1)
 		end 'x2'
 	end 'h1'
 	r.fin(2)
@@ -9334,7 +9390,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-linear/model-hand-ac-hb-iso-handler-shadow-then-use.maxon:38:2: use of moved value 'r': its ownership moved to parameter 't'
+error E3102: specs/model-linear/model-hand-ac-hb-iso-handler-shadow-then-use.maxon:39:2: use of moved value 'r': its ownership moved to parameter 't'
 ```
 
 <!-- test: model-hand-ac-min-h1-loop -->
@@ -9457,6 +9513,7 @@ function main() returns ExitCode
 	try k.go(Resp.create(0)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	k.handle.shutdown()
@@ -10247,6 +10304,7 @@ function main() returns ExitCode
 	try k.go(Resp.create(0)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	k.handle.shutdown()
@@ -10363,6 +10421,7 @@ function main() returns ExitCode
 	try k.go(Resp.create(0)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	k.handle.shutdown()
@@ -10430,6 +10489,7 @@ function main() returns ExitCode
 	try k.go1(Resp.create(0)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	k.handle.shutdown()
@@ -10497,6 +10557,7 @@ function main() returns ExitCode
 	try k.go2(Resp.create(0)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	k.handle.shutdown()
@@ -10892,6 +10953,7 @@ function main() returns ExitCode
 	try a.take(Resp.create(1)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(r) then r.fin(1)
+			cancelled(r) then r.fin(1)
 		end 'x2'
 	end 'h1'
 	r.fin(2)
@@ -10942,6 +11004,7 @@ function main() returns ExitCode
 	try a.take(Resp.create(1)) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
 			serviceStopped(r) then r.fin(1)
+			cancelled(r) then r.fin(1)
 		end 'x2'
 	end 'h1'
 	return 0
@@ -10950,6 +11013,7 @@ end 'main'
 ```maxoncstderr
 error E3966: specs/model-linear/model-hand-ac-sh-handler-name-shadow-live-outer-dropped.maxon:25:23: the parameter 't' of the message 'take' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Resp'
 error E3900: specs/model-linear/model-hand-ac-sh-handler-name-shadow-live-outer-dropped.maxon:35:27: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ac-sh-handler-name-shadow-live-outer-dropped.maxon:36:22: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ac-sh-loop-body-continue -->
@@ -11645,6 +11709,7 @@ function main() returns ExitCode
 	try a.take(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	return 0
@@ -12355,16 +12420,19 @@ function main() returns ExitCode
 	try a.take(Resp.create(0)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	try a.take(Resp.create(1)) otherwise (sendFailure) 'h3'
 		match consumes sendFailure 'x4'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x4'
 	end 'h3'
 	try a.take(Resp.create(2)) otherwise (sendFailure) 'h5'
 		match consumes sendFailure 'x6'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x6'
 	end 'h5'
 	a.handle.shutdown()
@@ -12417,16 +12485,19 @@ function main() returns ExitCode
 	try a.take(Resp.create(0)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then useR(q)
+			cancelled(q) then useR(q)
 		end 'x2'
 	end 'h1'
 	try a.take(Resp.create(1)) otherwise (sendFailure) 'h3'
 		match consumes sendFailure 'x4'
 			serviceStopped(q) then useR(q)
+			cancelled(q) then useR(q)
 		end 'x4'
 	end 'h3'
 	try a.take(Resp.create(2)) otherwise (sendFailure) 'h5'
 		match consumes sendFailure 'x6'
 			serviceStopped(q) then useR(q)
+			cancelled(q) then useR(q)
 		end 'x6'
 	end 'h5'
 	a.handle.shutdown()
@@ -12491,16 +12562,19 @@ function main() returns ExitCode
 	try a.takeS(giveS(Resp.create(0))) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then useS(q)
+			cancelled(q) then useS(q)
 		end 'x2'
 	end 'h1'
 	try a.takeS(giveS(Resp.create(1))) otherwise (sendFailure) 'h3'
 		match consumes sendFailure 'x4'
 			serviceStopped(q) then useS(q)
+			cancelled(q) then useS(q)
 		end 'x4'
 	end 'h3'
 	try a.takeS(giveS(Resp.create(2))) otherwise (sendFailure) 'h5'
 		match consumes sendFailure 'x6'
 			serviceStopped(q) then useS(q)
+			cancelled(q) then useS(q)
 		end 'x6'
 	end 'h5'
 	a.handle.shutdown()
@@ -14747,11 +14821,13 @@ function main() returns ExitCode
 	try a.take(Resp.create(1)) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
 			serviceStopped(r) then r.fin(1)
+			cancelled(r) then r.fin(1)
 		end 'x2'
 	end 'h1'
 	try a.take(Resp.create(2)) otherwise (sendFailure) 'h3'
 		match sendFailure 'x4'
 			serviceStopped(r) then r.fin(1)
+			cancelled(r) then r.fin(1)
 		end 'x4'
 	end 'h3'
 	return 0
@@ -14765,7 +14841,9 @@ error E3966: specs/model-linear/model-hand-ad-n-handler-shadows-outer.maxon:39:2
 error E3966: specs/model-linear/model-hand-ad-n-handler-shadows-outer.maxon:43:24: the parameter 's' of the message 'takeS' takes a 'Sent', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes s Sent'
 error E3900: specs/model-linear/model-hand-ad-n-handler-shadows-outer.maxon:51:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 error E3900: specs/model-linear/model-hand-ad-n-handler-shadows-outer.maxon:60:27: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
-error E3900: specs/model-linear/model-hand-ad-n-handler-shadows-outer.maxon:65:27: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ad-n-handler-shadows-outer.maxon:61:22: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ad-n-handler-shadows-outer.maxon:66:27: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ad-n-handler-shadows-outer.maxon:67:22: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ad-n-handler-shadows-outer-fin -->
@@ -14831,6 +14909,7 @@ function main() returns ExitCode
 	try a.take(Resp.create(1)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(r) then r.fin(1)
+			cancelled(r) then r.fin(1)
 		end 'x2'
 	end 'h1'
 	r.fin(2)
@@ -14906,6 +14985,7 @@ function main() returns ExitCode
 	try a.take(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(r) then r.fin(1)
+			cancelled(r) then r.fin(1)
 		end 'x2'
 	end 'h1'
 	a.handle.shutdown()
@@ -14980,6 +15060,7 @@ function main() returns ExitCode
 	try a.take(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(r) then r.fin(1)
+			cancelled(r) then r.fin(1)
 		end 'x2'
 	end 'h1'
 	r.fin(2)
@@ -14987,7 +15068,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-linear/model-hand-ad-n-handler-name-is-sent-var-use-after.maxon:63:2: use of moved value 'r': its ownership moved to parameter 'r'
+error E3102: specs/model-linear/model-hand-ad-n-handler-name-is-sent-var-use-after.maxon:64:2: use of moved value 'r': its ownership moved to parameter 'r'
 ```
 
 <!-- test: model-hand-ad-n-handler-name-int-mixed -->
@@ -15053,6 +15134,7 @@ function main() returns ExitCode
 	try a.mix(1, r: r, y: 2) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(_, q, _) then q.fin(1)
+			cancelled(_, q, _) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	a.handle.shutdown()
@@ -15455,7 +15537,8 @@ end 'useS'
 function f(a Hq.handle)
 	try a.take(Resp.create(0)) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			serviceStopped then return
+			serviceStopped or
+			cancelled then return
 		end 'x2'
 	end 'h1'
 end 'f'
@@ -15546,6 +15629,7 @@ function main() returns ExitCode
 		try a.take(r) otherwise (sendFailure) 'h2'
 			match consumes sendFailure 'x3'
 				serviceStopped(q) then q.fin(1)
+				cancelled(q) then q.fin(1)
 			end 'x3'
 		end 'h2'
 		r = Resp.create(1)
@@ -15630,6 +15714,7 @@ function main() returns ExitCode
 		try a.take(r) otherwise (sendFailure) 'h2'
 			match consumes sendFailure 'x3'
 				serviceStopped(q) then q.fin(1)
+				cancelled(q) then q.fin(1)
 			end 'x3'
 		end 'h2'
 		i = lg(0)
@@ -15710,6 +15795,7 @@ function main() returns ExitCode
 		try a.take(r) otherwise (sendFailure) 'h2'
 			match consumes sendFailure 'x3'
 				serviceStopped(q) then q.fin(1)
+				cancelled(q) then q.fin(1)
 			end 'x3'
 		end 'h2'
 		r = Resp.create(5)
@@ -16785,6 +16871,7 @@ function main() returns ExitCode
 		try k.go(q) otherwise (sendFailure) 'h2'
 			match consumes sendFailure 'x3'
 				serviceStopped(z) then z.fin(2)
+				cancelled(z) then z.fin(2)
 			end 'x3'
 		end 'h2'
 	end 'i1'
@@ -19546,6 +19633,7 @@ function main() returns ExitCode
 	try k.eat(Sh.held(Rl.create(1))) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(z) then eatSh(z)
+			cancelled(z) then eatSh(z)
 		end 'x2'
 	end 'h1'
 	k.handle.shutdown()
@@ -19630,6 +19718,7 @@ function main() returns ExitCode
 	try k.eat(Sh.held(Rl.create(1))) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(z) then eatSh(z)
+			cancelled(z) then eatSh(z)
 		end 'x2'
 	end 'h1'
 	k.handle.shutdown()
@@ -20127,6 +20216,7 @@ function main() returns ExitCode
 	try k.eat(Sh.held(Rl.create(1))) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(z) then eatSh(z)
+			cancelled(z) then eatSh(z)
 		end 'x2'
 	end 'h1'
 	k.handle.shutdown()
@@ -20325,13 +20415,15 @@ function main() returns ExitCode
 	let k = spawn Cap1.create(0)
 	try k.poke() otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			serviceStopped then break
+			serviceStopped or
+			cancelled then break
 		end 'x2'
 	end 'h1'
 	var v = Sh.none
 	try k.takeSh(Sh.held(Rl.create(1))) otherwise (sendFailure) 'h3'
 		match sendFailure 'x4'
 			serviceStopped(z) then v = z
+			cancelled(z) then v = z
 		end 'x4'
 	end 'h3'
 	eatSh(v)
@@ -20348,7 +20440,8 @@ error E3966: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:8
 error E3966: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:96:25: the parameter 'u' of the message 'takeMr' takes a 'Mr', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Mr'
 error E2013: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:104:8: 'self.n' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
 error E3900: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:114:17: 'qV' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
-error E3900: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:128:31: 'z' is borrowed, not owned, so it cannot be moved into variable 'v'; 'Sh' cannot be copied ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:129:31: 'z' is borrowed, not owned, so it cannot be moved into variable 'v'; 'Sh' cannot be copied ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:130:26: 'z' is borrowed, not owned, so it cannot be moved into variable 'v'; 'Sh' cannot be copied ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ag-h9-handback-overwrite-vacant -->
@@ -20475,13 +20568,15 @@ function main() returns ExitCode
 	let k = spawn Cap1.create(0)
 	try k.poke() otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			serviceStopped then break
+			serviceStopped or
+			cancelled then break
 		end 'x2'
 	end 'h1'
 	var v = Sh.none
 	try k.takeSh(Sh.held(Rl.create(1))) otherwise (sendFailure) 'h3'
 		match sendFailure 'x4'
 			serviceStopped(z) then v = z
+			cancelled(z) then v = z
 		end 'x4'
 	end 'h3'
 	v = Sh.none
@@ -20499,7 +20594,8 @@ error E3966: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon
 error E3966: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon:96:25: the parameter 'u' of the message 'takeMr' takes a 'Mr', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Mr'
 error E2013: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon:104:8: 'self.n' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
 error E3900: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon:114:17: 'qV' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
-error E3900: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon:128:31: 'z' is borrowed, not owned, so it cannot be moved into variable 'v'; 'Sh' cannot be copied ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon:129:31: 'z' is borrowed, not owned, so it cannot be moved into variable 'v'; 'Sh' cannot be copied ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon:130:26: 'z' is borrowed, not owned, so it cannot be moved into variable 'v'; 'Sh' cannot be copied ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ag-b5-binder-named-like-scrutinee -->
@@ -22296,6 +22392,7 @@ function main() returns ExitCode
 		try a.eat(u) otherwise (sendFailure) 'h2'
 			match consumes sendFailure 'x3'
 				serviceStopped(z) then eatSh(z)
+				cancelled(z) then eatSh(z)
 			end 'x3'
 		end 'h2'
 		i = j
@@ -22900,6 +22997,7 @@ function main() returns ExitCode
 	try bm.eat(u, k: k.handle) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
 			serviceStopped(z, _) then eatMp(z)
+			cancelled(z, _) then eatMp(z)
 		end 'x2'
 	end 'h1'
 	try k.take(Bx.create(1)) otherwise ignore
@@ -23018,6 +23116,7 @@ function main() returns ExitCode
 	try bm.eat(u, k: k.handle) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
 			serviceStopped(z, _) then eatMp(z)
+			cancelled(z, _) then eatMp(z)
 		end 'x2'
 	end 'h1'
 	return 0
@@ -23110,6 +23209,7 @@ function f(m Mp)
 	try k.take(Mp.m0(Rl.create(1))) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
 			serviceStopped(q) then takeMpI(q)
+			cancelled(q) then takeMpI(q)
 		end 'x2'
 	end 'h1'
 	eatMp(m)
@@ -23129,7 +23229,8 @@ error E3966: specs/model-linear/model-hand-aj-handback-iso.maxon:55:23: the para
 error E3900: specs/model-linear/model-hand-aj-handback-iso.maxon:62:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
 error E2013: specs/model-linear/model-hand-aj-handback-iso.maxon:63:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
 error E3900: specs/model-linear/model-hand-aj-handback-iso.maxon:75:35: 'q' is borrowed, not owned, so it cannot be moved into parameter 'm'; 'Mp' cannot be copied ('Mp' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor), so move the whole value instead of copying it
-error E3102: specs/model-linear/model-hand-aj-handback-iso.maxon:85:2: use of moved value 'b': its ownership moved to field 'y'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-linear/model-hand-aj-handback-iso.maxon:76:30: 'q' is borrowed, not owned, so it cannot be moved into parameter 'm'; 'Mp' cannot be copied ('Mp' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor), so move the whole value instead of copying it
+error E3102: specs/model-linear/model-hand-aj-handback-iso.maxon:86:2: use of moved value 'b': its ownership moved to field 'y'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-aj-iso-field-own -->
@@ -23532,6 +23633,7 @@ function main() returns ExitCode
 	try s.take(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin()
+			cancelled(q) then q.fin()
 		end 'x2'
 	end 'h1'
 	s.handle.shutdown()
@@ -24055,11 +24157,13 @@ function sendIt(consumes r Rl, a Zr.handle)
 	try a.take(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	try a.take(r) otherwise (sendFailure) 'h3'
 		match consumes sendFailure 'x4'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x4'
 	end 'h3'
 end 'sendIt'
@@ -24073,7 +24177,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-linear/model-hand-fa14-l-fn-param-send-twice.maxon:60:13: use of moved value 'r': its ownership moved to parameter 'r'
+error E3102: specs/model-linear/model-hand-fa14-l-fn-param-send-twice.maxon:61:13: use of moved value 'r': its ownership moved to parameter 'r'
 ```
 
 <!-- test: model-hand-fa14-l-self-then-self -->
@@ -24093,6 +24197,7 @@ type Fz
 		try a.take(self) otherwise (sendFailure) 'h1'
 			match sendFailure 'x2'
 				serviceStopped(q) then q.g()
+				cancelled(q) then q.g()
 			end 'x2'
 		end 'h1'
 		self.g()
@@ -24122,8 +24227,9 @@ end 'main'
 ```
 ```maxoncstderr
 error E3900: specs/model-linear/model-hand-fa14-l-self-then-self.maxon:14:28: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Fz' cannot be copied ('Fz' has a destructor), so move the whole value instead of copying it
-error E3102: specs/model-linear/model-hand-fa14-l-self-then-self.maxon:17:3: use of moved value 'self': its ownership moved to parameter 't'
-error E3966: specs/model-linear/model-hand-fa14-l-self-then-self.maxon:30:23: the parameter 't' of the message 'take' takes a 'Fz', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Fz'
+error E3900: specs/model-linear/model-hand-fa14-l-self-then-self.maxon:15:23: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Fz' cannot be copied ('Fz' has a destructor), so move the whole value instead of copying it
+error E3102: specs/model-linear/model-hand-fa14-l-self-then-self.maxon:18:3: use of moved value 'self': its ownership moved to parameter 't'
+error E3966: specs/model-linear/model-hand-fa14-l-self-then-self.maxon:31:23: the parameter 't' of the message 'take' takes a 'Fz', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Fz'
 ```
 
 <!-- test: model-hand-fa14-l-self-no-handback -->
@@ -24240,6 +24346,7 @@ type Fz
 		try a.take(self) otherwise (sendFailure) 'h1'
 			match consumes sendFailure 'x2'
 				serviceStopped(q) then q.g()
+				cancelled(q) then q.g()
 			end 'x2'
 		end 'h1'
 	end 'f'
@@ -24302,6 +24409,7 @@ type Fz
 		try a.take(self) otherwise (sendFailure) 'h1'
 			match consumes sendFailure 'x2'
 				serviceStopped(q) then q.g()
+				cancelled(q) then q.g()
 			end 'x2'
 		end 'h1'
 	end 'f'
@@ -24583,6 +24691,7 @@ function sendIt(consumes r Rl, a Zr.handle)
 	try a.take(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 end 'sendIt'
@@ -24711,6 +24820,7 @@ function g(consumes r Rl, a Zr.handle)
 	try a.take(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	_ = r.peek()
@@ -24725,7 +24835,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-linear/model-hand-fa14-a-lp-sent-then-peeked.maxon:49:6: use of moved value 'r': its ownership moved to parameter 'r'
+error E3102: specs/model-linear/model-hand-fa14-a-lp-sent-then-peeked.maxon:50:6: use of moved value 'r': its ownership moved to parameter 'r'
 ```
 
 <!-- test: model-hand-fa14-a-lp-union-param-sent-twice -->
@@ -24791,11 +24901,13 @@ function g(s Sn, k Zs.handle)
 	try k.takeS(s) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
 			serviceStopped(z) then later2(z)
+			cancelled(z) then later2(z)
 		end 'x2'
 	end 'h1'
 	try k.takeS(s) otherwise (sendFailure) 'h3'
 		match sendFailure 'x4'
 			serviceStopped(z) then later2(z)
+			cancelled(z) then later2(z)
 		end 'x4'
 	end 'h3'
 end 'g'
@@ -24812,7 +24924,7 @@ error E3966: specs/model-linear/model-hand-fa14-a-lp-union-param-sent-twice.maxo
 error E3900: specs/model-linear/model-hand-fa14-a-lp-union-param-sent-twice.maxon:46:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
 error E3900: specs/model-linear/model-hand-fa14-a-lp-union-param-sent-twice.maxon:53:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
 error E3900: specs/model-linear/model-hand-fa14-a-lp-union-param-sent-twice.maxon:58:14: 's' is borrowed, not owned, so it cannot be moved into parameter 's'; 'Sn' cannot be copied ('Sn' holds 'Rl' in the payload 'r' of its case 'notSent'; 'Rl' has a destructor), so move the whole value instead of copying it
-error E3900: specs/model-linear/model-hand-fa14-a-lp-union-param-sent-twice.maxon:63:14: 's' is borrowed, not owned, so it cannot be moved into parameter 's'; 'Sn' cannot be copied ('Sn' holds 'Rl' in the payload 'r' of its case 'notSent'; 'Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-fa14-a-lp-union-param-sent-twice.maxon:64:14: 's' is borrowed, not owned, so it cannot be moved into parameter 's'; 'Sn' cannot be copied ('Sn' holds 'Rl' in the payload 'r' of its case 'notSent'; 'Rl' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-fa14-a-lp-param-then-isolated-decl-then-use -->
@@ -24918,6 +25030,7 @@ function g(r Rl, a Zr.handle)
 	try a.take(q) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
 			serviceStopped(w) then w.fin(1)
+			cancelled(w) then w.fin(1)
 		end 'x2'
 	end 'h1'
 end 'g'
@@ -24933,6 +25046,7 @@ error E2013: specs/model-linear/model-hand-fa14-a-lp-param-assigned-then-sent.ma
 error E3966: specs/model-linear/model-hand-fa14-a-lp-param-assigned-then-sent.maxon:38:23: the parameter 'r' of the message 'take' takes a 'Rl', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes r Rl'
 error E3900: specs/model-linear/model-hand-fa14-a-lp-param-assigned-then-sent.maxon:44:10: 'r' is borrowed, not owned, so it cannot be moved into variable 'q'; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
 error E3900: specs/model-linear/model-hand-fa14-a-lp-param-assigned-then-sent.maxon:48:27: 'w' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-fa14-a-lp-param-assigned-then-sent.maxon:49:22: 'w' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-fa16-plain-finalize -->
@@ -25624,6 +25738,7 @@ function main() returns ExitCode
 	try k.take(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
 			serviceStopped(z) then eatMp(z)
+			cancelled(z) then eatMp(z)
 		end 'x2'
 	end 'h1'
 	return 0
@@ -25713,6 +25828,7 @@ function main() returns ExitCode
 	try k.take(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
 			serviceStopped(z) then eatMp(z)
+			cancelled(z) then eatMp(z)
 		end 'x2'
 	end 'h1'
 	return 0
@@ -25802,6 +25918,7 @@ function main() returns ExitCode
 	try k.take(Mx.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(z) then eatMx(z)
+			cancelled(z) then eatMx(z)
 		end 'x2'
 	end 'h1'
 	k.handle.shutdown()
@@ -25871,6 +25988,7 @@ function main() returns ExitCode
 	try k.take(Rl.create(1)) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then useI(q)
+			cancelled(q) then useI(q)
 		end 'x2'
 	end 'h1'
 	k.handle.shutdown()
@@ -25937,6 +26055,7 @@ function main() returns ExitCode
 	try s.go(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	s.handle.shutdown()
@@ -26155,6 +26274,7 @@ function main() returns ExitCode
 	try s.go(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	s.handle.shutdown()
@@ -26223,6 +26343,7 @@ function main() returns ExitCode
 	try s.go(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x2'
 	end 'h1'
 	s.handle.shutdown()
@@ -26298,6 +26419,7 @@ function main() returns ExitCode
 	try s.go(r) otherwise (sendFailure) 'h2'
 		match consumes sendFailure 'x3'
 			serviceStopped(q) then q.fin(1)
+			cancelled(q) then q.fin(1)
 		end 'x3'
 	end 'h2'
 	s.handle.shutdown()
@@ -26713,6 +26835,7 @@ function main() returns ExitCode
 	try s.go((Rl.create(3) if lg(1) != 0 else (r if lg(1) != 0 else r))) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
 			serviceStopped(h) then h.fin(1)
+			cancelled(h) then h.fin(1)
 		end 'x2'
 	end 'h1'
 	return 0
@@ -26723,6 +26846,7 @@ error E2013: specs/model-linear/model-hand-fa25-a-cond-linear-temp-beside-nested
 error E3966: specs/model-linear/model-hand-fa25-a-cond-linear-temp-beside-nested-sent.maxon:42:21: the parameter 'r' of the message 'go' takes a 'Rl', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes r Rl'
 error E3919: specs/model-linear/model-hand-fa25-a-cond-linear-temp-beside-nested-sent.maxon:54:45: 'r' is moved into the result of a conditional or match here on one path only, so the other path would drop it, but 'Rl' cannot be dropped; move it on every path, or end it on every path
 error E3900: specs/model-linear/model-hand-fa25-a-cond-linear-temp-beside-nested-sent.maxon:56:27: 'h' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-fa25-a-cond-linear-temp-beside-nested-sent.maxon:57:22: 'h' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-fa25-a-cond-linear-nested-both-temps -->

@@ -76,11 +76,15 @@ end 'a run that backpressure alone holds fails progress'
 
 let cancelledFlood = 10 as Count
 
-// A cancel ends a coroutine's wait at a slowed send, and its later sends are never slowed, so its flood takes the queue past
-// the bound of the senders' shape; the bound leaves those places out, and the run fails no oracle. Under seed 0 a turn is one
-// message: the service's first message sleeps, so none of the coroutine's starts until main has awaited the cancelled
-// coroutine, which writes "main;" before "held;".
-test 'a cancelled coroutine floods a queue past its bound and fails no oracle'
+// Enough that the places of those parked before their first message is queued pass the bound of the two that queued one.
+let cancelledFloods = 4 as Count
+
+// A cancel ends a coroutine's wait at a slowed send, which fails, and so does each of its later sends that would be slowed, so
+// its flood keeps the queue within the bound of the senders' shape, and the run fails no oracle. Under seed 0 a turn is one
+// message: the service's first message sleeps, so none of the coroutines' starts until main has awaited the cancelled
+// coroutines, which writes "main;" before "held;". A coroutine whose only send is parked and withdrawn is a sender to the
+// bound, since the place it held is in the most the queue held.
+test 'the floods of cancelled coroutines stay within the queue bound'
 	var p = ir.irProject()
 	let holder = sleeper(p, name: "holder", convs: convs1(ast.Convention.convMutates), before: "", ms: 100, after: "held;")
 	var kept = serviceMessage(p, name: "kept", captures: 0, sends: 0)
@@ -88,16 +92,23 @@ test 'a cancelled coroutine floods a queue past its bound and fails no oracle'
 	var flood = Fn.new(p, name: "flood", convs: convs1(ast.Convention.convLet))
 	let to = flood.param(0, kind: ir.IrKind.kindScalar)
 	for i in 0 upto cancelledFlood 'sends'
-		flood.send(keptFn.clone(), handle: to, captures: ir.RegList.create(0))
+		flood.sendUnlessRefused(keptFn.clone(), handle: to, captures: ir.RegList.create(0))
 	end 'sends'
 	let floodFn = flood.idle()
 	var b = Fn.main(p)
 	let svc = b.service(1)
 	b.send(holder.clone(), handle: svc, captures: ir.RegList.create(0))
-	let promise = startAsync(b, target: floodFn.decl, args: ir.regs1(svc))
+	var floods = ir.RegList.create(0)
+	for i in 0 upto cancelledFloods 'floods'
+		floods.push(startAsync(b, target: floodFn.decl, args: ir.regs1(svc)))
+	end 'floods'
 	b.sleep(1)
-	_ = b.runtime(ir.Rt.rtAsyncCancel, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
-	awaitPromise(b, promise: promise)
+	for promise in floods 'cancels'
+		_ = b.runtime(ir.Rt.rtAsyncCancel, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
+	end 'cancels'
+	for promise in floods 'awaits'
+		awaitPromise(b, promise: promise)
+	end 'awaits'
 	b.write("main;")
 	shutDown(p, b: b, handle: svc)
 	var others = twoFunctions(holder, b: keptFn)
@@ -107,7 +118,7 @@ test 'a cancelled coroutine floods a queue past its bound and fails no oracle'
 	if out.violations.count() != 0 or out.stdout != "main;held;" 'wrong'
 		panic("cancelled flood: {out.violations.count()} violations, {out.stdout}{out.violations.get(0).text.clone() if out.violations.count() > 0 else ""}")
 	end 'wrong'
-end 'a cancelled coroutine floods a queue past its bound and fails no oracle'
+end 'the floods of cancelled coroutines stay within the queue bound'
 
 test 'a message handled before the one sent before it fails sender order'
 	var d = Deliveries.new()

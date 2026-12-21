@@ -253,11 +253,12 @@
   are no services. Where maxon refuses every method that meets a requirement for waiting (`E3210`), this compiler does so for
   those of such an interface alone.
 - **A mailbox has no capacity.** A program writes `spawn T.create()` where maxon writes `spawn(capacity: n) T.create()`,
-  sends with no `sendTimeout:`, and matches only `serviceStopped`, the one case of `SendError`, where maxon matches
-  `mailboxFull` too: a send never fails or waits for room, and fails only once the service has stopped. The runtime slows
+  sends with no `sendTimeout:`, and matches the cases of `SendError`, `serviceStopped` and `cancelled`, where maxon matches
+  `mailboxFull`: a send never fails because a mailbox is full, and fails once the service has stopped, or where a
+  cancelled coroutine's send would be slowed. The runtime slows
   a sender of a service that is behind instead (see "Services" in SUBSET.md), so no program chooses a number. `MailboxCapacity` and
-  `E3192` (a message parameter named `sendTimeout`) do not exist; the converter drops a spawn's capacity, a send's
-  `sendTimeout:` and a `mailboxFull` arm.
+  `E3192` (a message parameter named `sendTimeout`) do not exist; the converter drops a spawn's capacity and a send's
+  `sendTimeout:`, and writes a `mailboxFull` arm as a `cancelled` arm.
 - **There is no per-allocation trace.** maxon's `--debugstream` build writes an event for each allocation, free and count
   step of a box (the memory manager's family, which `maxon monitor --filter=mm` prints and a spec test's `MmTrace` block
   pins). minimaxon writes the log family of the debug stream (see "The debug stream" in SUBSET.md), and a build given
@@ -274,7 +275,7 @@
   `ProcSteal` and a `ProcStart`. The spec tests marked `AsyncTrace` pin those lines, run natively.
 - **A message kind may name an overload policy**, `@policy T` on the line above its `export function` or `public function`, which maxon has no form
   for: what becomes of its work while the service is behind (see "Overload policies" in SUBSET.md). A send of a kind with a reply and
-  a policy other than `Keep` fails with `SendBusyError` (`serviceStopped`, `busy`), where maxon's send of any kind fails
+  a policy other than `Keep` fails with `SendBusyError` (`serviceStopped`, `cancelled`, `busy`), where maxon's send of any kind fails
   with the message's `sendError`; every other send fails with `SendError` as before. A policy with state is a field of
   the service, `@policy self.field`. A type a message of which names a policy has a message union, `Api.Message`, that the
   compiler declares, which a policy reads its messages as (see "The message union" in SUBSET.md). The policies are the library's
@@ -909,11 +910,11 @@
 - Errors (see "Errors of the program" in SUBSET.md): a `try` block's handler names
   one error, not the combined error of several (refused with `E3991`), with one exception, as maxon's: the handler of a
   `try` expression over one awaited send of a message whose reply throws an enum, `try await h.divide(10, by: 0) otherwise (e)`,
-  binds the merged error, an enum of the reply's cases and then `SendError`'s `serviceStopped`, which a
-  `match` takes by the cases' names; a reply enum that has a `serviceStopped` or a `busy` of its own is not merged, since maxon refuses
+  binds the merged error, an enum of the reply's cases and then `SendError`'s `serviceStopped` and `cancelled`, which a
+  `match` takes by the cases' names; a reply enum that has a `serviceStopped`, a `cancelled` or a `busy` of its own is not merged, since maxon refuses
   the bare name of two cases (`E3085`), so it fails with two error types (`E3991`). A send through an interface handle merges as
   one through the type's own handle does, and so does a send of a kind with a policy, whose `SendBusyError` adds `busy` after
-  `serviceStopped`; the cases the compiler adds to the await (`busy` of a policy that sheds, `serviceStopped` of a type that
+  `cancelled`; the cases the compiler adds to the await (`busy` of a policy that sheds, `serviceStopped` of a type that
   implements `StopsNow`) are the send's cases of those names. A try block's handler may be maxon's terminal
   `end 'work' otherwise panic("...")` or `otherwise throws E.x`, each with or without `(e)`, the one statement of its handler,
   which need not match on the error; there is no block handler `otherwise (e) 'label'` on a `try` expression

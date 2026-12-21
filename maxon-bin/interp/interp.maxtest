@@ -263,6 +263,23 @@ type Fn
 		self.schedule(body, record: record, captures: captures)
 	end 'send'
 
+	// sendUnlessRefused is send of a sender whose reserve may refuse the place, as it refuses a cancelled task's slowed send: the
+	// message is queued only where the reserve gave the service's record, as a send's failure branch (ir.reserveFailed) decides.
+	function sendUnlessRefused(mutates self, consumes body ir.IrFunction, handle ir.Reg, captures ir.RegList)
+		let status = self.runtime(ir.Rt.rtServiceReserve, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
+		let floor = self.konst(recordWord)
+		let refused = self.reg(ir.IrKind.kindScalar)
+		self.emit(ir.newCmp(refused, op: ir.CmpOp.cmpLt, left: status, right: floor, unsigned: true))
+		let taken = b.newBlock()
+		let next = b.newBlock()
+		b.terminate(cur, t: ir.newBranch(refused, ifTrue: next, ifFalse: taken))
+		cur = taken
+		let record = self.record(handle)
+		self.schedule(body, record: record, captures: captures)
+		b.terminate(cur, t: ir.newJump(next))
+		cur = next
+	end 'sendUnlessRefused'
+
 	// sendKeeping sends body as send does, with the cell of its reply, which is its last capture, and gives the cell.
 	function sendKeeping(mutates self, consumes body ir.IrFunction, handle ir.Reg, captures ir.RegList) returns ir.Reg
 		self.reserve(handle)

@@ -3137,10 +3137,11 @@ maxon's surface, on the records of the service table, behaviours and green threa
   below the least record (`sendRecordFloor` in `maxon-bin/ir/services.maxon`). Every take and free of a record takes the table's one lock, and the retired records are not counted against the table's 64M (#443).
 - A call through the handle of an export or public instance method of `T` is a **message** (`E3136` for any other method): the
   service runs it on its own green thread, one at a time, in the order the sends were made, so a handler that sleeps or
-  is preempted still holds the service. A send fails, with `SendError`, only as `serviceStopped`, after `h.shutdown()`,
-  which closes the mailbox and lets the queued messages run, or another stop (see "Stops"), and the arguments it was given are dropped with it,
+  is preempted still holds the service. A send fails, with `SendError`, as `serviceStopped` after `h.shutdown()`,
+  which closes the mailbox and lets the queued messages run, or another stop (see "Stops"), and as `cancelled` where its
+  sender is a cancelled coroutine that the service's backpressure would slow (see "Backpressure"); the arguments it was given are dropped with it,
   unless its kind takes a value that cannot be dropped, whose send gives them back (the next bullet). A send without `try` where nothing catches is `E3057`.
-- **A linear kind** (`linearParam` in `maxon-bin/check/policies.maxon`, `declareSendErrors` in `maxon-bin/check/functions.maxon`, `stoppedFailure` in `maxon-bin/ir/services.maxon`) is a message
+- **A linear kind** (`linearParam` in `maxon-bin/check/policies.maxon`, `declareSendErrors` in `maxon-bin/check/functions.maxon`, `sendFailure` in `maxon-bin/ir/services.maxon`) is a message
   kind with a parameter whose type cannot be dropped, one with a destructor or that holds one (a `File`, a `FileWriter`, a `TcpClient`,
   an `HttpExchange`, a `Timer`), and the service is the only owner that may end it. A message is lost by any of these: a policy that
   drops it while its service is behind; a send to a service that has stopped; `stopNow()`, which drops the queued messages; and a posted
@@ -3159,7 +3160,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
     `I.handle` (`E3177`, where it becomes one), since a requirement that names such a type has no error of its own (below).
 
   Its send is not dropped when it fails but handed back: **the send's error** is a union the compiler makes for the kind, named as
-  maxon's is, `Sink.take.sendError`, with one case `serviceStopped(token, label)` whose payload is every argument the send was given,
+  maxon's is, `Sink.take.sendError`, with the cases of `SendError`, `serviceStopped(token, label)` and `cancelled(token, label)`, each
+  of whose payload is every argument the send was given,
   in the order of the parameters, moved into it where the send fails (`rt.service.reserve`, while they are still in flight), so
   the error owns them. It is an owned value that cannot be dropped: a `try` that names the error, `otherwise (e)`, ends it by
   `match consumes e` with an arm that ends each value, or moves it on; a `try` that drops it unnamed (`otherwise ignore`, a value,
@@ -3168,7 +3170,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   no arguments.
 
   **A requirement's send error.** A requirement of an interface that takes, as declared, a value that cannot be dropped has an
-  error of its own too, `Taker.take.sendError`, with the one case `serviceStopped` of its parameters, which the interface's
+  error of its own too, `Taker.take.sendError`, with the cases `serviceStopped` and `cancelled` of its parameters, which the interface's
   module makes in the same pass as its services' (`declareSendErrors`): a send through `Taker.handle` fails with it, whichever
   service is behind the handle, the stub of each service's table (`ir.handleTable`) moving its own arguments into it, which
   the conformance holds to the message's parameters, type for type and convention for convention (`check.witnessMatches`).
@@ -3224,8 +3226,10 @@ maxon's surface, on the records of the service table, behaviours and green threa
   senders go, which is what keeps any cycle of muted services from closing. A service that is closed, by a shutdown or a
   stop at once (see "Stops"), lets every sender it slows go at once, its tasks readied together as Go's `closechan`
   readies a channel's waiters (the last one readied runs next), and slows none after. A cancel of a coroutine parked at a send ends its wait, taking it
-  off the receiver's list as Go's `dequeueSudoG` takes a cancelled `select`'s waiter off a channel, and a cancelled
-  coroutine's sends are never slowed; its message is queued with its place, which no bound counts. So a service that never gets ahead of its own
+  off the receiver's list as Go's `dequeueSudoG` takes a cancelled `select`'s waiter off a channel, and the send fails
+  with `cancelled`, its place given back and its arguments with it where its kind gives them back; a send of a cancelled
+  coroutine that would be slowed fails so too, taking no place. A cancelled coroutine runs on to its end, and a send of it that nothing slows is queued, so it may still
+  end a linear value by sending it. So a service that never gets ahead of its own
   posted messages (timers re-armed in their handlers faster than it runs them) lets a sender go once it has worked
   through what was ahead of it, where its queue never empties; it stays behind until its queue empties, so `underLoad()`
   and the policies see it so. A service listed on another lets its own senders go only by emptying or by its mute, and a
@@ -3253,7 +3257,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   succeeded is handled exactly once; each sender's messages to a service (a service's from all its handlers, a task's) are
   handled in the order sent; a run never stops with backpressure alone holding it, every waiting thread a task parked at a
   send, with services muted or tasks so parked (progress); and the most a service held stays within the bound above for
-  the shapes it is stated for, past which a cancelled coroutine's sends that found the service slowing take it one place each, with no posted messages, which the interpreter does not run (the posted term is 0): a
+  the shapes it is stated for, for every sender, with no posted messages, which the interpreter does not run (the posted term is 0): a
   service that sends to none and that only tasks send to (the parts of a parallel loop among them), the larger of the
   turn and its tasks, plus one per task; a relay of one task to one service, the turn and 2; that relay's lone consumer,
   two turns and 4, the bound the header proves. The interpreter lets a slowed sender
@@ -3287,7 +3291,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   "Services"), and `Latest`, `DropNewest` or another
   coalescing policy on a kind with a reply `E3948`, since the reply would never come; a shedding policy on such a kind is
   answered `busy` at the sender's await (see "Stops"). A send of a kind with a reply and a
-  policy other than `Keep` fails with `SendBusyError`, `serviceStopped` or `busy`, which its sender handles; every other
+  policy other than `Keep` fails with `SendBusyError`, `serviceStopped`, `cancelled` or `busy`, which its sender handles; every other
   send's error is `SendError`. `underLoad()`, the library's, is whether the service whose message runs is behind, for a
   handler that does cheaper work then, and false off a message. The interpreter models the same (its pending words, a
   queue bound one message longer for each), and its oracles hold under every schedule; `fuzz --services` sends the walks

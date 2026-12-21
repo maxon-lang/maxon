@@ -61,7 +61,8 @@ always a behaviour thunk's in compiled code that knows the state's type, has run
 
 A send lowers to two steps. First it takes a **place** in the mailbox, `rt.service.reserve` (`serviceReserve`), a
 compare-exchange of the gate that fails with `SendError` once the service is shut down, dropping the arguments, and that slows
-the sender when the service is behind. Then the `when` instruction allocates the behaviour's **record**: the run queue's link,
+the sender when the service is behind; a cancelled coroutine's send that would be slowed fails with `SendError.cancelled`
+instead, and so does a parked one's at its cancel, which gives its place back. Then the `when` instruction allocates the behaviour's **record**: the run queue's link,
 `run` (the address of the thunk), a request slot `{service, next, owner}`, the service, then the captures, a word each, which
 move into it. A reply is a cell shaped like an awaited green thread that the behaviour finishes with what the handler gave,
 so an await of a reply is an await of a coroutine.

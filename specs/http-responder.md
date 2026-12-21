@@ -58,6 +58,7 @@ service Auth
 		try self.directory.lookup(token.clone(), responder: responder) otherwise (e) 'busy'
 			match consumes e 'why'
 				serviceStopped(_, back) then back.fail(StatusCode.serviceUnavailable)
+				cancelled(_, back) then back.fail(StatusCode.serviceUnavailable)
 			end 'why'
 		end 'busy'
 	end 'check'
@@ -76,6 +77,7 @@ type AuthHandler implements HttpHandler
 		try self.auth.check(token, responder: responder) otherwise (e) 'busy'
 			match consumes e 'why'
 				serviceStopped(_, back) then back.fail(StatusCode.serviceUnavailable)
+				cancelled(_, back) then back.fail(StatusCode.serviceUnavailable)
 			end 'why'
 		end 'busy'
 		return answered

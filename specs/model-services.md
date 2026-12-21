@@ -309,7 +309,8 @@ service Sf
 	export function go(me Sf.handle)
 		try me.again(me.clone()) otherwise (sendFailure) 'h1'
 			match sendFailure 'x2'
-				serviceStopped then break
+				serviceStopped or
+				cancelled then break
 			end 'x2'
 		end 'h1'
 	end 'go'
@@ -361,7 +362,8 @@ end 'Hr2'
 function give(h Hr2.handle, consumes tV Tok)
 	try h.take(tV) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			serviceStopped then break
+			serviceStopped or
+			cancelled then break
 		end 'x2'
 	end 'h1'
 end 'give'
@@ -375,7 +377,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/model-services/model-hand-ad-k-send-iso-via-fn.maxon:37:14: use of moved value 'tV': its ownership moved to parameter 'tV'
+error E3102: specs/model-services/model-hand-ad-k-send-iso-via-fn.maxon:38:14: use of moved value 'tV': its ownership moved to parameter 'tV'
 ```
 
 <!-- test: model-hand-ad-k-behaviour-param -->
@@ -412,7 +414,8 @@ function main() returns ExitCode
 	let k = spawn Kq.create(0)
 	try k.go(Tok.create(0)) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			serviceStopped then break
+			serviceStopped or
+			cancelled then break
 		end 'x2'
 	end 'h1'
 	k.handle.shutdown()
@@ -2137,7 +2140,8 @@ function main() returns ExitCode
 	for t in xs 'f1'
 		try su.takeA(xs) otherwise (sendFailure) 'h2'
 			match sendFailure 'x3'
-				serviceStopped then break
+				serviceStopped or
+				cancelled then break
 			end 'x3'
 		end 'h2'
 		t.n = 5
@@ -2149,7 +2153,7 @@ end 'main'
 error E2013: specs/model-services/model-hand-ag-f1-send.maxon:23:4: 'xs.get(..).n' cannot be changed because 'xs' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 error E2013: specs/model-services/model-hand-ag-f1-send.maxon:31:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'
 error E3102: specs/model-services/model-hand-ag-f1-send.maxon:33:16: use of moved value 'xs': it was moved in an earlier iteration of this loop
-error E2013: specs/model-services/model-hand-ag-f1-send.maxon:38:3: 'xs.get(..).n' cannot be changed because 'xs' is a let; declare it with 'var'
+error E2013: specs/model-services/model-hand-ag-f1-send.maxon:39:3: 'xs.get(..).n' cannot be changed because 'xs' is a let; declare it with 'var'
 ```
 
 <!-- test: model-hand-ag-f2-assign -->
@@ -2358,17 +2362,20 @@ function main() returns ExitCode
 	let s = spawn Sc.create(0)
 	try k.busy() otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			serviceStopped then break
+			serviceStopped or
+			cancelled then break
 		end 'x2'
 	end 'h1'
 	try k.poke() otherwise (sendFailure) 'h3'
 		match sendFailure 'x4'
-			serviceStopped then break
+			serviceStopped or
+			cancelled then break
 		end 'x4'
 	end 'h3'
 	try k.takeH(s.handle) otherwise (sendFailure) 'h5'
 		match sendFailure 'x6'
-			serviceStopped then try s.poke() otherwise ignore
+			serviceStopped or
+			cancelled then try s.poke() otherwise ignore
 		end 'x6'
 	end 'h5'
 	s.handle.shutdown()
@@ -7010,7 +7017,8 @@ function main() returns ExitCode
 	let k = spawn Kt.create(0)
 	try k.eatTwice(Ub.u1(Bx.create(1))) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			serviceStopped then break
+			serviceStopped or
+			cancelled then break
 		end 'x2'
 	end 'h1'
 	return 0
@@ -7019,7 +7027,7 @@ end 'main'
 ```maxoncstderr
 error E3900: specs/model-services/model-hand-fa15-e10-message-twice.maxon:27:21: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 error E3900: specs/model-services/model-hand-fa15-e10-message-twice.maxon:31:21: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
-error E3919: specs/model-services/model-hand-fa15-e10-message-twice.maxon:46:2: 'k' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and, outside a service's own code, 'wait()' for its end), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-services/model-hand-fa15-e10-message-twice.maxon:47:2: 'k' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and, outside a service's own code, 'wait()' for its end), 'stopNow()' or 'wait()', or move it on
 ```
 
 <!-- test: model-hand-fa15-c21-unique-spawn -->
@@ -8993,7 +9001,8 @@ function main() returns ExitCode
 	_ = peekUT(u)
 	try s.take(u) otherwise (sendFailure) 'h1'
 		match sendFailure 'x2'
-			serviceStopped then _ = peekUT(u)
+			serviceStopped or
+			cancelled then _ = peekUT(u)
 		end 'x2'
 	end 'h1'
 	return 0
@@ -9001,7 +9010,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3064: specs/model-services/model-hand-fa25-a-try-body-then-handler.maxon:37:2: result of pure function 'peekUT' must be used
-error E3102: specs/model-services/model-hand-fa25-a-try-body-then-handler.maxon:40:35: use of moved value 'u': its ownership moved to parameter 'x'
+error E3102: specs/model-services/model-hand-fa25-a-try-body-then-handler.maxon:41:30: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
 <!-- test: model-hand-fa25-a-cond-two-vars-picks-second-sent -->

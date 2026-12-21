@@ -524,6 +524,7 @@ function main() returns ExitCode
 	try bay.load(Parcel.box(Box.create(8))) otherwise (failure) 'refused'
 		match consumes failure 'why'
 			serviceStopped(back) then settle(back)
+			cancelled(back) then settle(back)
 		end 'why'
 	end 'refused'
 
@@ -641,6 +642,7 @@ function main() returns ExitCode
 	try shed.store(Parcel.box(Box.create(1))) otherwise (failure) 'refused'
 		match consumes failure 'why'
 			serviceStopped(back) then settle(back)
+			cancelled(back) then settle(back)
 		end 'why'
 	end 'refused'
 	shed.handle.shutdown()
@@ -702,6 +704,7 @@ function main() returns ExitCode
 	try counter.take(Parcel.pad(Pad.create(2))) otherwise (failure) 'refused'
 		match consumes failure 'why'
 			serviceStopped(back) then settle(back)
+			cancelled(back) then settle(back)
 		end 'why'
 	end 'refused'
 	counter.handle.shutdown()
@@ -775,6 +778,7 @@ function main() returns ExitCode
 	try s.take(Mp.m1(b)) otherwise (failure) 'refused'
 		match consumes failure 'why'
 			serviceStopped(back) then drain(back)
+			cancelled(back) then drain(back)
 		end 'why'
 	end 'refused'
 
@@ -785,7 +789,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:61:2: use of moved value 'b': its ownership moved to field 'y'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: <fragment>:62:2: use of moved value 'b': its ownership moved to field 'y'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-local-whose-field-moved-out-is-not-sent-in-a-message -->
@@ -1385,6 +1389,7 @@ function main() returns ExitCode
 	try shed.store(Parcel.box(Bx.create(1))) otherwise (failure) 'refused'
 		match consumes failure 'why'
 			serviceStopped(back) then settle(back)
+			cancelled(back) then settle(back)
 		end 'why'
 	end 'refused'
 
@@ -1433,6 +1438,7 @@ function main() returns ExitCode
 	try s.take(r) otherwise (failure) 'refused'
 		match consumes failure 'why'
 			serviceStopped(back) then back.fin()
+			cancelled(back) then back.fin()
 		end 'why'
 	end 'refused'
 	s.handle.shutdown()
@@ -1507,6 +1513,7 @@ function main() returns ExitCode
 	try s.take(m) otherwise (failure) 'refused'
 		match consumes failure 'why'
 			serviceStopped(back) then drainQ(back)
+			cancelled(back) then drainQ(back)
 		end 'why'
 	end 'refused'
 	s.handle.shutdown()
@@ -1588,6 +1595,7 @@ function main() returns ExitCode
 	try s.take(m) otherwise (failure) 'refused'
 		match consumes failure 'why'
 			serviceStopped(back) then drain(back)
+			cancelled(back) then drain(back)
 		end 'why'
 	end 'refused'
 

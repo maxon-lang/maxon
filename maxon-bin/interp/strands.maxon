@@ -362,8 +362,9 @@ function endCoroutineWaits(mutates vm Vm, row Count)
 end 'endCoroutineWaits'
 
 // sendWaitCancelled is what the cancel of a coroutine's promise does to its thread, and says whether that thread was parked at a
-// send to a service that slows it: its entry and its mark come off the receiver's list, so its place is no longer parked
-// (countedAhead), and it goes on with its message queued, as the runtime's cancelSendWait.
+// send to a service that slows it: its entry and its mark come off the receiver's list, its place is given back, and its send
+// fails with cancelled (resumedSend), as the runtime's cancelSendWait. A parked task's place is one no mark counts
+// (countedAhead), so no mark moves. A closed receiver has let every sender go, so it is open here.
 function sendWaitCancelled(mutates vm Vm, t Count) returns bool
 	if not vm.threadAt(t).parked or vm.threadAt(t).parkedOn != ParkKind.send then return false
 	let d = vm.h.oDataAt(vm.threadAt(t).parkSubject)
@@ -380,6 +381,11 @@ function sendWaitCancelled(mutates vm Vm, t Count) returns bool
 	if not found then panic("interp: a task parked at a send is not on its receiver's list")
 	_ = try vm.h.sharedAt(d).senders.remove(at) otherwise panic("interp: a sender past its list")
 	_ = try vm.h.sharedAt(d).marks.remove(at) otherwise panic("interp: a sender without its mark")
+	vm.h.sharedAt(d).gate = try vm.h.sharedAt(d).gate - 1 otherwise panic("interp: a parked task without its place")
+	// The place it held is in the most the queue held, so the task is a sender to the queue bound, whether or not a message
+	// of it is ever queued.
+	_ = vm.deliveries.pairOf(entry, to: vm.threadAt(t).parkSubject)
+	vm.threadAt(t).sendHold = SendHold.withdrawn
 	readyThread(vm, t: t)
 	return true
 end 'sendWaitCancelled'
@@ -816,23 +822,46 @@ function refusedClosed(mutates vm Vm, x ir.Instr, gate Count) returns bool
 	return true
 end 'refusedClosed'
 
-// entryServiceReserve takes a place in a service's mailbox for a message, unless the service is shut down, which it gives as
-// the case of SendError plus 1, and else gives the service's record (recordWord), and slows the sender of a service that is
-// behind or muted (senderSlowed).
+// entryServiceReserve takes a place in a service's mailbox for a message, unless the service is shut down, or would slow a task
+// whose coroutine was cancelled, which it gives as the case of SendError plus 1, and else gives the service's record
+// (recordWord), and slows the sender of a service that is behind or muted (senderSlowed), as the runtime's serviceReserve.
 function entryServiceReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let resumed = try resumedSend(vm, f: f, x: x)
+	if resumed then return
 	let svc = try handleService(vm, f: f, x: x, i: 0, what: "a send")
 	let at = vm.h.oDataAt(svc)
 	let gate = vm.h.sharedAt(at).gate
 	if refusedClosed(vm, x: x, gate: gate) then return
+	let slowing = slowsSenders(vm, at: at, queued: gate)
+	if slowing and messageOf(vm, t: vm.cur) == 0 and isCancelled(vm) 'cancelled'
+		giveNum(vm, x: x, n: caseWord(ast.sendCancelled))
+		return
+	end 'cancelled'
 	let queued = try gate + 1 otherwise panic("interp: a service's gate past a word")
 	vm.h.sharedAt(at).gate = queued
 	vm.setWords(result(x), n: recordWord, w: handleWord(svc))
 	noteReserved(vm, receiver: svc)
-	if slowsSenders(vm, at: at, queued: gate) 'slowing'
+	if slowing 'slowing'
 		if queued > vm.h.sharedAt(at).most then vm.h.sharedAt(at).most = queued
 		senderSlowed(vm, receiver: svc)
 	end 'slowing'
 end 'entryServiceReserve'
+
+// resumedSend is the reserve of a task that a receiver slowed, run again once it goes on, and says whether it was one: the
+// send goes on with the place it took, or fails with cancelled where its cancel gave the place back (sendWaitCancelled).
+function resumedSend(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns bool throws Halt
+	let held = exchange(vm.threadAt(vm.cur).sendHold, value: SendHold.none)
+	if held == SendHold.none then return false
+	if held == SendHold.withdrawn 'withdrawn'
+		vm.threadAt(vm.cur).sendTo = 0
+		giveNum(vm, x: x, n: caseWord(ast.sendCancelled))
+		return true
+	end 'withdrawn'
+	if held != SendHold.placed then panic("interp: a send held what no send holds")
+	let svc = try handleService(vm, f: f, x: x, i: 0, what: "a send")
+	vm.setWords(result(x), n: recordWord, w: handleWord(svc))
+	return true
+end 'resumedSend'
 
 // recordWord is the number a register holds where it holds a service's record, whose reference word is the service that a
 // when names: the least word the native reserve gives for a place taken (ir's sendRecordFloor), which a reserve's caller
@@ -1000,8 +1029,8 @@ end 'turnLimitOf'
 let senderTag = 2 as Count
 
 // senderSlowed lists the service whose message the thread runs on a receiver that is behind, once, however many it sends
-// to, and never on itself; a task parks on the receiver, unless it is a coroutine whose promise was cancelled, which begins no
-// wait, as the runtime's sendParks: its place is one that no bound counts (unslowed).
+// to, and never on itself; a task parks on the receiver, as the runtime's parkSender. A task whose coroutine was cancelled is
+// refused before it takes a place (entryServiceReserve), as the runtime's serviceReserve.
 function senderSlowed(mutates vm Vm, receiver Count)
 	let t = vm.cur
 	let sender = messageOf(vm, t: t)
@@ -1020,14 +1049,10 @@ function senderSlowed(mutates vm Vm, receiver Count)
 		vm.h.sharedAt(own).listedOn = receiver
 		return
 	end 'message'
-	if isCancelled(vm) 'cancelled'
-		vm.h.sharedAt(at).unslowed = table.successor(vm.h.sharedAt(at).unslowed)
-		return
-	end 'cancelled'
 	listSender(vm.h.sharedAt(at), entry: taskSender(t), own: 1)
-	// The send has its place, so the task goes on after it once readied, and does not take another.
-	vm.post = true
-	parkThread(vm, reason: ParkKind.send, subject: receiver)
+	// The send has its place, which its reserve, run again once the task goes on, gives (resumedSend).
+	vm.threadAt(t).sendHold = SendHold.placed
+	waitHere(vm, reason: ParkKind.send, subject: receiver)
 end 'senderSlowed'
 
 // countedAhead is what a mark counts ahead of a sender slowed on a service: the places of its gate, less those of the tasks

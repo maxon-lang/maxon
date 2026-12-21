@@ -85,8 +85,11 @@ end 'a loop that awaits every promise of a local array walks its drain'
 
 test 'a mailbox has no capacity'
 	let res = programConverted("function main() returns ExitCode\n\tlet h = spawn(capacity: 4) Store.create()\n\ttry h.keep(\"a\", sendTimeout: 5) otherwise (e) 'refused'\n\t\tmatch e 'why'\n\t\t\tmailboxFull then print(\"full\")\n\t\t\tserviceStopped then print(\"stopped\")\n\t\tend 'why'\n\tend 'refused'\n\ttry h.ping(sendTimeout: 5) otherwise ignore\n\treturn 0\nend 'main'\n")
-	expectText(res.text, want: "function main() returns ExitCode\n\tlet h = spawn Store.create()\n\ttry h.keep(\"a\") otherwise (e) 'refused'\n\t\tmatch e 'why'\n\t\t\tserviceStopped then print(\"stopped\")\n\t\tend 'why'\n\tend 'refused'\n\ttry h.ping() otherwise ignore\n\treturn 0\nend 'main'\n", what: "the mailbox without capacity")
+	expectText(res.text, want: "function main() returns ExitCode\n\tlet h = spawn Store.create()\n\ttry h.keep(\"a\") otherwise (e) 'refused'\n\t\tmatch e 'why'\n\t\t\tcancelled then print(\"full\")\n\t\t\tserviceStopped then print(\"stopped\")\n\t\tend 'why'\n\tend 'refused'\n\ttry h.ping() otherwise ignore\n\treturn 0\nend 'main'\n", what: "the mailbox without capacity")
 	if res.warnings.count() != 0 then panic("{res.warnings.count()} warnings")
+	let bound = programConverted("function refused(e SendError) returns Code\n\tmatch e 'payload'\n\t\tSendError.mailboxFull(back) then use(back)\n\t\tserviceStopped then return 1\n\tend 'payload'\n\tmatch e 'chain'\n\t\tmailboxFull or\n\t\tserviceStopped then return 2\n\tend 'chain'\n\treturn match e 'value'\n\t\tmailboxFull gives 3\n\t\tserviceStopped gives 4\n\tend 'value'\nend 'refused'\n")
+	expectText(bound.text, want: "function refused(e SendError) returns Code\n\tmatch e 'payload'\n\t\tSendError.cancelled(back) then use(back)\n\t\tserviceStopped then return 1\n\tend 'payload'\n\tmatch e 'chain'\n\t\tcancelled or\n\t\tserviceStopped then return 2\n\tend 'chain'\n\treturn match e 'value'\n\t\tcancelled gives 3\n\t\tserviceStopped gives 4\n\tend 'value'\nend 'refused'\n", what: "the arms of a full mailbox")
+	if bound.warnings.count() != 0 then panic("{bound.warnings.count()} warnings on the arms of a full mailbox")
 	let other = programConverted("function full(e SendError) returns bool\n\treturn e == SendError.mailboxFull\nend 'full'\n")
 	if other.warnings.count() != 1 or other.warnings.get(0).message != mailboxWarning then panic("a full mailbox named elsewhere is not warned of")
 end 'a mailbox has no capacity'

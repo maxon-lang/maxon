@@ -202,7 +202,7 @@ the busy times over the difference of the sums. The reading is described under [
 
 | Constant | Type | Description |
 |----------|------|-------------|
-| `ForeverMs` | `Milliseconds` | `u64.max`: a `sendTimeout:` that waits for room in a full mailbox as long as it takes. Such a send fails `mailboxFull` only when the coroutine sending it has been cancelled. A program whose every green thread is waiting stops with the fatal error `all green threads are asleep - deadlock!` and exit code 2. |
+| `ForeverMs` | `Milliseconds` | `u64.max`, the longest duration: a sleep of it ends only by a cancel. |
 
 ### Services: ending, stopping and timers
 

@@ -83,9 +83,10 @@ sender built for this one send moves, so a graph with an owner outside it is ref
 ### A send can fail
 
 A service can be gone, so every send is a throwing call. It fails AT the send with the built-in `SendError`,
-whose case `serviceStopped` carries nothing; the send of a message that takes a value that cannot be dropped fails with
-the message's own `<Svc>.<msg>.sendError`, whose `serviceStopped` hands the send's arguments back to the sender. A mailbox
-has no capacity, so no send waits for room. `h.shutdown()` closes the mailbox once it has drained, takes no slot and cannot
+whose cases carry nothing: `serviceStopped` once the service has stopped, and `cancelled` where the sender is a cancelled
+coroutine that backpressure would slow, a parked one among them; the send of a message that takes a value that cannot be dropped fails with
+the message's own `<Svc>.<msg>.sendError`, whose `serviceStopped` and `cancelled` hand the send's arguments back to the sender. A mailbox
+has no capacity, so no send fails for want of room. `h.shutdown()` closes the mailbox once it has drained, takes no slot and cannot
 fail; no drop of a handle ends a service, only its owner's `shutdown()` or `stopNow()`, and a message that was queued
 always runs. An awaited send also fails with `serviceStopped` when the service stops before it answers.
 
@@ -1253,13 +1254,15 @@ function main() returns ExitCode
 
 	try poke(handle) otherwise (e) 'failed'
 		match e 'why'
-			serviceStopped then print("ping: stopped\n")
+			serviceStopped or
+			cancelled then print("ping: stopped\n")
 		end 'why'
 	end 'failed'
 
 	try hand(handle, r: Resp.create(7)) otherwise (e) 'handedBack'
 		match consumes e 'why'
 			serviceStopped(back) then back.fin()
+			cancelled(back) then back.fin()
 		end 'why'
 	end 'handedBack'
 
@@ -1558,13 +1561,15 @@ function main() returns ExitCode
 	for i in 0 upto backlog 'fill'
 		try h.keep("s{i}") otherwise (e) 'keepRefused'
 			match e 'keepWhy'
-				serviceStopped then refused = try refused + 1 otherwise panic("out of range")
+				serviceStopped or
+				cancelled then refused = try refused + 1 otherwise panic("out of range")
 			end 'keepWhy'
 		end 'keepRefused'
 		if (i + 1) mod replyEvery == 0 'replyHere'
 			let v = try await h.value() otherwise (e) 'valueGone'
 				match e 'valueWhy'
-					serviceStopped then valueRefused = try valueRefused + 1 otherwise panic("out of range")
+					serviceStopped or
+					cancelled then valueRefused = try valueRefused + 1 otherwise panic("out of range")
 				end 'valueWhy'
 				continue
 			end 'valueGone'
@@ -1916,6 +1921,7 @@ function main() returns ExitCode
 		try target.take(pending) otherwise (e) 'refused'
 			match consumes e 'why'
 				serviceStopped(back) then pending = back
+				cancelled(back) then pending = back
 			end 'why'
 			print("refused\n")
 			continue
@@ -1968,7 +1974,8 @@ function main() returns ExitCode
 	let second = "b{2}"
 	try h.keep(second) otherwise (e) 'refused'
 		match e 'why'
-			serviceStopped then print("refused\n")
+			serviceStopped or
+			cancelled then print("refused\n")
 		end 'why'
 	end 'refused'
 	h.wait()
@@ -3372,7 +3379,8 @@ error E3011: specs/services/error.a-call-that-takes-a-default-calling-a-refused-
 
 ### A bounded mailbox, and a send that fails
 
-A mailbox has no capacity. A send throws at the send only when the service has stopped: with the built-in `SendError`, or
+A mailbox has no capacity. A send throws at the send only when the service has stopped, or when its sender is a cancelled
+coroutine that backpressure would slow: with the built-in `SendError`, or
 with the message's own `<Svc>.<msg>.sendError`, which carries the arguments back, where the message takes a value that cannot be dropped.
 
 <!-- test: a-stored-reply-send-needs-its-own-try -->
@@ -3523,7 +3531,8 @@ function main() returns ExitCode
 	h.handle.shutdown()
 	try stash(h, tag: 2) otherwise (e) 'refused'
 		match e 'why'
-			serviceStopped then print("stopped\n")
+			serviceStopped or
+			cancelled then print("stopped\n")
 		end 'why'
 	end 'refused'
 	h.wait()
@@ -3590,7 +3599,8 @@ end 'describe'
 function offer(h Store.handle, other Store.handle, w frozen with Wrap)
 	try h.keep(w.clone()) otherwise (e) 'refused'
 		match e 'why'
-			serviceStopped then try other.keep(w.clone()) otherwise panic("a running service takes the send")
+			serviceStopped or
+			cancelled then try other.keep(w.clone()) otherwise panic("a running service takes the send")
 		end 'why'
 	end 'refused'
 end 'offer'
@@ -3671,7 +3681,8 @@ function main() returns ExitCode
 	h.handle.shutdown()
 	try offer(h, w: first) otherwise (e) 'refused'
 		match e 'why'
-			serviceStopped then try other.keep(first.clone()) otherwise panic("a running service takes the send")
+			serviceStopped or
+			cancelled then try other.keep(first.clone()) otherwise panic("a running service takes the send")
 		end 'why'
 	end 'refused'
 	h.wait()
@@ -3755,7 +3766,8 @@ end 'Door'
 function offer(h Door.handle, held frozen with Holder)
 	try h.look(held.clone()) otherwise (e) 'refused'
 		match e 'why'
-			serviceStopped then print("stopped\n")
+			serviceStopped or
+			cancelled then print("stopped\n")
 		end 'why'
 	end 'refused'
 end 'offer'
@@ -3810,7 +3822,8 @@ function main() returns ExitCode
 	h.handle.shutdown()
 	try relay(h, tag: 2) otherwise (e) 'refused'
 		match e 'why'
-			serviceStopped then print("stopped\n")
+			serviceStopped or
+			cancelled then print("stopped\n")
 		end 'why'
 	end 'refused'
 	h.wait()
@@ -4045,7 +4058,8 @@ function main() returns ExitCode
 	for i in 1 upto flood 'fill'
 		try h.keep("m{i}") otherwise (e) 'stopped'
 			match e 'why'
-				serviceStopped then print("stopped\n")
+				serviceStopped or
+				cancelled then print("stopped\n")
 			end 'why'
 			refused = true
 			break
@@ -4211,7 +4225,8 @@ function main() returns ExitCode
 	for i in 0 upto flood 'fill'
 		try h.keep("m{i}") otherwise (e) 'stopped'
 			match e 'why'
-				serviceStopped then print("stopped\n")
+				serviceStopped or
+				cancelled then print("stopped\n")
 			end 'why'
 			refused = true
 			break
@@ -4240,12 +4255,13 @@ kept m0
 <!-- test: a-coroutine-dropped-while-waiting-for-room-gives-up-its-send -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-A coroutine parked at a send to a service that is behind has its promise dropped, and the drop lets it go instead of
-leaving it to wait for the service. `Store` is held in `hold`, waiting for a connection, so no message starts, and
-`pour` sends 200 messages until the runtime parks it at a turn's worth queued. `main` yields once for that, cancels the
-coroutine, and the end of the block waits for it to end. The connection that lets `hold` return is dialled only after
-the coroutine has ended, so nothing but the cancel can have let it go, however slow the host is: `poured all` comes
-before `dropped`, and `held` after.
+A coroutine parked at a send to a service that is behind has its promise dropped, and the drop ends the wait instead of
+leaving it to wait for the service: the send fails with `SendError.cancelled`. `Store` is held in `hold`, waiting for a
+connection, so no message starts, and `pour` sends 200 messages until the runtime parks it at a turn's worth queued.
+`main` yields once for that, cancels the coroutine, and the end of the block waits for it to end. The connection that lets
+`hold` return is dialled only after the coroutine has ended, so nothing but the cancel can have let it go, however slow the
+host is: `send cancelled` comes before `dropped`, and `held` after. What the coroutine queued before its refused send,
+which depends on the turn, `Store` runs in the order sent.
 ```maxon
 typealias Count = int(0 to 1000000)
 
@@ -4253,9 +4269,10 @@ let flood = 200 as Count
 
 service Store implements Ends
 	var listener as TcpListener
+	var kept as Count
 
 	static function create(consumes listener TcpListener) returns Self
-		return Self{listener: listener}
+		return Self{listener: listener, kept: 0}
 	end 'create'
 
 	export function hold(mutates self)
@@ -4264,18 +4281,26 @@ service Store implements Ends
 		print("held\n")
 	end 'hold'
 
-	export function keep(s String)
-		if s == "m0" then print("kept m0\n")
+	export function keep(mutates self, s String)
+		if s != "m{self.kept}" then panic("a message out of order")
+		self.kept = try self.kept + 1 otherwise panic("out of range")
 	end 'keep'
 
 	function finish(consumes self)
+		print("kept in the order sent\n")
 		try self.listener.close() otherwise ignore
 	end 'finish'
 end 'Store'
 
 function pour(h Store.handle) returns Count
 	for i in 0 upto flood 'fill'
-		try h.keep("m{i}") otherwise return i
+		try h.keep("m{i}") otherwise (e) 'refused'
+			match e 'why'
+				cancelled then print("send cancelled\n")
+				serviceStopped then print("send stopped\n")
+			end 'why'
+			return i
+		end 'refused'
 	end 'fill'
 
 	print("poured all\n")
@@ -4308,21 +4333,22 @@ end 'main'
 ```
 ```stdout
 pouring: true
-poured all
+send cancelled
 dropped
 held
-kept m0
+kept in the order sent
 ```
 
 <!-- test: a-renounced-coroutine-does-not-wait-for-room -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 A coroutine whose promise was dropped while it slept may not begin a wait for a service that is behind, and a send past
-a turn's worth of queued messages is one. The coroutine sleeps without end (`ForeverMs`), so only the drop ends the
-sleep; it resumes and sends its 200 messages to `Store`, which is held in `hold`, waiting for a connection, so no message
-starts. The sends are not slowed, and `poured all` comes before `dropped`: the connection that lets `hold` return is
-dialled only after the coroutine has ended. A coroutine that waited instead would never end, and `main` would wait for
-ever and the runner report the case TIMED OUT.
+a turn's worth of queued messages is one: that send fails with `SendError.cancelled` instead, and the ones before it,
+which nothing slowed, are queued. The coroutine sleeps without end (`ForeverMs`), so only the drop ends the sleep; it
+resumes and sends up to 200 messages to `Store`, which is held in `hold`, waiting for a connection, so no message starts.
+`send cancelled` comes before `dropped`: the connection that lets `hold` return is dialled only after the coroutine has
+ended. A coroutine that waited instead would never end, and `main` would wait for ever and the runner report the case
+TIMED OUT; one whose sends were never refused would print `poured all`.
 ```maxon
 typealias Count = int(0 to 1000000)
 
@@ -4330,9 +4356,10 @@ let flood = 200 as Count
 
 service Store implements Ends
 	var listener as TcpListener
+	var kept as Count
 
 	static function create(consumes listener TcpListener) returns Self
-		return Self{listener: listener}
+		return Self{listener: listener, kept: 0}
 	end 'create'
 
 	export function hold(mutates self)
@@ -4341,11 +4368,13 @@ service Store implements Ends
 		print("held\n")
 	end 'hold'
 
-	export function keep(s String)
-		if s == "m0" then print("kept m0\n")
+	export function keep(mutates self, s String)
+		if s != "m{self.kept}" then panic("a message out of order")
+		self.kept = try self.kept + 1 otherwise panic("out of range")
 	end 'keep'
 
 	function finish(consumes self)
+		print("kept in the order sent\n")
 		try self.listener.close() otherwise ignore
 	end 'finish'
 end 'Store'
@@ -4355,7 +4384,13 @@ function napThenPour(h Store.handle) returns Count
 	print("woke\n")
 
 	for i in 0 upto flood 'fill'
-		try h.keep("m{i}") otherwise return i
+		try h.keep("m{i}") otherwise (e) 'refused'
+			match e 'why'
+				cancelled then print("send cancelled\n")
+				serviceStopped then print("send stopped\n")
+			end 'why'
+			return i
+		end 'refused'
 	end 'fill'
 
 	print("poured all\n")
@@ -4390,10 +4425,10 @@ end 'main'
 ```stdout
 napping: true
 woke
-poured all
+send cancelled
 dropped
 held
-kept m0
+kept in the order sent
 ```
 
 <!-- test: shutdown-lets-go-a-service-muted-on-it -->
@@ -4501,9 +4536,11 @@ kept m0
 A cancel takes one coroutine out of the middle of the senders waiting for room and leaves the others waiting, in their
 order. `Store` is held in `hold`, waiting for a connection, so no message starts. Three coroutines each send it 200
 messages, and once a turn's worth is queued the runtime parks each in turn, first, middle and last. `main` cancels the
-middle one, which gives up its wait and sends the rest of its messages, while the first and the last still wait. The
-connection that lets `hold` return is dialled only after the cancel, and then the first and the last go on, each in its
-turn, and a `Counter` that every message adds to says that every message of all three ran.
+middle one, whose send fails with `SendError.cancelled` and gives its place back, while the first and the last still
+wait. The middle one tells `Counter` how many it sent before, a send that nothing slows, which is queued though its
+coroutine was cancelled. The connection that lets `hold` return is dialled only after the cancel, and then the first and
+the last go on, each in its turn, and `Counter`, which every message adds to, says that every message sent ran, and no
+more: the refused one never runs.
 ```maxon
 typealias Count = int(0 to 1000000)
 
@@ -4511,18 +4548,33 @@ let flood = 200 as Count
 
 service Counter
 	var n as Count
+	var refusals as Count
+	var refusedAt as Count
 
 	static function create() returns Self
-		return Self{n: 0}
+		return Self{n: 0, refusals: 0, refusedAt: 0}
 	end 'create'
 
 	export function add(mutates self)
 		self.n = try self.n + 1 otherwise panic("out of range")
 	end 'add'
 
+	export function refused(mutates self, at Count)
+		self.refusals = try self.refusals + 1 otherwise panic("out of range")
+		self.refusedAt = at
+	end 'refused'
+
 	export function total() returns Count
 		return self.n
 	end 'total'
+
+	export function refusalCount() returns Count
+		return self.refusals
+	end 'refusalCount'
+
+	export function sent() returns Count
+		return self.refusedAt
+	end 'sent'
 end 'Counter'
 
 service Store implements Ends
@@ -4548,9 +4600,15 @@ service Store implements Ends
 	end 'finish'
 end 'Store'
 
-function pour(h Store.handle) returns Count
+function pour(h Store.handle, counter Counter.handle) returns Count
 	for i in 0 upto flood 'fill'
-		try h.keep(i) otherwise return i
+		try h.keep(i) otherwise (e) 'refused'
+			match e 'why'
+				cancelled then try counter.refused(i) otherwise panic("the counter runs")
+				serviceStopped then panic("the store runs")
+			end 'why'
+			return i
+		end 'refused'
 	end 'fill'
 
 	return flood
@@ -4563,9 +4621,9 @@ function main() returns ExitCode
 	let h = spawn Store.create(listener, counter: counter.handle)
 	try h.hold() otherwise panic("an open service takes the send")
 	Scheduler.yield()
-	let first = async pour(h.handle)
-	let middle = async pour(h.handle)
-	let last = async pour(h.handle)
+	let first = async pour(h.handle, counter: counter.handle)
+	let middle = async pour(h.handle, counter: counter.handle)
+	let last = async pour(h.handle, counter: counter.handle)
 	Scheduler.yield()
 	print("waiting: {not first.isComplete()} {not middle.isComplete()} {not last.isComplete()}\n")
 	middle.cancel()
@@ -4578,7 +4636,10 @@ function main() returns ExitCode
 	h.handle.shutdown()
 	h.wait()
 	let ran = try await counter.total() otherwise panic("the counter runs")
-	print("every message ran: {ran == 3 * flood}\n")
+	let refusals = try await counter.refusalCount() otherwise panic("the counter runs")
+	let middleSent = try await counter.sent() otherwise panic("the counter runs")
+	print("one send failed, with cancelled: {refusals == 1}\n")
+	print("every message sent ran, and no more: {ran == 2 * flood + middleSent}\n")
 	counter.handle.shutdown()
 	counter.wait()
 	return 0
@@ -4592,7 +4653,542 @@ waiting: true true true
 after the cancel, still waiting: true true
 held
 first poured 200, last poured 200
-every message ran: true
+one send failed, with cancelled: true
+every message sent ran, and no more: true
+```
+
+<!-- test: a-cancelled-coroutine-s-parked-send-hands-its-value-back -->
+<!-- procs: 1 -->
+<!-- preempt: off -->
+A coroutine parked at a send of a value that cannot be dropped has its promise dropped: the send fails with the message's
+own `Store.take.sendError`, whose `cancelled(back)` hands the value back for the coroutine to end, and the place the send
+took is given back. `Store` is held in `hold`, waiting for a connection, so no message starts, and `pour` sends until the
+runtime parks it at a turn's worth queued. Once `hold` returns, `Store` runs what was queued, and `main`'s next send is
+admitted and runs; a place that no message holds would keep `Store` from ending, and `h.wait()` from returning.
+```maxon
+typealias Count = int(0 to 1000000)
+
+let flood = 200 as Count
+
+type Resp
+	var code as Count
+
+	static function create(code Count) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+	end 'fin'
+end 'Resp'
+
+service Store implements Ends
+	var listener as TcpListener
+
+	static function create(consumes listener TcpListener) returns Self
+		return Self{listener: listener}
+	end 'create'
+
+	export function hold(mutates self)
+		var peer = try self.listener.accept() otherwise return
+		try peer.close() otherwise ignore
+		print("held\n")
+	end 'hold'
+
+	export function take(consumes r Resp)
+		r.fin()
+	end 'take'
+
+	export function next()
+		print("the next send was admitted\n")
+	end 'next'
+
+	function finish(consumes self)
+		try self.listener.close() otherwise ignore
+	end 'finish'
+end 'Store'
+
+function handBack(consumes r Resp, why String)
+	print("send {why}, its value handed back\n")
+	r.fin()
+end 'handBack'
+
+function pour(h Store.handle) returns Count
+	for i in 0 upto flood 'fill'
+		try h.take(Resp.create(i)) otherwise (e) 'refused'
+			match consumes e 'why'
+				serviceStopped(back) then handBack(back, why: "stopped")
+				cancelled(back) then handBack(back, why: "cancelled")
+			end 'why'
+			return i
+		end 'refused'
+	end 'fill'
+
+	return flood
+end 'pour'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("bind")
+	let port = listener.port()
+	let h = spawn Store.create(listener)
+	try h.hold() otherwise panic("an open service takes the send")
+
+	if true 'scope'
+		let pouring = async pour(h.handle)
+		Scheduler.yield()
+		print("pouring: {not pouring.isComplete()}\n")
+		pouring.cancel()
+	end 'scope'
+
+	print("dropped\n")
+	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
+	try release.close() otherwise ignore
+	try h.next() otherwise panic("an open service takes the send")
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+pouring: true
+send cancelled, its value handed back
+dropped
+held
+the next send was admitted
+```
+
+<!-- test: a-cancelled-coroutine-s-send-that-nothing-slows-is-queued -->
+A coroutine whose promise was dropped runs on to the end of its own code, and a send it makes there that nothing slows is
+queued and runs: only a send that backpressure would slow fails with `SendError.cancelled`. The coroutine sleeps without
+end (`ForeverMs`), so only the drop ends the sleep, and `Store` has nothing queued when it sends.
+```maxon
+typealias Count = int(0 to 1000)
+
+service Store
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function keep(s String)
+		print("kept {s}\n")
+	end 'keep'
+end 'Store'
+
+function napThenSend(h Store.handle) returns Count
+	sleep(ForeverMs)
+	try h.keep("a message sent after the cancel") otherwise (e) 'refused'
+		match e 'why'
+			cancelled then print("refused: cancelled\n")
+			serviceStopped then print("refused: stopped\n")
+		end 'why'
+	end 'refused'
+	return 1
+end 'napThenSend'
+
+function main() returns ExitCode
+	let h = spawn Store.create()
+
+	if true 'scope'
+		let napping = async napThenSend(h.handle)
+		Scheduler.yield()
+		napping.cancel()
+	end 'scope'
+
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+kept a message sent after the cancel
+```
+
+<!-- test: a-cancelled-coroutine-s-parked-policy-send-fails-with-send-busy-error-cancelled -->
+<!-- procs: 1 -->
+<!-- preempt: off -->
+A send of a message with a reply under a policy whose `admit` answers `queue` is slowed as any send is, so a coroutine
+parks at it, and a cancel fails it with `SendBusyError.cancelled`, not `busy`. `Store` is held in `hold`, waiting for a
+connection, so no message starts, and `pour` sends until the runtime parks it at a turn's worth queued. The place the
+refused send took is given back: `h.wait()` returns only once every place was.
+```maxon
+typealias Count = int(0 to 1000000)
+
+let flood = 200 as Count
+
+type AlwaysQueue implements OverloadPolicy with Store.Message
+	static function admit(arrival Arrival, message Store.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+end 'AlwaysQueue'
+
+service Store implements Ends
+	var listener as TcpListener
+	var asks as Count
+
+	static function create(consumes listener TcpListener) returns Self
+		return Self{listener: listener, asks: 0}
+	end 'create'
+
+	export function hold(mutates self)
+		var peer = try self.listener.accept() otherwise return
+		try peer.close() otherwise ignore
+		print("held\n")
+	end 'hold'
+
+	@policy AlwaysQueue
+	export function ask(mutates self, n Count) returns Count
+		self.asks = try self.asks + 1 otherwise panic("out of range")
+		return n
+	end 'ask'
+
+	function finish(consumes self)
+		try self.listener.close() otherwise ignore
+	end 'finish'
+end 'Store'
+
+function pour(h Store.handle) returns Count
+	for i in 0 upto flood 'fill'
+		_ = try h.ask(i) otherwise (e) 'refused'
+			match e 'why'
+				serviceStopped then print("send failed: stopped\n")
+				cancelled then print("send failed: cancelled\n")
+				busy then print("send failed: busy\n")
+			end 'why'
+			return i
+		end 'refused'
+	end 'fill'
+
+	return flood
+end 'pour'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("bind")
+	let port = listener.port()
+	let h = spawn Store.create(listener)
+	try h.hold() otherwise panic("an open service takes the send")
+	Scheduler.yield()
+	let pouring = async pour(h.handle)
+	Scheduler.yield()
+	print("pouring: {not pouring.isComplete()}\n")
+	pouring.cancel()
+	print("dropped\n")
+	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
+	try release.close() otherwise ignore
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+pouring: true
+send failed: cancelled
+dropped
+held
+```
+
+<!-- test: a-cancel-of-a-parked-awaited-send-binds-cancelled-of-the-merged-error -->
+<!-- procs: 1 -->
+<!-- preempt: off -->
+A coroutine parked at a send that one `try await` covers binds the send's error merged with the reply's, and a cancel
+there binds `cancelled`, after the reply's own cases and `serviceStopped`. `Store` is held in `hold`, waiting for a
+connection, so no message starts: `fill` sends until the runtime parks it at a turn's worth queued, and `ask`'s send,
+under a policy that answers `queue`, parks behind it. The cancelled send never runs, so `asked` is never printed.
+```maxon
+typealias Count = int(0 to 1000000)
+
+let flood = 200 as Count
+
+enum AskError implements Error
+	nothing
+	tooMany
+end 'AskError'
+
+type AlwaysQueue implements OverloadPolicy with Store.Message
+	static function admit(arrival Arrival, message Store.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+end 'AlwaysQueue'
+
+service Store implements Ends
+	var listener as TcpListener
+	var kept as Count
+
+	static function create(consumes listener TcpListener) returns Self
+		return Self{listener: listener, kept: 0}
+	end 'create'
+
+	export function hold(mutates self)
+		var peer = try self.listener.accept() otherwise return
+		try peer.close() otherwise ignore
+		print("held\n")
+	end 'hold'
+
+	export function keep(mutates self)
+		self.kept = try self.kept + 1 otherwise panic("out of range")
+	end 'keep'
+
+	@policy AlwaysQueue
+	export function ask(n Count) returns Count throws AskError
+		print("asked {n}\n")
+		if n == 0 then throw AskError.nothing
+		if n > flood then throw AskError.tooMany
+		return n
+	end 'ask'
+
+	function finish(consumes self)
+		print("kept {self.kept}\n")
+		try self.listener.close() otherwise ignore
+	end 'finish'
+end 'Store'
+
+function fill(h Store.handle) returns Count
+	for i in 0 upto flood 'sends'
+		try h.keep() otherwise return i
+	end 'sends'
+
+	return flood
+end 'fill'
+
+function ask(h Store.handle) returns Count
+	return try await h.ask(7) otherwise (e) 'failed'
+		match e 'why'
+			nothing then print("ask failed: nothing\n")
+			tooMany then print("ask failed: tooMany\n")
+			serviceStopped then print("ask failed: stopped\n")
+			cancelled then print("ask failed: cancelled\n")
+			busy then print("ask failed: busy\n")
+		end 'why'
+		return 0
+	end 'failed'
+end 'ask'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("bind")
+	let port = listener.port()
+	let h = spawn Store.create(listener)
+	try h.hold() otherwise panic("an open service takes the send")
+	Scheduler.yield()
+	let filling = async fill(h.handle)
+	Scheduler.yield()
+	let asking = async ask(h.handle)
+	Scheduler.yield()
+	print("waiting: {not filling.isComplete()} {not asking.isComplete()}\n")
+	asking.cancel()
+	print("dropped\n")
+	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
+	try release.close() otherwise ignore
+	let filled = await filling
+	print("filled {filled}\n")
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+waiting: true true
+ask failed: cancelled
+dropped
+held
+filled 200
+kept 200
+```
+
+<!-- test: a-cancel-fails-a-parked-send-through-an-interface-handle -->
+<!-- procs: 1 -->
+<!-- preempt: off -->
+A send through an interface handle that is parked for room fails as one through the type's own handle does when its
+coroutine is cancelled: a plain send with `SendError.cancelled`, an awaited one with `cancelled` of the merged error,
+and one of a value that cannot be dropped with the requirement's `sendError`, whose `cancelled(back)` hands the value
+back. `Store` is held in `hold`, waiting for a connection, so no message starts: `fill` sends until the runtime parks it
+at a turn's worth queued, and the sends of `ask` and `give` park behind it. No refused send runs.
+```maxon
+typealias Count = int(0 to 1000000)
+
+let flood = 200 as Count
+
+enum AskError implements Error
+	nothing
+	tooMany
+end 'AskError'
+
+type Resp
+	var code as Count
+
+	static function create(code Count) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+	end 'fin'
+end 'Resp'
+
+interface Keeper
+	function keep()
+	function ask(n Count) returns Count throws AskError
+	function take(consumes r Resp)
+end 'Keeper'
+
+service Store implements Keeper, Ends
+	var listener as TcpListener
+
+	static function create(consumes listener TcpListener) returns Self
+		return Self{listener: listener}
+	end 'create'
+
+	export function hold(mutates self)
+		var peer = try self.listener.accept() otherwise return
+		try peer.close() otherwise ignore
+		print("held\n")
+	end 'hold'
+
+	export function keep()
+		if underLoad() then return
+	end 'keep'
+
+	export function ask(n Count) returns Count throws AskError
+		print("asked {n}\n")
+		if n == 0 then throw AskError.nothing
+		if n > flood then throw AskError.tooMany
+		return n
+	end 'ask'
+
+	export function take(consumes r Resp)
+		print("took {r.code}\n")
+		r.fin()
+	end 'take'
+
+	function finish(consumes self)
+		try self.listener.close() otherwise ignore
+	end 'finish'
+end 'Store'
+
+function fill(k Keeper.handle) returns Count
+	for i in 0 upto flood 'sends'
+		try k.keep() otherwise (e) 'refused'
+			match e 'why'
+				serviceStopped then print("keep failed: stopped\n")
+				cancelled then print("keep failed: cancelled\n")
+			end 'why'
+			return i
+		end 'refused'
+	end 'sends'
+
+	return flood
+end 'fill'
+
+function ask(k Keeper.handle) returns Count
+	return try await k.ask(7) otherwise (e) 'failed'
+		match e 'why'
+			nothing then print("ask failed: nothing\n")
+			tooMany then print("ask failed: tooMany\n")
+			serviceStopped then print("ask failed: stopped\n")
+			cancelled then print("ask failed: cancelled\n")
+		end 'why'
+		return 0
+	end 'failed'
+end 'ask'
+
+function handBack(consumes r Resp, why String)
+	print("take failed: {why}, {r.code} handed back\n")
+	r.fin()
+end 'handBack'
+
+function give(k Keeper.handle) returns Count
+	try k.take(Resp.create(9)) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(back) then handBack(back, why: "stopped")
+			cancelled(back) then handBack(back, why: "cancelled")
+		end 'why'
+		return 0
+	end 'refused'
+	return 1
+end 'give'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("bind")
+	let port = listener.port()
+	let h = spawn Store.create(listener)
+	try h.hold() otherwise panic("an open service takes the send")
+	Scheduler.yield()
+	let k = h.handle as Keeper.handle
+	let filling = async fill(k)
+	Scheduler.yield()
+	let asking = async ask(k)
+	let giving = async give(k)
+	Scheduler.yield()
+	print("waiting: {not filling.isComplete()} {not asking.isComplete()} {not giving.isComplete()}\n")
+	asking.cancel()
+	giving.cancel()
+	filling.cancel()
+	print("dropped\n")
+	var release = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("dial")
+	try release.close() otherwise ignore
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+waiting: true true true
+ask failed: cancelled
+take failed: cancelled, 9 handed back
+keep failed: cancelled
+dropped
+held
+```
+
+<!-- test: a-match-over-send-error-names-every-case -->
+`SendError` has two cases, `serviceStopped` and `cancelled`, and a match over it that names both is exhaustive. A send to
+a service that has stopped fails with the first.
+```maxon
+service Store
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ping()
+	end 'ping'
+end 'Store'
+
+function describe(e SendError) returns String
+	return match e 'why'
+		serviceStopped gives "the service has stopped"
+		cancelled gives "the sender was cancelled"
+	end 'why'
+end 'describe'
+
+function main() returns ExitCode
+	let h = spawn Store.create()
+	let handle = h.handle
+	h.handle.shutdown()
+	h.wait()
+	try handle.ping() otherwise (e) 'refused'
+		print("{describe(e)}\n")
+	end 'refused'
+	print("{describe(SendError.cancelled)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+the service has stopped
+the sender was cancelled
 ```
 
 <!-- test: a-message-may-send-twice-to-its-own-service -->
@@ -10737,7 +11333,8 @@ function main() returns ExitCode
 		h.handle.shutdown()
 		h.wait()
 		match e 'why'
-			serviceStopped then return 70
+			serviceStopped or
+			cancelled then return 70
 			divideByZero then return 71
 		end 'why'
 	end 'oops'
@@ -10775,7 +11372,8 @@ function main() returns ExitCode
 		h.handle.shutdown()
 		h.wait()
 		match e 'why'
-			serviceStopped then return 9
+			serviceStopped or
+			cancelled then return 9
 		end 'why'
 	end 'gone'
 	let result = try v as ExitCode otherwise panic("out of range")
@@ -11231,7 +11829,8 @@ function main() returns ExitCode
 	let answer = await queued
 	try await h.value() otherwise (e) 'second'
 		match e 'w2'
-			serviceStopped then stops = stops + 1
+			serviceStopped or
+			cancelled then stops = stops + 1
 		end 'w2'
 	end 'second'
 	let result = try (answer + stops) as ExitCode otherwise panic("out of range")
@@ -12136,7 +12735,8 @@ function main() returns ExitCode
 		ps.push(reply)
 	end 'sent' else (e) 'gone'
 		match e 'w'
-			serviceStopped then stops = stops + 1
+			serviceStopped or
+			cancelled then stops = stops + 1
 		end 'w'
 	end 'gone'
 	let result = try (stops + ps.count() as Integer) as ExitCode otherwise panic("out of range")
@@ -14591,7 +15191,8 @@ function main() returns ExitCode
 	let value = try await calc.divide(10, by: 0) otherwise (e) 'failed'
 		match e 'why'
 			divideByZero or
-			serviceStopped then print("no answer\n")
+			serviceStopped or
+			cancelled then print("no answer\n")
 		end 'why'
 		calc.handle.shutdown()
 		calc.wait()
@@ -15590,12 +16191,14 @@ function main() returns ExitCode
 	factory.handle.shutdown()
 	try factory.inspect(labelOf(5)) otherwise (e) 'refused'
 		match e 'why'
-			serviceStopped then refused = refused + 1
+			serviceStopped or
+			cancelled then refused = refused + 1
 		end 'why'
 	end 'refused'
 	try await factory.make(1234) otherwise (e) 'gone'
 		match e 'again'
-			serviceStopped then stops = stops + 1
+			serviceStopped or
+			cancelled then stops = stops + 1
 		end 'again'
 	end 'gone'
 	factory.handle.shutdown()

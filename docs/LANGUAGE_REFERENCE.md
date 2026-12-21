@@ -5595,8 +5595,10 @@ gives those bounds (`extension Promise implements Stops where T implements Dropp
 - A coroutine that has **already started** is not torn down where it stands. It is marked, and its waits end early: a
   `sleep` it is in or makes ends at once after a yield, and so does a wait on the event queue, such as a socket or pipe
   read or write, an accept, or a wait for a child's exit, which then fails as a cancelled operation. A send that
-  backpressure slowed (see Backpressure) stops waiting for room and its message is queued; the coroutine's later sends
-  are never slowed, so a cancelled coroutine never waits for room. A call that
+  backpressure slowed (see Backpressure) stops waiting for room and fails with `SendError.cancelled`, its arguments
+  given back where its kind gives them back; a later send of the coroutine that would be slowed fails so too, so a
+  cancelled coroutine never waits for room. A send that nothing slows is still queued, so the coroutine may end a
+  linear value it holds by sending it. A call that
   blocks its OS thread instead (a regular file's read or write, standard input or output) is not interrupted; the
   cancel waits for it to return. The coroutine runs on to the end of its own code, so a linear value it holds is still
   ended by that code.
@@ -5751,13 +5753,14 @@ services it ended as their owner.
 #### Messages and Replies
 
 - **Every send is a throwing call**, written `try h.message(...)` with an `otherwise`, propagated, or inside a
-  block-form `try`; a send without `try` where nothing catches is **E3057**. It fails, with `SendError`, only as
-  `serviceStopped`. A message that takes a value that cannot be dropped (a `File`, a `Timer`) fails instead with an
-  error of its own, `Sink.take.sendError`, whose one case `serviceStopped` holds the arguments, in the order of the
+  block-form `try`; a send without `try` where nothing catches is **E3057**. It fails, with `SendError`, as
+  `serviceStopped` once the service has stopped, and as `cancelled` where a cancelled coroutine's send would be slowed
+  (see Cancellation and Dropped Promises). A message that takes a value that cannot be dropped (a `File`, a `Timer`) fails instead with an
+  error of its own, `Sink.take.sendError`, whose cases `serviceStopped` and `cancelled` each hold the arguments, in the order of the
   parameters, so the sender gets them back: `try h.take(file) otherwise (e)` ends them with `match consumes e`, and dropping
   the error is **E3919**. A function that propagates it names it, `throws Sink.take.sendError` (`lib.Sink.take.sendError`
   from another module); naming one of a kind that takes nothing that cannot be dropped is **E3011**. A mailbox has no
-  capacity: a send never waits for room and never fails because the service is busy.
+  capacity: a send never fails because the service is busy, though backpressure may slow it (below).
 - **Replies.** A message that returns or throws replies. `try await h.total() otherwise 0` sends and awaits; `let p =
   try h.total()` sends and keeps the reply as a promise (`Promise with T`, or `Promise with (T, E)` for a message that
   throws), awaited later. A reply's promise is never tied. A replying message sent as a statement is **E3190**: await

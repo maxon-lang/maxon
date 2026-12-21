@@ -4,7 +4,7 @@
 // service until its thunk releases it. The release hands the next message to the green thread that ran the last, which runs
 // up to a turn of them (runTurn), so an idle service holds no green thread and a busy one one. The gate counts the
 // messages a send has queued and the service has not started, as maxon's does, and holds the service's flags above them.
-// A mailbox has no capacity: a send fails only once the service is shut down.
+// A mailbox has no capacity: a send fails once the service is shut down, and where backpressure would slow a cancelled task.
 // A reply is a cell shaped like a green thread that is awaited (greenAwaited), which never runs: the message's behaviour
 // gives it its value and error as a coroutine's finish would, so an await of it is an await of a coroutine.
 //
@@ -45,8 +45,13 @@
 //   run queue, the last of each batch carrying the rest, so a fan-in is not woken all at once to overload it again
 //   (ponyc #2980). There is no operation that applies pressure by hand, whose cycles deadlocked ponyc (#3382).
 // - A service that is closed, by a shutdown or a stop at once, lets every sender it slows go and slows none after
-//   (letSendersGo), since it may never run again. A cancel of a task's promise ends its wait at a send (cancelSendWait), and a
-//   cancelled task is never slowed (sendParks): it begins no wait that only its receiver could end.
+//   (letSendersGo), since it may never run again.
+// - A send of a cancelled task fails, with SendError.cancelled, only where it would be slowed: a task whose coroutine was
+//   cancelled takes no place where its receiver slows senders (serviceReserve), and a cancel of a task parked at a send, or
+//   deciding to park, gives its place back and ends the wait (cancelSendWait, parkSender). A send that is not slowed queues
+//   whether its task was cancelled or not: a cancel ends waits, and a cancelled coroutine runs on to the end of its own code,
+//   which may end a linear value it holds by sending it. So no cancelled task waits on a receiver, and none takes a place
+//   that a slowed sender would not.
 //
 // The bound, in messages, is of the places a service's gate counts, its sent messages; its queue holds besides the posted
 // messages outstanding, which take no place in the gate and are never slowed, and which their owners bound: one for each
@@ -57,10 +62,10 @@
 // slowed one once it is let go and a service's at once, so the messages it sent before the slowed one were queued when it
 // took the lock to be listed, and the ones queued then are the first of those its mark counts to start. So a sender let
 // go by its mark, or by an empty queue, has every message it sent before the slowed one started. A sender let go by its
-// receiver's own mute (muteService) or close, or by its own cancel, has no such promise.
+// receiver's own mute (muteService) or close has no such promise. A task whose cancel ends its park holds no place of it.
 //
-// The bounds are of the places of senders that are not cancelled: a cancelled task's sends after its cancel are never slowed,
-// so a service it sends to holds them besides, and the task counts among the tasks for the places it took before.
+// The bounds hold for every sender, cancelled or not: a send of a cancelled task takes a place only where it is not slowed,
+// as any send does.
 //
 // Tasks only, to a service that sends to none, so is never muted: max(T, tasks) + tasks. Let s be the last time a send
 // went on unparked: unslowed, which finds fewer than T and no flag, or slowed and found caught up, which is fewer than T
@@ -149,10 +154,16 @@ let noMark = 0xffffffffffffffff as Count
 
 // The words rt.service.reserve gives: the service's record where it took a place, an address of the service table, which
 // is above the first page (sendRecordFloor in maxon-bin/ir/services.maxon), or the case of SendError plus 1 (sendServiceStopped
-// of the built-ins). rt.service.tryReserve and servicePlace give sendAccepted for a place taken.
+// and sendCancelled of the built-ins). rt.service.tryReserve and servicePlace give sendAccepted for a place taken.
 let sendAccepted = 0 as Count
 
 let sendStopped = 1 as Count
+
+let sendCancelled = 2 as Count
+
+// sendWithdrawn is what a task's send word (greenSendOnOffset) holds once a cancel gave back the place of its slowed send,
+// until the task reads it (keptPlace): no service's record, which is a multiple of a word.
+let sendWithdrawn = 1 as Count
 
 // noService is a green thread's service while it runs no message (greenServiceOffset).
 let noService = 0 as Count
@@ -221,7 +232,9 @@ end 'initServiceRecord'
 // operation on the gate when no other send races it. The word it took the place with slows the sender when its flags and
 // count are turnBehaviours or more: a flag below serviceClosed, or that many messages queued before this one. A slowed
 // task, which parks with its place taken and its message not queued, adds a serviceParkedUnit in the same exchange, so
-// that whoever reads the gate sees the place and that it is not queued at once (slowedMark).
+// that whoever reads the gate sees the place and that it is not queued at once (slowedMark). A task whose coroutine was
+// cancelled takes no place where it would be slowed, and its send fails with sendCancelled; one cancelled after this look is
+// refused where it parks (parkSender).
 function serviceReserve(given Count) returns Count
 	let handle = serviceRecord(given)
 	if not serviceLive(handle, given: given) then return sendStopped
@@ -237,14 +250,17 @@ function serviceReserve(given Count) returns Count
 				parks = sendParks()
 				asked = true
 			end 'ask'
-			if parks then desired = __Raw.wrappingAdd(desired, right: serviceParkedUnit)
+			if parks 'task'
+				if isCancelled(__Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)) then return sendCancelled
+				desired = __Raw.wrappingAdd(desired, right: serviceParkedUnit)
+			end 'task'
 		end 'slowed'
 		let seen = __Raw.compareExchange(handle, offset: serviceGateOffset, expected: gate, desired: desired)
 		if seen == gate 'taken'
 			if slowed 'behind'
 				countSlowedSend()
 				noteQueued(handle, queued: __Raw.wrappingAdd(gate and serviceQueued, right: 1))
-				senderSlowed(handle, parks: parks)
+				if not senderSlowed(handle, parks: parks) then return sendCancelled
 			end 'behind'
 			return handle
 		end 'taken'
@@ -1229,26 +1245,24 @@ function serviceStopStart(state Count) returns Count
 	return stopRun
 end 'serviceStopStart'
 
-// sendParks is whether a slowed send parks its sender: a task, a green thread that runs no message of a service, unless it is a
-// coroutine whose promise was cancelled, which begins no wait (parkSender asks again under the receiver's lock).
+// sendParks is whether a slowed send parks its sender: a task, a green thread that runs no message of a service.
 function sendParks() returns bool
 	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
-	return g != noGreen and messageOf(g) == noService and not isCancelled(g)
+	return g != noGreen and messageOf(g) == noService
 end 'sendParks'
 
-// senderSlowed is what a send to a service that is behind does to its sender, once its message has its place: another
-// service whose message runs is listed on it, to be muted at the end of a handler, and a task, whose place the gate counts
-// as parked (parks), parks until the receiver has started the messages it counted ahead of it.
-function senderSlowed(receiver Count, parks bool)
+// senderSlowed is what a send to a service that is behind does to its sender, once its message has its place, and says whether
+// the send keeps it: another service whose message runs is listed on it, to be muted at the end of a handler, and a task,
+// whose place the gate counts as parked (parks), parks until the receiver has started the messages it counted ahead of it,
+// unless its cancel gives the place back (parkSender).
+function senderSlowed(receiver Count, parks bool) returns bool
 	let context = __Raw.threadContext()
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	if parks 'task'
-		parkSender(receiver, g: g)
-		return
-	end 'task'
-	if g == noGreen then return
+	if parks then return parkSender(receiver, g: g)
+	if g == noGreen then return true
 	let sender = messageOf(g)
 	if sender != noService then listService(receiver, sender: sender)
+	return true
 end 'senderSlowed'
 
 // messageOf is the service whose message g runs, or noService for a task: a green thread that runs no behaviour, or one that
@@ -1363,25 +1377,26 @@ end 'unparkPlaces'
 // (slowedMark), or catches up, or is muted. A mark that counts nothing ahead is passed by the receiver's next start, or
 // its queue empties; the task parks all the same, since a task that went on at once while the receiver drains on, listed
 // on another, would hand it one more message each time it reached its last, and the drain would never end. The unmute that
-// readies it may hand it the rest of the list, which it unmutes in turn. A coroutine cancelled before it joins the ring goes
-// on instead, with its place: the exchange that names the receiver in its send word is a locked one, a full fence, before its
-// load of the cancel's mark, and the cancel loads the word after its own exchange of the mark (cancelSendWait), so one of the
-// two sees the other, as Go's selectgo and the party that wakes it each decide by selectDone (select.go, chan.go).
-function parkSender(receiver Count, g Count)
+// readies it may hand it the rest of the list, which it unmutes in turn. It says whether the task goes on with its place: a
+// cancel gives the place back (cancelledLeaves), and a coroutine cancelled before it joins the ring does so here: the
+// exchange that names the receiver in its send word is a locked one, a full fence, before its load of the cancel's mark, and
+// the cancel loads the word after its own exchange of the mark (cancelSendWait), so one of the two sees the other, as Go's
+// selectgo and the party that wakes it each decide by selectDone (select.go, chan.go).
+function parkSender(receiver Count, g Count) returns bool
 	__Raw.storeWord(g, offset: greenMuteOffset, value: noSender)
 	lock(receiver, offset: serviceMutedLockOffset)
 	let newest = __Raw.loadWord(receiver, offset: serviceMutedOffset)
 	if not slowsSenders(receiver) 'caughtUp'
 		unparkPlaces(receiver, n: 1)
 		unlock(receiver, offset: serviceMutedLockOffset)
-		return
+		return true
 	end 'caughtUp'
 	slowedJoinHold()
 	_ = __Raw.atomicExchange(g, offset: greenSendOnOffset, value: receiver)
 	if isCancelled(g) 'cancelled'
-		entriesLeave(receiver, first: g, last: g)
+		cancelledLeaves(receiver, g: g)
 		unlock(receiver, offset: serviceMutedLockOffset)
-		return
+		return keptPlace(g)
 	end 'cancelled'
 	__Raw.storeWord(g, offset: greenMarkOffset, value: ringMark(receiver, newest: newest))
 	__Raw.storeRelease(receiver, offset: serviceMutedOffset, value: ringAdd(newest, entry: g))
@@ -1393,7 +1408,35 @@ function parkSender(receiver Count, g Count)
 		__Raw.storeWord(g, offset: greenMuteOffset, value: noSender)
 		unmuteFrom(rest, closed: false)
 	end 'rest'
+	return keptPlace(g)
 end 'parkSender'
+
+// keptPlace is whether a task let go from its slowed send goes on with its place, read once whoever let it go has unlocked: not
+// where its cancel gave the place back (sendWithdrawn), whose word it clears.
+function keptPlace(g Count) returns bool
+	if __Raw.loadWord(g, offset: greenSendOnOffset) != sendWithdrawn then return true
+	__Raw.storeWord(g, offset: greenSendOnOffset, value: noService)
+	return false
+end 'keptPlace'
+
+// cancelledLeaves is what the holder of a service's lock does for a task off its ring whose cancel ends its slowed send: the
+// task's place, parked, is given back with its serviceParkedUnit, and its send word says so (sendWithdrawn). A parked place is
+// one no mark counts (countedAhead), so no mark moves. A service closed first keeps the place, which its end counts
+// (hasEnded) and its close let go (letSendersGo), so the task goes on with it, as one let go by the close (entriesLeave). The
+// close's exchange of the gate needs no lock, so the give-back is an exchange that fails once the gate is closed.
+function cancelledLeaves(svc Count, g Count)
+	var gate = __Raw.loadAcquire(svc, offset: serviceGateOffset)
+	let given = __Raw.wrappingAdd(serviceParkedUnit, right: 1)
+	while gate < serviceClosed 'gate'
+		let seen = __Raw.compareExchange(svc, offset: serviceGateOffset, expected: gate, desired: __Raw.wrappingSub(gate, right: given))
+		if seen == gate 'back'
+			__Raw.storeWord(g, offset: greenSendOnOffset, value: sendWithdrawn)
+			return
+		end 'back'
+		gate = seen
+	end 'gate'
+	entriesLeave(svc, first: g, last: g)
+end 'cancelledLeaves'
 
 // slowedJoinHold marks testJoinDecided and sleeps until testCatchUpLooked is set or the test ends the hold, where a test holds it
 // (testHoldSlowedJoin); one load of the word otherwise. The task holds the receiver's lock meanwhile, so it sleeps with its
@@ -1596,21 +1639,21 @@ function ringUnlink(svc Count, entry Count)
 end 'ringUnlink'
 
 // cancelSendWait ends the park of a cancelled task at a send to a service that slows it (endCoroutineWaits), as Go's selectgo
-// takes its sudog off the queue of each channel it did not win on (select.go, dequeueSudoG): it takes the task off the ring
-// and readies it, and the task queues its message with the place it took. The cancel's mark is stored by a locked exchange
-// before this load, itself a locked add, and parkSender exchanges the word before it loads the mark: one of the two sees the
-// other. The address the word held is a service's record for the life of the process (the service table is type-stable), so
-// its lock is one to take however long ago the task was let go and its service ended.
+// takes its sudog off the queue of each channel it did not win on (select.go, dequeueSudoG): it takes the task off the ring,
+// gives its place back (cancelledLeaves) and readies it, and the task's send fails with sendCancelled. The cancel's mark is
+// stored by a locked exchange before this load, itself a locked add, and parkSender exchanges the word before it loads the
+// mark: one of the two sees the other. The address the word held is a service's record for the life of the process (the
+// service table is type-stable), so its lock is one to take however long ago the task was let go and its service ended.
 function cancelSendWait(g Count)
 	let svc = __Raw.atomicAdd(g, offset: greenSendOnOffset, value: 0)
-	if svc == noService then return
+	if svc == noService or svc == sendWithdrawn then return
 	lock(svc, offset: serviceMutedLockOffset)
 	if __Raw.loadWord(g, offset: greenSendOnOffset) != svc 'taken'
 		unlock(svc, offset: serviceMutedLockOffset)
 		return
 	end 'taken'
 	ringUnlink(svc, entry: g)
-	entriesLeave(svc, first: g, last: g)
+	cancelledLeaves(svc, g: g)
 	unlock(svc, offset: serviceMutedLockOffset)
 	unmuteFrom(g, closed: false)
 end 'cancelSendWait'

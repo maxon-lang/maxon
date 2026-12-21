@@ -1,11 +1,14 @@
-// A mailbox has no capacity in minimaxon (docs/DIFFERENCES.md, "Where it differs from Maxon"): a spawn names none, a send never waits for
-// room in it, and a send fails only when the service has stopped, the runtime slowing a sender of a service that is behind
-// instead. So `spawn(capacity: n)` is a plain spawn, a send's `sendTimeout:` goes, and an arm of the case `mailboxFull`,
-// which no send fails with, goes too. A program that names the case or the capacity anywhere else, or a test whose
-// expectation does, is about the full mailbox, and gets this warning, which skips it.
+// A mailbox has no capacity in minimaxon (docs/DIFFERENCES.md, "Where it differs from Maxon"): a spawn names none, no send waits
+// with a timeout for room in it, and no send fails because it is full, the runtime slowing a sender of a service that is behind
+// instead. So `spawn(capacity: n)` is a plain spawn, a send's `sendTimeout:` goes, and an arm of the case `mailboxFull`, which
+// maxon fails a send with where backpressure refuses it, is an arm of `cancelled`, minimaxon's case for that refusal: an
+// exhaustive match names it. A program that names `mailboxFull` or the capacity anywhere else, or a test whose expectation
+// does, is about the full mailbox, and gets this warning, which skips it.
 let mailboxWarning = "language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services)"
 
 let mailboxFullCase = "mailboxFull"
+
+let cancelledCase = "cancelled"
 
 let sendTimeoutLabel = "sendTimeout"
 
@@ -20,26 +23,11 @@ function dropMailboxCapacity(mutates lines SourceLines, readForms bool, mutates 
 		i = i + 1
 		if lines.get(at).removed or lines.get(at).code.count() == 0 then continue 'lines'
 		var code = dropSpawnCapacities(lines.get(at).code)
-		if readForms then code = dropSendTimeouts(code)
-		let arm = mailboxFullArmEnd(code)
-		if readForms and arm.found and arm.at < code.count() 'arm'
-			let next = code.get(arm.at).clone()
-			if next.text == "," 'alternative'
-				code = tokensFrom(code, start: arm.at + 1)
-			end 'alternative' else if next.text == "then" 'line'
-				setCode(lines, at: at, code: code)
-				markRemoved(lines, at: at)
-				continue 'lines'
-			end 'line' else if next.kind == TokKind.label 'block'
-				setCode(lines, at: at, code: code)
-				let last = blockEndLine(lines, open: at, label: next.text)
-				for j in at to last 'drop'
-					markRemoved(lines, at: j)
-				end 'drop'
-				i = try last + 1 otherwise panic("out of range")
-				continue 'lines'
-			end 'block'
-		end 'arm'
+		if readForms 'readForms'
+			code = dropSendTimeouts(code)
+			let arm = mailboxFullArm(code)
+			if arm.found then setText(code, at: arm.at, text: cancelledCase)
+		end 'readForms'
 		var names = false
 		for t in code 'tokens'
 			if t.kind == TokKind.ident and (t.text == mailboxFullCase or t.text == mailboxCapacityType or t.text == sendTimeoutLabel) then names = true
@@ -89,28 +77,20 @@ function dropSendTimeouts(toks Tokens) returns Tokens
 	return out
 end 'dropSendTimeouts'
 
-// mailboxFullArmEnd is, for a line that starts an arm with the pattern mailboxFull (qualified or not, with or without its
-// payload), the index of the token after the pattern.
-function mailboxFullArmEnd(toks Tokens) returns Found
+// mailboxFullArm is, for a line that starts an arm with the pattern mailboxFull (qualified or not, with or without its
+// payload), the index of the case's name.
+function mailboxFullArm(toks Tokens) returns Found
 	var i = 0 as Count
 	while (i + 1) < toks.count() and kindAt(toks, at: i) == TokKind.ident and textAt(toks, at: i) != mailboxFullCase and textAt(toks, at: i + 1) == "." 'qualifiers'
 		i = i + 2
 	end 'qualifiers'
 	if textAt(toks, at: i) != mailboxFullCase then return Found.nowhere()
-	i = i + 1
-	if textAt(toks, at: i) == "(" 'payload'
-		let closing = findMatchingParen(toks, openIdx: i)
+	var past = i + 1
+	if textAt(toks, at: past) == "(" 'payload'
+		let closing = findMatchingParen(toks, openIdx: past)
 		if not closing.found then return Found.nowhere()
-		i = try closing.at + 1 otherwise panic("out of range")
+		past = try closing.at + 1 otherwise panic("out of range")
 	end 'payload'
+	if kindAt(toks, at: past) != TokKind.label and not isArmEnder(textAt(toks, at: past)) then return Found.nowhere()
 	return Found.of(i)
-end 'mailboxFullArmEnd'
-
-// blockEndLine is the index of the line that closes the block a line opens with the label.
-function blockEndLine(lines SourceLines, open Count, label String) returns Count
-	for j in try open + 1 otherwise panic("out of range") upto lines.count() 'lines'
-		let code = lines.get(j).code.clone()
-		if code.count() >= 2 and textAt(code, at: 0) == "end" and textAt(code, at: 1).trim() == label then return j
-	end 'lines'
-	return open
-end 'blockEndLine'
+end 'mailboxFullArm'

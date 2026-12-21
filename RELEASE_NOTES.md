@@ -15,6 +15,17 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- A send fails with a new case, `SendError.cancelled`, where its sender is a cancelled coroutine that backpressure would
+  slow: a send that was parked for room when the coroutine was cancelled, and a later one of it that finds the service
+  behind, which 0.6.0 never failed. The send's error of a message that takes a value that cannot be dropped
+  (`Sink.take.sendError`) gains `cancelled` with the arguments, as `serviceStopped` holds them, and `SendBusyError` gains
+  `cancelled` before `busy`. A send that nothing slows is still queued. So a `match` that named every case of a send's
+  error is `E2026` without a `cancelled` arm: one over `SendError` or a message's own send error that names
+  `serviceStopped`, one over `SendBusyError` that names `serviceStopped` and `busy`, and one over the merged error of a
+  `try await` that names the reply's cases and the send's. The handler of a `try await` of a message whose reply throws an
+  enum with a `cancelled` case of its own binds no merged error (`E3991`), as one with its own `serviceStopped` does.
+  Fix: add a `cancelled` arm to each such `match`, ending the arguments it holds as the `serviceStopped` arm does; rename
+  a reply's own `cancelled` case, or handle the send and the await apart.
 - The HTTP server returns `400 Bad Request` before calling the handler for a malformed `Host` field, including
   an invalid IP literal, an incomplete percent escape or a port outside the range 0 to 65535.
   Fix: send a nonempty host, put IPv6 addresses in brackets and use decimal digits for the port, as in `Host: [::1]:8080`.

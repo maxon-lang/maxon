@@ -1,15 +1,16 @@
 // A coroutine cancelled between its decision to wait for room, under its receiver's lock, and its entry on the receiver's ring
-// goes on with its send instead of joining the ring: the cancel's look at its send word finds no receiver named yet, so only the
-// coroutine's own look at the cancel, after it names the receiver, can end the wait. The slowed-join hold (testHoldSlowedJoin)
-// puts each party at its point:
+// fails that send with SendError.cancelled and gives its place back instead of joining the ring: the cancel's look at its send
+// word finds no receiver named yet, so only the coroutine's own look at the cancel, after it names the receiver, can end the
+// wait. The slowed-join hold (testHoldSlowedJoin) puts each party at its point:
 // - the receiver's first message waits in a blocking call until the test ends every hold, so it starts nothing that could let
 //   the coroutine go;
 // - the coroutine sends until a turn's worth is queued, and its slowed send is held after its decision, with the receiver's lock;
 // - a green thread of its own, on another processor, waits for that decision (testJoinDecided), cancels the coroutine and ends
 //   the hold.
-// The coroutine then ends its sends unslowed and returns while the receiver is still held, and no place is left parked.
+// The coroutine's send then fails, and it returns while the receiver is still held. Once the receiver has run every message,
+// its gate counts no place: neither a parked one nor one that no message holds.
 // One processor cannot hold the case: the coroutine keeps it while it is held.
-//> a task cancelled as it decided to wait for room went on: poured all, no place left parked
+//> a task cancelled as it decided to wait for room failed that send: cancelled, its place given back
 
 let flood = 200 as Count
 
@@ -28,10 +29,11 @@ service CancelledJoinReceiver
 	export function step()
 	end 'step'
 
-	// parkedPlaces is how many places of the receiver's gate are those of slowed tasks that have not queued their messages.
-	export function parkedPlaces() returns Count
-		return (__Raw.loadAcquire(runningService(), offset: serviceGateOffset) and serviceParked) / serviceParkedUnit
-	end 'parkedPlaces'
+	// placesLeft is how many places of the receiver's gate are taken, the parked ones of slowed tasks among them, besides the
+	// message that runs, whose start gave its own back.
+	export function placesLeft() returns Count
+		return __Raw.loadAcquire(runningService(), offset: serviceGateOffset) and serviceQueued
+	end 'placesLeft'
 end 'CancelledJoinReceiver'
 
 function main() returns ExitCode
@@ -51,20 +53,26 @@ function main() returns ExitCode
 		_ = greenAwait(canceller)
 		free(slot)
 		testHoldsChange(scheduler, clear: everyHold, add: 0)
-		if poured != flood then panic("the cancelled coroutine's sends were refused")
-		if (try await receiver.handle.parkedPlaces() otherwise flood) != 0 then panic("the cancelled coroutine's place was left parked")
+		if poured >= flood then panic("the cancelled coroutine's slowed send was not refused")
+		if (try await receiver.handle.placesLeft() otherwise flood) != 0 then panic("the refused send's place was not given back")
 		receiver.handle.shutdown()
 		receiver.wait()
 	end 'held'
-	print("a task cancelled as it decided to wait for room went on: poured all, no place left parked\n")
+	print("a task cancelled as it decided to wait for room failed that send: cancelled, its place given back\n")
 	return 0
 end 'main'
 
-// pour names its green thread in slot for the canceller, then sends until the receiver slows it, and on.
+// pour names its green thread in slot for the canceller, then sends until a send fails, which only the cancel can fail, and
+// gives how many it sent.
 function pour(r CancelledJoinReceiver.handle, slot Count) returns Count
 	__Raw.storeRelease(slot, offset: 0, value: __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset))
 	for i in 0 upto flood 'fill'
-		try r.step() otherwise return i
+		try r.step() otherwise (e) 'refused'
+			match e 'why'
+				cancelled then return i
+				serviceStopped then panic("the receiver stopped while it was held")
+			end 'why'
+		end 'refused'
 	end 'fill'
 	return flood
 end 'pour'

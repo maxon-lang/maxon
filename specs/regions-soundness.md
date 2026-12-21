@@ -7102,9 +7102,11 @@ function main() returns ExitCode
 	try s.take(r) otherwise (e) 'refused'
 		match consumes e 'first'
 			serviceStopped(back) then back.fin()
+			cancelled(back) then back.fin()
 		end 'first'
 		match consumes e 'second'
 			serviceStopped(again) then again.fin()
+			cancelled(again) then again.fin()
 		end 'second'
 	end 'refused'
 	s.handle.shutdown()
@@ -7113,7 +7115,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:36:18: use of moved value 'e': its ownership moved to a 'match consumes'
+error E3102: <fragment>:37:18: use of moved value 'e': its ownership moved to a 'match consumes'
 ```
 
 <!-- test: a-send-error-hands-its-payload-back-once-into-a-field -->
@@ -7175,6 +7177,7 @@ function main() returns ExitCode
 	try h.take(r) otherwise (e) 'refused'
 		match consumes e 'first'
 			serviceStopped(back) then shelve(back)
+			cancelled(back) then shelve(back)
 		end 'first'
 	end 'refused'
 	return 0
@@ -7227,9 +7230,11 @@ function main() returns ExitCode
 		let other = e
 		match consumes e 'first'
 			serviceStopped(back) then back.fin()
+			cancelled(back) then back.fin()
 		end 'first'
 		match consumes other 'second'
 			serviceStopped(again) then again.fin()
+			cancelled(again) then again.fin()
 		end 'second'
 	end 'refused'
 	s.handle.shutdown()

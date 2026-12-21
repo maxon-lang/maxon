@@ -1930,13 +1930,13 @@ end 'caughtText'
 
 // mergedAwaitError is the error that the handler of the try expression s binds where s covers one awaited send of a message
 // whose reply fails with an enum, and errors are the send's error, SendError or a policy's SendBusyError, and that enum: their
-// merged error, as maxon's, an enum of the await's cases and then serviceStopped and busy where it lacks them, whose cases the
-// handler matches by their names. A send through an interface handle merges as one through the type's own handle does. The
-// cases the compiler adds to an await (busy of a shedding policy, serviceStopped of a type that implements StopsNow) are the
-// send's cases of those names; a handler's enum with a serviceStopped or a busy of its own is not merged, since maxon refuses
-// the bare name of two cases (E3085). The send that stops gives its case (typing.mergedStops) and the one a policy refuses
-// gives its (typing.mergedBusy); the await's failures keep their indexes. It is noType for any other handler, which names one
-// error.
+// merged error, as maxon's, an enum of the await's cases and then serviceStopped, cancelled and busy where it lacks them, whose
+// cases the handler matches by their names. A send through an interface handle merges as one through the type's own handle
+// does. The cases the compiler adds to an await (busy of a shedding policy, serviceStopped of a type that implements StopsNow)
+// are the send's cases of those names; a handler's enum with a serviceStopped, a cancelled or a busy of its own is not merged,
+// since maxon refuses the bare name of two cases (E3085). A send the reserve refuses gives the first of its cases
+// (typing.mergedStops) and one a policy refuses gives busy (typing.mergedBusy); the await's failures keep their indexes. It is
+// noType for any other handler, which names one error.
 function mergedAwaitError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, errors ast.TypeIDList) returns ast.TypeID
 	let covered = coveredSend(ms, s: s)
 	if errors.count() != 2 or not covered.isSome() then return ast.noType
@@ -1958,17 +1958,26 @@ function mergedAwaitError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		return ast.noType
 	end 'notEnum'
 	let thrown = ast.replyErrorOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn))
+	let sendCases = ast.sendFailureCaseNames()
 	if thrown != ast.noType and ast.typeKind(ms.types, reads: p.types, t: thrown) == ast.TypeKind.enumTy 'ownCases'
 		let handlerCases = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: thrown)).cases.clone()
 		for i in 0 upto handlerCases.count() 'shared'
 			let name = handlerCases.get(i).name.clone()
-			if name == ast.serviceStoppedCaseName or name == ast.busyCaseName then return ast.noType
+			if sendCases.contains(name) or name == ast.busyCaseName then return ast.noType
 		end 'shared'
 	end 'ownCases'
 	let replyOrigin = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: reply))
 	var e = ast.TypeEntry.inDeclOf(ast.TypeKind.enumTy, name: "{nameOfType(p, ms: ms, t: sendTy)} or {nameOfType(p, ms: ms, t: reply)}", owner: replyOrigin)
 	e.copyBareCases(replyOrigin)
-	let stopped = e.addBareCase(ast.serviceStoppedCaseName)
+	// The send's cases follow one another in the order of the reserve's words, so ir.refusedWord maps each word by one bias from
+	// the first. An await's own serviceStopped, which a StopsNow type adds, is its last case, and is the send's.
+	var stopped = 0 as Count
+	for (i, name) in sendCases.enumerated() 'sendCases'
+		let at = e.addBareCase(name)
+		if i == 0 then stopped = at
+		let want = try stopped + (i as Count) otherwise panic("check: a merged error past a word")
+		if at != want then panic("check: the cases of a send's failure are apart in a merged error")
+	end 'sendCases'
 	c.typing.mergedStops.insert(send as Count, value: stopped)
 	if sendTy == p.builtins.sendBusyErrorTy 'busy'
 		let busy = e.addBareCase(ast.busyCaseName)

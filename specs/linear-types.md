@@ -269,6 +269,7 @@ function send(s Sink.handle) throws Oops
 	try s.take(r, extra: extra) otherwise (e) 'refused'
 		match consumes e 'why'
 			serviceStopped(back, _) then back.fin()
+			cancelled(back, _) then back.fin()
 		end 'why'
 	end 'refused'
 end 'send'
@@ -328,6 +329,7 @@ function main() returns ExitCode
 	try s.take(r) otherwise (e) 'refused'
 		match consumes e 'why'
 			serviceStopped(back) then back.fin()
+			cancelled(back) then back.fin()
 		end 'why'
 	end 'refused'
 	s.handle.shutdown()
@@ -494,7 +496,7 @@ fin 1
 ```
 
 <!-- test: a-send-without-a-timeout-is-no-wait-for-a-live-linear-value -->
-A send without `sendTimeout:` fails `mailboxFull` instead of waiting, so `r` stays live across it.
+A send is no wait for a live linear value, so `r` stays live across it.
 ```maxon
 typealias Code = int(0 to 999)
 
@@ -3436,6 +3438,7 @@ function sendOne(s Sink.handle, code Code)
 	try s.take(r) otherwise (e) 'refused'
 		match consumes e 'why'
 			serviceStopped(back) then back.fin()
+			cancelled(back) then back.fin()
 		end 'why'
 	end 'refused'
 end 'sendOne'
@@ -5350,6 +5353,7 @@ function main() returns ExitCode
 	try desk.serve(Maybe.some(Resp.create(5)), direct: true) otherwise (failure) 'refused'
 		match consumes failure 'why'
 			serviceStopped(back, _) then settle(back)
+			cancelled(back, _) then settle(back)
 		end 'why'
 	end 'refused'
 	desk.handle.shutdown()
@@ -5878,6 +5882,7 @@ function relay(a Hq.handle, consumes s Sn)
 	try a.takeS(s) otherwise (q) 'h'
 		match consumes q 'x'
 			serviceStopped(z) then drain(z)
+			cancelled(z) then drain(z)
 		end 'x'
 	end 'h'
 end 'relay'
@@ -5901,7 +5906,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:53:14: use of moved value 's': its ownership moved to parameter 's'
+error E3102: <fragment>:54:14: use of moved value 's': its ownership moved to parameter 's'
 ```
 
 <!-- test: a-failed-sends-hand-back-goes-to-an-isolated-parameter-whatever-its-closure -->
@@ -5949,6 +5954,7 @@ function main() returns ExitCode
 	try t.take(Reply.create(Box.create(1), code: 1)) otherwise (sendFailure) 'failed'
 		match consumes sendFailure 'why'
 			serviceStopped(r) then settle(r)
+			cancelled(r) then settle(r)
 		end 'why'
 	end 'failed'
 	print("sent\n")

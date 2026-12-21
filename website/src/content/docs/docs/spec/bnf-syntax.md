@@ -1052,12 +1052,8 @@ spawn_capacity = '(' 'capacity' ':' expression ')'     (* the mailbox's capacity
   `I.handle` wherever one is expected.
 - A message send has no production of its own: it is `call_expr`'s method form (§6.8) whose receiver is a
   `<type>.handle` or an `I.handle`. Dispatch is decided by the receiver's type, so the same spelling is a
-  direct call on a value and a message on a handle. A send throws `<type>.<message>.sendError`, so it is
-  written under `try` (E3057 otherwise), and a message that returns or throws, sent as a statement, is
-  E3190.
-- A message send's `arg_list` may end in the reserved labelled argument `sendTimeout: expression`, checked
-  against `Milliseconds`, which may also be its first and only argument: `h.ping(sendTimeout: 5000)`. An
-  argument after it, or a message declaring a parameter named `sendTimeout`, is E3192.
+  direct call on a value and a message on a handle. A send is a throwing call, so it is written under
+  `try` (E3057 otherwise), and a message that returns or throws, sent as a statement, is E3190.
 - `spawn` on `wasm32-wasi`, which has no green threads, is refused with E3104.
 
 ### 6.8 Function and Method Calls

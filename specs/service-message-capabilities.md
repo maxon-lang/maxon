@@ -689,6 +689,7 @@ function main() returns ExitCode
 	let pending = try gatehouse.portOf(door) otherwise (e) 'stopped'
 		match consumes e 'why'
 			serviceStopped(back) then back.close()
+			cancelled(back) then back.close()
 		end 'why'
 		gatehouse.handle.shutdown()
 		gatehouse.wait()
