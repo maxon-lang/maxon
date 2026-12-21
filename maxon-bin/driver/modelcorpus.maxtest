@@ -133,8 +133,25 @@ test 'the environment of a run on the machine model is the process own with the 
 	let live = modelEnvironment(HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName))
 	if not live.isSome() then panic("modelcorpus: the environment of the test's process cannot be read")
 	let hostPath = try Process.environmentVariable("PATH") otherwise ""
-	if hostPath != "" and not live.unwrap().contains("PATH={hostPath}") then panic("modelcorpus: the model's program has not the process's PATH")
+	let read = linuxEntries(["PATH={hostPath}"], host: ast.Target.host().system)
+	if hostPath != "" and not live.unwrap().contains(read.get(0)) then panic("modelcorpus: the model's program has not the process's PATH as a Linux program reads it")
 end 'the environment of a run on the machine model is the process own with the run pins set, as a native run gives it'
+
+test 'a Linux program on the machine model reads a Windows host search path under PATH with each directory as WSL spells it'
+	let host = ["=C:=C:\\work", "Path=C:\\Windows\\system32;;\\\\server\\share\\tools;D:\\a\\maxon\\bin\\;tools\\here", "HOME=x"]
+	let windows = linuxEntries(host, host: ast.TargetSystem.windows)
+	let wanted = ["=C:=C:\\work", "PATH=/mnt/c/Windows/system32:/mnt/d/a/maxon/bin/", "HOME=x"]
+	if windows.count() != wanted.count() then panic("modelcorpus: a Windows host's environment reads as {windows.count()} entries")
+	for i in 0 upto wanted.count() 'each'
+		if windows.get(i) != wanted.get(i) then panic("modelcorpus: entry {i} of a Windows host's environment reads as {windows.get(i)}")
+	end 'each'
+	for system in [ast.TargetSystem.linux, ast.TargetSystem.macos] 'posix'
+		let posix = linuxEntries(host, host: system)
+		for i in 0 upto host.count() 'same'
+			if posix.get(i) != host.get(i) then panic("modelcorpus: entry {i} of a POSIX host's environment reads as {posix.get(i)}")
+		end 'same'
+	end 'posix'
+end 'a Linux program on the machine model reads a Windows host search path under PATH with each directory as WSL spells it'
 
 test 'the judge of a run on the machine model tells a gap that no directive excuses from any other disagreement'
 	let expect = expectationOfLine("//> one")

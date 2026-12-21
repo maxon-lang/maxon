@@ -5493,7 +5493,10 @@ same routines and the same image.
   an executable, which no replay could name), its standard input the text of its `// stdin:` directives, and its environment
   (`modelEnvironment`), the one a native run gives its program: the command's own, in its order, with `MAXON_HASH_SEED` and
   `MAXON_HASH_TIER` set to the run's pins (what `MAXON_HASH_SEED`, `MAXON_HASH_TIER` and `--hash-env` pin, or a seed drawn for
-  the run), so a program that starts a process finds `PATH` as it does natively. The `rerun:` line of a failed job and the
+  the run), so a program that starts a process finds `PATH` as it does natively. The program is a Linux one, so it reads the
+  command's entries as a Linux program does (`linuxEntries`): on Linux and macOS as they are, and on Windows with the search
+  path, which Windows spells `Path` in any case and apart by `;`, as `PATH` apart by `:`, each directory as WSL spells it
+  (`Wsl.path`, `C:\dir` as `/mnt/c/dir`) and one with no drive (empty, relative or UNC) left out, since WSL mounts drives alone. The `rerun:` line of a failed job and the
   replay line of a failed seed of the lane (`modelReplayCommand`) set the pins and name the same path, so that run starts
   from the same stack and the same bytes of environment, and replays in a shell of the same environment to the same step.
 - **From the command line.** `maxon interp --model=x64-linux` runs the threads in turn, as the corpus does, and with `--seed=N`

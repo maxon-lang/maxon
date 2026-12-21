@@ -800,13 +800,49 @@ function compileForModel(file String, given Options, mutates errs diag.ErrorList
 end 'compileForModel'
 
 // modelEnvironment is the environment a program starts with on the machine model, the one `corpus` and `interp --model` give it,
-// and the one a native run gives its program (startedRun): this process's own entries, in their order, with the entries that
-// programOverrides names set to its values (the run's hash pins), then the overrides that name no entry, in the order of their
-// names. The model arms no exit gate, which only a process of the host has. It is none where the environment cannot be read.
+// and the one a native run gives its program (startedRun): this process's own entries as a Linux program reads them
+// (linuxEntries), in their order, with the entries that programOverrides names set to its values (the run's hash pins), then the
+// overrides that name no entry, in the order of their names. The model arms no exit gate, which only a process of the host has.
+// It is none where the environment cannot be read.
 function modelEnvironment(pins HashPins) returns Option with ast.StringList
 	let inherited = try Process.currentEnvironmentEntries() otherwise return Option.none
-	return Option.some(environmentOver(inherited, overrides: programOverrides(pins, token: "", assignments: StringArray.create(0), runner: TargetRunner.native, arms: false)))
+	let entries = linuxEntries(inherited, host: ast.Target.host().system)
+	return Option.some(environmentOver(entries, overrides: programOverrides(pins, token: "", assignments: StringArray.create(0), runner: TargetRunner.native, arms: false)))
 end 'modelEnvironment'
+
+let linuxSearchPathVariable = "PATH"
+
+let linuxSearchPathSeparator = ":"
+
+let windowsSearchPathSeparator = ";"
+
+// linuxEntries is the environment entries of a host of system host as a Linux program reads them, as WSL hands a Windows
+// host's to one. A POSIX host's are a Linux program's as they are. Windows names a variable in any case and its search path
+// `Path`, a list apart by ';' of directories with drives, which a Linux program finds under PATH alone, apart by ':', where a
+// drive's colon would split a directory: there it is PATH, each directory as Wsl.path spells it.
+function linuxEntries(entries StringArray, host ast.TargetSystem) returns StringArray
+	var read = StringArray.create(0)
+	for entry in entries 'entries'
+		match host 'host'
+			linux or
+			macos then read.push(entry.clone())
+			windows then read.push(linuxEntryOfWindows(entry))
+		end 'host'
+	end 'entries'
+	return read
+end 'linuxEntries'
+
+function linuxEntryOfWindows(entry String) returns String
+	if Process.envEntryName(entry).toLower() != linuxSearchPathVariable.toLower() then return entry.clone()
+	var directories = StringArray.create(0)
+	for directory in Process.envEntryValue(entry).split(windowsSearchPathSeparator) 'directories'
+		// A directory with no drive (empty, relative or UNC) is dropped: WSL mounts drives alone, so a Linux program reaches it by
+		// no path, and a relative one would be looked up from the Linux program's own directory instead.
+		let linux = try Wsl.path(directory) otherwise continue
+		directories.push(linux)
+	end 'directories'
+	return "{linuxSearchPathVariable}={directories.joined(separator: linuxSearchPathSeparator)}"
+end 'linuxEntryOfWindows'
 
 // environmentOver is the entries of inherited with those that overrides names set to its values, and the others it names added
 // at the end in the order of their names.
