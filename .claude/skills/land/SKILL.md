@@ -163,7 +163,7 @@ change to what no later run can fix forward, and runs the change's own cases; ev
 below and the chain (C2 identical to C3). For a change to `maxon-bin/`, `runtime/` or `stdlib/` the build and the chain are the floor:
 C2 is built by the changed back end, linked with the changed runtime, and builds a byte-identical C3. A case is a file the diff itself
 changes: nothing is inferred from a source file's text, and a source of the compiler, its runtime or its library selects no case of its
-own: it selects the corpus's cases that claim the IR (`// expect-ir:`), which no build or chain holds, a source of the spec runner
+own: it selects the corpus's cases that claim the IR (`// expect-ir:`) or the compiler's verdict (`// expect-error:`, and the programs of `tests/check/`, which must compile clean), which no build or chain holds, a source of the spec runner
 its server tests, and a path of the library the library-tier cases (below).
 
 **The change's own cases** (`Selection`, `tools/gate/check/selection.maxon`: one closed table, each path of the first row that holds it):
@@ -179,7 +179,7 @@ its server tests, and a path of the library the library-tier cases (below).
 | `tools/gate/` | `gate's tests` (`maxon test tools/gate`), and `real git tests` for the land machinery's sources and the record of the focused gates (`tools/gate/check/record.maxon`) |
 | `maxon-bin/driver/spec*.maxon`, the spec runner, which decides what a spec-test run reads, skips and refuses | every `tests/servers/cli/spec-test-*.maxtest` but a manual one, as files of tests (`test files`, one `test tests/servers --filter=...`) |
 | any path under `stdlib/`, whatever row it is of besides, a document and a deleted one too | the library-tier cases: the spec files whose cases have a `// --- stdlib-overlay:` section (`spec cases`), each of which judges a library of its own whole as its lint does, and `tests/servers/cli/spec-test-library-tier-cases.maxtest` (`test files`); the files are the named set `libraryTierSpecFiles`, held by a gate test to the spec files with such a section; the `<!-- tier: -->` files are not run, since they compile on the shipped library, which no lint judges there |
-| any other path under `maxon-bin/`, `runtime/` or `stdlib/` but a document (`.md`), a deleted one too: its change can move the optimized IR of any program | every program and project of the corpus with an `// expect-ir:` line, as a change of each selects it (`corpus cases`) |
+| any other path under `maxon-bin/`, `runtime/` or `stdlib/` but a document (`.md`), a deleted one too: its change can move the optimized IR of any program and the verdict the compiler gives it | every program, project and fix case of the corpus, in any directory, with an `// expect-ir:` or an `// expect-error:` line, and every program of `tests/check/`, as a change of each selects it (`corpus cases`) |
 | a deleted case of any other kind; any other path | no case |
 
 `corpus cases` is one `corpus <cases> --verify-ir` on the host (split where its paths would pass a command line's length on Windows) and
@@ -222,7 +222,7 @@ of the repository that git lists, at `bin/driver-tasks`; a change of `maxon-bin/
 **On a rebased tip** (step 2.1 of the landing rounds) the focused gate runs over the paths the rebase calls for, not the branch's:
 none for a disjoint rebase, so the steps that always run and no other.
 
-**Left to CI**, named in one line: `selftest` for a change outside `maxon-bin/`, `stdlib/` and `docs/STDLIB_REFERENCE.md`, the corpus but the changed cases, both spec steps (the
+**Left to CI**, named in one line: `selftest` for a change outside `maxon-bin/`, `stdlib/` and `docs/STDLIB_REFERENCE.md`, the corpus but the cases the change selects, both spec steps (the
 whole run with `--sanitize`, and `specs unshared`) and every spec file the change does not touch, the behaviours, `benchmarks
 compile`, the debug info outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` of every module the
 change does not touch, `server tests` (a changed file of `tests/servers/` runs through `test files`, and so do the tests of `spec-test` for a change of the spec runner; a change of the test runner runs it whole), `coverage tests` but for a change of the test runner, `generators' tests` but for a

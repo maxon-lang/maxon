@@ -3,8 +3,9 @@
 // the diff itself changes, or a program that names a support file it changes (PathKind.supportFile): nothing else is inferred from a
 // source file's text, and a change of the compiler, its runtime or its library
 // selects no case of its own, as the build and the chain hold it on the host and CI's lanes hold it everywhere else, but the cases of
-// what only cases pin: the IR it makes (PathKind.irSource), the spec runner's reads (PathKind.specRunner) and, for any path of the
-// library, the verdict of a compile that judges a library given whole (Selection.addLibraryTierCases).
+// what only cases pin: the IR it makes and the verdict it gives a program (PathKind.compilerSource), the spec runner's reads
+// (PathKind.specRunner) and, for any path of the library, the verdict of a compile that judges a library given whole
+// (Selection.addLibraryTierCases).
 
 let debugInfoPrefix = "tests/check/debug-info-"
 
@@ -30,7 +31,10 @@ let specRunnerTestsDirectory = "tests/servers/cli"
 
 let specRunnerTestsPrefix = "spec-test-"
 
-let irSourceDirectories = "maxon-bin/ runtime/ stdlib/"
+let compilerSourceDirectories = "maxon-bin/ runtime/ stdlib/"
+
+// checkDirectory holds the programs that must compile clean, which the compiler's verdict alone decides: no line of theirs says so.
+let checkDirectory = "tests/check/"
 
 // libraryTierSpecFiles are the spec files that hold a case with a `// --- stdlib-overlay:` section, whose compile is given a library in
 // place of the shipped one and judges it whole, as the library's lint does: a change of the library that the lint refuses fails each
@@ -69,10 +73,11 @@ enum PathKind
 	// specRunner is a source of the spec runner, which decides what a spec-test run reads, skips and refuses: it selects the server
 	// tests of the command (addSpecRunnerTests), which the build and the chain never run and the compiler's own tests do not hold.
 	specRunner
-	// irSource is any other path of the compiler, its runtime or its library but a document, a deleted one too: it can move the
-	// optimized IR of any program, which the build and the chain never look at and the corpus's claims about the IR alone hold, so it
-	// selects every program and project of the corpus that claims its IR (addIrClaims).
-	irSource
+	// compilerSource is any other path of the compiler, its runtime or its library but a document, a deleted one too: it can move the
+	// optimized IR of any program and the verdict the checker, the resolver or the parser gives it. The build and the chain look at
+	// neither, as the compiler compiles only itself clean, and only the corpus's claims hold them, so it selects every program and
+	// project of the corpus that claims its IR, expects a diagnostic or must compile clean (addClaiming).
+	compilerSource
 	// noCase is a deleted case of any other kind, and any other path.
 	noCase
 end 'PathKind'
@@ -109,7 +114,7 @@ function classify(root String, path String) returns PathKind
 	if specName.endsWith(specExtension) and not specName.contains("/") then return PathKind.specFile
 	if path.startsWith(gateDirectory) then return PathKind.gateSource
 	if path.startsWith(specRunnerPrefix) and path.endsWith(programExtension) then return PathKind.specRunner
-	if startsWithOne(path, prefixes: suites.words(irSourceDirectories)) and not path.endsWith(documentExtension) then return PathKind.irSource
+	if startsWithOne(path, prefixes: suites.words(compilerSourceDirectories)) and not path.endsWith(documentExtension) then return PathKind.compilerSource
 	return PathKind.noCase
 end 'classify'
 
@@ -173,16 +178,16 @@ export type Selection
 	export var host as String
 	// root is the root of the repository whose files the changed paths name.
 	var root as String
-	var irClaimsAdded as bool
+	var claimingAdded as bool
 	var libraryTierAdded as bool
 
 	// of is the selection of the changed paths on the host; the list of passes as it was at the change's base and as it is now
-	// give the rows that changed, read only when the list is a changed path. irClaiming are the sources of the corpus that claim
-	// their IR (irClaimingSources), which a source of the compiler, its runtime or its library selects.
-	export static function of(root String, changed StringArray, host String, passedBefore String, passedAfter String, irClaiming StringArray) returns Selection throws sys.Failure
-		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), host: host.clone(), root: root.clone(), irClaimsAdded: false, libraryTierAdded: false}
+	// give the rows that changed, read only when the list is a changed path. claiming are the sources of the corpus that claim
+	// something of what the compiler makes of them (claimingSources), which a source of the compiler, its runtime or its library selects.
+	export static function of(root String, changed StringArray, host String, passedBefore String, passedAfter String, claiming StringArray) returns Selection throws sys.Failure
+		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), host: host.clone(), root: root.clone(), claimingAdded: false, libraryTierAdded: false}
 		for path in changed 'paths'
-			try s.add(path, passedBefore: passedBefore, passedAfter: passedAfter, irClaiming: irClaiming)
+			try s.add(path, passedBefore: passedBefore, passedAfter: passedAfter, claiming: claiming)
 		end 'paths'
 		return s
 	end 'of'
@@ -198,11 +203,11 @@ export type Selection
 			end 'before'
 			after = try sys.readText(sys.inRoot(root, path: passedListPath)) otherwise ""
 		end 'rows'
-		return try Selection.of(root, changed: changed, host: hosts.target(), passedBefore: before, passedAfter: after, irClaiming: try irClaimingFor(root, changed: changed))
+		return try Selection.of(root, changed: changed, host: hosts.target(), passedBefore: before, passedAfter: after, claiming: try claimingFor(root, changed: changed))
 	end 'make'
 
 	// add adds the cases of the path's kind, and for any path of the library, whatever its kind, the library-tier cases besides.
-	function add(mutates self, path String, passedBefore String, passedAfter String, irClaiming StringArray) throws sys.Failure
+	function add(mutates self, path String, passedBefore String, passedAfter String, claiming StringArray) throws sys.Failure
 		if path.startsWith(libraryDirectory) then self.addLibraryTierCases()
 		match classify(root, path: path) 'kind'
 			debugInfo then try self.addDebugInfo(path)
@@ -214,7 +219,7 @@ export type Selection
 			specFile then once(specFiles, path: try path.cutPrefix(specsPrefix) otherwise panic("gate: a spec file starts with its directory"))
 			passedRows then specFiles.append(try changedRowFiles(passedBefore, after: passedAfter, selected: specFiles))
 			specRunner then try self.addSpecRunnerTests()
-			irSource then try self.addIrClaims(irClaiming)
+			compilerSource then try self.addClaiming(claiming)
 			libraryTest or
 			gateSource or
 			noCase then return
@@ -240,7 +245,7 @@ export type Selection
 	// addSupportUsers adds every program of the corpus that names the support file, as a change of the program would.
 	function addSupportUsers(mutates self, supportFile String) throws sys.Failure
 		for path in try supportUsers(root, supportFile: supportFile) 'users'
-			try self.add(path, passedBefore: "", passedAfter: "", irClaiming: StringArray.create(0))
+			try self.add(path, passedBefore: "", passedAfter: "", claiming: StringArray.create(0))
 		end 'users'
 	end 'addSupportUsers'
 
@@ -263,14 +268,15 @@ export type Selection
 		once(testFiles, path: libraryTierTests)
 	end 'addLibraryTierCases'
 
-	// addIrClaims adds every source that claims its IR as a change of it would add it, once however many sources call for them.
-	function addIrClaims(mutates self, irClaiming StringArray) throws sys.Failure
-		if irClaimsAdded then return
-		irClaimsAdded = true
-		for path in irClaiming 'claiming'
-			try self.add(path, passedBefore: "", passedAfter: "", irClaiming: irClaiming)
+	// addClaiming adds every source that claims something of what the compiler makes of it as a change of it would add it, once however
+	// many sources call for them.
+	function addClaiming(mutates self, claiming StringArray) throws sys.Failure
+		if claimingAdded then return
+		claimingAdded = true
+		for path in claiming 'claiming'
+			try self.add(path, passedBefore: "", passedAfter: "", claiming: claiming)
 		end 'claiming'
-	end 'addIrClaims'
+	end 'addClaiming'
 
 	// lines are the cases, each its kind and its path.
 	export function lines() returns StringArray
@@ -284,43 +290,44 @@ export type Selection
 	end 'lines'
 end 'Selection'
 
-// irClaimingSources are the source files of the corpus that claim their IR (`// expect-ir:`), in the order of their paths. Finding them
-// reads every file of the corpus, so a gate run reads them once and hands them to its selection.
-function irClaimingSources(root String) returns StringArray throws sys.Failure
-	return try corpusSources(root, holds: function(text String) gives suites.claimsIr(text))
-end 'irClaimingSources'
+// claimingSources are the source files of the corpus that claim something of what the compiler makes of them, in the order of their
+// paths: its IR (`// expect-ir:`), a diagnostic that refuses it (`// expect-error:`, a fix case's included) or, in tests/check/, that it
+// compiles clean. Finding them reads every file of the corpus, so a gate run reads them once and hands them to its selection.
+function claimingSources(root String) returns StringArray throws sys.Failure
+	return try corpusSources(root, holds: function(path String, text String) gives path.startsWith(checkDirectory) or suites.claimsIr(text) or suites.claimsDiagnostic(text))
+end 'claimingSources'
 
 // supportUsers are the programs of the corpus that name the support file, in the order of their paths. A file of a project is none:
 // the line binds in a program of one file alone.
 function supportUsers(root String, supportFile String) returns StringArray throws sys.Failure
 	var users = StringArray.create(0)
-	for path in try corpusSources(root, holds: function(text String) gives suites.supportFilesNamed(text).contains(supportFile)) 'sources'
+	for path in try corpusSources(root, holds: function(_ String, text String) gives suites.supportFilesNamed(text).contains(supportFile)) 'sources'
 		let kind = classify(root, path: path)
 		if kind == PathKind.program or kind == PathKind.benchmark or kind == PathKind.debugInfo then users.push(path.clone())
 	end 'sources'
 	return users
 end 'supportUsers'
 
-typealias TextTest = function(String) returns bool
+typealias SourceTest = function(String, String) returns bool
 
-// corpusSources are the source files of the corpus whose text holds what holds asks, in the order of their paths.
-function corpusSources(root String, holds TextTest) returns StringArray throws sys.Failure
+// corpusSources are the programs and fix cases of the corpus whose path and text hold what holds asks, in the order of their paths.
+function corpusSources(root String, holds SourceTest) returns StringArray throws sys.Failure
 	var found = StringArray.create(0)
 	for listed in try sys.filesBelowRoot(root, dir: suites.corpusDirectory) 'files'
 		let path = FilePath.toSlash(listed)
-		if path.endsWith(programExtension) and holds(try sys.readText(sys.inRoot(root, path: path))) then found.push(path.clone())
+		if (path.endsWith(programExtension) or path.endsWith(fixExtension)) and holds(path, try sys.readText(sys.inRoot(root, path: path))) then found.push(path.clone())
 	end 'files'
 	return found
 end 'corpusSources'
 
-// irClaimingFor are the sources that claim their IR when a changed path selects them, and none when no path does, which then reads no
-// file of the corpus.
-function irClaimingFor(root String, changed StringArray) returns StringArray throws sys.Failure
+// claimingFor are the sources that claim something of what the compiler makes of them when a changed path selects them, and none when
+// no path does, which then reads no file of the corpus.
+function claimingFor(root String, changed StringArray) returns StringArray throws sys.Failure
 	for path in changed 'paths'
-		if classify(root, path: path) == PathKind.irSource then return try irClaimingSources(root)
+		if classify(root, path: path) == PathKind.compilerSource then return try claimingSources(root)
 	end 'paths'
 	return StringArray.create(0)
-end 'irClaimingFor'
+end 'claimingFor'
 
 function addLines(mutates out StringArray, kind String, paths StringArray)
 	for path in paths 'paths'

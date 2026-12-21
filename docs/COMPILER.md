@@ -503,7 +503,8 @@ landing rebased, those its rebase calls for (`rebasedPaths`, below). **The chang
 (`Selection` and `classify` in `tools/gate/check/selection.maxon`), a path being of the first row that holds it. A case is a file the
 diff itself changes, or a program that names a support file it changes: nothing else is inferred from a source file's text, and a source of the compiler, its runtime or its library is held by
 the build and the chain on the host and CI's lanes everywhere else, but for what only cases pin: the optimized IR of what it compiles,
-which only the corpus's `// expect-ir:` claims hold, the reads, skips and refusals of the spec runner, which only the server tests of
+which only the corpus's `// expect-ir:` claims hold, the verdict it gives a program, which only the corpus's `// expect-error:` lines
+and the programs of `tests/check/` hold (the build and the chain compile the compiler itself, which it accepts), the reads, skips and refusals of the spec runner, which only the server tests of
 `spec-test` pin, and the verdict of a compile that judges a library given whole, which only the library-tier cases pin:
 
 | Changed path | Runs |
@@ -518,7 +519,7 @@ which only the corpus's `// expect-ir:` claims hold, the reads, skips and refusa
 | `tools/gate/` | `gate's tests` (`maxon test tools/gate`) |
 | `maxon-bin/driver/spec*.maxon`, the spec runner | every `tests/servers/cli/spec-test-*.maxtest` but a manual one, as files of tests (`test files`) |
 | any path under `stdlib/`, whatever row it is of besides, a document and a deleted one too | the library-tier cases: every test of the spec files that hold a case with a `// --- stdlib-overlay:` section (`spec cases`), whose compile is given a library of its own and judges it whole as the library's lint does, and `tests/servers/cli/spec-test-library-tier-cases.maxtest` (`test files`); the files are a named set (`libraryTierSpecFiles`), which a gate test holds to the spec files that hold such a section, and the files of `<!-- tier: -->` cases are not among them, since those compile on the shipped library, which no lint judges there |
-| any other path under `maxon-bin/`, `runtime/` or `stdlib/` but a document (`.md`), a deleted one too | every program and project of the corpus with an `// expect-ir:` line, as a change of each selects it |
+| any other path under `maxon-bin/`, `runtime/` or `stdlib/` but a document (`.md`), a deleted one too | every program, project and fix case of the corpus, in any directory, with an `// expect-ir:` or an `// expect-error:` line, and every program of `tests/check/`, which must compile clean, as a change of each selects it |
 | a deleted case of any other kind; any other path | no case |
 
 Each case step runs its cases in one run however many there are (`test files` in one for each directory, and a run of the corpus split
@@ -598,7 +599,7 @@ decides where and how every test process starts, adds every step that runs `maxo
 tests, the gate's tests, `server tests`, `coverage tests`, the cache and `cache after a rerun`. A changed `docs/*.md` adds `samples`,
 of the changed documents alone.
 
-Left to CI and named in one line: `selftest` for a change outside `maxon-bin/`, `stdlib/` and `docs/STDLIB_REFERENCE.md`, the corpus but the changed cases, the spec step under
+Left to CI and named in one line: `selftest` for a change outside `maxon-bin/`, `stdlib/` and `docs/STDLIB_REFERENCE.md`, the corpus but the cases the change selects, the spec step under
 the interpreter and the unshared spec step and every spec file the change does not touch, the behaviours, `benchmarks compile`, the
 debug info for any other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `stdlib's tests` of every
 module the change does not touch (every module's for a change of the test runner), `server tests` (a changed file of `tests/servers/` runs through `test files`, and so do the tests of `spec-test` for a change of the spec runner; a change of the test runner runs it whole), `coverage tests` but for a change of the test runner, the generators' tests
