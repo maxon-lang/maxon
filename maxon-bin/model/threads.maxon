@@ -140,6 +140,12 @@ type FrameChain
 	static function none() returns FrameChain
 		return FrameChain.make(IrFrame.none(), waiting: IrFrames.create(0), hasFrame: false)
 	end 'none'
+
+	// heldBytes is what the frames of the chain hold of the host (IrFrame.heldBytes).
+	function heldBytes() returns Count
+		let waitingBytes = framesHeldBytes(waiting)
+		return heldSum(waitingBytes, b: cur.heldBytes()) if hasFrame else waitingBytes
+	end 'heldBytes'
 end 'FrameChain'
 
 // ParkedTable is the process's parked frame chains, each the frame chain of a stack that no thread runs on, by the stack
@@ -163,26 +169,33 @@ type ParkedTable
 		return chains.remove(sp)
 	end 'take'
 
-	// discardWithin drops every chain parked on a stack the runtime made again: at a stack pointer in [low, high).
-	function discardWithin(mutates self, low Count, high Count)
+	// discardWithin drops every chain parked on a stack the runtime made again: at a stack pointer in [low, high). It is the
+	// bytes of the host that the dropped frames held (FrameChain.heldBytes).
+	function discardWithin(mutates self, low Count, high Count) returns Count
 		var within = Counts.create(0)
 		// Every chain in the range is dropped, so the table's order serves.
 		for slot in chains.inTableOrder() 'slots'
 			let sp = chains.keyAt(slot)
 			if sp >= low and sp < high then within.push(sp)
 		end 'slots'
+		var bytes = 0 as Count
 		for sp in within 'dropped'
-			_ = chains.remove(sp)
+			match consumes chains.remove(sp) 'chain'
+				some(chain) then bytes = heldSum(bytes, b: chain.heldBytes())
+				none then panic("model: a chain parked at {sp:x} that the table does not hold")
+			end 'chain'
 		end 'dropped'
+		return bytes
 	end 'discardWithin'
 end 'ParkedTable'
 
 // SwitchIn is what a switch of stacks finds at the stack pointer of the switch record it goes to: the frame chain parked
-// there, which it resumes; a stack the runtime made, whose next return is to rt.greenStart, which starts with no frames;
-// or neither, a stack that a thread already runs on or ran off, which runs twice.
+// there, which it resumes; a stack the runtime made, whose next return is to rt.greenStart, which starts with no frames,
+// with the bytes of the host that the chains it dropped held; or neither, a stack that a thread already runs on or ran off,
+// which runs twice.
 union SwitchIn
 	resumes(chain FrameChain)
-	starts
+	starts(dropped Count)
 	runsTwice(what String)
 end 'SwitchIn'
 
@@ -214,8 +227,7 @@ function switchIn(mutates parked ParkedTable, sp Count, firstWord Count, greenSt
 	for live in liveSps 'live'
 		if stack.holds(live) then return SwitchIn.runsTwice("a start of the stack [{stack.low:x}, {stack.high:x}), which a thread runs on at {live:x}")
 	end 'live'
-	parked.discardWithin(stack.low, high: stack.high)
-	return SwitchIn.starts
+	return SwitchIn.starts(parked.discardWithin(stack.low, high: stack.high))
 end 'switchIn'
 
 // ModelThread is a thread of the process: its registers; where it runs (pc, the address of the code it runs), what it runs and

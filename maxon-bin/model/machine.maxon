@@ -59,9 +59,33 @@ type IrFrame
 	static function none() returns IrFrame
 		return IrFrame{code: 0, unit: 0, entry: 0, block: 0, at: 0, values: Words.create(0), params: Words.create(0), wordAt: project.CountList.create(0), base: 0, top: 0, callSp: 0, after: AfterCall.nothing}
 	end 'none'
+
+	// heldBytes is what the frame holds of the host: its record with the headers of its lists, and their words.
+	function heldBytes() returns Count
+		let words = heldSum(heldSum(values.count(), b: params.count()), b: wordAt.count())
+		return heldSum(frameRecordBytes, b: try words * bytesPerWord otherwise panic("model: the words of a frame past a word of bytes"))
+	end 'heldBytes'
 end 'IrFrame'
 
+// heldSum is two counts of what a run holds of the host added.
+function heldSum(a Count, b Count) returns Count
+	return try a + b otherwise panic("model: a run holds more of the host than a word counts")
+end 'heldSum'
+
+// frameRecordBytes is about what a frame of the IR holds of the host beside the words of its lists: the record, the boxes of
+// its three lists and what the allocator rounds each to.
+let frameRecordBytes = 320 as Count
+
 typealias IrFrames = Array with IrFrame
+
+// framesHeldBytes is what the frames hold of the host (IrFrame.heldBytes).
+function framesHeldBytes(frames IrFrames) returns Count
+	var bytes = 0 as Count
+	for frame in frames 'frames'
+		bytes = heldSum(bytes, b: frame.heldBytes())
+	end 'frames'
+	return bytes
+end 'framesHeldBytes'
 
 typealias Ending = Option with ModelEnd
 
@@ -133,8 +157,8 @@ end 'resultNumber'
 // Machine is the model's process: its memory, its kernel, the program's code and image, its threads (threads.maxon) and the
 // scheduler that decides which of them runs with the count of the switch points it was asked at, the frame chains of the
 // stacks that no thread runs on, the signals pending for the process that every thread blocks, the running thread's count of
-// steps when its slice began (sliceFrom), and how the run ended once it has. Once it has ended, nothing it does changes the
-// outcome.
+// steps when its slice began (sliceFrom), the bytes of the host that the frames of the IR of every thread and parked chain
+// hold (framesHeld), and how the run ended once it has. Once it has ended, nothing it does changes the outcome.
 type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var memory as Memory
 	var kernel as Kernel
@@ -153,13 +177,14 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var nextDue as Deadline
 	var waitsBegun as Count
 	var sliceFrom as Count
+	var framesHeld as Count
 
 	// make is the process at its start: its main thread at the entry stub, with the process's id.
 	static function make(consumes memory Memory, consumes kernel Kernel, consumes program ProgramIndex, consumes linked backend.Linked, consumes scheduler Scheduler, pc Count, limit Count) returns Machine
 		var threads = ThreadSlots.create(0)
 		threads.push(ModelThread.vacant())
 		let main = ModelThread.make(modelProcessId, pc: pc, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)))
-		return Machine{memory: memory, kernel: kernel, program: program, linked: linked, thread: main, threads: threads, current: mainThread, parked: ParkedTable.new(), scheduler: scheduler, switchPoints: 0, sharedPending: 0, ending: Option.none, retired: 0, limit: limit, nextDue: Deadline.none, waitsBegun: 0, sliceFrom: 0}
+		return Machine{memory: memory, kernel: kernel, program: program, linked: linked, thread: main, threads: threads, current: mainThread, parked: ParkedTable.new(), scheduler: scheduler, switchPoints: 0, sharedPending: 0, ending: Option.none, retired: 0, limit: limit, nextDue: Deadline.none, waitsBegun: 0, sliceFrom: 0, framesHeld: 0}
 	end 'make'
 
 	function ended() returns bool
@@ -194,7 +219,30 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		thread.steps = try thread.steps + 1 otherwise panic("model: more steps than a word counts")
 		retired = try retired + 1 otherwise panic("model: more steps than a word counts")
 		if retired > limit then self.finish(ModelEnd.found(interp.OracleFailure.make(interp.Oracle.livelock, found: "more than {limit} steps, the last in {self.placeName()}, block {self.placeAt()}")))
+		if self.heldBytes() > heldBound then self.gap(GapKind.memory, what: "more than {heldBound} bytes of the host, {memory.heldBytes()} of memory's pages, {framesHeld} of the frames of the IR and {self.outputBytes()} of the output kept")
 	end 'stepped'
+
+	// heldBytes is what the process holds of the host: the pages of its memory, the frames of the IR of its threads and of the
+	// stacks no thread runs on, and what it wrote to its standard output and standard error, which the outcome keeps.
+	function heldBytes() returns Count
+		return heldSum(heldSum(memory.heldBytes(), b: framesHeld), b: self.outputBytes())
+	end 'heldBytes'
+
+	function outputBytes() returns Count
+		return heldSum(kernel.stdout.count(), b: kernel.stderr.count())
+	end 'outputBytes'
+
+	// framesDropped takes the bytes of frames of the IR that the process no longer holds off what it holds.
+	function framesDropped(mutates self, bytes Count)
+		framesHeld = try framesHeld - bytes otherwise panic("model: more bytes of frames dropped than were held")
+	end 'framesDropped'
+
+	// startStack gives the running thread a stack the runtime made, with no frames, where the switch to it dropped frames that
+	// held dropped bytes.
+	function startStack(mutates self, dropped Count)
+		self.framesDropped(dropped)
+		thread.giveChain(FrameChain.none())
+	end 'startStack'
 
 	function placeName() returns String
 		return match thread.running 'running'
@@ -589,6 +637,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		end 'params'
 		thread.cur.params = params
 		thread.cur.wordAt = wordAt
+		framesHeld = heldSum(framesHeld, b: thread.cur.heldBytes())
 		for (slot, kind) in f.slots.enumerated() 'slots'
 			if not ir.owning(kind) then continue 'slots'
 			self.storeWord(self.slotAddress(slot as Count), value: 0)
@@ -737,6 +786,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		let returnTo = self.pop()
 		thread.pc = returnTo
 		thread.inFrame = false
+		self.framesDropped(thread.cur.heldBytes())
 		if thread.waiting.isEmpty() 'last'
 			thread.cur = IrFrame.none()
 			thread.hasFrame = false
