@@ -1104,6 +1104,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-21 | 4f290dab | An HTTP handler reads its connection's TLS security: HttpExchange.security() | 310069 | 3486 | 3582 | 3578 | 13442348 | 1280.7 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1770 | 87358 | 2.5 | 4.8 | 0.9 | 6418 | 0.1 |
 | 2026-12-21 | a2f3f035 | A debugger's wait for a program that stops often ends at its deadline | 310073 | 4887 | 5271 | 5047 | 13829988 | 1270.7 | 1322.6 | desky x64-windows |  | 2728 | 87448 | 1.3 | 1.4 | 1.6 | 10938 | 1.5 |
 | 2026-12-21 | 53262fb6 | A program that WSL could not start is a run that did not start | 310143 | 4677 | 5090 | 4997 | 13836132 | 1262.1 | 1314.4 | desky x64-windows |  | 2727 | 87528 | 2.9 | 3.6 | 0.5 | 10671 | 3.3 |
+| 2026-12-21 | dea1b145 | Self in an extension over an integer converts with try self as | 310072 | 3382 | 3610 | 4424 | 13443244 | 1275.9 | — | joyces-macbook-pro.local arm64-macos | busy machine | 10216 | 87391 | 39.9 | 57.6 | 0.7 | 9704 | 106.6 |
 
 ## Growth with the size of a program
 
@@ -1366,6 +1367,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-21 | 4f290dab | joyces-macbook-pro.local arm64-macos | 6 | 70367647 | 10406.0 | 5620 | 1131.6 | 2.025 | 2.21 | 1.91 | — | 52183738 | 2.031 |
 | 2026-12-21 | a2f3f035 | desky x64-windows | 6 | 70755638 | 10379.0 | 8968 | 1131.0 | 2.025 | 2.30 | 1.93 | — | 52186292 | 2.031 |
 | 2026-12-21 | 53262fb6 | desky x64-windows | 6 | 70768778 | 10386.1 | 8625 | 1116.0 | 2.025 | 2.04 | 1.83 | — | 52189641 | 2.031 |
+| 2026-12-21 | dea1b145 | joyces-macbook-pro.local arm64-macos | 6 | 70369812 | 10407.9 | 10005 | 1061.6 | 2.025 | 1.91 | 1.86 | — | 52184302 | 2.031 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
