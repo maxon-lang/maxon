@@ -1088,6 +1088,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-20 | 4e185e8c | The machine model runs the runtime's threads, and fuzz --scheduler searches their schedules (#774 T2) | 306511 | 4417 | 4576 | 4376 | 13231788 | 1265.3 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1897 | 86733 | 6.2 | 6.7 | 1.5 | 7460 | 5.9 |
 | 2026-12-20 | 7bc042c6 | A value that cannot be dropped is never lost by a cancel, a drop or a conformance | 307038 | 7233 | 8727 | 10032 | 13630692 | 1244.1 | 1297.2 | eric-pc x64-windows | busy machine | 3711 | 86806 | 30.2 | 135.8 | 2.9 | 15996 | 8.5 |
 | 2026-12-20 | 9dc19d7e | A model run on a Windows host gets the host's search path as a Linux program reads it | 307069 | 3464 | 3536 | 3625 | 13248812 | 1268.0 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1722 | 86749 | 5.4 | 8.1 | 1.3 | 6221 | 1.5 |
+| 2026-12-21 | 0dc22619 | A binding two modules' conformances give is chosen by the program or refused | 307347 | 7121 | 7056 | 7679 | 13665468 | 1218.3 | — | cloud x64-linux |  | 3704 | 86806 | 11.7 | 20.5 | 2.0 | 15062 | 4.2 |
 
 ## Growth with the size of a program
 
@@ -1334,6 +1335,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-20 | 4e185e8c | joyces-macbook-pro.local arm64-macos | 6 | 69005023 | 10368.7 | 5829 | 1131.4 | 2.026 | 2.18 | 1.89 | — | 51130991 | 2.032 |
 | 2026-12-20 | 7bc042c6 | eric-pc x64-windows | 6 | 69398261 | 10349.2 | 12625 | 1124.3 | 2.025 | 1.35 | 1.58 | — | 51139740 | 2.032 |
 | 2026-12-20 | 9dc19d7e | joyces-macbook-pro.local arm64-macos | 6 | 69012247 | 10368.9 | 5643 | 1133.4 | 2.026 | 2.21 | 1.92 | — | 51134452 | 2.032 |
+| 2026-12-21 | 0dc22619 | cloud x64-linux | 6 | 69309740 | 10326.8 | 11697 | 1124.8 | 2.025 | 1.65 | 1.73 | — | 51166589 | 2.032 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
