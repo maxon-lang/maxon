@@ -231,6 +231,11 @@ type MacosHost implements DebugHost
 		return Option.none
 	end 'threadBase'
 
+	// inSystemCall is false: a macOS program calls the system through libSystem, whose code is outside the image.
+	function inSystemCall(thread Count) returns bool
+		return false
+	end 'inSystemCall'
+
 	// readMemory is count bytes of the program's memory at an address, or none.
 	function readMemory(address Count, count Count) returns Option with ByteArray
 		let from = address as DebuggeeAddress
@@ -240,7 +245,7 @@ type MacosHost implements DebugHost
 	end 'readMemory'
 
 	// writeMemory writes over the program's code, a trap or its put-back bytes, or its data, a green thread's hold.
-	function writeMemory(address Count, bytes ByteArray) returns bool
+	function writeMemory(mutates self, address Count, bytes ByteArray) returns bool
 		let at = address as DebuggeeAddress
 		try task.writeCode(at, content: bytes) otherwise return false
 		return true
@@ -279,7 +284,7 @@ type MacosHost implements DebugHost
 
 	// setTrapFlag arms or disarms a thread's single step (mdscr_el1.SS), which stays armed until disarmed: the host disarms it
 	// when the step ends, as the engine expects of a step that ends by itself.
-	function setTrapFlag(thread Count, armed bool) returns bool
+	function setTrapFlag(mutates self, thread Count, armed bool) returns bool
 		for t in threads 'threads'
 			if t.id == thread 'found'
 				try task.setSingleStep(t.thread, stepping: armed) otherwise return false
@@ -351,10 +356,8 @@ type MacosHost implements DebugHost
 		while true 'slices'
 			let raised = task.receive(eventSliceMs as DebuggeeWaitMs)
 			if raised.isSome() then return self.stopped(raised.unwrap())
-			child.pumpOutput(true, pace: PumpPace.waiting)
-			let code = child.exitPolled()
-			if code.isSome() then return HostEvent.exited(code.unwrap())
-			if Clock.remainingMs(started, deadlineMs: budgetMs as DurationMs) == 0 then return HostEvent.timedOut
+			let quiet = child.quietSlice(true, started: started, budgetMs: budgetMs)
+			if quiet.isSome() then return quiet.unwrap()
 			if closed then sleep(eventSliceMs as Milliseconds)
 		end 'slices'
 		panic("debugger: the sliced wait ended")
@@ -475,7 +478,7 @@ type MacosHost implements DebugHost
 
 	// breakpointOrStep is a brk the thread stands on, whose address the exception names, or the end of its single step, which
 	// names none and is disarmed.
-	function breakpointOrStep(id Count, subcode Count, pc Count) returns HostEvent
+	function breakpointOrStep(mutates self, id Count, subcode Count, pc Count) returns HostEvent
 		if subcode != 0 then return HostEvent.breakpoint(id, address: subcode)
 		_ = self.setTrapFlag(id, armed: false)
 		return HostEvent.singleStep(id, address: pc)

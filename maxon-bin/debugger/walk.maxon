@@ -30,21 +30,54 @@ end 'ImageCode'
 
 let tsdSlotBytes = wordBytes
 
-// Linux has no slot: its threads reach their context through the thread register.
-function contextSlot(system ast.TargetSystem, base Count, key Count) returns Count
-	return match system 'system'
-		windows gives plus(base, by: plus(target.tebTlsSlotsOffset, by: key))
-		macos gives plus(base, by: try key * tsdSlotBytes otherwise panic("debugger: a thread-local key past memory"))
-		linux gives panic("debugger: a Linux thread's context is in no slot that a thread base and a key place")
-	end 'system'
-end 'contextSlot'
+// ContextRoute is how a thread's context is found from its base, the thread register's: through the thread-local slot that the
+// key the image holds at keyOffset names, among a Windows TEB's inline slots or in a macOS thread's TSD array; in the slot that
+// an x64 Linux thread's fs points at; or as an arm64 Linux thread's tpidr_el0 itself (the entry stubs, entry_linux and
+// entry_arm64, make them so).
+union ContextRoute
+	tebSlot(keyOffset Count)
+	tsdSlot(keyOffset Count)
+	baseSlot
+	base
 
-function threadContextAt(memory M, system ast.TargetSystem, base Option with Count, keyAt Count) uses M returns Count where M implements ProgramMemory
-	return match base 'base'
-		some(b) gives memory.knownWord(contextSlot(system, base: b, key: memory.knownWord(keyAt)))
-		none gives 0
-	end 'base'
-end 'threadContextAt'
+	// of is the route of a sidecar's program, none for a Windows or macOS one whose sidecar lacks the key's global.
+	static function of(reader mxdbg.MxdbgReader) returns Option with ContextRoute
+		let target = programTarget(reader)
+		let keyOffset = match consumes reader.globalNamed(tlsOffsetGlobal) 'key'
+			some(g) gives Option.some(g.imageOffset)
+			none gives Option.none as Option with Count
+		end 'key'
+		return match target.system 'system'
+			windows gives keyed(keyOffset, macos: false)
+			macos gives keyed(keyOffset, macos: true)
+			linux gives match target.arch 'arch'
+				x64 gives Option.some(ContextRoute.baseSlot)
+				arm64 gives Option.some(ContextRoute.base)
+			end 'arch'
+		end 'system'
+	end 'of'
+
+	// contextAt is the context of a thread of the program whose image is at imageBase, by the thread's base, 0 for a thread that
+	// has no base or no context yet.
+	function contextAt(memory M, base Option with Count, imageBase Count) uses M returns Count where M implements ProgramMemory
+		if not base.isSome() then return 0
+		let at = base.clone().unwrap()
+		return match self 'route'
+			tebSlot(keyOffset) gives memory.knownWord(plus(at, by: plus(target.tebTlsSlotsOffset, by: memory.knownWord(plus(imageBase, by: keyOffset)))))
+			tsdSlot(keyOffset) gives memory.knownWord(plus(at, by: try memory.knownWord(plus(imageBase, by: keyOffset)) * tsdSlotBytes otherwise panic("debugger: a thread-local key past memory")))
+			baseSlot gives memory.knownWord(at)
+			base gives at
+		end 'route'
+	end 'contextAt'
+end 'ContextRoute'
+
+// keyed is the route of a Windows or macOS program through the key at keyOffset, none where the sidecar names no key.
+function keyed(consumes keyOffset Option with Count, macos bool) returns Option with ContextRoute
+	return match consumes keyOffset 'key'
+		some(k) gives Option.some(ContextRoute.tsdSlot(k) if macos else ContextRoute.tebSlot(k))
+		none gives Option.none
+	end 'key'
+end 'keyed'
 
 type SystemRecord
 	var at as Count
@@ -147,7 +180,8 @@ type FrameWalk
 	var arch as ast.TargetArch
 	var system as ast.TargetSystem
 	var textBase as Count
-	var keyAt as Option with Count
+	var imageBase as Count
+	var route as Option with ContextRoute
 	var record as Option with SystemRecord
 
 	// textRvaOf is where the sidecar places the image's code from its base, at the base where it places none.
@@ -160,11 +194,7 @@ type FrameWalk
 
 	static function of(reader mxdbg.MxdbgReader, imageBase Count, textRva Count) returns FrameWalk
 		let target = programTarget(reader)
-		let keyAt = match consumes reader.globalNamed(tlsOffsetGlobal) 'key'
-			some(g) gives Option.some(plus(imageBase, by: g.imageOffset))
-			none gives Option.none as Option with Count
-		end 'key'
-		return FrameWalk{arch: target.arch, system: target.system, textBase: plus(imageBase, by: textRva), keyAt: keyAt, record: SystemRecord.read(reader)}
+		return FrameWalk{arch: target.arch, system: target.system, textBase: plus(imageBase, by: textRva), imageBase: imageBase, route: ContextRoute.of(reader), record: SystemRecord.read(reader)}
 	end 'of'
 
 	// Every walk ends at its entry, rt.entry, rt.threadStart or a green thread's rt.greenStart: on Windows and macOS the
@@ -186,10 +216,10 @@ type FrameWalk
 	end 'frames'
 
 	function contextOf(memory M, base Option with Count) uses M returns Count where M implements ProgramMemory
-		return match keyAt 'key'
-			some(at) gives threadContextAt(memory, system: system, base: base, keyAt: at)
+		return match route 'route'
+			some(r) gives r.contextAt(memory, base: base, imageBase: imageBase)
 			none gives 0
-		end 'key'
+		end 'route'
 	end 'contextOf'
 
 	// A seed outside the program's code is in a call into the system's: its system record names the call, and without one (a call

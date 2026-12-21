@@ -814,6 +814,9 @@ end 'stopProcess'
 	end 'traceGeneralOffsets'
 
 	let TraceGeneralRegisterCount = 32
+
+	// NT_ARM_TLS is the register set of tpidr_el0, the thread pointer, one word.
+	let NoteThreadPointer = 0x401
 #else
 	let GeneralBlockBytes = 216 as ScratchBytes
 
@@ -833,6 +836,9 @@ end 'stopProcess'
 	export function traceGeneralOffsets() returns RegisterWordArray
 		return [80, 88, 96, 40, 152, 32, 104, 112, 72, 64, 56, 48, 24, 16, 8, 0]
 	end 'traceGeneralOffsets'
+
+	// user_regs_struct holds fs_base, the thread pointer, after the general registers, rip, the flags and the segments.
+	let TraceThreadPointerOffset = 168
 #endif
 
 // TraceVectorBytes is how far apart the vector block holds two vector registers, each whole.
@@ -843,6 +849,14 @@ let TraceScratchBytes = 0x1000 as ScratchBytes
 let SigInfoBlockBytes = 128
 
 let SigInfoCodeOffset = 8
+
+// A fault's siginfo holds si_addr after si_signo, si_errno and si_code, padded to a word.
+let SigInfoAddressOffset = 16
+
+// si_code is a signed 32-bit word, which the scratch holds in the low half of its word.
+let SignedDwordLimit = 0x80000000
+
+let DwordSpan = 0x100000000
 
 let TraceRegsSlot = 0 as ScratchOffset
 
@@ -863,6 +877,8 @@ let TraceEventMessageSlot = (TraceReadCountSlot + WordBytes) as ScratchOffset
 let TraceSigInfoSlot = (TraceEventMessageSlot + WordBytes) as ScratchOffset
 
 let TraceSigInfoCodeSlot = (TraceSigInfoSlot + SigInfoCodeOffset) as ScratchOffset
+
+let TraceSigInfoAddressSlot = (TraceSigInfoSlot + SigInfoAddressOffset) as ScratchOffset
 
 let TraceTransferSlot = (TraceSigInfoSlot + SigInfoBlockBytes) as ScratchOffset
 
@@ -1049,6 +1065,21 @@ public enum TraceProcessState
 	traceStopped
 end 'TraceProcessState'
 
+/// The signal a traced thread stands at a stop of, as the kernel gives it to the thread's handler: its number, its `si_code`
+/// (who or what sent it: `0` for `kill`, a negative code for `tgkill` and the like, a positive one for a fault the kernel
+/// raised), and its `si_addr`, the address a fault was at, which only a fault's code gives a meaning.
+public type TraceSignal
+	public let signal as DebuggeeSignal
+	public let code as TraceSignalCode
+	public let address as RegisterWord
+
+	static function make(signal DebuggeeSignal, code TraceSignalCode, address RegisterWord) returns TraceSignal
+		return Self{signal: signal, code: code, address: address}
+	end 'make'
+end 'TraceSignal'
+
+public typealias TraceSignalCode = int(i32.min to i32.max)
+
 public union TraceWaitTarget
 	process(id DebuggeeProcessId)
 	thread(id DebuggeeThreadId)
@@ -1171,6 +1202,28 @@ public type ProcessTrace
 		if not self.signalInfoRead(thread) then return false
 		return (self.scratch.word(TraceSigInfoCodeSlot) and LowDwordMask) == SignalCodeSentByKill
 	end 'signalWasSentByKill'
+
+	/// The signal of the stop `thread` stands at (at an event's stop, `SIGTRAP` with the event above the low byte of its
+	/// code). Throws `unreadable` for a thread this tracer does not hold stopped.
+	public function stopSignal(thread DebuggeeThreadId) returns TraceSignal throws DebuggeeError
+		if not self.signalInfoRead(thread) then throw DebuggeeError.unreadable
+		let low = self.scratch.word(TraceSigInfoCodeSlot) and LowDwordMask
+		let code = (low - DwordSpan if low >= SignedDwordLimit else low) as TraceSignalCode
+		let signal = try (self.scratch.word(TraceSigInfoSlot) and LowDwordMask) as DebuggeeSignal otherwise throw DebuggeeError.unreadable
+		return TraceSignal.make(signal, code: code, address: self.scratch.word(TraceSigInfoAddressSlot))
+	end 'stopSignal'
+
+	/// The thread pointer of a stopped `thread`: x64's `fs_base`, arm64's `tpidr_el0`. Throws `unreadable` for a thread
+	/// this tracer does not hold stopped.
+	public function threadPointer(thread DebuggeeThreadId) returns RegisterWord throws DebuggeeError
+		#if arch(arm64)
+			if not ptraceRequest(PtraceGetRegSet, thread: thread, address: NoteThreadPointer, data: self.described(TraceRegsSlot, length: WordBytes as ScratchBytes)) then throw DebuggeeError.unreadable
+			return self.scratch.word(TraceRegsSlot)
+		#else
+			if not self.generalBlockMoved(thread, writing: false) then throw DebuggeeError.unreadable
+			return self.generalRegister(TraceThreadPointerOffset as ScratchOffset)
+		#endif
+	end 'threadPointer'
 
 	export function signalAwaitingDelivery(thread DebuggeeThreadId) returns DebuggeeSignal
 		self.scratch.setWord(TraceSigInfoCodeSlot, value: 0)

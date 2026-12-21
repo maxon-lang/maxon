@@ -88,27 +88,26 @@ end 'lackedFigure'
 
 // StackGuards are what a host holds a memory fault to, to tell a stack overflow from another fault as the program's own
 // fault handler does (target.isStackOverflow): the paths to the guards of the stacks a thread knows, by the figures of the
-// program's sidecar, its system, and where the image holds the key of a thread's context slot (g.tlsOffset).
+// program's sidecar, and the route to a thread's context (ContextRoute).
 type StackGuards
 	var paths as target.GuardPaths
-	var system as ast.TargetSystem
-	var keyOffset as Count
+	var route as ContextRoute
 
-	// read is the guards a sidecar describes, none for a sidecar that lacks a figure of them or the key's global.
+	// read is the guards a sidecar describes, none for a sidecar that lacks a figure of them or the route to a context.
 	static function read(reader mxdbg.MxdbgReader) returns Option with StackGuards
 		var lacks = false
 		let paths = target.stackGuardPaths(figureOf(reader, name: mxdbg.ContextStackGuardOffsetFigureName, lacks: lacks), contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), greenStack: figureOf(reader, name: mxdbg.GreenStackOffsetFigureName, lacks: lacks), pooledStackLow: figureOf(reader, name: mxdbg.PooledStackLowOffsetFigureName, lacks: lacks))
 		if lacks then return Option.none
-		return match consumes reader.globalNamed(tlsOffsetGlobal) 'key'
-			some(g) gives Option.some(StackGuards{paths: paths, system: programTarget(reader).system, keyOffset: g.imageOffset})
+		return match consumes ContextRoute.of(reader) 'route'
+			some(r) gives Option.some(StackGuards{paths: paths, route: r})
 			none gives Option.none
-		end 'key'
+		end 'route'
 	end 'read'
 
 	// isOverflow is whether a memory fault of a thread of the stopped program, at an address with its stack pointer at
 	// stackPointer, is a stack overflow.
 	function isOverflow(host H, thread Count, address Count, stackPointer Count) uses H returns bool where H implements DebugHost
-		let context = threadContextAt(host, system: system, base: host.threadBase(thread), keyAt: plus(host.imageBase(), by: keyOffset))
+		let context = route.contextAt(host, base: host.threadBase(thread), imageBase: host.imageBase())
 		var guards = project.CountList.create(0)
 		if context != 0 'context'
 			for path in paths 'paths'
@@ -292,8 +291,9 @@ function placeOfFrames(reader mxdbg.MxdbgReader, textBase Count, frames Physical
 	return Option.some(ThreadPlace.make(innermost.functionName.clone(), file: innermost.file, line: innermost.line, runtime: not program.isSome()))
 end 'placeOfFrames'
 
-// osStand is where an OS thread stands: the place of its frames, and whether its registers stand outside the image, in a
-// system call whose program frame the thread's system record names, a thread whose registers cannot be read standing nowhere.
+// osStand is where an OS thread stands: the place of its frames, and whether it is in a system call, its registers outside the image
+// (the call's program frame the thread's system record names) or in a call its own code made (DebugHost.inSystemCall), a thread
+// whose registers cannot be read standing nowhere.
 function osStand(engine DebugEngine with H, thread Count, hidden Count) uses H returns ThreadStand where H implements DebugHost
 	return match consumes engine.host.registers(thread) 'read'
 		some(r) gives osStandAt(engine, thread: thread, seed: contextSeed(r), hidden: hidden)
@@ -302,7 +302,7 @@ function osStand(engine DebugEngine with H, thread Count, hidden Count) uses H r
 end 'osStand'
 
 function osStandAt(engine DebugEngine with H, thread Count, seed PhysicalFrame, hidden Count) uses H returns ThreadStand where H implements DebugHost
-	return ThreadStand.make(placeOfFrames(engine.reader, textBase: engine.frameWalk.textBase, frames: engine.framesFrom(seed, of: thread), hidden: hidden), system: not engine.frameWalk.inProgramCode(engine, frame: seed))
+	return ThreadStand.make(placeOfFrames(engine.reader, textBase: engine.frameWalk.textBase, frames: engine.framesFrom(seed, of: thread), hidden: hidden), system: not engine.frameWalk.inProgramCode(engine, frame: seed) or engine.host.inSystemCall(thread))
 end 'osStandAt'
 
 // greenStand is where a green thread stands: an OS thread's that runs it, else the frames of its switch record.
@@ -461,7 +461,7 @@ end 'selectionOf'
 // changeHold holds or lets go a green thread, a debugger's write into its record and the scheduler's count, while every
 // thread of the program is stopped: one an OS thread runs cannot be held, since execute checks the hold only before it runs
 // a green thread, and a second hold of a held one counts once.
-function changeHold(engine DebugEngine with H, id Count, holding bool) uses H returns GreenAnswer where H implements DebugHost
+function changeHold(mutates engine DebugEngine with H, id Count, holding bool) uses H returns GreenAnswer where H implements DebugHost
 	let action = GreenAction.park if holding else GreenAction.resume
 	let done = heldResult if holding else releasedResult
 	return match consumes lookupGreen(engine, id: id) 'lookup'
@@ -470,7 +470,7 @@ function changeHold(engine DebugEngine with H, id Count, holding bool) uses H re
 	end 'lookup'
 end 'changeHold'
 
-function holdAnswer(engine DebugEngine with H, threads ProgramThreads, record GreenRecord, action GreenAction, done String) uses H returns GreenAnswer where H implements DebugHost
+function holdAnswer(mutates engine DebugEngine with H, threads ProgramThreads, record GreenRecord, action GreenAction, done String) uses H returns GreenAnswer where H implements DebugHost
 	let layout = threads.layout.clone()
 	let holding = action == GreenAction.park
 	let isHeld = record.hold == layout.held
@@ -482,35 +482,49 @@ function holdAnswer(engine DebugEngine with H, threads ProgramThreads, record Gr
 	let holds = engine.host.knownWord(plus(threads.scheduler, by: layout.holds))
 	let counted = plus(holds, by: 1) if holding else minus(holds, by: 1)
 	let marked = layout.held if holding else layout.notHeld
-	if not writeWord(engine, address: plus(record.address, by: layout.hold), value: marked) or not writeWord(engine, address: plus(threads.scheduler, by: layout.holds), value: counted) 'unwritable'
+	if not writeWord(engine.host, address: plus(record.address, by: layout.hold), value: marked) or not writeWord(engine.host, address: plus(threads.scheduler, by: layout.holds), value: counted) 'unwritable'
 		return GreenAnswer.make(action, id: Option.some(record.id), result: refusedAction, reason: unwritableReason)
 	end 'unwritable'
 	return GreenAnswer.make(action, id: Option.some(record.id), result: done.clone(), reason: "")
 end 'holdAnswer'
 
-// liftEveryHold lets go every green thread a debugger holds, by the scheduler's list, and sets the count to 0, before the
-// session lets the program go.
-function liftEveryHold(engine DebugEngine with H) uses H where H implements DebugHost
+// WordWrite is a word a debugger writes into the program's memory, at an address.
+type WordWrite
+	var address as Count
+	var value as Count
+
+	static function make(address Count, value Count) returns WordWrite
+		return WordWrite{address: address, value: value}
+	end 'make'
+end 'WordWrite'
+
+typealias WordWrites = Array with WordWrite
+
+// holdLifts are the writes that let go every green thread a debugger holds, by the scheduler's list, and set the count to 0,
+// before the session lets the program go (DebugEngine.liftHolds).
+function holdLifts(engine DebugEngine with H) uses H returns WordWrites where H implements DebugHost
+	var writes = WordWrites.create(0)
 	let read = programThreads(engine)
-	if not read.isSome() then return
+	if not read.isSome() then return writes
 	let threads = read.unwrap()
-	if threads.scheduler == 0 then return
+	if threads.scheduler == 0 then return writes
 	let layout = threads.layout
 	var at = engine.host.knownWord(plus(threads.scheduler, by: layout.allGreens))
 	while at != 0 'records'
-		if engine.host.knownWord(plus(at, by: layout.hold)) == layout.held then _ = writeWord(engine, address: plus(at, by: layout.hold), value: layout.notHeld)
+		if engine.host.knownWord(plus(at, by: layout.hold)) == layout.held then writes.push(WordWrite.make(plus(at, by: layout.hold), value: layout.notHeld))
 		at = engine.host.knownWord(plus(at, by: layout.allNext))
 	end 'records'
-	_ = writeWord(engine, address: plus(threads.scheduler, by: layout.holds), value: 0)
-end 'liftEveryHold'
+	writes.push(WordWrite.make(plus(threads.scheduler, by: layout.holds), value: 0))
+	return writes
+end 'holdLifts'
 
-function writeWord(engine DebugEngine with H, address Count, value Count) uses H returns bool where H implements DebugHost
+function writeWord(mutates host H, address Count, value Count) uses H returns bool where H implements DebugHost
 	var bytes = ByteArray.create(0)
 	for i in 0 upto wordBytes 'zero'
 		bytes.push(0)
 	end 'zero'
 	putWord(bytes, at: 0, value: value)
-	return engine.host.writeMemory(address, bytes: bytes)
+	return host.writeMemory(address, bytes: bytes)
 end 'writeWord'
 
 // The results of a green-thread command, maxon's.

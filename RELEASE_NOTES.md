@@ -804,6 +804,12 @@ release's version as its heading when the release is cut.
   its methods to the instances whose type arguments meet it.
   Fix: extend the generic type by its name (`extension Array`).
 
+### Added
+
+- The debugger runs on x64 and arm64 Linux, through `ptrace`: `maxon debug`, `maxon dap` and the MCP `debug_*` tools start a
+  program under it, as they do on x64 Windows and arm64 macOS, and `StreamingSubprocess.spawnTraceable` with `traced` starts a
+  child that stops at its `execve` under the calling thread's trace, where it threw `spawnFailed` on Linux.
+
 ### Fixed
 
 - A call of another module's generic with `Box with Meter`, or `Array with Meter`, whose conformance holds where `Meter`

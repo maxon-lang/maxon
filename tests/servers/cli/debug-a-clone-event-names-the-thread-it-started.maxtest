@@ -1,0 +1,91 @@
+let CloneNamedCaseLabel = "cli-debug-a-clone-event-names-the-thread-it-started"
+
+let CloneNamedDeadlineMs = 30000 as DurationMs
+
+let CloneNamedSliceMs = 50 as DebuggeeWaitMs
+
+let TracerPidFieldName = "TracerPid:"
+
+let NoTracer = "0"
+
+#if os(Linux)
+	typealias StoppedThreads = Array with DebuggeeThreadId
+
+	// CloneWatch is what a case learns from the stops of a traced program: the thread its first clone event named, and every thread
+	// that reported a stop of its own. The kernel orders a new thread's first stop and its parent's clone event in no way: the first
+	// stop is often reported before the event that names its thread.
+	type CloneWatch
+		var configured as bool
+		var born as bool
+		var child as DebuggeeThreadId
+		var parent as DebuggeeThreadId
+		var tracerAtBirth as String
+		var tracerOfParent as String
+		var stoppedThreads as StoppedThreads
+
+		static function create() returns CloneWatch
+			return Self{configured: false, born: false, child: 0, parent: 0, tracerAtBirth: "", tracerOfParent: "", stoppedThreads: StoppedThreads.create(0)}
+		end 'create'
+
+		function complete() returns bool
+			return self.born and self.stoppedThreads.contains(self.child)
+		end 'complete'
+
+		function absorb(mutates self, trace ProcessTrace, report TraceReport, process DebuggeeProcessId)
+			match report 'which'
+				nothing or
+				exited or
+				killed then return
+				stopped(thread, _, event) then self.stoppedAt(trace, thread: thread, event: event, process: process)
+			end 'which'
+		end 'absorb'
+
+		function stoppedAt(mutates self, trace ProcessTrace, thread DebuggeeThreadId, event TraceEvent, process DebuggeeProcessId)
+			if not self.configured 'theExecStop'
+				_ = trace.configure(process)
+				self.configured = true
+			end 'theExecStop'
+			if event == TraceEvent.cloneEvent and not self.born then self.noteBirth(trace, parentThread: thread, process: process)
+			if event != TraceEvent.cloneEvent and not self.stoppedThreads.contains(thread) then self.stoppedThreads.push(thread)
+			_ = trace.resume(thread, signal: TraceeNoSignal, stepping: false)
+		end 'stoppedAt'
+
+		function noteBirth(mutates self, trace ProcessTrace, parentThread DebuggeeThreadId, process DebuggeeProcessId)
+			self.child = try trace.cloneChild(parentThread) otherwise (e) 'noMessage'
+				panic("the kernel gave no event message for the clone thread {parentThread} reported ({e})")
+			end 'noMessage'
+			self.parent = parentThread
+			self.born = true
+			self.tracerAtBirth = tracerOf(process, thread: self.child)
+			self.tracerOfParent = tracerOf(process, thread: parentThread)
+		end 'noteBirth'
+	end 'CloneWatch'
+
+	function tracerOf(process DebuggeeProcessId, thread DebuggeeThreadId) returns String
+		let path = try FilePath.from("/proc/{process}/task/{thread}/status") otherwise panic("the status path of thread {thread} is not spellable")
+		let text = try File.readText(path) otherwise return "(thread {thread} has no status file)"
+		for line in text.split("\n") 'eachField'
+			if line.startsWith(TracerPidFieldName) then return line.replace(TracerPidFieldName, with: "").trim().clone()
+		end 'eachField'
+		return "(thread {thread} status has no {TracerPidFieldName} field)"
+	end 'tracerOf'
+#endif
+
+test 'a clone event names the thread it started, and the kernel already traces that thread'
+	#if os(Linux)
+		var tracee = unservicedTracee(CloneNamedCaseLabel)
+		var watch = CloneWatch.create()
+		let started = Clock.nowMs()
+		while Clock.elapsedMs(started) < CloneNamedDeadlineMs and not watch.complete() 'untilTheChildReports'
+			let report = tracee.trace.wait(CloneNamedSliceMs, target: TraceWaitTarget.process(tracee.pid as DebuggeeProcessId))
+			watch.absorb(tracee.trace, report: report, process: tracee.pid as DebuggeeProcessId)
+		end 'untilTheChildReports'
+		let treeEnd = tracee.release()
+		try expectTreeEnded(treeEnd)
+		try Expect.isTrue(watch.born, message: "the traced program starts a thread of its own, and the kernel reports that as a clone event on its parent; none arrived within {CloneNamedDeadlineMs} ms.")
+		try Expect.notEqual(watch.child, expected: watch.parent, message: "THE CLONE EVENT'S MESSAGE IS THE NEW THREAD'S ID, NOT THE PARENT'S.")
+		try Expect.notEqual(watch.tracerOfParent, expected: NoTracer, message: "the program was not being traced, so the comparison below says nothing.")
+		try Expect.equal(watch.tracerAtBirth, expected: watch.tracerOfParent, message: "THE KERNEL TRACES A THREAD FROM ITS BIRTH, before its own first stop is reported, so the id the clone event names is a thread this tracer already holds and must release.")
+		try Expect.isTrue(watch.complete(), message: "the thread the clone event named ({watch.child}) never reported a stop of its own, so the id was not a thread of the program.")
+	#endif
+end 'a clone event names the thread it started, and the kernel already traces that thread'

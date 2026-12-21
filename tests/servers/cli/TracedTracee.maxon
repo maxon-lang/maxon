@@ -1,0 +1,184 @@
+public let TraceeFixtureName = "tracee"
+
+public let CliFixturesDirName = "tests/servers/cli/fixtures"
+
+let TraceeReadyLine = "ready"
+
+let TraceeGoLine = "go"
+
+let TraceeLaunchDeadlineMs = 30000 as DurationMs
+
+let TraceeServiceSliceMs = 50 as DebuggeeWaitMs
+
+let TraceeQuietSlices = 6
+
+// The pump's reads of the child's output come in only while the case waits on the pump, which a poll does not: a look at it
+// waits, if briefly, or between its waits on the trace it finds nothing read, and the child's ready line is never seen.
+let TraceeOutputWaitMs = 1 as DurationMs
+
+let TraceeThreadsNeeded = 2
+
+let TraceeTreeEndVerdict = "the traced program's tree"
+
+// The service hands the program no signal, whatever stopped it: the fixtures it serves wait on nothing a signal brings.
+public let TraceeNoSignal = 0 as DebuggeeSignal
+
+typealias TraceeThreadIds = Array with DebuggeeThreadId
+
+typealias TraceeTally = int(0 to u32.max)
+
+// TraceeRoster is the threads of a traced program, in the order their first stop was reported.
+public type TraceeRoster
+	var ids as TraceeThreadIds
+
+	public static function create() returns TraceeRoster
+		return Self{ids: TraceeThreadIds.create(0)}
+	end 'create'
+
+	public function count() returns Count
+		return self.ids.count()
+	end 'count'
+
+	function knows(thread DebuggeeThreadId) returns bool
+		for id in self.ids 'eachThread'
+			if id == thread then return true
+		end 'eachThread'
+		return false
+	end 'knows'
+
+	function note(mutates self, thread DebuggeeThreadId)
+		if not self.knows(thread) then self.ids.push(thread)
+	end 'note'
+
+	public function lines() returns StringArray
+		var spelled = StringArray.create(0)
+		for id in self.ids 'eachThread'
+			spelled.push("{id}")
+		end 'eachThread'
+		return spelled
+	end 'lines'
+end 'TraceeRoster'
+
+// TracedChild is a program started under trace, and what its case needs to end it: its tracer, its staged directory, and the
+// roster of the threads it had when it was let go (empty for a child nobody has served yet).
+public type TracedChild
+	public var child as StreamingSubprocess
+	public var trace as ProcessTrace
+	public let pid as Pid
+	public var threads as StringArray
+	let staged as FilePath
+
+	static function make(consumes child StreamingSubprocess, consumes trace ProcessTrace, pid Pid, consumes threads StringArray, consumes staged FilePath) returns TracedChild
+		return Self{child: child, trace: trace, pid: pid, threads: threads, staged: staged}
+	end 'make'
+
+	// release ends the program's tree and everything the case staged, lets go of the pin its start took, and is whether the tree
+	// ended: a case asserts only after it.
+	public function release(mutates self) returns TreeEnd
+		let treeEnd = self.child.endTree()
+		self.child.release()
+		self.trace.close()
+		harness.discardStagedDir(self.staged)
+		Scheduler.unpinFromMachine()
+		return treeEnd
+	end 'release'
+end 'TracedChild'
+
+// expectTreeEnded holds what release answered to the tree's having ended.
+public function expectTreeEnded(treeEnd TreeEnd) throws TestFailure
+	match treeEnd 'ended'
+		ended then return
+		survived or
+		unconfirmed then try Expect.fail("{TraceeTreeEndVerdict} did not end: {treeEnd.displayReason()}")
+	end 'ended'
+end 'expectTreeEnded'
+
+// unservicedTracee starts the fixture as a traced program that nothing has yet answered: it stands at the stop its start made. The
+// case's green thread pins to its machine first, as a debugger does, since the thread that starts the program is its tracer and
+// ptrace answers that thread alone; the release lets the pin go.
+public function unservicedTracee(caseLabel String) returns TracedChild
+	let staged = harness.stagedFixtureTree(CliFixturesDirName, caseLabel: caseLabel, fixture: TraceeFixtureName)
+	let program = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: "{TraceeFixtureName} for case {caseLabel}")
+	if not Scheduler.pinToMachine() then panic("tracee: the case has no machine to trace the program from")
+	var child = try StreamingSubprocess.spawnTraceable(Executable.path(program), arguments: StringArray.create(0), workingDirectory: WorkingDirectory.at(staged.clone()), environment: Environment.inherit, traced: true) otherwise panic("tracee: the traced start of the built fixture was refused")
+	let process = try child.processId() otherwise panic("tracee: the started child recorded no process id")
+	return TracedChild.make(child, trace: ProcessTrace.create(), pid: process, threads: StringArray.create(0), staged: staged)
+end 'unservicedTracee'
+
+// startedTracee starts the fixture, answers its stops until it has a second thread alive and has said it is ready, and lets it go:
+// it ends at once. Every stop it makes on its way is answered (a thread it starts then stops at its birth, and its parent at the
+// clone), until the end of its first thread to end is reported: the program's end has begun, no thread of it stops again, and
+// nothing waits for its trace any longer, so its other threads die traced and stay unreaped, the state a case waits on.
+public function startedTracee(caseLabel String) returns TracedChild
+	var spawned = unservicedTracee(caseLabel)
+	var roster = traceeServiced(spawned.trace, child: spawned.child, process: spawned.pid as DebuggeeProcessId)
+	if roster.count() < TraceeThreadsNeeded then panic("tracee: the case needs a traced child with a second thread alive, and the child reported only {roster.count()} before the {TraceeLaunchDeadlineMs} ms deadline. Its threads:{harness.listedLines(roster.lines())}")
+	try spawned.child.writeStdinLine(TraceeGoLine) otherwise panic("tracee: the child's stdin refused the go line")
+	if not traceeServicedToAnEnd(spawned.trace, process: spawned.pid as DebuggeeProcessId, roster: roster) then panic("tracee: no thread of the child ended within {TraceeLaunchDeadlineMs} ms of the go line. Its threads:{harness.listedLines(roster.lines())}")
+	spawned.threads = roster.lines()
+	return spawned
+end 'startedTracee'
+
+// traceeServicedToAnEnd answers every stop of the program until the end of one of its threads is reported, and is whether one was
+// before the deadline.
+function traceeServicedToAnEnd(trace ProcessTrace, process DebuggeeProcessId, mutates roster TraceeRoster) returns bool
+	let started = Clock.nowMs()
+	while Clock.elapsedMs(started) < TraceeLaunchDeadlineMs 'untilAnEnd'
+		let report = trace.wait(TraceeServiceSliceMs, target: TraceWaitTarget.process(process))
+		if traceeEnded(report) then return true
+		traceeAnswered(trace, report: report, process: process, roster: roster)
+	end 'untilAnEnd'
+	return false
+end 'traceeServicedToAnEnd'
+
+function traceeEnded(report TraceReport) returns bool
+	return match report 'which'
+		exited or
+		killed gives true
+		nothing or
+		stopped gives false
+	end 'which'
+end 'traceeEnded'
+
+function traceeSawReady(mutates pump ChildPump) returns bool
+	return match pump.next(waitMs: TraceeOutputWaitMs) 'event'
+		said(stream, text) gives stream == StdioStream.stdout and text == TraceeReadyLine
+		closed or
+		held or
+		silent or
+		exhausted gives false
+		broke(_, reason) gives panic("tracee: reading the child's output failed ({reason})")
+	end 'event'
+end 'traceeSawReady'
+
+function traceeServiced(trace ProcessTrace, mutates child StreamingSubprocess, process DebuggeeProcessId) returns TraceeRoster
+	var pump = try ChildPump.of(child) otherwise panic("tracee: the child's output could not be taken")
+	var roster = TraceeRoster.create()
+	var ready = false
+	var quiet = 0 as TraceeTally
+	let started = Clock.nowMs()
+	while Clock.elapsedMs(started) < TraceeLaunchDeadlineMs and not (ready and roster.count() >= TraceeThreadsNeeded and quiet >= TraceeQuietSlices) 'untilSettled'
+		let report = trace.wait(TraceeServiceSliceMs, target: TraceWaitTarget.process(process))
+		quiet = 0 if report.arrived() else (try quiet + 1 otherwise panic("out of range"))
+		traceeAnswered(trace, report: report, process: process, roster: roster)
+		ready = ready or traceeSawReady(pump)
+	end 'untilSettled'
+	pump.stop()
+	return roster
+end 'traceeServiced'
+
+function traceeAnswered(trace ProcessTrace, report TraceReport, process DebuggeeProcessId, mutates roster TraceeRoster)
+	match report 'which'
+		nothing or
+		exited or
+		killed then return
+		stopped(thread, _, _) then traceeResumed(trace, thread: thread, process: process, roster: roster)
+	end 'which'
+end 'traceeAnswered'
+
+// traceeResumed sets the options of the tracing on the program's first stop, its stop at the exec, and lets the thread on.
+function traceeResumed(trace ProcessTrace, thread DebuggeeThreadId, process DebuggeeProcessId, mutates roster TraceeRoster)
+	if roster.count() == 0 then _ = trace.configure(process)
+	roster.note(thread)
+	_ = trace.resume(thread, signal: TraceeNoSignal, stepping: false)
+end 'traceeResumed'

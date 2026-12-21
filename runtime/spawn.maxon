@@ -52,19 +52,15 @@ let spawnFlagEndsTreeAtExit = 0x800 as Count
 
 let spawnFlagsKnown = 31 or spawnFlagEndsTreeAtExit
 
-// The flags that a start of the system does not serve. A traced child is served where its debugger needs the child held from its
-// first instruction: on Windows its debugger is the thread that created it (DEBUG_ONLY_THIS_PROCESS), and on macOS the child's
-// task is created suspended (POSIX_SPAWN_START_SUSPENDED) until its debugger takes the task by the child's id and resumes it.
-// Linux's debugger has no host yet. A detach that leads no tree is Windows's alone: a POSIX detach is a session of its own,
-// which every walk of a tree leaves.
+// The flags that a start of the system does not serve. A traced child is served on every system, held from its first
+// instruction for its debugger: on Windows its debugger is the thread that created it (DEBUG_ONLY_THIS_PROCESS), on macOS the
+// child's task is created suspended (POSIX_SPAWN_START_SUSPENDED) until its debugger takes the task by the child's id and resumes
+// it, and on Linux the thread that started it traces it and it stops at its execve (linux_subprocess.maxon: tracedStart). A
+// detach that leads no tree is Windows's alone: a POSIX detach is a session of its own, which every walk of a tree leaves.
 #if os(Windows)
 	let spawnFlagsUnserved = 0 as Count
 #else
-	#if os(macOS)
-		let spawnFlagsUnserved = spawnFlagDetachInTree
-	#else
-		let spawnFlagsUnserved = spawnFlagTraced or spawnFlagDetachInTree
-	#endif
+	let spawnFlagsUnserved = spawnFlagDetachInTree
 #endif
 
 // envInherit's values: a child whose environment is a block the caller made, and one that inherits this process's.
@@ -130,6 +126,12 @@ let failureStepDirectory = 2 as Count
 // The step of a Linux run's reaper, the program's own image executed again (selfImagePath), whose failure names that path and
 // is never a program that was not found.
 let failureStepReaper = 3 as Count
+
+// The step of a traced start on Linux whose caller holds no pin of its machine (tracerRefusal), whose failure says so
+// (tracerUnpinnedMessage).
+let failureStepTracer = 4 as Count
+
+let tracerUnpinnedMessage = ": a traced start makes the thread that calls it the child's tracer, which ptrace answers alone, and the caller holds no pin of its machine: pin it first (Scheduler.pinToMachine)"
 
 // selfImagePath is the program's own image, which the kernel keeps for the life of the process however its file is renamed or
 // replaced: a Linux run's reaper is executed from it.
@@ -636,8 +638,19 @@ function pathHoldsNul(path String) returns bool
 	return bytesHoldNul(__Raw.stringBytes(path), length: __Raw.stringLength(path))
 end 'pathHoldsNul'
 
+// tracerRefusal is the failure of a traced start whose debugger could not drive the child from the caller's thread, 0 for one it
+// can. On Linux the thread that makes the start traces the child (tracedStart) and ptrace answers that thread alone, so a caller
+// that holds no pin of its machine, which may move to another thread before its first request of ptrace, is refused. Elsewhere
+// none is: Windows's debug events follow the creating thread once its debugger pins, and macOS's task is taken by any thread.
+function tracerRefusal() returns Count
+	#if os(Linux)
+		if schedPinDepth() == 0 then return failureWord(failureClassRefused, step: failureStepTracer, code: codeNotSupported)
+	#endif
+	return 0
+end 'tracerRefusal'
+
 // spawnRefusal is the failure of a spawn that is not served or whose words are malformed, which is refused before anything starts
-// or is allocated, and 0 for one that is neither. A trace is the one it does not serve; an environment block that is not a block, a
+// or is allocated, and 0 for one that is neither. A flag of spawnFlagsUnserved is the one it does not serve; an environment block that is not a block, a
 // path or a working directory that holds a NUL and the words that name no kind or flag are the malformed ones.
 function spawnRefusal(argv Count, argc Count, cwd String, env Count, envInherit Count, stdinKind Count, stdinData String, stdoutKind Count, stdoutData String, stderrKind Count, stderrData String, flags Count, stdinLength Count) returns Count
 	if envInherit > spawnEnvironmentParent or (envInherit == spawnEnvironmentBlock and not environmentIsWhole(env)) 'environment'
@@ -647,6 +660,10 @@ function spawnRefusal(argv Count, argc Count, cwd String, env Count, envInherit 
 	if stdoutKind > spawnOutputFile or stderrKind > spawnOutputOntoOutput then return refusedFailure(codeInvalidParameter)
 	if (flags and spawnFlagsKnown) != flags then return refusedFailure(codeInvalidParameter)
 	if (flags and spawnFlagsUnserved) != 0 then return refusedFailure(codeNotSupported)
+	if (flags and spawnFlagTraced) != 0 'traced'
+		let unpinned = tracerRefusal()
+		if unpinned != 0 then return unpinned
+	end 'traced'
 	// A detached child is never waited for, so no pipe of the caller's could be served or drained, and no exit of its seen.
 	if (flags and spawnFlagsDetached) != 0 and (flags and spawnFlagEndsTreeAtExit) != 0 then return refusedFailure(codeInvalidParameter)
 	if (flags and spawnFlagsDetached) != 0 and (stdinKind == spawnStdinBytes or stdinKind == spawnStdinHold or stdoutKind == spawnOutputCollect or stderrKind == spawnOutputCollect) 'piped'
@@ -839,9 +856,9 @@ end 'streamKindOf'
 // (subprocessWriteStdinBytes, subprocessQueueStdin) and holds open until it closes it, its standard output and error pipes that the
 // caller reads on demand (subprocessReadAvailable), with no cap, except where the stream bits of flags say otherwise: the input
 // none (the null device) or inherited, the output inherited, the error inherited or a duplicate of the output. A stream with no
-// pipe reads as at its end. A detached child is refused, and so is a traced one where the system does not serve it
-// (spawnFlagsUnserved), and both of a stream's two bits. A traced child's debug events go to the thread that started it, which is
-// the caller's, so the caller keeps to that machine from the start to the pin that its debugger takes.
+// pipe reads as at its end. A detached child is refused, and so is a flag the system does not serve (spawnFlagsUnserved), and both
+// of a stream's two bits. A traced child's debug events go to the thread that started it (on Linux, its tracer), which is the
+// caller's, so the caller keeps to that machine from the start to the pin that its debugger takes.
 function subprocessSpawnStreaming(argv Count, argc Count, cwd String, flags Count, env Count, envInherit Count) returns Count
 	let streams = flags and streamingStreamBits
 	let spawnFlags = __Raw.wrappingSub(flags, right: streams)
@@ -1218,6 +1235,7 @@ function subprocessLastErrorMessage() returns Count
 	if failureStepOf(word) == failureStepDirectory and code == codeInvalidDirectory 'limit'
 		appendBytesOf(bytes, address: __Raw.stringBytes(directoryLimitMessage), length: __Raw.stringLength(directoryLimitMessage))
 	end 'limit'
+	if failureStepOf(word) == failureStepTracer then appendBytesOf(bytes, address: __Raw.stringBytes(tracerUnpinnedMessage), length: __Raw.stringLength(tracerUnpinnedMessage))
 	return bytes
 end 'subprocessLastErrorMessage'
 

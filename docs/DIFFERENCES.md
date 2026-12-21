@@ -859,8 +859,8 @@
   takes a `try` where maxon's traps at run time. A cast between `T` and `frozen with T`, at any depth, is `E3005` with the
   `freeze` or `thaw` fix. Not supported: a tuple of a type parameter read by field in a
   generic body, and a one-element target list `(x) = e`.
-- **The debugger** is maxon's batch mode and its prompt (see "Debug info" in COMPILER.md) on x64 Windows and arm64 macOS; macOS's host
-  drives the program through its Mach task, where maxon went through debugserver. Its events, its breakpoints and the profiler name a function by its display name (see "Debug info" in COMPILER.md): its symbol (`export::named`), and for a test its module and its declaration (`export::test 'zero is zero'`), and a `stop` carries
+- **The debugger** is maxon's batch mode and its prompt (see "Debug info" in COMPILER.md) on x64 Windows, x64 and arm64 Linux and arm64 macOS; macOS's host
+  drives the program through its Mach task, where maxon went through debugserver, and Linux's through `ptrace` over the library's `ProcessTrace`. Its events, its breakpoints and the profiler name a function by its display name (see "Debug info" in COMPILER.md): its symbol (`export::named`), and for a test its module and its declaration (`export::test 'zero is zero'`), and a `stop` carries
   no `thread`: `threads` lists the green threads, by the ids the runtime gives them. Stepping finds a call by what the instruction did to
   the stack (it pushed the address after itself), where maxon decodes it with its x64 classifier, whose conversion needs
   maxon's own code shapes.
@@ -2326,7 +2326,7 @@
   started it is its debugger and receives its debug events (`DebugPort`, which waits for them on the machine that the thread's
   `MachinePin` holds, so that a program pins before its first wait and keeps to its machine from the spawn to the pin), as maxon's one
   translation of the flag word does for both spawn rows. On macOS the traced child's task is created suspended at its entry
-  (`POSIX_SPAWN_START_SUSPENDED`) until its debugger takes it by the child's id (`MachTask.attach`) and resumes it. Linux refuses the flag traced, as a spawn that fails with Win32's 50 (not supported). **The runtime decides the console of every Windows child it creates** (`createChild`, the debugger's debuggee
+  (`POSIX_SPAWN_START_SUSPENDED`) until its debugger takes it by the child's id (`MachTask.attach`) and resumes it. On Linux the traced child is started through the run's reaper as every attached child is, and the OS thread that starts it traces it, since `ptrace` answers only the thread that traces: the reaper's clone of the child sends the run its id before its `execve` and waits, the starting thread seizes it (`PTRACE_SEIZE` with `PTRACE_O_TRACEEXEC` and `PTRACE_O_EXITKILL`) and lets it go on, and the child stops at its `execve`, a stop the tracer's first wait reports. maxon's child asked for tracing itself (`PTRACE_TRACEME`), which makes the child's parent its tracer, and here the reaper is that parent. A traced start whose caller holds no pin of its machine is refused (`spawnFailed`, naming the pin), since its thread could move before its first request of `ptrace`. **The runtime decides the console of every Windows child it creates** (`createChild`, the debugger's debuggee
   included): the child shares this program's console, unless the flag hidden window asks for one of its own, and a child of a
   program that has no console (`GetConsoleCP` gives 0, read at each start: a service, a GUI program, an agent's tool) always gets
   one of its own; such a console is made with `CREATE_NO_WINDOW` and has no window to show, and the console programs the child starts
@@ -2525,8 +2525,7 @@
   `Process.currentEnvironmentEntries` and its helpers (`stdlib/system/process`) build the environment block of `inheritUpdating`.
   On Windows `StreamingSubprocess.spawnTraceable` with `traced` set starts a child that the calling thread debugs, its pipes and its
   tree's job as any streaming child's (`modules` of a held one answers `moduleListUnavailable` at its deadline until the program detaches it); on
-  macOS it starts a child held suspended at its entry for a debugger to take (`MachTask`); on Linux it fails as the rows refuse the
-  flag, with `spawnFailed`. Its trailing parameters `standardInput`
+  macOS it starts a child held suspended at its entry for a debugger to take (`MachTask`); on Linux it starts a child that stops at its `execve` under the calling thread's trace (`ProcessTrace`). Its trailing parameters `standardInput`
   (`StreamingInput`: `pipe`, `none`, `inherit`), `standardOutput` (`StreamingOutput`: `pipe`, `inherit`), `standardError`
   (`StreamingErrorOutput`: `pipe`, `ontoOutput`, `inherit`) and `platformOptions` (`PlatformOptions`, as `Configuration` takes it) are minimaxon's, an addition beyond maxon: a stream that is not a pipe
   cannot be taken (`takeStdout`, `takeStderr` throw `ioFailed` naming where it goes), reads as at its end, and `ChildPump` leaves it

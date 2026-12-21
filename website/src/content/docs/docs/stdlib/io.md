@@ -1826,7 +1826,7 @@ cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 | `StreamingSubprocess.spawn(executable, arguments:)` | `StreamingSubprocess` | `MxSubprocessError` | Spawn in the parent's working directory. |
 | `StreamingSubprocess.spawnWithCwd(executable, arguments:, workingDirectory WorkingDirectory)` | `StreamingSubprocess` | `MxSubprocessError` | With a working directory. |
 | `StreamingSubprocess.spawnWithEnvironment(executable, arguments:, workingDirectory WorkingDirectory, environment Environment)` | `StreamingSubprocess` | `MxSubprocessError` | With a working directory and an environment. |
-| `StreamingSubprocess.spawnTraceable(executable, arguments:, workingDirectory WorkingDirectory, environment Environment, traced bool, standardInput StreamingInput = StreamingInput.pipe, standardOutput StreamingOutput = StreamingOutput.pipe, standardError StreamingErrorOutput = StreamingErrorOutput.pipe, endsTreeAtExit bool = false, platformOptions PlatformOptions = PlatformOptions.defaults())` | `StreamingSubprocess` | `MxSubprocessError` | As `spawnWithEnvironment`, each standard stream a pipe unless the three stream parameters say otherwise (below). With `traced`, the child is created for a debugger, which this process becomes: on Windows it is the calling thread's debuggee, and on macOS its task is created suspended at its entry until a debugger takes it (`MachTask.attach`) and resumes it, and the child ends if this process ends before the resume, even when this process ignores SIGHUP; on Linux `traced` throws `spawnFailed`. The three stream choices work on every host. `endsTreeAtExit` ends the child's whole process tree the moment a `wait`, a `poll` or `release` sees the child exit, as `Configuration.endsTreeAtExit` does, and `exitTreeEnd()` answers what it ended. `platformOptions` is [PlatformOptions](#platformoptions), as `Configuration` takes it: `windowsHideWindow` gives the child a console of its own, which the end of this program's console host cannot reach between the child's creation and its first instruction. |
+| `StreamingSubprocess.spawnTraceable(executable, arguments:, workingDirectory WorkingDirectory, environment Environment, traced bool, standardInput StreamingInput = StreamingInput.pipe, standardOutput StreamingOutput = StreamingOutput.pipe, standardError StreamingErrorOutput = StreamingErrorOutput.pipe, endsTreeAtExit bool = false, platformOptions PlatformOptions = PlatformOptions.defaults())` | `StreamingSubprocess` | `MxSubprocessError` | As `spawnWithEnvironment`, each standard stream a pipe unless the three stream parameters say otherwise (below). With `traced`, the child is created for a debugger, which this process becomes: on Windows it is the calling thread's debuggee, and on macOS its task is created suspended at its entry until a debugger takes it (`MachTask.attach`) and resumes it, and the child ends if this process ends before the resume, even when this process ignores SIGHUP; on Linux the calling thread traces the child (`ProcessTrace`, which answers that thread alone, so the caller pins to its machine first: `Scheduler.pinToMachine`) and the child stops at its `execve`, before its first instruction, a stop the tracer's next `wait` reports, and is killed if its tracer ends first. A `poll` of that child takes the end of each of its threads as its tracer would, so it sees the child exit though the tracer was not waiting. The three stream choices work on every host. `endsTreeAtExit` ends the child's whole process tree the moment a `wait`, a `poll` or `release` sees the child exit, as `Configuration.endsTreeAtExit` does, and `exitTreeEnd()` answers what it ended. `platformOptions` is [PlatformOptions](#platformoptions), as `Configuration` takes it: `windowsHideWindow` gives the child a console of its own, which the end of this program's console host cannot reach between the child's creation and its first instruction. |
 | `processId()` | `Pid` | `MxSubprocessError` | The child's operating-system process id, for display and the host's tools: once the child has been reaped it may name another process, so it is not opened. Throws once the handle is released. |
 | `openProcess()` | `ProcessHandle` | `ProcessError` | The child as a `ProcessHandle` of its own, the program's to close, which outlives `release()`: opened by the identity the child's own open kept as it started, so it names this child and no later process of its id; `identity()` of it is what another process opens the child by. Throws `notFound` once the child is released, and once a `wait` or a poll has taken the child's status, which lets go of it on every host (`wait`); one opened before then keeps the child's id its own. |
 | `writeStdinLine(line String)` | — | `MxSubprocessError` | Write `line` and a newline, NUL bytes included. Throws `ioFailed` when the write fails, including a write to a child that has exited or closed its stdin. |
@@ -2456,6 +2456,8 @@ end 'DebugPortEvent'
 | `threadState(process DebuggeeProcessId, thread DebuggeeThreadId)` | `TraceThreadState` | — | What `/proc` says of one thread of `process`. |
 | `signalThread(process DebuggeeProcessId, thread DebuggeeThreadId, signal DebuggeeSignal)` | `bool` | — | Send `signal` to one thread. |
 | `signalWasSentByKill(thread DebuggeeThreadId)` | `bool` | — | True when the signal that stopped the thread came from `kill`. |
+| `stopSignal(thread DebuggeeThreadId)` | [`TraceSignal`](#tracesignal) | `DebuggeeError.unreadable` | The signal of the stop the thread stands at, with its `si_code` and `si_addr`; at an event's stop, `SIGTRAP` with the event above the low byte of its code. |
+| `threadPointer(thread DebuggeeThreadId)` | `RegisterWord` | `DebuggeeError.unreadable` | The stopped thread's thread pointer: `fs_base` on x64, `tpidr_el0` on arm64. |
 | `readMemory(process DebuggeeProcessId, address DebuggeeAddress, count DebuggeeByteCount)` | `ByteArray` | `DebuggeeError.unreadable` | `count` bytes of the debuggee's memory. |
 | `writeCode(thread DebuggeeThreadId, address DebuggeeAddress, content ByteArray)` | — | `DebuggeeError.unwritable` | Write `content` a word at a time, keeping the bytes around it. |
 | `registers(thread DebuggeeThreadId)` | `RegisterBlock` | `DebuggeeError.unreadable` | The thread's general registers, as the kernel lays them out for the architecture. |
@@ -2502,6 +2504,16 @@ What `ProcessTrace.wait` found.
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `arrived()` | `bool` | True for every case but `nothing`. |
+
+### TraceSignal
+
+The signal a stopped thread stands at, as the kernel gives it to the thread's handler (`ProcessTrace.stopSignal`).
+
+| Member | Type | Description |
+|--------|------|-------------|
+| `signal` | `DebuggeeSignal` | The signal's number. |
+| `code` | `TraceSignalCode` | Its `si_code`: `0` for `kill`, a negative code for `tgkill` and the like, a positive one for a fault the kernel raised. |
+| `address` | `RegisterWord` | Its `si_addr`, the address a fault was at, which only a fault's code gives a meaning. |
 
 ### TraceEvent
 
@@ -2695,6 +2707,7 @@ held.
 | `DebuggeeExitCode`, `RegisterWord` | `int(i64.min to i64.max)` |
 | `DebuggeeFaultCode`, `Win32ExitCode` | `int(0 to u32.max)` |
 | `DebuggeeSignal` | `int(0 to 255)` |
+| `TraceSignalCode` | `int(i32.min to i32.max)` |
 | `RegisterOffset` | `int(0 to 0xFFFF)` |
 | `Win64GprIndex`, `Win64XmmIndex` | `int(0 to 15)` |
 

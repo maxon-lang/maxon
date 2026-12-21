@@ -1,0 +1,64 @@
+let BurstDetachCaseLabel = "cli-debug-a-program-detached-while-it-starts-threads-runs-to-its-own-end"
+
+let BurstFixtureName = "threadburst"
+
+let BurstDetachLaps = 8
+
+// The stop timeout is two bounds of the session at once, and no event of the program's ends either: it is how long the run waits
+// before it gives up and the detach comes, which must land while the fixture still starts its threads (it starts them over its
+// first ~300 ms), and the session bounds the detached program's own end by 64 of it (finishRounds), which must cover the rest of a
+// run of about a second on a machine of four processors. 50 ms is both.
+let BurstStopTimeoutFlag = "--stop-timeout=0.05"
+
+let BurstProcessorsFlag = "--env=MAXON_MAX_PROCS=64"
+
+let BurstCommands = "--commands=run;detach"
+
+let BurstFinishedMarkerName = "burst-ran-to-its-end.txt"
+
+let BurstPidFileName = "burst-pid.txt"
+
+let BurstErrorEventStart = "\{\"event\":\"error\""
+
+let BurstExitEventStart = "\{\"event\":\"exit\""
+
+// leftRunning is whether the process is still running, and ends it where it is.
+function leftRunning(process Pid) returns bool
+	let handle = try Process.open(process) otherwise (e) 'unopened'
+		if e == ProcessError.notFound then return false
+		panic("the program {process} could not be opened to ask whether it ended ({e})")
+	end 'unopened'
+	let ended = try handle.hasEnded() otherwise (e) 'unasked'
+		handle.close()
+		panic("the program {process} could not be asked whether it ended ({e})")
+	end 'unasked'
+	if not ended then try handle.kill() otherwise ignore
+	handle.close()
+	return not ended
+end 'leftRunning'
+
+test 'a program the session detaches from while it is starting threads runs on to its own end with every thread released'
+	if not (try harness.sessionsRun()) then return
+	#if os(Linux)
+		let staged = harness.stagedFixtureTree(CliFixturesDirName, caseLabel: BurstDetachCaseLabel, fixture: BurstFixtureName)
+		let executable = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: "{BurstFixtureName} for case {BurstDetachCaseLabel}")
+		let marker = staged.join(BurstFinishedMarkerName)
+		var verdicts = StringArray.create(0)
+		for lap in 1 upto BurstDetachLaps + 1 'eachLap'
+			if File.exists(marker) then try File.delete(marker) otherwise panic("lap {lap}: the marker of the lap before could not be removed")
+			let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", BurstCommands, BurstStopTimeoutFlag, BurstProcessorsFlag, "--cwd={staged.path}", "{executable.path}"], staged: staged)
+			let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+			let refused = eventLines(session.stdout, start: BurstErrorEventStart).count()
+			let ended = eventLines(session.stdout, start: BurstExitEventStart).count()
+			let finished = File.exists(marker)
+			let program = try int.fromString(harness.fileText(staged.join(BurstPidFileName)).trim()) otherwise panic("lap {lap}: {BurstPidFileName} holds no process id")
+			let stillRunning = leftRunning(program as Pid)
+			if refused != 0 then verdicts.push("lap {lap}: the detach of a program that was still starting threads was refused. {said}")
+			if ended != 1 then verdicts.push("lap {lap}: the session reported the program's end {ended} times, not once. {said}")
+			if not finished then verdicts.push("lap {lap}: A DETACHED PROGRAM RUNS TO ITS OWN END, and {BurstFinishedMarkerName} never appeared. A thread the session was tracing when it detached and never released is killed with the session (`PTRACE_O_EXITKILL`), and a thread killed takes its process with it. The session exited {session.exitCode()}. {said}")
+			if stillRunning then verdicts.push("lap {lap}: the released program wrote {BurstFinishedMarkerName} and was still running after the session ended. {said}")
+		end 'eachLap'
+		harness.discardStagedDir(staged)
+		try Expect.isTrue(verdicts.isEmpty(), message: "{harness.listedLines(verdicts)}")
+	#endif
+end 'a program the session detaches from while it is starting threads runs on to its own end with every thread released'

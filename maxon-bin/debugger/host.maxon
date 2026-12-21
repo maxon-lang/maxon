@@ -14,7 +14,7 @@ union HostEvent
 end 'HostEvent'
 
 // FaultClass is what a host makes of a fault: one the runtime's fault handlers name, as they would judge it, or another the
-// system raised, by its number on the host's system (a Windows exception code, a Mach exception's number).
+// system raised, by its number on the host's system (a Windows exception code, a Mach exception's number, a Linux signal).
 union FaultClass
 	named(fault target.Fault)
 	unnamed(code Count, host HostKind)
@@ -40,6 +40,7 @@ function unnamedFaultWords(code Count, host HostKind) returns String
 	return match host 'host'
 		debugPort gives "hardware fault {hexWord(code)}"
 		machTask gives "hardware fault: Mach exception {code}"
+		processTrace gives "hardware fault: signal {code}"
 	end 'host'
 end 'unnamedFaultWords'
 
@@ -58,10 +59,12 @@ end 'HostLaunch'
 interface DebugHost extends ProgramMemory, Droppable
 	function wait(mutates self, budgetMs Count) returns HostEvent
 	function handOn(mutates self)
-	function writeMemory(address Count, bytes ByteArray) returns bool
+	// writeMemory and setTrapFlag change a host that must stop a thread of the program to write its memory, or that steps a thread by
+	// its next run (ptrace's).
+	function writeMemory(mutates self, address Count, bytes ByteArray) returns bool
 	function registers(thread Count) returns Option with RegisterFile
 	function setProgramCounter(thread Count, address Count) returns bool
-	function setTrapFlag(thread Count, armed bool) returns bool
+	function setTrapFlag(mutates self, thread Count, armed bool) returns bool
 	function holdThreads(mutates self, spared Option with Count)
 	function letHeldGo(mutates self)
 	// breakIn stops the running program, whose stop the host's next waits report as paused, and gives whether it could.
@@ -73,6 +76,9 @@ interface DebugHost extends ProgramMemory, Droppable
 	function threadList() returns project.CountList
 	// A thread that has not run its start has no base yet.
 	function threadBase(thread Count) returns Option with Count
+	// inSystemCall is whether a stopped thread stands in a system call its own code made, which no pc outside the image shows: a
+	// program that calls the kernel itself (Linux's) makes its calls from the image.
+	function inSystemCall(thread Count) returns bool
 	function imageBase() returns Count
 	function ended() returns bool
 	function takeOutput(mutates self) returns StringArray
@@ -150,6 +156,7 @@ end 'OutputSink'
 export enum HostKind
 	debugPort
 	machTask
+	processTrace
 end 'HostKind'
 
 // HostChoice is the host that serves a debug session on a target, or why none does.
@@ -171,7 +178,7 @@ function hostKindOf(target ast.Target) returns Option with HostKind
 	return match target.system 'system'
 		windows gives servedOn(target, arch: ast.TargetArch.x64, kind: HostKind.debugPort)
 		macos gives servedOn(target, arch: ast.TargetArch.arm64, kind: HostKind.machTask)
-		linux gives Option.none
+		linux gives Option.some(HostKind.processTrace)
 	end 'system'
 end 'hostKindOf'
 
@@ -205,10 +212,12 @@ export enum StopHoldAsk
 end 'StopHoldAsk'
 
 // holdsStops is whether a host has the stop hold that MAXON_DEBUG_STOP_HOLD asks for: only one whose kernel could run a thread
-// it has answered while the task is held. Windows's debug event freezes the whole process until it is continued.
+// it has answered while the task is held. Windows's debug event freezes the whole process until it is continued, and the ptrace
+// host stops every thread itself at each stop it reports.
 export function holdsStops(kind HostKind) returns bool
 	return match kind 'kind'
-		debugPort gives false
+		debugPort or
+		processTrace gives false
 		machTask gives true
 	end 'kind'
 end 'holdsStops'
@@ -234,7 +243,17 @@ function launchOn(kind HostKind, program ProgramLaunch, output ProgramOutput, co
 		debugPort gives drive(WindowsHost.launch(program, output: output, ring: ring), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
 		machTask gives match consumes StackGuards.read(reader) 'guards'
 			some(guards) gives drive(MacosHost.launch(program, output: output, ring: ring, guards: guards, hold: stopHold, scratches: scratches), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
-			none gives refusedSession(front, reason: "{program.executable}: the program's sidecar lacks the figures of its stacks' guards, which tell a stack overflow from another fault: build it again with this compiler")
+			none gives refusedSession(front, reason: guardsLacking(program.executable))
+		end 'guards'
+		processTrace gives match consumes StackGuards.read(reader) 'guards'
+			some(guards) gives drive(PtraceHost.launch(program, output: output, ring: ring, guards: guards), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
+			none gives refusedSession(front, reason: guardsLacking(program.executable))
 		end 'guards'
 	end 'kind'
 end 'launchOn'
+
+// guardsLacking is why a host that tells a stack overflow from another fault by the stacks' guards refuses a program whose sidecar
+// does not place them.
+function guardsLacking(executable String) returns String
+	return "{executable}: the program's sidecar lacks the figures of its stacks' guards, which tell a stack overflow from another fault: build it again with this compiler"
+end 'guardsLacking'

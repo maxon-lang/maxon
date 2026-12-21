@@ -181,14 +181,25 @@ end 'waitSeed'
 
 test 'a walk with no engine enters a program in a system call through its record, past the runtime, and ends at the entry'
 	let windowsSlot = plus(walkTeb, by: plus(target.tebTlsSlotsOffset, by: walkWindowsKey))
-	if contextSlot(ast.TargetSystem.windows, base: walkTeb, key: walkWindowsKey) != windowsSlot then panic("a Windows context slot is not in the TEB's inline slots at the key")
-	let macosSlot = plus(walkTsd, by: walkMacosKey * wordBytes)
-	if contextSlot(ast.TargetSystem.macos, base: walkTsd, key: walkMacosKey) != macosSlot then panic("a macOS context slot is not the key's of the TSD array")
-	expectFrameWalk("x64-windows", arch: ast.TargetArch.x64, memory: WordMemory.of(walkMemoryBase, words: walkWords(walkWindowsKey, slot: windowsSlot, entryFp: walkEntryFp)), seed: systemSeed(ast.TargetArch.x64), base: Option.some(walkTeb), what: "x64-windows in the system")
-	expectFrameWalk("arm64-macos", arch: ast.TargetArch.arm64, memory: WordMemory.of(walkMemoryBase, words: walkWords(walkMacosKey, slot: macosSlot, entryFp: walkEntryFp)), seed: systemSeed(ast.TargetArch.arm64), base: Option.some(walkTsd), what: "arm64-macos in the system")
+	let windowsMemory = WordMemory.of(walkMemoryBase, words: walkWords(walkWindowsKey, slot: windowsSlot, entryFp: walkEntryFp))
+	if ContextRoute.tebSlot(walkKeyAt).contextAt(windowsMemory, base: Option.some(walkTeb), imageBase: 0) != walkContext then panic("a Windows context is not in the TEB's inline slots at the key")
+	let macosSlot = walkTsdSlot()
+	let macosMemory = WordMemory.of(walkMemoryBase, words: walkWords(walkMacosKey, slot: macosSlot, entryFp: walkEntryFp))
+	if ContextRoute.tsdSlot(walkKeyAt).contextAt(macosMemory, base: Option.some(walkTsd), imageBase: 0) != walkContext then panic("a macOS context is not the key's of the TSD array")
+	expectFrameWalk("x64-windows", arch: ast.TargetArch.x64, memory: windowsMemory, seed: systemSeed(ast.TargetArch.x64), base: Option.some(walkTeb), what: "x64-windows in the system")
+	expectFrameWalk("arm64-macos", arch: ast.TargetArch.arm64, memory: macosMemory, seed: systemSeed(ast.TargetArch.arm64), base: Option.some(walkTsd), what: "arm64-macos in the system")
 	expectFrameWalk("x64-linux", arch: ast.TargetArch.x64, memory: WordMemory.of(walkMemoryBase, words: walkWords(0, slot: macosSlot, entryFp: 0)), seed: waitSeed(ast.TargetArch.x64), base: Option.none, what: "x64-linux, whose entry marks the deepest frame")
 	expectFrameWalk("arm64-linux", arch: ast.TargetArch.arm64, memory: WordMemory.of(walkMemoryBase, words: walkWords(0, slot: macosSlot, entryFp: 0)), seed: waitSeed(ast.TargetArch.arm64), base: Option.none, what: "arm64-linux, whose entry marks the deepest frame")
 end 'a walk with no engine enters a program in a system call through its record, past the runtime, and ends at the entry'
+
+test 'a Linux thread in the system is walked through the context its thread register reaches: the slot x64 fs points at, arm64 tpidr_el0 itself'
+	let linuxMemory = WordMemory.of(walkMemoryBase, words: walkWords(0, slot: walkTsdSlot(), entryFp: 0))
+	if ContextRoute.baseSlot.contextAt(linuxMemory, base: Option.some(walkTsdSlot()), imageBase: 0) != walkContext then panic("an x64 Linux context is not the word in the slot fs points at")
+	if ContextRoute.base.contextAt(linuxMemory, base: Option.some(walkContext), imageBase: 0) != walkContext then panic("an arm64 Linux context is not tpidr_el0 itself")
+	if ContextRoute.base.contextAt(linuxMemory, base: Option.none as Option with Count, imageBase: 0) != 0 then panic("a thread with no base has a context")
+	expectFrameWalk("x64-linux", arch: ast.TargetArch.x64, memory: linuxMemory, seed: systemSeed(ast.TargetArch.x64), base: Option.some(walkTsdSlot()), what: "x64-linux in the system")
+	expectFrameWalk("arm64-linux", arch: ast.TargetArch.arm64, memory: linuxMemory, seed: systemSeed(ast.TargetArch.arm64), base: Option.some(walkContext), what: "arm64-linux in the system")
+end 'a Linux thread in the system is walked through the context its thread register reaches: the slot x64 fs points at, arm64 tpidr_el0 itself'
 
 function walkTsdSlot() returns Count
 	return plus(walkTsd, by: walkMacosKey * wordBytes)

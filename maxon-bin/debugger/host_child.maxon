@@ -65,8 +65,9 @@ type ProgramChild
 	var billed as Option with Count
 
 	// start starts the executable as the debugger's child, with the launch's arguments, in its environment and working
-	// directory, and the debug stream on where a ring is given. A traced child is the debugger's to drive: Windows's debuggee, and
-	// on macOS a task created suspended until its task is taken and resumed.
+	// directory, and the debug stream on where a ring is given. A traced child is the debugger's to drive: Windows's debuggee, on
+	// macOS a task created suspended until its task is taken and resumed, and on Linux a process this thread traces, stopped at its
+	// execve.
 	static function start(executable FilePath, program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, traced bool) returns ChildStart
 		var directory = WorkingDirectory.inherit
 		if program.workingDirectory.isSome() 'directory'
@@ -232,6 +233,18 @@ type ProgramChild
 			draining.drainAndRelease(child, into: output)
 		#endif
 	end 'drainAndRelease'
+
+	// quietSlice is what a host's sliced wait makes of a slice that brought no event: a turn of the pump and, where polled, a look at
+	// the program's exit: the program's end where it exited, timedOut once the wait's budget has passed, and none to wait on.
+	function quietSlice(mutates self, polled bool, started InstantMs, budgetMs Count) returns Option with HostEvent
+		self.pumpOutput(true, pace: PumpPace.waiting)
+		if polled 'poll'
+			let code = self.exitPolled()
+			if code.isSome() then return Option.some(HostEvent.exited(code.unwrap()))
+		end 'poll'
+		if Clock.remainingMs(started, deadlineMs: budgetMs as DurationMs) == 0 then return Option.some(HostEvent.timedOut)
+		return Option.none
+	end 'quietSlice'
 
 	// exitPolled is the program's exit code once it has exited, finished, and none while it runs.
 	function exitPolled(mutates self) returns Option with Count

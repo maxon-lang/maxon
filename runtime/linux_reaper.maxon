@@ -74,8 +74,9 @@
 #endif
 
 #if os(Linux)
-	// The reaper's argument vector: its name, the marker, the decimal numbers of its end of the relay, of the program's pidfd and of
-	// the fds of the child's standard input, output and error, the child's program, then the child's own vector, which may be empty.
+	// The reaper's argument vector: its name, the marker, the decimal numbers of its end of the relay, of the program's pidfd, of
+	// the fds of the child's standard input, output and error and of whether the child is traced (set or unset: runTracedOffset), the
+	// child's program, then the child's own vector, which may be empty.
 	let reaperMarkerIndex = 1 as Count
 
 	let reaperRelayIndex = 2 as Count
@@ -84,9 +85,11 @@
 
 	let reaperStreamsIndex = 4 as Count
 
-	let reaperPathIndex = 7 as Count
+	let reaperTracedIndex = 7 as Count
 
-	let reaperVectorIndex = 8 as Count
+	let reaperPathIndex = 8 as Count
+
+	let reaperVectorIndex = 9 as Count
 
 	// ownStreams is what takeStreams is given for a process whose child has its own standard streams.
 	let ownStreams = 0 as Count
@@ -187,8 +190,13 @@
 	// (0 once it executed), STATUS the child's wait status, encoded as wait4 encodes it, then the struct rusage that waitid filled,
 	// REAPED whether the reaper has no child left once it has reaped the child, set or unset. The run reads each by its length. The
 	// program sends one record, REAP, a word, which asks the reaper to reap the child whose STATUS the run has read; its close or its
-	// shutdown of its side is the run's release.
+	// shutdown of its side is the run's release. A traced run's child, before its execve and so before START, sends HELD, its id, and
+	// the program answers it TRACED, the errno of the trace it made of the child, 0 for none (linux_subprocess.maxon: awaitTracer).
 	let relayStartBytes = 16 as Count
+
+	let relayHeldBytes = 8 as Count
+
+	let relayTracedBytes = 8 as Count
 
 	let relayReapedBytes = 8 as Count
 
@@ -264,6 +272,10 @@
 		let program = decimalArgument(startWord(1 + reaperPidfdIndex))
 		if not fdOpen(relay) or not fdOpen(program) then refuse(reaperRefusedMessage)
 		let run = startedRecord(reaperName)
+		var traced = unset
+		if not decimalRead(startWord(1 + reaperTracedIndex), valueAddress: __Raw.addressOf(traced)) then refuse(reaperRefusedMessage)
+		__Raw.storeWord(run, offset: runTracedOffset, value: traced)
+		__Raw.storeWord32(fieldAt(run, offset: runRelayOffset), offset: pipeWriteEndOffset, value: relay)
 		_ = __Raw.syscall3(linuxSysFcntl, arg1: relay, arg2: linuxFcntlSetDescriptorFlags, arg3: linuxFdCloseOnExec)
 		_ = __Raw.syscall3(linuxSysFcntl, arg1: program, arg2: linuxFcntlSetDescriptorFlags, arg3: linuxFdCloseOnExec)
 		let untaken = takeStreams(run, given: reaperStreamsIndex)
@@ -311,6 +323,7 @@
 	function startedRecord(name String) returns Count
 		let run = allocUncounted(runRecordBytes)
 		__Raw.storeWord(run, offset: runSessionOffset, value: unset)
+		__Raw.storeWord(run, offset: runTracedOffset, value: unset)
 		let shown = fieldAt(run, offset: runRelayRecordOffset)
 		let length = __Raw.stringLength(name)
 		copyBytes(__Raw.stringBytes(name), target: shown, count: length)

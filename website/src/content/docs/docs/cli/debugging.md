@@ -1,19 +1,15 @@
 ---
 title: Debugging and Profiling
-description: The debugger on x64 Windows and arm64 macOS, debug info on every target, coverage, the memory monitor, the profilers and the sanitizer; the debugger on Linux returns in a later release.
+description: The debugger on x64 Windows, x64 and arm64 Linux and arm64 macOS, debug info on every target, coverage, the memory monitor, the profilers and the sanitizer.
 sidebar:
   order: 8
 ---
-
-:::caution[The debugger on Linux returns in a later release]
-The interactive debugger runs on x64 Windows and arm64 macOS in this release; on Linux it returns later.
-:::
 
 ## What works
 
 - **Debug info on every target.** `maxon build` writes the executable's debug info beside it, as `<out>.mxdbg`, and leaves
   the executable byte for byte the one `maxon build --no-debug-info` makes.
-- **The debugger on x64 Windows and arm64 macOS.** `maxon debug [--stop-timeout=<seconds>] <exe> [-- <args>...]` is a conversation at a prompt, and
+- **The debugger on x64 Windows, x64 and arm64 Linux and arm64 macOS.** `maxon debug [--stop-timeout=<seconds>] <exe> [-- <args>...]` is a conversation at a prompt, and
   `maxon debug --batch --commands=<cmd;cmd;...|@file|-> <exe>` runs commands without one (`-` reads them from standard input).
   Both take `--env=<NAME=VALUE>` (repeatable) to set a variable for the program and `--cwd=<dir>` to start it in another directory.
 - **The debug adapter.** `maxon dap` serves the Debug Adapter Protocol over standard input and output, launching an executable,
@@ -54,8 +50,3 @@ The interactive debugger runs on x64 Windows and arm64 macOS in this release; on
   `--metrics=<file>` and `--trace=<file>` show where a compile spends its time.
 
 See [the CLI reference](/docs/cli/) for every flag.
-
-## Returns in a later release
-
-- **The debugger on Linux.** Debug info is written and read there, and `--symbolize` and `--dump-info` work, but `maxon debug`,
-  `maxon dap` and the MCP `debug_*` tools do not yet run a program under the debugger.

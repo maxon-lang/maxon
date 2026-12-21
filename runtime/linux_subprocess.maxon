@@ -45,10 +45,14 @@
 	// or 0 where the process did not raise it (ulimit.maxon).
 	let runFileLimitOffset = (runSessionOffset + wordBytes) as Count
 
+	// Whether the run's child is traced by the thread that started it (tracedStart), set or unset: the run's own, and its reaper's,
+	// whose reaped clone waits for that thread's trace before its execve (awaitTracer).
+	let runTracedOffset = (runFileLimitOffset + wordBytes) as Count
+
 	// What the clone executes (launchDirect, launchReaper, launchReaped); the relay as socketpair writes it (the run's end then the
 	// reaper's, 32 bits each); the pidfd of the program that the reaper watches; the reaper's argument vector and the block its texts
 	// are in; and the room of one relay record.
-	let runLaunchKindOffset = (runFileLimitOffset + wordBytes) as Count
+	let runLaunchKindOffset = (runTracedOffset + wordBytes) as Count
 
 	let runRelayOffset = (runLaunchKindOffset + wordBytes) as Count
 
@@ -84,13 +88,18 @@
 
 	let noUsage = 0
 
-	// reaperDecimalsBytes is the room in the reaper's arguments of its fds' decimal digits, at most ten for an fd's 31 bits, and their
-	// terminators: the relay, the program's pidfd and the child's three streams.
+	// reaperDecimalsBytes is the room in the reaper's arguments of its decimal numbers, each at most ten digits (an fd's 31 bits), and
+	// their terminators: the relay, the program's pidfd, the child's three streams and whether the child is traced.
 	let fdDecimalBytes = 11 as Count
 
-	let reaperFdArguments = 5 as Count
+	let reaperDecimalArguments = 6 as Count
 
-	let reaperDecimalsBytes = (reaperFdArguments * fdDecimalBytes) as Count
+	let reaperDecimalsBytes = (reaperDecimalArguments * fdDecimalBytes) as Count
+
+	// isTraced is whether a request is for a child that the thread starting it traces (tracedStart).
+	function isTraced(request Count) returns bool
+		return (wordAt(request, offset: requestFlagsOffset) and spawnFlagTraced) != 0
+	end 'isTraced'
 
 	function pipeFd(pipes Count, writeEnd bool) returns Count
 		return __Raw.loadWord32(pipes, offset: pipeWriteEndOffset if writeEnd else 0)
@@ -112,6 +121,7 @@
 		if failed(made) then return pipeFailure(win32CodeOf(errnoOf(made)))
 		let detached = isDetached(request)
 		__Raw.storeWord(run, offset: runSessionOffset, value: set if detached else unset)
+		__Raw.storeWord(run, offset: runTracedOffset, value: set if isTraced(request) else unset)
 		var image = path
 		var imageVector = vector
 		if not detached 'reaper'
@@ -235,6 +245,8 @@
 			__Raw.storeWord(arguments, offset: wordsBytes(__Raw.wrappingAdd(reaperStreamsIndex, right: stream)), value: at)
 			at = storedDecimal(at, value: reaperStream(run, stream: stream))
 		end 'streams'
+		__Raw.storeWord(arguments, offset: reaperTracedIndex * wordBytes, value: at)
+		at = storedDecimal(at, value: wordAt(run, offset: runTracedOffset))
 		__Raw.storeWord(arguments, offset: reaperPathIndex * wordBytes, value: path)
 		for i in 0 upto argc 'arguments'
 			__Raw.storeWord(arguments, offset: wordsBytes(__Raw.wrappingAdd(reaperVectorIndex, right: i)), value: wordAt(vector, offset: wordsBytes(i)))
@@ -258,7 +270,8 @@
 		let relay = relayFd(run, reaperEnd: false)
 		let record = fieldAt(run, offset: runRelayRecordOffset)
 		enterBlocking()
-		let got = readRetrying(relay, buffer: record, length: relayStatusBytes)
+		var got = readRetrying(relay, buffer: record, length: relayStatusBytes)
+		if got == relayHeldBytes and wordAt(run, offset: runTracedOffset) != unset then got = tracedStart(relay, record: record)
 		exitBlocking()
 		var failure = 0 as Count
 		if got != relayStartBytes 'silent'
@@ -277,6 +290,57 @@
 		__Raw.storeWord(wait, offset: waitReaperOffset, value: reaper)
 		return 0
 	end 'reaperStarted'
+
+	// stopEventScale places the event of a traced child's stop in the stop's status, above the signal's byte (si_status).
+	let stopEventScale = 256 as Count
+
+	// execStopStatus is the status of a traced child's stop at its execve (PTRACE_EVENT_EXEC).
+	let execStopStatus = (linuxSigtrap + linuxPtraceEventExec * stopEventScale) as Count
+
+	// tracedStart serves the HELD that a traced run's reaped clone sends with its pid before its execve (awaitTracer): this thread
+	// seizes the child, so that it is the child's tracer, which ptrace answers alone, with PTRACE_O_TRACEEXEC so that the execve
+	// stops the child before its first instruction and PTRACE_O_EXITKILL so that the child never outlives a tracer that ends first;
+	// it answers the clone with the seize's errno (TRACED), 0 once it holds the child, and waits for the stop at the execve or the
+	// child's end (awaitExecStop), before the START that the reaper sends once the execve is done. It gives the bytes of that START,
+	// read into the record. The reaper waits in its clone of the child meanwhile, so the clone alone reads the reaper's end. Go's
+	// forkAndExecInChild1 makes the child traced by PTRACE_TRACEME, which names the child's parent, and the child's parent here is the
+	// reaper, so the run's thread seizes the child before its execve instead, as a descendant that Yama's ptrace_scope 1 lets it trace.
+	function tracedStart(relay Count, record Count) returns Count
+		let child = wordAt(record, offset: 0)
+		let seized = __Raw.syscall4(linuxSysPtrace, arg1: linuxPtraceSeize, arg2: child, arg3: 0, arg4: linuxPtraceExitKill or linuxPtraceTraceExec)
+		__Raw.storeWord(record, offset: 0, value: errnoOf(seized) if failed(seized) else 0)
+		relaySend(relay, record: record, length: relayTracedBytes)
+		if not failed(seized) then awaitExecStop(child, info: record)
+		return readRetrying(relay, buffer: record, length: relayStatusBytes)
+	end 'tracedStart'
+
+	// awaitExecStop waits for a seized child's stop at its execve, which it leaves for the tracer's next wait to report (WNOWAIT),
+	// passing on to the child each signal it stops at before then; or for the child's end, which it takes: a traced child that has
+	// ended is a zombie its reaper sees only once its tracer has taken it, and the reaper waits for a child that did not execute
+	// before it sends START.
+	function awaitExecStop(child Count, info Count)
+		while true 'stops'
+			if failed(childStopWait(child, info: info, options: linuxWaitExited or linuxWaitStopped or linuxWaitNoWait)) then return
+			let status = __Raw.loadWord32(info, offset: linuxSiginfoStatusOffset)
+			if __Raw.loadWord32(info, offset: linuxSiginfoCodeOffset) != linuxChildTrapped 'ended'
+				_ = childStopWait(child, info: info, options: linuxWaitExited)
+				return
+			end 'ended'
+			if status == execStopStatus then return
+			_ = childStopWait(child, info: info, options: linuxWaitStopped)
+			_ = __Raw.syscall4(linuxSysPtrace, arg1: linuxPtraceCont, arg2: child, arg3: 0, arg4: status if status < stopEventScale else 0)
+		end 'stops'
+	end 'awaitExecStop'
+
+	// childStopWait is a waitid of a traced child, whatever it ends with, with the options added, made again after a signal: the
+	// struct siginfo of its stop or end goes to info. It gives 0 or -errno.
+	function childStopWait(child Count, info Count, options Count) returns Count
+		while true 'wait'
+			let answered = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdPid, arg2: child, arg3: info, arg4: options or linuxWaitAll, arg5: noUsage)
+			if not interrupted(answered) then return answered
+		end 'wait'
+		panic("a waitid of a traced child left the loop that only its answer leaves")
+	end 'childStopWait'
 
 	// reapClone waits for this process's own child, a clone that did not execute or a reaper that ended, in the blocking bracket.
 	function reapClone(pid Count)
@@ -346,6 +410,7 @@
 				if fd != noFd then keepOnExec(run, fd: fd)
 			end 'streams'
 		end 'kept'
+		if kind == launchReaped and wordAt(run, offset: runTracedOffset) != unset then awaitTracer(run)
 		failChildUnless(run, result: __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: fieldAt(run, offset: runCloneMaskOffset), arg3: 0, arg4: linuxSignalMaskBytes))
 		let result = __Raw.syscall3(linuxSysExecve, arg1: path, arg2: vector, arg3: envp)
 		var errno = errnoOf(result)
@@ -408,6 +473,22 @@
 	function keepOnExec(run Count, fd Count)
 		failChildUnless(run, result: __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlSetDescriptorFlags, arg3: 0))
 	end 'keepOnExec'
+
+	// awaitTracer holds the reaped clone of a traced run before its execve until the run's thread traces it (tracedStart): it sends
+	// the run its pid (HELD) down the reaper's end of the relay, which the reaper, waiting in this clone, does not read, and reads the
+	// run's answer (TRACED), the errno of its seize, which fails the child unless it is 0. A relay that ends unanswered is a run that
+	// has gone.
+	function awaitTracer(run Count)
+		let relay = relayFd(run, reaperEnd: true)
+		let record = fieldAt(run, offset: runRelayRecordOffset)
+		__Raw.storeWord(record, offset: 0, value: __Raw.syscall0(linuxSysGetpid))
+		relaySend(relay, record: record, length: relayHeldBytes)
+		let got = readRetrying(relay, buffer: record, length: relayStatusBytes)
+		failChildUnless(run, result: got)
+		if got != relayTracedBytes then failChild(run, errno: linuxEpipe)
+		let refused = wordAt(record, offset: 0)
+		if refused != 0 then failChild(run, errno: refused)
+	end 'awaitTracer'
 
 	// failChildUnless is failChild for the result of a system call of the child that failed, which is -errno.
 	function failChildUnless(run Count, result Count)
@@ -548,13 +629,45 @@
 				recordLook(wait, fact: waitReapedOffset, value: set)
 				return true
 			end 'status'
-			if failed(got) and errnoOf(got) == eagain then return false
+			if failed(got) and errnoOf(got) == eagain 'pending'
+				if wordAt(runOfWait(wait), offset: runTracedOffset) != unset then releaseTracedEnds(wordAt(wait, offset: waitPidOffset))
+				return false
+			end 'pending'
 			// The relay ended, or failed, before STATUS: the order of the records decides, never their timing.
 			markLost(wait, child: child)
 			return hostEnded(child)
 		end 'read'
 		panic("a read of a run's relay left the loop that only its answers leave")
 	end 'relayExited'
+
+	// releaseTracedEnds takes, as the traced child's tracer would, the end of each of its threads that has ended, the child's own
+	// last: a traced thread that has ended stays a zombie until its tracer takes it, and holds back the end of the child, which its
+	// reaper sees only once the child's tracer has taken that too (wait_task_zombie's EXIT_TRACE). So a look at a traced child's exit
+	// sees it though the tracer was not waiting when its threads ended. Any thread of this process takes what its tracing thread may,
+	// and a thread stopped for its tracer is left at its stop (WNOWAIT).
+	function releaseTracedEnds(pid Count)
+		var unlisted = unset
+		let directory = procOpen("/proc/{pid}/task", flags: linuxOpenDirectory, unlistedAddress: __Raw.addressOf(unlisted))
+		if failed(directory) then return
+		let tids = taskIdsRead(directory, unlistedAddress: __Raw.addressOf(unlisted))
+		let info = allocUncounted(linuxSiginfoBytes)
+		for i in 0 upto idsCount(tids) 'threads'
+			let tid = __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0)
+			if tid != pid then tracedEndTaken(tid, info: info)
+		end 'threads'
+		tracedEndTaken(pid, info: info)
+		freeUncounted(info)
+		freeUncounted(tids)
+	end 'releaseTracedEnds'
+
+	// tracedEndTaken takes the end of a traced thread that has ended, and leaves one that has not, or that is stopped, as it is.
+	function tracedEndTaken(tid Count, info Count)
+		__Raw.storeWord32(info, offset: linuxSiginfoPidOffset, value: 0)
+		let peeked = childStopWait(tid, info: info, options: linuxWaitExited or linuxWaitNoHang or linuxWaitNoWait)
+		if failed(peeked) or __Raw.loadWord32(info, offset: linuxSiginfoPidOffset) != tid then return
+		if __Raw.loadWord32(info, offset: linuxSiginfoCodeOffset) == linuxChildTrapped then return
+		_ = childStopWait(tid, info: info, options: linuxWaitExited or linuxWaitNoHang)
+	end 'tracedEndTaken'
 
 	// markLost says in the wait that the child's status is lost, and gives the wait for its exit an entry of the child's own pidfd.
 	// A release that evicted the run's entry before the watch was made would not see the watch, so the watch is evicted here then.
