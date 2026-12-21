@@ -1117,6 +1117,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-21 | 42bc844c | Reject malformed Host fields before dispatching HTTP requests | 317858 | 5993 | 6447 | 6361 | 14062884 | 1282.0 | 1335.2 | eric-pc x64-windows | C2 +10.7%, Cached +15.2%, Lint +18.9% | 3843 | 88409 | 2.1 | 2.2 | 0.9 | 14430 | 0.6 |
 | 2026-12-21 | 83098817 | gate specs --record on Windows records a test its own host skips by marker for x64-linux | 317871 | 4759 | 5318 | 5331 | 14063396 | 1282.4 | 1336.6 | desky x64-windows |  | 2866 | 88409 | 2.2 | 4.8 | 1.4 | 11768 | 0.5 |
 | 2026-12-21 | 8a8c2f2b | gate selftime: one growth ladder per landing, one quiet wait per series, three runs | 317871 | 4801 | 5326 | 5336 | 14063396 | 1278.4 | 1334.4 | desky x64-windows |  | 2885 | 88413 | 1.4 | 2.7 | 0.2 | 11740 | 1.3 |
+| 2026-12-21 | 3d59bbaf | A corpus case is linted for the targets its marker leaves, the gate compiles touched cases for wasm32-wasi, a Wasi import given the wrong words is refused, and the quit dump never stops at its own freeze | 317966 | 3236 | 3505 | 3453 | 13683628 | 1298.7 | — | joyces-macbook-pro.local arm64-macos |  | 1785 | 88360 | 1.9 | 0.9 | 1.7 | 6814 | 1.5 |
 
 ## Growth with the size of a program
 
@@ -1391,6 +1392,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-21 | 42bc844c | eric-pc x64-windows | 6 | 71198677 | 10403.2 | 11640 | 1116.2 | 2.025 | 2.14 | 1.87 | — | 52431842 | 2.031 |
 | 2026-12-21 | 83098817 | desky x64-windows | 6 | 71198801 | 10401.0 | 9015 | 1125.6 | 2.025 | 2.28 | 1.90 | — | 52431842 | 2.031 |
 | 2026-12-21 | 8a8c2f2b | desky x64-windows | 6 | 71198785 | 10401.0 | 11593 | 1133.7 | 2.025 | 2.16 | 1.88 | — | 52431842 | 2.031 |
+| 2026-12-21 | 3d59bbaf | joyces-macbook-pro.local arm64-macos | 6 | 70805458 | 10430.1 | 7093 | 1135.9 | 2.025 | 2.17 | 1.92 | — | 52429922 | 2.031 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
