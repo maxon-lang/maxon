@@ -1,12 +1,12 @@
 // The run of `test`, maxon's (maxon-bin/Testing: TestCommand, TestDispatcher, SelectedRun, TestExecutor, TestProtocolReader,
 // TestRunReport and TestRender): the tests of a directory's modules, or of one file of tests, are found, the project's sources
 // are copied into a staged tree under `<directory>/.maxon/test/` (a file's under `.maxon/test/<file name>/`) with a dispatcher
-// appended to the copy of each file of tests and an entry, `__maxon_test_main`, written beside the copy of the directory's
-// own files, and that tree is compiled into one executable. The executable runs the tests that `--select=` names, writing a
+// appended to the copy of each file of tests and a generated entry, `__maxon_test_main`. That tree is compiled into one
+// executable. The executable runs the tests that `--select=` names, writing a
 // marker on standard error before each test and after it; the runner starts it once for each file of tests (once for each
 // test under --isolate), attributes a process that died to the test that began and never ended, runs the rest again, and
-// prints the report. The entry sits with the directory, where maxon puts it at the project's root, because a compile of tests
-// compiles only the modules it reaches, and the root's main names every module of a project such as maxon-bin/.
+// prints the report. A project's entry sits with the directory so a scoped run can reach just its modules. The library's
+// entry needs its own module because it names modules that can depend on one another.
 
 let testBuildDirName = "test"
 
@@ -19,6 +19,8 @@ let maxonTestEntrySymbol = "__maxon_test_main"
 let maxonTestFileRunnerPrefix = "__maxon_test_file_"
 
 let maxonTestEntryFileName = "__maxon_test_entry.maxon"
+
+let libraryTestEntryModuleName = "__maxon_test_runner"
 
 let everyTestPassedLocal = "maxonTestEverySelectedTestPassed"
 
@@ -1005,7 +1007,7 @@ end 'preparedRun'
 function buildTestBinary(subject TestSubject, groups TestGroups, options Options, flags TestFlags, scratch RunScratch, exe String) returns bool
 	let staged = scratch.stagedTree()
 	var walkErrs = diag.ErrorList.create(0)
-	let problem = stageTests(subject, groups: groups, staged: staged, flags: flags, inLibrary: project.isLibraryDirectory(options.home, path: subject.root), errs: walkErrs)
+	let problem = stageTests(subject, groups: groups, staged: staged, inLibrary: project.isLibraryDirectory(options.home, path: subject.root), errs: walkErrs)
 	if walkErrs.count() > 0 'unlisted'
 		_ = report(walkErrs)
 		return false
@@ -1019,6 +1021,7 @@ function buildTestBinary(subject TestSubject, groups TestGroups, options Options
 	if subject.isFile() then under = FilePath.joinedSpelling(under, name: ast.lastComponent(subject.file))
 	var tests = options.clone()
 	tests.runsTests = true
+	// Only files of tests are scoped here. Source discovery already includes the generated entry.
 	tests.testsUnder = under.clone()
 	tests.compilesTestsOnly = false
 	tests.includesManual = flags.includesManual or flags.compilesOnly
@@ -1074,10 +1077,9 @@ function writeStagedFile(path String, text String) returns bool
 end 'writeStagedFile'
 
 // stageTests writes the staged tree at staged, emptied first: a copy of every source file of the subject's project, at its
-// path from the project's root, the subject's files of tests each with its group's dispatcher appended, and
-// the entry beside the copy of the subject's own files (entryBase). It is the problem that stopped it, or none, errs naming a directory
-// of the subject's project that cannot be listed.
-function stageTests(subject TestSubject, groups TestGroups, staged String, flags TestFlags, inLibrary bool, mutates errs diag.ErrorList) returns Option with String
+// path from the project's root, the subject's files of tests each with its group's dispatcher appended, and the entry.
+// It is the problem that stopped it, or none, errs naming a directory of the subject's project that cannot be listed.
+function stageTests(subject TestSubject, groups TestGroups, staged String, inLibrary bool, mutates errs diag.ErrorList) returns Option with String
 	let stagedPath = try FilePath.from(staged) otherwise return Option.some("could not create the staging directory {staged}")
 	try Directory.createAll(stagedPath) otherwise return Option.some("could not create the staging directory {staged}")
 	let stuck = Directory.removeContents(stagedPath, waitForBusy: Directory.afterRunWait)
@@ -1107,20 +1109,33 @@ function stageTests(subject TestSubject, groups TestGroups, staged String, flags
 		let problem = stageFile(project.absolutePath(file), root: root, staged: staged, appended: appended)
 		if problem.isSome() then return problem
 	end 'tests'
-	let entryAt = entryBase(base, groups: groups, inLibrary: inLibrary)
-	let entryDir = pathAt(staged, relative: relativeUnder(project.absolutePath(entryAt), root: root))
-	let entryModule = modulePathOf(relativeUnder(project.absolutePath(entryAt), root: root))
+	let entryRelative = libraryTestEntryModule(staged, sources: sources, testFiles: testFiles) if inLibrary else relativeUnder(project.absolutePath(base), root: root)
+	let entryDir = pathAt(staged, relative: entryRelative)
+	let entryModule = modulePathOf(entryRelative)
 	let entry = FilePath.joinedSpelling(entryDir, name: maxonTestEntryFileName)
 	if not writeStagedFile(entry, text: entrySource(groups, root: root, entryModule: entryModule)) then return Option.some("could not write {entry}")
 	return Option.none
 end 'stageTests'
 
-// entryBase is the directory the entry is staged in: the one the run names, or in the library (inLibrary), whose root and groups
-// hold modules only (E3928), the module of the first file of tests, from which the entry calls every group's public runner.
-function entryBase(base String, groups TestGroups, inLibrary bool) returns String
-	if not inLibrary then return base.clone()
-	return project.parentDir((try groups.get(0) otherwise panic("test: a run of the library with no file of tests")).file)
-end 'entryBase'
+function libraryTestEntryModule(staged String, sources ast.StringList, testFiles ast.StringList) returns String
+	var occupied = NameSet.new()
+	addTestModuleNames(occupied, files: sources)
+	addTestModuleNames(occupied, files: testFiles)
+	var name = libraryTestEntryModuleName.clone()
+	var suffix = 0 as Count
+	// Library leaf names can be used as short qualifiers. The disk check also covers group directories and filesystem casing.
+	while occupied.has(name) or project.isDirectoryPath(FilePath.joinedSpelling(staged, name: name)) 'occupied'
+		suffix = table.successor(suffix)
+		name = "{libraryTestEntryModuleName}{suffix}"
+	end 'occupied'
+	return name
+end 'libraryTestEntryModule'
+
+function addTestModuleNames(mutates names NameSet, files ast.StringList)
+	for file in files 'files'
+		names.insert(ast.lastComponent(project.parentDir(file)).clone(), value: true)
+	end 'files'
+end 'addTestModuleNames'
 
 function stageFile(source String, root String, staged String, appended String) returns Option with String
 	let at = try FilePath.from(source) otherwise return Option.some("could not read {source}")
@@ -1144,8 +1159,8 @@ end 'modulePathOf'
 // that the selection names, between its markers, and is whether every one passed. A test throws exactly TestFailure, so its
 // handler catches all but a panic, which is why the begin marker comes first: a begin with no end is a crash. The protocol's
 // lines are written here rather than by maxon's __MaxonTestRun of the entry, which every module of tests would then name and
-// which names them. The runner is public: the entry, in the module of the directory the run names, calls it from any depth
-// above the runner's module, and an export reaches only the tree of its module's parent.
+// which names them. The runner is public because a project's entry can call it from any depth above the runner's module,
+// and an export reaches only the tree of its module's parent.
 function fileDispatcherSource(group TestGroup) returns String
 	var source = "\n// Generated by `maxon test` into a staged copy — the file in your tree is untouched. It lives\n"
 	source = "{source}// in this file because a `test` is not exported, so nowhere else can call one. See testrun.maxon.\n"

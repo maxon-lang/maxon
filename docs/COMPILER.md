@@ -1089,8 +1089,9 @@ the library's would make a program that holds no test one that does.
   no project file above it changes that. A file of tests is the exception: given to `test`, `check`, `fix`, `qualify` or `rename`,
   it is read from the root of the project it is in, as a directory given to `test` is (`driver.projectOfPath`; see "Which project
   a path is in" in CLI_REFERENCE.md). A path in the library, the runtime or the compiler's `maxon-bin/` is rooted at that tier,
-  and a path below `scriptlib/` at its package, `scriptlib/<package>` (`project.tierHolding`); `test` stages the library whole
-  with the entry in the module's directory, so a module's tests see its sibling modules. Given to any command that takes a
+  and a path below `scriptlib/` at its package, `scriptlib/<package>` (`project.tierHolding`). `test` stages the whole library
+  so a module's tests see its siblings. The generated entry has its own module so its calls to the test runners cannot
+  introduce a dependency between the modules under test. Given to any command that takes a
   program, a path in the library, the runtime or the scriptlib is no program, under every spelling (`driver.programPathOf`):
   `build`, `execute`, `interp`, `debug` and `profile` refuse it before any load, naming the tier, and `check`, `lint`, `fix`,
   `qualify`, `rename` and `rewrite` take its tier as a whole, as `check runtime` does; `maxon-bin/` is a program. A `.maxproj` file marks a project and is a program of its own, which `build` with no

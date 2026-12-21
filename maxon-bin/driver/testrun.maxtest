@@ -26,14 +26,33 @@ test 'the executable that execute builds is named after the last name of the pro
 	end 'elsewhere'
 end 'the executable that execute builds is named after the last name of the program without its extension'
 
-test 'a run of the library stages its entry in the module of its first file of tests, as the root of the library holds modules alone'
-	let root = FilePath.fromSlash("/lib")
-	let tested = FilePath.fromSlash("/lib/crypto/curves/P256.maxtest")
-	var groups = TestGroups.create(0)
-	groups.push(TestGroup.make(tested, runner: "runP256"))
-	table.assertEqStr(entryBase(root, groups: groups, inLibrary: true), expected: FilePath.fromSlash("/lib/crypto/curves"), label: "entryBase(the library)")
-	table.assertEqStr(entryBase(root, groups: groups, inLibrary: false), expected: root, label: "entryBase(a project)")
-end 'a run of the library stages its entry in the module of its first file of tests, as the root of the library holds modules alone'
+test 'a library run chooses a module for its entry distinct from its groups and short module names'
+	var staged = TestDirectory.make("test entry", of: "staged library")
+	_ = staged.madeBelow(libraryTestEntryModuleName)
+	var sources = ast.StringList.create(0)
+	sources.push(FilePath.fromSlash("/lib/group/{libraryTestEntryModuleName}1/source.maxon"))
+	var testFiles = ast.StringList.create(0)
+	testFiles.push(FilePath.fromSlash("/lib/group/{libraryTestEntryModuleName}2/check.maxtest"))
+	let module = libraryTestEntryModule(staged.path, sources: sources, testFiles: testFiles)
+	table.assertEqStr(module, expected: "{libraryTestEntryModuleName}3", label: "library test entry module")
+	staged.ended()
+end 'a library run chooses a module for its entry distinct from its groups and short module names'
+
+test 'an ordinary project stages its test entry beside the requested directory files'
+	var tree = TestDirectory.make("test entry", of: "ordinary project")
+	let root = tree.madeBelow("source")
+	let tested = FilePath.joinedSpelling(root, name: "tested")
+	makeTestDirectory(tested)
+	let staged = tree.madeBelow("staged")
+	let subject = TestSubject.make(tested.clone(), file: "", root: root.clone())
+	var errs = diag.ErrorList.create(0)
+	let problem = stageTests(subject, groups: TestGroups.create(0), staged: staged, inLibrary: false, errs: errs)
+	if problem.isSome() then panic("test: {problem.unwrap()}")
+	if errs.count() > 0 then panic("test: {joinErrors(errs)}")
+	let entry = FilePath.joinedSpelling(pathAt(staged, relative: "tested"), name: maxonTestEntryFileName)
+	if not File.exists(FilePath.init(entry)) then panic("test: no entry beside the staged directory's files at {entry}")
+	tree.ended()
+end 'an ordinary project stages its test entry beside the requested directory files'
 
 test 'a path of the compiler or the runtime of the checkout is rooted at its tier, as the climb never decides it'
 	var process = TestProcess.start()
