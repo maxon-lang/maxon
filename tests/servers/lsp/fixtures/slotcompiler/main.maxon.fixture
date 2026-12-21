@@ -20,6 +20,14 @@ let FloodMarkerName = "flood-stderr-on-hover"
 
 let OversizeMarkerName = "oversize-on-hover"
 
+let KillAtStartMarkerName = "kill-at-start"
+
+let KillAfterAnswerMarkerName = "kill-after-answer"
+
+let KillOnHoverMarkerName = "kill-on-hover"
+
+let StartsRecordName = "starts"
+
 let RelayedFlag = "--relayed"
 
 let RelayedVersionSuffix = " relayed"
@@ -101,14 +109,15 @@ type FakeSlot
 	let generation as Generation
 	let directory as FilePath
 	let relayed as bool
+	let killedAfterAnswer as bool
 	var documents as DocumentTexts
 	var versions as DocumentVersions
 	var shutdownSeen = false
 	var crashed = false
 	var stopped = false
 
-	static function create(generation Generation, directory FilePath, relayed bool) returns FakeSlot
-		return Self{generation: generation, directory: directory.clone(), relayed: relayed, documents: DocumentTexts.create(), versions: DocumentVersions.create()}
+	static function create(generation Generation, directory FilePath, relayed bool, killedAfterAnswer bool) returns FakeSlot
+		return Self{generation: generation, directory: directory.clone(), relayed: relayed, killedAfterAnswer: killedAfterAnswer, documents: DocumentTexts.create(), versions: DocumentVersions.create()}
 	end 'create'
 
 	function exitCode() returns ExitCode
@@ -116,19 +125,10 @@ type FakeSlot
 		return CleanExit if self.shutdownSeen else AbnormalExit
 	end 'exitCode'
 
-	function consumeMarker(name String) returns bool
-		let marker = self.directory.join(name)
-		if not File.exists(marker) then return false
-		try File.delete(marker) otherwise (e) 'unremoved'
-			panic("the fake slot compiler cannot remove its marker {name}: {e.name}")
-		end 'unremoved'
-		return true
-	end 'consumeMarker'
-
 	// swapsAt is whether the marker called name asks for a swap, which is made and then told at the port the marker holds.
 	function swapsAt(name String) returns bool
 		let port = try File.readText(self.directory.join(name)) otherwise return false
-		_ = self.consumeMarker(name)
+		_ = consumedMarker(self.directory, name: name)
 		self.replaceOwnImage()
 		if not cameTo(port, said: "swapped", held: false) then panic("the fake slot compiler found nobody to tell of its swap")
 		return true
@@ -167,9 +167,10 @@ type FakeSlot
 	end 'requested'
 
 	function initialized(id JsonInt)
-		if self.consumeMarker(SwapOnInitializeMarkerName) then self.replaceOwnImage()
+		if consumedMarker(self.directory, name: SwapOnInitializeMarkerName) then self.replaceOwnImage()
 		let version = "generation {self.generation}{RelayedVersionSuffix if self.relayed else ""}"
 		respond(id, result: "\{\"capabilities\":\{\"textDocumentSync\":1,\"hoverProvider\":true,\"documentSymbolProvider\":true\},\"serverInfo\":\{\"name\":{quoted(FakeServerName)},\"version\":{quoted(version)}\}\}")
+		if self.killedAfterAnswer then killed()
 	end 'initialized'
 
 	function shutDown(mutates self, id JsonInt)
@@ -248,13 +249,14 @@ type FakeSlot
 
 	function hovered(mutates self, id JsonInt)
 		if self.swapsAt(SwapMarkerName) then return
-		if self.consumeMarker(CrashMarkerName) 'crashing'
+		if consumedMarker(self.directory, name: KillOnHoverMarkerName) then killed()
+		if consumedMarker(self.directory, name: CrashMarkerName) 'crashing'
 			self.crashed = true
 			self.stop()
 			return
 		end 'crashing'
-		if self.consumeMarker(FloodMarkerName) then self.floodStandardError()
-		if self.consumeMarker(OversizeMarkerName) 'oversize'
+		if consumedMarker(self.directory, name: FloodMarkerName) then self.floodStandardError()
+		if consumedMarker(self.directory, name: OversizeMarkerName) 'oversize'
 			print(OversizeHeader)
 			return
 		end 'oversize'
@@ -289,14 +291,70 @@ type FakeSlot
 	end 'replaceOwnImage'
 end 'FakeSlot'
 
+function consumedMarker(directory FilePath, name String) returns bool
+	let marker = directory.join(name)
+	if not File.exists(marker) then return false
+	try File.delete(marker) otherwise (e) 'unremoved'
+		panic("the fake slot compiler cannot remove its marker {name}: {e.name}")
+	end 'unremoved'
+	return true
+end 'consumedMarker'
+
+// killed ends this process by the kill with which something else ends a process, and macOS the start of a binary it refuses.
+function killed()
+	let own = try Process.open(Process.id()) otherwise (e) 'unopened'
+		panic("the fake slot compiler cannot open its own process: {e.name}")
+	end 'unopened'
+	try own.signal(Signal.kill) otherwise (e) 'unkilled'
+		own.close()
+		panic("the fake slot compiler cannot kill itself: {e.name}")
+	end 'unkilled'
+	own.close()
+	panic("the fake slot compiler outlived its own kill")
+end 'killed'
+
+// killedAsItStarts ends this start where its marker asks, before the compiler writes anything; the marker goes with it, so the next
+// start serves.
+function killedAsItStarts(directory FilePath)
+	if consumedMarker(directory, name: KillAtStartMarkerName) then killed()
+end 'killedAsItStarts'
+
+// killedAfterItsAnswer is whether this start is to end by a kill once it has answered initialize: its marker counts the starts that
+// are, and the start after them serves. Each start while the marker is there adds the time it began to the record of starts.
+function killedAfterItsAnswer(directory FilePath) returns bool
+	let marker = directory.join(KillAfterAnswerMarkerName)
+	let counted = try File.readText(marker) otherwise return false
+	recordStart(directory)
+	let left = try int.fromString(counted.trim()) otherwise panic("the fake slot compiler cannot read the starts its marker counts")
+	if left == 0 'serves'
+		_ = consumedMarker(directory, name: KillAfterAnswerMarkerName)
+		return false
+	end 'serves'
+	let next = try left - 1 otherwise panic("the fake slot compiler cannot count down its marker past the least count")
+	try File.writeText(marker, content: "{next}") otherwise (e) 'uncounted'
+		panic("the fake slot compiler cannot count down its marker: {e.name}")
+	end 'uncounted'
+	return true
+end 'killedAfterItsAnswer'
+
+function recordStart(directory FilePath)
+	let record = directory.join(StartsRecordName)
+	let before = try File.readText(record) otherwise ""
+	try File.writeText(record, content: "{before}{Clock.nowMs()}\n") otherwise (e) 'unrecorded'
+		panic("the fake slot compiler cannot record its start: {e.name}")
+	end 'unrecorded'
+end 'recordStart'
+
 function main() returns ExitCode
 	let image = try Process.executablePath() otherwise return SetupFailedExit
 	let directory = try image.parent() otherwise return SetupFailedExit
+	killedAsItStarts(directory)
+	let killedAfterAnswer = killedAfterItsAnswer(directory)
 	let stated = try File.readText(directory.join(GenerationFileName)) otherwise return SetupFailedExit
 	let parsed = try int.fromString(stated.trim()) otherwise return SetupFailedExit
 	let generation = try parsed as Generation otherwise return SetupFailedExit
 	var stdin = Console.stdin()
-	var slot = FakeSlot.create(generation, directory: directory, relayed: CommandLine.args().contains(RelayedFlag))
+	var slot = FakeSlot.create(generation, directory: directory, relayed: CommandLine.args().contains(RelayedFlag), killedAfterAnswer: killedAfterAnswer)
 	while not slot.isStopped() 'serve'
 		match readFrame(stdin) 'frame'
 			ended then slot.stop()

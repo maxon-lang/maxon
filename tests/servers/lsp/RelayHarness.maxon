@@ -2,6 +2,8 @@ public typealias RelayGeneration = int(0 to u64.max)
 
 public typealias RelayDocumentVersion = int(0 to i64.max)
 
+public typealias RelayStartTimes = Array with InstantMs
+
 public let RelayFakeServerName = "fake-slot-compiler"
 
 let RelayFixturesDirName = "tests/servers/lsp/fixtures"
@@ -31,6 +33,14 @@ let RelayCrashMarkerName = "crash-on-hover"
 let RelayFloodMarkerName = "flood-stderr-on-hover"
 
 let RelayOversizeMarkerName = "oversize-on-hover"
+
+let RelayKillAtStartMarkerName = "kill-at-start"
+
+let RelayKillAfterAnswerMarkerName = "kill-after-answer"
+
+let RelayKillOnHoverMarkerName = "kill-on-hover"
+
+let RelayStartsRecordName = "starts"
 
 #if os(Windows)
 	let RelayWindowsEveryoneSid = "*S-1-1-0"
@@ -159,6 +169,39 @@ public function armRelayOversizeOnHover(caseDir FilePath)
 	armRelayMarker(caseDir, marker: RelayOversizeMarkerName)
 end 'armRelayOversizeOnHover'
 
+// armRelayKillAtStart has the next start of the slot compiler end by a kill before it writes anything, as macOS ends the start of a
+// binary it refuses; the start after it serves.
+public function armRelayKillAtStart(caseDir FilePath)
+	armRelayMarker(caseDir, marker: RelayKillAtStartMarkerName)
+end 'armRelayKillAtStart'
+
+// armRelayKillAfterAnswer has each of the next starts of the slot compiler, as many as killed, end by a kill once it has answered
+// initialize, as something else ends a process; the start after them serves. Each start from now on until then adds the time it
+// began to the record that relayStartTimes reads.
+public function armRelayKillAfterAnswer(caseDir FilePath, killed Count)
+	armRelayMarker(caseDir, marker: RelayKillAfterAnswerMarkerName, content: "{killed}")
+end 'armRelayKillAfterAnswer'
+
+// armRelayKillOnHover has the slot compiler end by a kill at the next hover, which it leaves unanswered.
+public function armRelayKillOnHover(caseDir FilePath)
+	armRelayMarker(caseDir, marker: RelayKillOnHoverMarkerName)
+end 'armRelayKillOnHover'
+
+// relayStartTimes is when each start of the slot compiler that armRelayKillAfterAnswer recorded began, in order, as Clock.nowMs read
+// them: one clock of the machine's, which every process reads alike.
+public function relayStartTimes(caseDir FilePath) returns RelayStartTimes
+	let record = relaySlotDirectory(caseDir).join(RelayStartsRecordName)
+	let text = try File.readText(record) otherwise (e) 'unread'
+		panic("the gate could not run — could not read the record of the slot compiler's starts: {e.name}.")
+	end 'unread'
+	var times = RelayStartTimes.create(0)
+	for line in text.trim().split("\n") 'eachLine'
+		let read = try int.fromString(line.trim()) otherwise panic("the gate could not run — a line of the record of starts is not a time: {line}.")
+		times.push(try read as InstantMs otherwise panic("the gate could not run — a time of the record of starts is not an instant: {line}."))
+	end 'eachLine'
+	return times
+end 'relayStartTimes'
+
 public function installUnrunnableRelaySlot(caseDir FilePath)
 	installRelaySlot(caseDir, generation: 1)
 	relaySlotExecutionAllowed(caseDir, allowed: false)
@@ -185,7 +228,8 @@ end 'holdRelaySlotOpen'
 // completeRelaySlotInPlace writes the whole image, with the generation it serves, over one that cannot serve. The system refuses a write
 // to an image that it is starting or running, so gate refuses every start from now on, and the relay then answers a request: it starts
 // a compiler, and waits for the exit of one that died, between two requests, so by that answer no start made before is under way. No
-// further start is waited for, since the relay tries again only one that was refused, and none where the image started and died.
+// further start is waited for, since the relay tries again only one that was refused or ended from outside, and none where the image
+// started and ended by itself.
 function completeRelaySlotInPlace(mutates client LspClient, caseDir FilePath, gate WorkGate, uri String, generation RelayGeneration) throws LspClientError
 	gate.close()
 	_ = try relayHoverRefusal(client, uri: uri)

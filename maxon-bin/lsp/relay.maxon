@@ -162,6 +162,15 @@ enum WatchSupport
 	relative
 end 'WatchSupport'
 
+// Serving is whether the current compiler serves, which it does from its first message on (since): a start that the system ends
+// before then served nothing. The client is told that a version of the binary started after the session began (replacing) serves
+// only then.
+union Serving
+	starting
+	replacing
+	serves(since InstantMs)
+end 'Serving'
+
 function clientArrival(consumes reply Promise with jsonrpc.ClientRead) returns RelayArrival
 	return RelayArrival.client(await reply)
 end 'clientArrival'
@@ -355,6 +364,21 @@ type RelayChild
 		end 'found'
 		return true
 	end 'takeSwallowed'
+
+	// endedFromOutside is the child's status where its end (ending) found that it exited and something else ended it
+	// (target.endedBy).
+	function endedFromOutside(mutates self, ending toolchild.ChildEnd) returns Option with TerminationStatus
+		match ending 'ending'
+			exited then break
+			lost or
+			notEnded then return Option.none
+		end 'ending'
+		let status = target.waitedStatus(self.tool.process)
+		return match target.endedBy(status) 'whose'
+			outside gives Option.some(status)
+			program gives Option.none
+		end 'whose'
+	end 'endedFromOutside'
 end 'RelayChild'
 
 type Relay
@@ -374,18 +398,21 @@ type Relay
 	var inFlight as InFlightRequests
 	var children as RelayChildren
 	var current as Option with Generation
+	var serving as Serving
 	var nextGeneration as Generation
 	var attached as FileStamp
-	var spawnFailed as FileStamp
+	var served as FileStamp
+	var refusalTold as FileStamp
 	var unreadableTold as Option with String
 	var slotWrite as WriteWait
 	var retry as RetryWait
 	var recheckArmed as bool
+	var restartDue as bool
 	var shutdownRequested as bool
 	var arrivals as RelayArrivals
 
 	static function make(input jsonrpc.ClientInput.handle, route SessionRoute, slot FilePath, childArguments StringArray, initializeBody String, initializeId jsonrpc.RequestId, inProcessAnswer String, watch WatchSupport, gates project.WorkGates) returns Relay
-		return Self{input: input.clone(), route: route.clone(), slot: slot.clone(), childArguments: childArguments.clone(), initializeBody: initializeBody.clone(), initializeId: initializeId.clone(), inProcessAnswer: inProcessAnswer.clone(), watch: watch, gates: gates.clone(), initializeAnswered: false, initializedBody: Option.none, stateNotices: StringArray.create(0), documents: RelayDocuments.create(0), inFlight: InFlightRequests.create(0), children: RelayChildren.create(0), current: Option.none, nextGeneration: 0, attached: FileStamp.absent, spawnFailed: FileStamp.absent, unreadableTold: Option.none, slotWrite: Option.none, retry: RetryWait.none, recheckArmed: false, shutdownRequested: false, arrivals: RelayArrivals.create(0)}
+		return Self{input: input.clone(), route: route.clone(), slot: slot.clone(), childArguments: childArguments.clone(), initializeBody: initializeBody.clone(), initializeId: initializeId.clone(), inProcessAnswer: inProcessAnswer.clone(), watch: watch, gates: gates.clone(), initializeAnswered: false, initializedBody: Option.none, stateNotices: StringArray.create(0), documents: RelayDocuments.create(0), inFlight: InFlightRequests.create(0), children: RelayChildren.create(0), current: Option.none, serving: Serving.starting, nextGeneration: 0, attached: FileStamp.absent, served: FileStamp.absent, refusalTold: FileStamp.absent, unreadableTold: Option.none, slotWrite: Option.none, retry: RetryWait.none, recheckArmed: false, restartDue: false, shutdownRequested: false, arrivals: RelayArrivals.create(0)}
 	end 'make'
 
 	function report(reason String)
@@ -476,7 +503,7 @@ type Relay
 
 	function recheckDue(mutates self)
 		self.recheckArmed = false
-		self.slotChanged()
+		self.slotChanged(true)
 	end 'recheckDue'
 
 	function clientFrame(mutates self, body String) returns bool
@@ -526,7 +553,7 @@ type Relay
 
 	function answeredByClient(mutates self, body String, id jsonrpc.RequestId)
 		if isWatchRequest(id) 'ours'
-			self.slotChanged()
+			self.slotChanged(false)
 			return
 		end 'ours'
 		self.forward(body)
@@ -542,7 +569,7 @@ type Relay
 
 	function notified(mutates self, body String, doc JsonDoc, method String, params JsonNodeId) returns bool
 		if method == MethodWatchedFilesChanged 'watched'
-			self.slotChanged()
+			self.slotChanged(false)
 			return true
 		end 'watched'
 		self.remember(body, doc: doc, method: method, params: params)
@@ -701,13 +728,17 @@ type Relay
 		return pattern.finish(doc)
 	end 'relativeSlotGlob'
 
-	function slotChanged(mutates self)
+	// slotChanged looks at the slot, at a notice of it or where a pause ended (pauseEnded), and starts a new version of its compiler.
+	// One that something else ended (restartDue) is started again only where a pause ended, so that no notice starts it before the
+	// pause allows.
+	function slotChanged(mutates self, pauseEnded bool)
 		let stamp = try FileStamp.of(self.slot) otherwise (failure) 'unreadable'
 			self.slotUnreadable(failure)
 			return
 		end 'unreadable'
 		self.unreadableTold = Option.none
-		if stamp.exists() and stamp.changedSince(self.attached) 'replaced'
+		let restarts = pauseEnded and self.restartDue
+		if stamp.exists() and (restarts or stamp.changedSince(self.attached)) 'replaced'
 			match self.attach(stamp, initial: false) 'attachment'
 				beingWritten then return
 				attached or
@@ -720,20 +751,23 @@ type Relay
 	end 'slotChanged'
 
 	function slotUnreadable(mutates self, failure FileAccessError)
-		self.tellUnreadable(failure)
+		let told = self.toldUnreadable(failure)
 		if self.slotWrite.isSome() or checkout.readFoundTheSlotBusy(failure) 'written'
 			self.awaitTheWrite()
 			return
 		end 'written'
-		self.retryLater()
+		self.retryLater(told)
 	end 'slotUnreadable'
 
-	function tellUnreadable(mutates self, failure FileAccessError)
+	// toldUnreadable tells of a slot that could not be read for failure, once for each failure until it is read, and is whether it
+	// told.
+	function toldUnreadable(mutates self, failure FileAccessError) returns bool
 		let reason = "could not read the compiler's file at {self.slot.path}: {failure.name}"
-		if self.unreadableTold.holds(reason) then return
+		if self.unreadableTold.holds(reason) then return false
 		self.unreadableTold = Option.some(reason.clone())
 		self.report(reason)
-	end 'tellUnreadable'
+		return true
+	end 'toldUnreadable'
 
 	function awaitTheWrite(mutates self)
 		let held = exchange(self.slotWrite, value: WriteWait.none)
@@ -748,9 +782,11 @@ type Relay
 		self.slotWrite = Option.some(wait)
 	end 'awaitTheWrite'
 
-	// retryLater looks at the slot again after a pause that doubles from one refusal to the next: what refused a read or a start
-	// of it other than a write (a scanner holding a new image, a permission) can clear with no change to the file and no notice.
-	function retryLater(mutates self)
+	// retryLater looks at the slot again after a pause that doubles from one refusal to the next, and begins again at the first for a
+	// refusal the client is newly told of (anew): what refused a read or a start of it other than a write (a scanner holding a new
+	// image, a permission) can clear with no change to the file and no notice.
+	function retryLater(mutates self, anew bool)
+		if anew then self.retry = RetryWait.none
 		if self.recheckArmed then return
 		var pause = match consumes exchange(self.retry, value: RetryWait.none) 'retry'
 			some(held) gives held
@@ -772,9 +808,7 @@ type Relay
 				self.awaitTheWrite()
 				return AttachOutcome.beingWritten
 			end 'beingWritten'
-			self.retryLater()
-			if not stamp.changedSince(self.spawnFailed) then return AttachOutcome.refusedAgain
-			self.spawnFailed = stamp.clone()
+			if not self.startRefused(stamp, servedLong: false) then return AttachOutcome.refusedAgain
 			return AttachOutcome.failed("could not start the compiler at {self.slot.path}: {failure.displayReason()}")
 		end 'unspawned'
 		let stdout = try tool.process.takeStdout() otherwise panic("Relay.attach: the output of a child just spawned is not taken yet")
@@ -784,14 +818,26 @@ type Relay
 		self.children.push(RelayChild.make(generation, tool: tool))
 		self.retireCurrent()
 		self.current = Option.some(generation)
+		let replaces = not initial and stamp.changedSince(self.served)
+		self.serving = Serving.replacing if replaces else Serving.starting
 		self.attached = stamp.clone()
-		self.retry = RetryWait.none
+		self.restartDue = false
 		self.arrivals.push(async readChildFrame(stdout, generation: generation))
 		self.arrivals.push(async readChildLine(stderr, generation: generation))
 		self.replay(generation)
-		if not initial then self.report("now served by the compiler at {self.slot.path}")
 		return AttachOutcome.attached
 	end 'attach'
+
+	// startRefused looks at the slot again after a pause, for a start of the version stamp of the binary that was refused or that
+	// something else ended, and is whether the caller tells the client of it. Only a version not refused before, or a compiler that
+	// served past the longest pause (servedLong), is told of and begins the pause again at the first: otherwise a compiler ended each
+	// time it starts, or just after its first message, would be started again, and told of, every few milliseconds.
+	function startRefused(mutates self, stamp FileStamp, servedLong bool) returns bool
+		let anew = servedLong or stamp.changedSince(self.refusalTold)
+		self.refusalTold = stamp.clone()
+		self.retryLater(anew)
+		return anew
+	end 'startRefused'
 
 	// spawnSlot starts the slot's compiler. A test refuses the start while the slot's spawn gate holds (project.WorkGate.spawn),
 	// as a scanner that holds a compiler just written refuses it, with no change to the file, and is told of every start.
@@ -842,24 +888,28 @@ type Relay
 
 	function retireCurrent(mutates self)
 		match self.current 'child'
-			some(generation) then self.retire(generation, sparesInitialize: true)
+			some(generation) then _ = self.retire(generation, sparesInitialize: true)
 			none then return
 		end 'child'
 	end 'retireCurrent'
 
-	function retire(mutates self, generation Generation, sparesInitialize bool)
+	function retire(mutates self, generation Generation, sparesInitialize bool) returns Option with TerminationStatus
 		self.failInFlight(sparesInitialize)
 		self.current = Option.none
-		self.endChild(generation)
+		return self.endChild(generation)
 	end 'retire'
 
-	// endChild ends the child of generation by the order (toolchild.ToolChild.end), saying so where it could not be ended. The
-	// relay ends one child at a time: a retired one as its successor attaches, and the current one at its own end.
-	function endChild(mutates self, generation Generation)
+	// endChild ends the child of generation by the order (toolchild.ToolChild.end), saying so where it could not be ended, and is its
+	// status where something else ended it (RelayChild.endedFromOutside). The relay ends one child at a time: a retired one as its
+	// successor attaches, and the current one at its own end.
+	function endChild(mutates self, generation Generation) returns Option with TerminationStatus
 		var ending = Option.none as Option with toolchild.ChildEnd
+		var outside = Option.none as Option with TerminationStatus
 		for mutates child in self.children 'eachChild'
 			if child.generation == generation 'found'
-				ending = Option.some(child.tool.end())
+				let given = child.tool.end()
+				outside = child.endedFromOutside(given)
+				ending = Option.some(given)
 				break 'eachChild'
 			end 'found'
 		end 'eachChild'
@@ -867,6 +917,7 @@ type Relay
 			some(given) then self.reportUnended(given)
 			none then panic("Relay.endChild: the relay holds every child it ends")
 		end 'ending'
+		return outside
 	end 'endChild'
 
 	function reportUnended(ending toolchild.ChildEnd)
@@ -922,9 +973,31 @@ type Relay
 		self.forwardStderr()
 		self.arrivals.push(async readChildFrame(reader, generation: generation))
 		if not self.current.holds(generation) then return
+		self.currentAnswered()
 		if self.answersAReplay(generation, body: body) then return
 		self.send(body)
 	end 'childFramed'
+
+	// currentAnswered takes the current compiler's first message as the start of its serving, and not its spawn, since the system can
+	// kill a start it refuses after the spawn.
+	function currentAnswered(mutates self)
+		match self.serving 'serving'
+			serves then return
+			starting then break
+			replacing then self.report("now served by the compiler at {self.slot.path}")
+		end 'serving'
+		self.serving = Serving.serves(Clock.nowMs())
+		self.served = self.attached.clone()
+	end 'currentAnswered'
+
+	// servedPastThePause is whether the current compiler served for longer than the longest pause between starts.
+	function servedPastThePause() returns bool
+		return match self.serving 'serving'
+			serves(since) gives checkout.outlastsSlotPause(since)
+			starting or
+			replacing gives false
+		end 'serving'
+	end 'servedPastThePause'
 
 	function answersAReplay(mutates self, generation Generation, body String) returns bool
 		let response = responseIdOf(body)
@@ -952,13 +1025,28 @@ type Relay
 	function childEnded(mutates self, generation Generation, reason String)
 		self.forwardStderr()
 		self.closeOutput(generation)
-		if self.current.holds(generation) 'serving'
-			self.answerInitializeInProcess()
-			self.report("the compiler at {self.slot.path} ended ({reason}); the checkout is not served until it is rebuilt.")
-			self.retire(generation, sparesInitialize: false)
-		end 'serving'
+		if self.current.holds(generation) then self.currentEnded(generation, reason: reason)
 		self.reapIfDrained(generation)
 	end 'childEnded'
+
+	// currentEnded retires the current compiler, whose output closed for reason. A compiler that something else ended
+	// (target.endedBy) is started again as a refused start is: macOS kills, as it starts, a binary written in place over one that
+	// ran, until the write settles, and nothing changes the file after it. Any other end is the compiler's own, and its binary is
+	// started again only once it changes.
+	function currentEnded(mutates self, generation Generation, reason String)
+		self.answerInitializeInProcess()
+		match self.retire(generation, sparesInitialize: false) 'outside'
+			some(status) then self.startEndedFromOutside(status)
+			none then self.report("the compiler at {self.slot.path} ended ({reason}); the checkout is not served until it is rebuilt.")
+		end 'outside'
+	end 'currentEnded'
+
+	// startEndedFromOutside has the end of the next pause start again the version of the binary that something else ended, with status.
+	function startEndedFromOutside(mutates self, status TerminationStatus)
+		self.restartDue = true
+		let started = self.attached.clone()
+		if self.startRefused(started, servedLong: self.servedPastThePause()) then self.report("the compiler at {self.slot.path} was ended from outside ({target.outsideWords(status)}); it is started again.")
+	end 'startEndedFromOutside'
 
 	function closeOutput(mutates self, generation Generation)
 		for mutates child in self.children 'eachChild'
@@ -1047,7 +1135,7 @@ type Relay
 
 	function endGracefully(mutates self, generation Generation)
 		self.current = Option.none
-		self.endChild(generation)
+		_ = self.endChild(generation)
 	end 'endGracefully'
 
 	function reapChildren(mutates self)

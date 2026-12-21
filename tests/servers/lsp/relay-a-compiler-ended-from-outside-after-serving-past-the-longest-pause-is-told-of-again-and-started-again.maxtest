@@ -1,0 +1,53 @@
+// A kill on Windows is an exit with a code the program could exit with itself.
+#if not os(Windows)
+	let ServedLongCaseDirName = "relay-killed-after-serving"
+
+	let ServedLongDocumentText = "served"
+
+	let ServedLongReportNeedle = "was ended from outside"
+
+	// ServedLongEarlierKills is how many starts are killed just after their first message before one serves, so that the pause has
+	// grown and the kill of one version has been told of.
+	let ServedLongEarlierKills = 3 as Count
+
+	// ServedLongServingMs is how long the compiler that serves does before it is killed: longer than the relay's longest pause between
+	// starts, about 1 s. The relay counts it from the compiler's first message, which came before the publish it is waited from.
+	let ServedLongServingMs = 1200
+
+	// One version of the slot compiler is killed just after its first message a few times, then serves past the relay's longest pause,
+	// and is then killed again. That kill is another incident, not a start that fails: the relay tells of it again, the decision that
+	// also begins its pause again at the first rather than at the one the earlier kills had grown to. Nothing changes the file and no
+	// notification follows.
+	test 'relay: a compiler ended from outside after it served past the longest pause is told of again and started again'
+		let caseDir = stagedRelayCase(ServedLongCaseDirName)
+		installRelaySlot(caseDir, generation: 1)
+		armRelayKillAfterAnswer(caseDir, killed: ServedLongEarlierKills)
+		var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+		if let observed = try startedAgainAfterServing(client, caseDir: caseDir) 'observed'
+			client.release()
+			harness.discardStagedDir(caseDir)
+			try Expect.equal(observed.0, expected: 1, message: "the kills of the compiler just after its first message were not reported to the client once.")
+			try Expect.equal(observed.1, expected: "{ContentModifiedCode}", message: "a hover whose compiler was killed was not refused with the LSP ContentModified code.")
+			try Expect.equal(observed.2, expected: 1, message: "the kill of a compiler that had served past the longest pause was not reported to the client as a new end from outside.")
+			try Expect.equal(observed.3, expected: "generation 2 saw: {ServedLongDocumentText}", message: "the compiler killed after it served was not started again, with its file unchanged and no notification of it.")
+		end 'observed' else (e) 'failed'
+			try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+		end 'failed'
+	end 'relay: a compiler ended from outside after it served past the longest pause is told of again and started again'
+
+	function startedAgainAfterServing(mutates client LspClient, caseDir FilePath) returns (ElementIndex, String, ElementIndex, String) throws LspClientError
+		let uri = fileUriOf(relayCheckout(caseDir).join(harness.OneFileName))
+		_ = try client.initializeAtRoot(relayCheckout(caseDir))
+		try client.initialized()
+		try client.openDocument(uri, content: ServedLongDocumentText)
+		_ = try awaitFakePublish(client, uri: uri, generation: 1, text: ServedLongDocumentText)
+		let earlier = (try client.takeLogMessages(ServedLongReportNeedle)).count()
+		sleep(ServedLongServingMs)
+		writeRelayGeneration(caseDir, generation: 2)
+		armRelayKillOnHover(caseDir)
+		let refusal = try relayHoverRefusal(client, uri: uri)
+		let published = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 2, text: ServedLongDocumentText))
+		let later = (try client.takeLogMessages(ServedLongReportNeedle)).count()
+		return (earlier, refusal, later, published)
+	end 'startedAgainAfterServing'
+#endif

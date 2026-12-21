@@ -1,0 +1,71 @@
+// A kill on Windows is an exit with a code the program could exit with itself.
+#if not os(Windows)
+	let KilledAfterAnswerCaseDirName = "relay-killed-after-answer"
+
+	let KilledAfterAnswerDocumentText = "answered"
+
+	let KilledAfterAnswerReportNeedle = "was ended from outside"
+
+	let NowServedReportNeedle = "now served by"
+
+	// KilledAfterAnswerStarts is how many starts are killed just after their first message: enough for the pause to double well past
+	// the time a start takes, and few enough that the pauses take under a second.
+	let KilledAfterAnswerStarts = 6 as Count
+
+	// The pause between two starts of one version that something else ends doubles from about 10 ms to about 1 s (the CLI reference's
+	// "Serving a checkout"), and the relay waits it after the end of a start, which came after the start began.
+	let FirstRestartPauseMs = 10 as DurationMs
+
+	let LongestRestartPauseMs = 1000 as DurationMs
+
+	// Each start of the slot compiler answers initialize and is then killed, as an out-of-memory killer or a watchdog ends a compiler
+	// that fails the same way each time it starts; the start after the last of them serves. The kills are made by the compiler itself,
+	// so no notification of the file follows them, and the file never changes.
+	test 'relay: a compiler ended from outside each time just after its first message is started again on a pause that doubles, and told of once'
+		let caseDir = stagedRelayCase(KilledAfterAnswerCaseDirName)
+		installRelaySlot(caseDir, generation: 1)
+		armRelayKillAfterAnswer(caseDir, killed: KilledAfterAnswerStarts)
+		var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+		if let observed = try servedAfterTheKills(client, caseDir: caseDir) 'observed'
+			let starts = relayStartTimes(caseDir)
+			client.release()
+			harness.discardStagedDir(caseDir)
+			try Expect.equal(observed.0, expected: 1, message: "the kills of one version of the compiler just after its first message were not reported to the client once.")
+			try Expect.equal(observed.1, expected: 0, message: "a version of the compiler that had served was reported as newly serving at a start after a kill.")
+			try Expect.equal(observed.2, expected: 0, message: "a kill of the compiler was reported as the compiler's own end.")
+			try Expect.equal(observed.3, expected: "generation 1 saw: {KilledAfterAnswerDocumentText}", message: "the compiler was not started again after the kills, with its file unchanged and no notification of it.")
+			try requireDoublingPauses(starts)
+		end 'observed' else (e) 'failed'
+			try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+		end 'failed'
+	end 'relay: a compiler ended from outside each time just after its first message is started again on a pause that doubles, and told of once'
+
+	function servedAfterTheKills(mutates client LspClient, caseDir FilePath) returns (ElementIndex, ElementIndex, ElementIndex, String) throws LspClientError
+		let uri = fileUriOf(relayCheckout(caseDir).join(harness.OneFileName))
+		_ = try client.initializeAtRoot(relayCheckout(caseDir))
+		try client.initialized()
+		try client.openDocument(uri, content: KilledAfterAnswerDocumentText)
+		let published = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: KilledAfterAnswerDocumentText))
+		let killed = (try client.takeLogMessages(KilledAfterAnswerReportNeedle)).count()
+		let servedAgain = (try client.takeLogMessages(NowServedReportNeedle)).count()
+		let crashed = (try client.takeLogMessages(CrashReportNeedle)).count()
+		return (killed, servedAgain, crashed, published)
+	end 'servedAfterTheKills'
+
+	// requireDoublingPauses holds each start to beginning no sooner than the pause after the start before it, a bound below that no load
+	// can break: a relay that started a killed compiler again at its first pause each time, in a busy loop, breaks it long before the
+	// last start.
+	function requireDoublingPauses(starts RelayStartTimes) throws TestFailure
+		try Expect.equal(starts.count(), expected: KilledAfterAnswerStarts + 1, message: "the slot compiler did not record each of its starts.")
+		var earlier = try starts.get(0) otherwise panic("the gate could not run — the slot compiler recorded no start.")
+		var pause = FirstRestartPauseMs
+		for (at, later) in starts.enumerated() 'eachStart'
+			if at == 0 then continue 'eachStart'
+			let gap = try (later - earlier) as DurationMs otherwise panic("the gate could not run — the slot compiler recorded a start before the one it followed.")
+			try Expect.atLeast(gap, than: pause, message: "the start after {at} others began {gap} ms after the one before it, sooner than the pause of {pause} ms that doubles from {FirstRestartPauseMs} ms to {LongestRestartPauseMs} ms with each kill of one version.")
+			let doubled = try pause * 2 otherwise panic("the gate could not run — a pause past a word.")
+			pause = doubled if doubled < LongestRestartPauseMs else LongestRestartPauseMs
+			earlier = later
+		end 'eachStart'
+	end 'requireDoublingPauses'
+#endif

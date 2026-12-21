@@ -1,0 +1,40 @@
+// A kill on Windows is an exit with a code the program could exit with itself, and Windows refuses the start of a binary being written
+// at its spawn.
+#if not os(Windows)
+	let KilledStartCaseDirName = "relay-killed-start"
+
+	let KilledStartDocumentText = "killed"
+
+	let KilledStartReportNeedle = "was ended from outside"
+
+	// The relay's first start of the slot compiler is killed before the compiler writes anything, as macOS kills the start of a
+	// binary written in place over one that ran; nothing changes the file after it and no notification follows.
+	test 'relay: a compiler the system kills as it starts is started again, though its file is unchanged and no notification follows'
+		let caseDir = stagedRelayCase(KilledStartCaseDirName)
+		installRelaySlot(caseDir, generation: 1)
+		armRelayKillAtStart(caseDir)
+		var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+		if let observed = try startedAgainAfterTheKill(client, caseDir: caseDir) 'observed'
+			client.release()
+			harness.discardStagedDir(caseDir)
+			try Expect.notEqual(observed.0, expected: RelayFakeServerName, message: "a compiler killed as it started answered initialize.")
+			try Expect.equal(observed.1, expected: 1, message: "the kill of the compiler's start was not reported to the client once.")
+			try Expect.equal(observed.2, expected: 0, message: "the kill of the compiler's start was reported as the compiler's own end.")
+			try Expect.equal(observed.3, expected: "generation 1 saw: {KilledStartDocumentText}", message: "the compiler killed as it started was not started again, with its file unchanged and no notification of it.")
+		end 'observed' else (e) 'failed'
+			try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+		end 'failed'
+	end 'relay: a compiler the system kills as it starts is started again, though its file is unchanged and no notification follows'
+
+	function startedAgainAfterTheKill(mutates client LspClient, caseDir FilePath) returns (String, ElementIndex, ElementIndex, String) throws LspClientError
+		let uri = fileUriOf(relayCheckout(caseDir).join(harness.OneFileName))
+		let advertised = try client.initializeAtRoot(relayCheckout(caseDir))
+		let served = try advertised.serverIdentity.serverName()
+		try client.initialized()
+		try client.openDocument(uri, content: KilledStartDocumentText)
+		let published = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: KilledStartDocumentText))
+		let killed = (try client.takeLogMessages(KilledStartReportNeedle)).count()
+		let crashed = (try client.takeLogMessages(CrashReportNeedle)).count()
+		return (served, killed, crashed, published)
+	end 'startedAgainAfterTheKill'
+#endif
