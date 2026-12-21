@@ -1288,13 +1288,15 @@ end 'attachedFlagsFor'
 // `__Builtins.subprocessLastErrorCode` answers; `GtRuntime` stores them from this enum.
 // A spawn opens its standard streams, and on POSIX its working directory, before it launches anything, and
 // each fails with the same not-found codes a missing executable does; only the runtime knows which step it was. On Linux the
-// start of a run's reaper (`/proc/self/exe` executed again) is a step of its own, whose failure is never a missing executable.
+// start of a run's reaper (`/proc/self/exe` executed again) is a step of its own, whose failure is never a missing executable, and
+// so are a traced start's caller that holds no pin (`tracer`) and the kernel's refusal of its trace of the child (`seize`).
 enum SpawnPreparation
 	none = 0
 	standardStream = 1
 	workingDirectory = 2
 	reaper = 3
 	tracer = 4
+	seize = 5
 end 'SpawnPreparation'
 
 let spawnPreparationShift = 32
@@ -1309,8 +1311,28 @@ function spawnFailure(launchPath String) returns MxSubprocessError
 		return MxSubprocessError.executableNotFound(launchPath.clone())
 	end 'executableAbsent'
 	if code == OsErrorSharingViolation and preparation == SpawnPreparation.none then return MxSubprocessError.busy
+	if code == OsErrorAccessDenied and preparation == SpawnPreparation.seize then return MxSubprocessError.spawnFailed("{lastErrorMessage()}: {linuxTraceRefusal()}")
 	return MxSubprocessError.spawnFailed(lastErrorMessage())
 end 'spawnFailure'
+
+let YamaPtraceScopePath = "/proc/sys/kernel/yama/ptrace_scope"
+
+let YamaScopeOff = "0"
+
+// YamaScopeBytes is the length of the scope's one digit, which the file holds before its newline.
+let YamaScopeBytes = 1 as Count
+
+// linuxTraceRefusal is Linux's refusal to let this process trace another, as `debuggee.notAttachable()` gives it and a traced
+// start whose seize the kernel denied names it: what the kernel asks, and Yama's `ptrace_scope` where Yama is on, as it is read now.
+export function linuxTraceRefusal() returns String
+	let owner = "Linux refuses the trace: a process traces only one of its own user that no other tracer holds, unless it has `CAP_SYS_PTRACE`"
+	let path = try filepath.FilePath.from(YamaPtraceScopePath) otherwise panic("{YamaPtraceScopePath} is a path")
+	let setting = try File.readText(path) otherwise return owner
+	if setting.byteLength() < YamaScopeBytes then return owner
+	let scope = setting.sliceBytes(0, endPos: YamaScopeBytes)
+	if scope == YamaScopeOff then return owner
+	return "{owner}, and Yama's `ptrace_scope` is {scope} ({YamaPtraceScopePath}): at 1 a process traces only its descendants, at 2 only with `CAP_SYS_PTRACE`, at 3 none until the system restarts. Write 1 there to trace a program this process starts, or 0 for any of this user's (`echo 0 | sudo tee {YamaPtraceScopePath}`)"
+end 'linuxTraceRefusal'
 
 // What an attached start that failed throws: `treeNotEnded` where the child ran and the end of its tree did not finish, since
 // processes it started may still run, and otherwise the spawn's failure. It is exported for the library's own test of the row's
@@ -1468,8 +1490,11 @@ public type StreamingSubprocess is noncopyable
 	/// child's id (`MachTask.attach`) and resumes it, and on Linux, where the thread that called this traces the child
 	/// (`ProcessTrace`, with `PTRACE_O_EXITKILL`) and the child stops at its `execve`, before its first instruction, a stop
 	/// that the tracer's next `wait` reports; `ptrace` answers that thread alone, so its caller pins to its machine first
-	/// (`Scheduler.pinToMachine`). A `pollExit` of that child takes the end of each of its threads as
-	/// its tracer would, so it sees the child exit though the tracer was not waiting. `standardInput` `none` gives the child the null device, whose
+	/// (`Scheduler.pinToMachine`). A start whose trace the kernel refuses throws `spawnFailed` naming `PTRACE_SEIZE`, and for
+	/// a refusal of permission the host's refusal as `notAttachable()` words it. A `pollExit` or `wait` of that child on the thread that
+	/// traces it takes the end of each of its threads as the tracer's `wait` would, so it sees the child exit though the tracer was not
+	/// waiting; one on another thread takes nothing the tracer is owed, and sees the exit once the tracer has taken those ends.
+	/// `standardInput` `none` gives the child the null device, whose
 	/// first read sees end of input; `standardError` `ontoOutput` makes the child's stderr a duplicate of its stdout, so the
 	/// two arrive in the order written. A stream that is not a pipe cannot be taken (`takeStdout`, `takeStderr`) and a
 	/// write to an input that is not one throws `ioFailed`. The options work on every host. `endsTreeAtExit` ends the child's whole

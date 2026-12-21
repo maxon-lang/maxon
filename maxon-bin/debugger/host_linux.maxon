@@ -418,17 +418,17 @@ type PtraceHost implements DebugHost
 			let report = trace.wait(eventSliceMs as DebuggeeWaitMs, target: TraceWaitTarget.process(processId as DebuggeeProcessId))
 			let heard = self.heard(report, collecting: false)
 			if heard.isSome() then return heard.unwrap()
-			if not report.arrived() 'quiet'
-				// The reaper has the program's end once the trace has taken its first thread's, and a look at it before then takes ends
-				// of the program's threads that the trace is to report.
-				let quiet = child.quietSlice(leaderGone, started: started, budgetMs: budgetMs)
-				if quiet.isSome() 'settled'
-					let event = quiet.unwrap()
-					if isExit(event) then self.close()
-					return event
-				end 'settled'
-				if leaderGone then sleep(eventSliceMs as Milliseconds)
-			end 'quiet'
+			// A slice whose stop the host answered itself counts against the budget as a quiet one does: a program preempted every
+			// few milliseconds stops for its tracer in nearly every slice, and a budget read only in quiet slices never ends. The
+			// reaper has the program's end once the trace has taken its first thread's, and a look at it before then takes ends of
+			// the program's threads that the trace is to report.
+			let settled = child.quietSlice(leaderGone, started: started, budgetMs: budgetMs)
+			if settled.isSome() 'settled'
+				let event = settled.unwrap()
+				if isExit(event) then self.close()
+				return event
+			end 'settled'
+			if leaderGone and not report.arrived() then sleep(eventSliceMs as Milliseconds)
 		end 'slices'
 		panic("debugger: the sliced wait ended")
 	end 'wait'

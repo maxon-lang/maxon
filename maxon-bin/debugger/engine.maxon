@@ -1129,7 +1129,9 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 
 	// drainEvents answers the event that waits and every one behind it, as a run would (a thread on a lifted trap put back on its
 	// byte, a fault handed on), waiting for the trap of a break-in still to come and holding every thread from then on, and gives
-	// the program's code where it ends first.
+	// the program's code where it ends first. The trap is the session's own step, bounded as one (sessionEventWaitMs) and not by
+	// the stop timeout: a program busy with events, as one starting threads is, reports it later than a short stop timeout, and a
+	// drain that gave up first would leave the detach a program that runs.
 	function drainEvents(mutates self) returns Option with Count
 		var holding = false
 		while true 'events'
@@ -1138,7 +1140,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 				holding = true
 			end 'hold'
 			self.releaseFault()
-			match consumes self.classify(host.wait(budgetMs if breakInPending else 0)) 'outcome'
+			match consumes self.classify(host.wait(sessionEventWaitMs if breakInPending else 0)) 'outcome'
 				exited(code) then return Option.some(code)
 				timedOut then return Option.none
 				stopped(st, why, fault, address) then passFault = why == StopReason.fault

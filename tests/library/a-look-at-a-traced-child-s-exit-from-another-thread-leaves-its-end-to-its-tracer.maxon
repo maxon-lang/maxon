@@ -1,0 +1,57 @@
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 60000
+// with: traced_execs
+// A look at a traced child's exit from a thread that is not its tracer takes nothing the tracer's wait is owed: a traced thread
+// that has ended is a zombie its tracer takes, and any thread of the tracer's process could take it with __WALL. This program,
+// pinned to its machine, starts a shell that exits at once as a traced child, lets it run from its stop at the execve and waits,
+// by its pidfd, which takes nothing, until it has ended. A green thread, which runs on another thread than the pinned one, polls
+// the child's exit then, and sees it running: its reaper has not been told of the end, which waits for the tracer. The tracer's
+// wait is then told of the end, and a wait for the child's exit gives its code.
+//> stopped at its execve true
+//> ended for its tracer to take true
+//> the look from another thread saw it running true
+//> its end was told to its tracer true
+//> it ended with its own code true
+let childExitCode = 7
+
+let endDeadlineMs = 30000 as WaitDeadlineMs
+
+function lookedFromAnotherThread(mutates streaming StreamingSubprocess) returns bool
+	return match streaming.pollExit() 'polled'
+		running gives true
+		reapedElsewhere or
+		exited gives false
+	end 'polled'
+end 'lookedFromAnotherThread'
+
+function main() returns ExitCode
+	let shell = try FilePath.from("/bin/sh") otherwise panic("the shell's path is none")
+	var (streaming, trace, pid, atExec) = tracedAtExec(Executable.path(shell), arguments: ["-c", "exit {childExitCode}"])
+	print("stopped at its execve {atExec}\n")
+	let watched = try Process.open(pid) otherwise panic("the child {pid} cannot be opened")
+	let leader = pid as DebuggeeThreadId
+	if not trace.resume(leader, signal: 0, stepping: false) then panic("the child was not resumed from its stop at the execve")
+	let ended = match try watched.waitExit(WaitDeadline.within(endDeadlineMs)) otherwise panic("the child's end cannot be waited for") 'ended'
+		ended gives true
+		stillRunning gives false
+	end 'ended'
+	print("ended for its tracer to take {ended}\n")
+	let look = async lookedFromAnotherThread(streaming)
+	print("the look from another thread saw it running {await look}\n")
+	let told = match trace.wait(reportBudgetMs, target: TraceWaitTarget.thread(leader)) 'end'
+		exited(thread, code) gives thread == leader and code == childExitCode as DebuggeeExitCode
+		nothing or
+		killed or
+		stopped gives false
+	end 'end'
+	print("its end was told to its tracer {told}\n")
+	let code = try streaming.wait(WaitDeadline.within(endDeadlineMs)) otherwise (e) 'unwaited'
+		panic("the child's exit cannot be waited for: {e.name}")
+	end 'unwaited'
+	print("it ended with its own code {code == childExitCode as ExitInt}\n")
+	trace.close()
+	watched.close()
+	streaming.release()
+	return 0
+end 'main'

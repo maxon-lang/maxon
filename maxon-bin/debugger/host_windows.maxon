@@ -71,8 +71,9 @@ type WindowsHost implements DebugHost
 		end 'unready'
 		let id = child.processId()
 		var host = WindowsHost{processId: id, port: port, process: Option.none, loadedAt: 0, threads: ThreadEntries.create(0), pendingUnhandled: false, pending: false, sawLoader: false, child: child, imageBytes: 0, breakInFrom: Option.none, breaker: Option.none}
+		let started = Clock.nowMs()
 		while not host.process.isSome() 'created'
-			let event = host.waitEvent(sessionEventWaitMs)
+			let event = host.waitEvent(started, budgetMs: sessionEventWaitMs)
 			if not arrived(event) 'none'
 				host.abandon()
 				return WindowsLaunch.refused("the program was started and never reported its creation")
@@ -192,9 +193,10 @@ type WindowsHost implements DebugHost
 	// wait gives the program's next stop or its end, the next after the event that waits is released, answering the events that
 	// are the host's own bookkeeping.
 	function wait(mutates self, budgetMs Count) returns HostEvent
+		let started = Clock.nowMs()
 		while true 'pump'
 			self.release()
-			let event = self.waitEvent(budgetMs)
+			let event = self.waitEvent(started, budgetMs: budgetMs)
 			if not arrived(event) then return HostEvent.timedOut
 			self.note()
 			if not self.bookkept(event) then return self.reported(event)
@@ -367,10 +369,10 @@ type WindowsHost implements DebugHost
 		_ = port.terminate(process.clone().unwrap(), exitCode: terminatedExitCode)
 	end 'terminate'
 
-	// waitEvent is the next debug event, timedOut past the budget. A debug wait blocks the strand the pump's reads need to run
-	// on, so the wait is cut into slices with a turn of the pump after each one that brings no event.
-	function waitEvent(mutates self, budgetMs Count) returns DebugPortEvent
-		let started = Clock.nowMs()
+	// waitEvent is the next debug event, timedOut once the budget counted from started has passed. A debug wait blocks the strand
+	// the pump's reads need to run on, so the wait is cut into slices with a turn of the pump after each one that brings no event.
+	// The caller's started holds across the events it answers itself and waits past, so a stream of them cannot renew the budget.
+	function waitEvent(mutates self, started InstantMs, budgetMs Count) returns DebugPortEvent
 		while true 'slices'
 			let event = port.waitEvent(eventSliceMs as DebuggeeWaitMs)
 			if arrived(event) then return event

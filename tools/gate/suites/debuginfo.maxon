@@ -1009,8 +1009,19 @@ end 'debugArgs'
 
 // debugRan runs the compiler's `debug` with the words and the input, and gives what it wrote and how it ended.
 function debugRan(suite Suite, rest Array with String, input String) returns sys.Ran throws sys.Failure
-	return try sys.ranWithInput(suite.root, env: suite.env, name: suite.compiler, args: debugArgs(rest), input: input)
+	return try sessionRan(suite, dir: suite.root, args: debugArgs(rest), input: input)
 end 'debugRan'
+
+// sessionDeadlineMs bounds each run of the debugger or the monitor that the step makes: one takes seconds and the whole step about
+// a hundred on a quiet host, so a run past it has stalled, and the step fails naming its command and the last events it wrote,
+// inside the cap of a CI job, which would otherwise end the job with nothing said of where it stood.
+let sessionDeadlineMs = 120000 as WaitDeadlineMs
+
+// sessionRan runs the compiler with args and the input in dir, as the step runs each session of the debugger and of the monitor:
+// within sessionDeadlineMs.
+function sessionRan(suite Suite, dir String, args StringArray, input String = "") returns sys.Ran throws sys.Failure
+	return try sys.ranWithin(dir, env: suite.env, name: try sys.absolute(suite.root, path: suite.compiler), args: args, deadline: sessionDeadlineMs, input: input)
+end 'sessionRan'
 
 function firstBytes(text String, count Count) returns String
 	if text.byteLength() <= count then return text.clone()
@@ -1454,7 +1465,7 @@ function debuggerSession(suite Suite, session String, lines LocalsLines) throws 
 	var args = StringArray.create(0)
 	args.push("debug")
 	args.push(session.clone())
-	let out = try sys.ranWithInput(suite.root, env: suite.env, name: suite.compiler, args: args, input: conversationInput)
+	let out = try sessionRan(suite, dir: suite.root, args: args, input: conversationInput)
 	if not out.succeeded then throw sys.fail("debug info: the conversational session of {session} fails ({out.ending}): {out.standardOutput}")
 	for expected in conversationLines(lines) 'lines'
 		if not expected.holds(out.standardOutput) then throw Difference.make("the answer of the conversational session of {session}", expected: expected.text(), actual: noLineHoldsIt).failure(out.standardOutput)
@@ -1514,7 +1525,7 @@ function batchRan(suite Suite, session String, commands String) returns sys.Ran 
 	args.push("--batch")
 	args.push(commands.clone())
 	args.push(session.clone())
-	let out = try sys.ran(suite.root, env: suite.env, name: suite.compiler, args: args)
+	let out = try sessionRan(suite, dir: suite.root, args: args)
 	if not out.succeeded then throw sys.fail("debug info: the batch session {commands} of {session} fails ({out.ending}): {out.standardOutput}")
 	return out
 end 'batchRan'
@@ -1852,7 +1863,7 @@ function launchRan(suite Suite, root String, flags Array with String, said Array
 		args.push(flag.clone())
 	end 'flags'
 	args.push("launch.exe")
-	let out = try sys.ran(root, env: suite.env, name: try sys.absolute(suite.root, path: suite.compiler), args: args)
+	let out = try sessionRan(suite, dir: root, args: args)
 	let session = "the batch session of the launch program from {root} with {flags.joined(separator: " ")}"
 	if not out.succeeded then throw sys.fail("debug info: {session} fails ({out.ending}): {out.output}")
 	let expected = outputEvents(lines(said))
@@ -2501,10 +2512,10 @@ end 'traceSessions'
 // without --debugstream it runs as it would alone, and built with it its events are read by the names of its own table.
 function monitoredMagic(suite Suite, root String) throws sys.Failure
 	let plain = try debugBuilt(suite, root: root, name: "magic-plain", source: streamProgram())
-	let alone = try sys.ran(suite.root, env: suite.env, name: suite.compiler, args: ["monitor", plain.clone()])
+	let alone = try sessionRan(suite, dir: suite.root, args: ["monitor", plain.clone()])
 	if not alone.succeeded or alone.output != "{streamMagicLine}\n" then throw sys.fail("debug info: the monitor of a program built without --debugstream whose text holds the magic of the table of names does not run it as it runs alone ({alone.ending}): {alone.output}")
 	let streamed = try debugBuilt(suite, root: root, name: "magic-streamed", source: streamProgram(), flags: [debugStreamFlag])
-	let read = try sys.ran(suite.root, env: suite.env, name: suite.compiler, args: ["monitor", streamed.clone()])
+	let read = try sessionRan(suite, dir: suite.root, args: ["monitor", streamed.clone()])
 	if not read.succeeded or not read.standardOutput.contains(" unit=7 hello ring\n") or not read.standardOutput.contains("{streamMagicLine}\n") then throw sys.fail("debug info: the monitor of a program built with --debugstream whose text holds the magic of its table of names does not read its events ({read.ending}): {read.output}")
 end 'monitoredMagic'
 
@@ -2601,7 +2612,7 @@ function motionSession(suite Suite, exe String, steps SessionSteps, run MotionRu
 		args.append(run.programArgs.clone())
 	end 'programArgs'
 	let session = "{commands} of {exe} {run.programArgs.joined(separator: " ")}"
-	let out = try sys.ran(suite.root, env: suite.env, name: suite.compiler, args: args)
+	let out = try sessionRan(suite, dir: suite.root, args: args)
 	if out.succeeded != run.succeeds then throw sys.fail("debug info: the batch session {session} {"succeeds" if out.succeeded else "fails"} ({out.ending}): {out.standardOutput}")
 	let difference = sessionDifference(out.standardOutput, session: session, steps: steps, ending: run.ending)
 	if difference.isSome() then throw difference.unwrap().failure(out.standardOutput)

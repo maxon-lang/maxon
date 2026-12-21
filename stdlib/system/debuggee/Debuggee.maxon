@@ -503,10 +503,6 @@ let PageExecuteReadWrite = 0x40
 
 let Win32True = 1
 
-let YamaPtraceScopePath = "/proc/sys/kernel/yama/ptrace_scope"
-
-let YamaScopeOff = "0"
-
 /// The host's refusal to let this process trace another, the one text the sampler, the debugger and `maxon profile` give for
 /// it: what the host asks of the program and of this process, and how to give it. On Linux it names Yama's `ptrace_scope` where
 /// Yama is on, as it is read now.
@@ -515,12 +511,7 @@ public function notAttachable() returns String
 		return "macOS refuses the task: it gives it only for an image signed with the `com.apple.security.get-task-allow` entitlement, and only to a user the developer tools let debug. Run the program through `maxon execute` or `maxon test`, which sign it so, or sign a copy of it with the entitlement (`codesign -s - -f --entitlements <plist>`), and enable the developer tools (`sudo DevToolsSecurity -enable`, and this user in the `_developer` group)"
 	#else
 		#if os(Linux)
-			let owner = "Linux refuses the trace: a process traces only one of its own user that no other tracer holds, unless it has `CAP_SYS_PTRACE`"
-			let path = try filepath.FilePath.from(YamaPtraceScopePath) otherwise panic("{YamaPtraceScopePath} is a path")
-			let setting = try File.readText(path) otherwise return owner
-			let scope = setting.trim()
-			if scope == YamaScopeOff then return owner
-			return "{owner}, and Yama's `ptrace_scope` is {scope} ({YamaPtraceScopePath}): at 1 a process traces only its descendants, at 2 only with `CAP_SYS_PTRACE`, at 3 none. Write 1 there to trace a program this process starts, or 0 for any of this user's (`echo 0 | sudo tee {YamaPtraceScopePath}`)"
+			return subprocess.linuxTraceRefusal()
 		#else
 			#if os(Windows)
 				return "Windows refuses a handle to the process: it gives one only to a process of the same user at the same or a higher integrity level, and none for a protected process. Run this one as the program's user, or elevated"

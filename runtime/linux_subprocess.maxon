@@ -45,8 +45,9 @@
 	// or 0 where the process did not raise it (ulimit.maxon).
 	let runFileLimitOffset = (runSessionOffset + wordBytes) as Count
 
-	// Whether the run's child is traced by the thread that started it (tracedStart), set or unset: the run's own, and its reaper's,
-	// whose reaped clone waits for that thread's trace before its execve (awaitTracer).
+	// The id of the thread that makes the run's traced start, which seizes the child and is its tracer (tracedStart), or unset for a
+	// child not traced: the run's own, and its reaper's, whose reaped clone waits for that thread's trace before its execve
+	// (awaitTracer).
 	let runTracedOffset = (runFileLimitOffset + wordBytes) as Count
 
 	// What the clone executes (launchDirect, launchReaper, launchReaped); the relay as socketpair writes it (the run's end then the
@@ -121,7 +122,7 @@
 		if failed(made) then return pipeFailure(win32CodeOf(errnoOf(made)))
 		let detached = isDetached(request)
 		__Raw.storeWord(run, offset: runSessionOffset, value: set if detached else unset)
-		__Raw.storeWord(run, offset: runTracedOffset, value: set if isTraced(request) else unset)
+		__Raw.storeWord(run, offset: runTracedOffset, value: __Raw.syscall0(linuxSysGettid) if isTraced(request) else unset)
 		var image = path
 		var imageVector = vector
 		if not detached 'reaper'
@@ -271,10 +272,18 @@
 		let record = fieldAt(run, offset: runRelayRecordOffset)
 		enterBlocking()
 		var got = readRetrying(relay, buffer: record, length: relayStatusBytes)
-		if got == relayHeldBytes and wordAt(run, offset: runTracedOffset) != unset then got = tracedStart(relay, record: record)
+		var seized = 0 as Count
+		if got == relayHeldBytes and wordAt(run, offset: runTracedOffset) != unset 'traced'
+			seized = tracedStart(relay, record: record)
+			got = readRetrying(relay, buffer: record, length: relayStatusBytes)
+		end 'traced'
 		exitBlocking()
 		var failure = 0 as Count
-		if got != relayStartBytes 'silent'
+		// A refused seize fails the clone before its execve, which the START says as a failure of the program: the step of the seize
+		// names the call and what refuses it instead.
+		if failed(seized) 'refused'
+			failure = systemFailure(failureStepSeize, code: errnoOf(seized))
+		end 'refused' else if got != relayStartBytes 'silent'
 			failure = setupFailure()
 		end 'silent' else if wordAt(record, offset: relayErrnoOffset) != 0 'unexecuted'
 			failure = systemFailure(failureStepProgram, code: wordAt(record, offset: relayErrnoOffset))
@@ -301,17 +310,18 @@
 	// seizes the child, so that it is the child's tracer, which ptrace answers alone, with PTRACE_O_TRACEEXEC so that the execve
 	// stops the child before its first instruction and PTRACE_O_EXITKILL so that the child never outlives a tracer that ends first;
 	// it answers the clone with the seize's errno (TRACED), 0 once it holds the child, and waits for the stop at the execve or the
-	// child's end (awaitExecStop), before the START that the reaper sends once the execve is done. It gives the bytes of that START,
-	// read into the record. The reaper waits in its clone of the child meanwhile, so the clone alone reads the reaper's end. Go's
-	// forkAndExecInChild1 makes the child traced by PTRACE_TRACEME, which names the child's parent, and the child's parent here is the
-	// reaper, so the run's thread seizes the child before its execve instead, as a descendant that Yama's ptrace_scope 1 lets it trace.
+	// child's end (awaitExecStop), before the START that the reaper sends once the execve is done, which the caller reads. It gives
+	// the seize's answer, 0 or -errno. The reaper waits in its clone of the child meanwhile, so the clone alone reads the reaper's
+	// end. Go's forkAndExecInChild1 makes the child traced by PTRACE_TRACEME, which names the child's parent, and the child's parent
+	// here is the reaper, so the run's thread seizes the child before its execve instead, as a descendant that Yama's ptrace_scope 1
+	// lets it trace.
 	function tracedStart(relay Count, record Count) returns Count
 		let child = wordAt(record, offset: 0)
 		let seized = __Raw.syscall4(linuxSysPtrace, arg1: linuxPtraceSeize, arg2: child, arg3: 0, arg4: linuxPtraceExitKill or linuxPtraceTraceExec)
 		__Raw.storeWord(record, offset: 0, value: errnoOf(seized) if failed(seized) else 0)
 		relaySend(relay, record: record, length: relayTracedBytes)
 		if not failed(seized) then awaitExecStop(child, info: record)
-		return readRetrying(relay, buffer: record, length: relayStatusBytes)
+		return seized
 	end 'tracedStart'
 
 	// awaitExecStop waits for a seized child's stop at its execve, which it leaves for the tracer's next wait to report (WNOWAIT),
@@ -632,7 +642,7 @@
 				return true
 			end 'status'
 			if failed(got) and errnoOf(got) == eagain 'pending'
-				if wordAt(runOfWait(wait), offset: runTracedOffset) != unset then releaseTracedEnds(wordAt(wait, offset: waitPidOffset))
+				releaseTracedEnds(runOfWait(wait), pid: wordAt(wait, offset: waitPidOffset))
 				return false
 			end 'pending'
 			// The relay ended, or failed, before STATUS: the order of the records decides, never their timing.
@@ -645,9 +655,12 @@
 	// releaseTracedEnds takes, as the traced child's tracer would, the end of each of its threads that has ended, the child's own
 	// last: a traced thread that has ended stays a zombie until its tracer takes it, and holds back the end of the child, which its
 	// reaper sees only once the child's tracer has taken that too (wait_task_zombie's EXIT_TRACE). So a look at a traced child's exit
-	// sees it though the tracer was not waiting when its threads ended. Any thread of this process takes what its tracing thread may,
-	// and a thread stopped for its tracer is left at its stop (WNOWAIT).
-	function releaseTracedEnds(pid Count)
+	// sees it though the tracer was not waiting when its threads ended. Only the tracer takes them: a wait of any thread of this process
+	// takes what the tracer may, so a look from another (the pump of the child's output as it closes) would take the ends that the
+	// tracer's wait is owed, and leave that wait with nothing to report for good; such a look sees the exit once the tracer has taken
+	// them. A thread stopped for its tracer is left at its stop (WNOWAIT).
+	function releaseTracedEnds(run Count, pid Count)
+		if wordAt(run, offset: runTracedOffset) != __Raw.syscall0(linuxSysGettid) then return
 		var unlisted = unset
 		let directory = procOpen("/proc/{pid}/task", flags: linuxOpenDirectory, unlistedAddress: __Raw.addressOf(unlisted))
 		if failed(directory) then return

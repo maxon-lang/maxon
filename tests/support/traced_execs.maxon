@@ -1,0 +1,27 @@
+// What the tests of a traced start on Linux share: the start, from a green thread pinned to its machine, since ptrace answers the
+// thread that starts the child alone, and the child's first report to its trace, which is its stop at the execve.
+
+// Every wait gives up inside the `deadline-ms` of 60 s that each test that names this file gives itself.
+export let reportBudgetMs = 10000 as DebuggeeWaitMs
+
+let sigtrap = 5 as DebuggeeSignal
+
+// tracedAtExec starts the program traced, from this green thread pinned to its machine first, and gives the child, its trace, its
+// id, and whether the first report of its first thread was its stop at the execve: an event's stop of SIGTRAP, before its first
+// instruction.
+export function tracedAtExec(executable Executable, arguments StringArray) returns (StreamingSubprocess, ProcessTrace, Pid, bool)
+	if not Scheduler.pinToMachine() then panic("the test has no machine to trace from")
+	let streaming = try StreamingSubprocess.spawnTraceable(executable, arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: true) otherwise (e) 'unstarted'
+		panic("the traced start was refused: {e.name}")
+	end 'unstarted'
+	let pid = try streaming.processId() otherwise panic("the child has no id")
+	let leader = pid as DebuggeeThreadId
+	let trace = ProcessTrace.create()
+	let atExec = match trace.wait(reportBudgetMs, target: TraceWaitTarget.thread(leader)) 'first'
+		stopped(thread, signal, event) gives thread == leader and signal == sigtrap and event == TraceEvent.otherEvent
+		nothing or
+		exited or
+		killed gives false
+	end 'first'
+	return (streaming, trace, pid, atExec)
+end 'tracedAtExec'
