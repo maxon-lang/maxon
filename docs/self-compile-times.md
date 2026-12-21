@@ -1093,6 +1093,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-21 | d7bd40e7 | A bound on a static's call agrees with a binding its type's parameters fix | 307348 | 6545 | 7242 | 6670 | 13665468 | 1221.1 | — | cloud x64-linux |  | 3351 | 86806 | 14.7 | 17.2 | 1.2 | 14533 | 10.6 |
 | 2026-12-21 | eac78cd6 | An extension target is int or a type's name, and takes no with | 307595 | 6375 | 6877 | 6289 | 13675132 | 1218.0 | — | cloud x64-linux |  | 2965 | 86808 | 2.1 | 6.4 | 1.1 | 14791 | 7.7 |
 | 2026-12-21 | bd78b8ba | lint takes check's compile options; debug --dump-info has statements and reads a .mxdbg | 307797 | 6605 | 7388 | 7080 | 13683132 | 1222.4 | — | cloud x64-linux |  | 3562 | 86808 | 33.1 | 21.4 | 1.7 | 16738 | 1.4 |
+| 2026-12-21 | 80f6941e | A family Self of an extension int matches and bounds a range as its own type | 307957 | 6553 | 6703 | 6671 | 13687868 | 1218.9 | — | cloud x64-linux |  | 3103 | 86808 | 21.9 | 4.7 | 0.6 | 14410 | 2.2 |
 
 ## Growth with the size of a program
 
@@ -1344,6 +1345,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-21 | d7bd40e7 | cloud x64-linux | 6 | 69309740 | 10326.8 | 11959 | 1124.8 | 2.025 | 2.69 | 2.02 | — | 51166589 | 2.032 |
 | 2026-12-21 | eac78cd6 | cloud x64-linux | 6 | 69308872 | 10326.7 | 10792 | 1126.4 | 2.025 | 2.33 | 1.95 | — | 51166293 | 2.032 |
 | 2026-12-21 | bd78b8ba | cloud x64-linux | 6 | 69308928 | 10326.8 | 12544 | 1126.4 | 2.025 | 2.18 | 1.85 | — | 51166378 | 2.032 |
+| 2026-12-21 | 80f6941e | cloud x64-linux | 6 | 69308916 | 10326.8 | 11387 | 1126.5 | 2.025 | 2.38 | 1.97 | — | 51166378 | 2.032 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
